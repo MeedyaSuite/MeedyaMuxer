@@ -1,5 +1,5 @@
 # Handoff
 
-On `main` at `49dd71a`, the working copy adds optional crop-adjusted PGS sidecars. MKV-to-MP4 tests passed for a safe translation, an overlapping window and a mismatched aspect ratio. Each run retained its original SUP and preserved video packets. The accepted copy reversed byte for byte. See [the current plan](PROJECT_PLAN.md).
+On `main` at `95014c7`, the working copy adds an optional crop-adjusted PGS track to MKV while keeping the original track. The prior MP4 sidecar workflow still passes. MKV accepted the matching crop and skipped an overlapping window. The original track packets matched, and FFmpeg decoding confirmed pixel identity, timing and translated positions across 60 cues. See the [project plan](PROJECT_PLAN.md).
 
-Continue with target-player placement and caption checks, VobSub and DVB-SUB bitmap repositioning, teletext, and authenticated catalogue checks. Synology metadata authoring still needs a tested format and target. No publication or installation is pending without owner approval.
+Continue with target-player caption and fallback checks, VobSub and DVB-SUB repositioning, and teletext. This workstation’s FFmpeg has no teletext decoder. A teletext sample with a known page and a Video Station sample and client have been requested. Live TMDB and TheTVDB checks need credentials supplied locally. No publication or installation is pending without owner approval.

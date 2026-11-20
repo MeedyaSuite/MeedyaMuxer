@@ -4,6 +4,7 @@ from copy import deepcopy
 from fractions import Fraction
 from functools import lru_cache
 import ctypes
+import filecmp
 import hashlib
 import json
 import logging
@@ -457,6 +458,19 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 raise RuntimeError(f'{Path(path).name} must contain one SubRip subtitle track.')
             reviewed_inputs.append((path, stream))
             command.extend(('-i', str(path)))
+        cropped_inputs = []
+        if extension == '.mkv' and bitmap_crop:
+            originals = [stream for stream in before['streams'] if stream.get('codec_name') == 'hdmv_pgs_subtitle']
+            crop_folder = Path(stage) / 'pgs-crop'
+            crop_folder.mkdir()
+            manifest = extract_pgs_sidecars(source, before, originals, crop_folder) if originals else []
+            video = next((stream for stream, _, _ in planned if is_motion_video(stream)), None)
+            for entry in manifest:
+                if prepare_cropped_pgs(crop_folder, entry, bitmap_crop, video, report):
+                    path = crop_folder / entry['crop_adjusted']
+                    stream = source_streams[entry['source_stream_index']]
+                    cropped_inputs.append((path, stream))
+                    command.extend(('-i', str(path)))
         command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', '0', '-map_metadata', '0', '-c', 'copy'))
         expected = deepcopy(before)
         expected['streams'] = []
@@ -593,6 +607,23 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 expected['streams'].append({'index': index, 'codec_name': mkv_subtitle_codec,
                                             'codec_type': 'subtitle', 'disposition': disposition, 'tags': tags})
                 mkv_subtitle_inputs.append((original, index))
+        cropped_outputs = []
+        for position, (path, original) in enumerate(cropped_inputs):
+            index = len(expected['streams'])
+            source_input = 1 + len(apple_inputs) + len(reviewed_inputs) + position
+            predicted, = probe(path)['streams']
+            predicted['index'] = index
+            disposition = dict(original['disposition'], default=0, forced=0)
+            predicted['disposition'] = disposition
+            flags = '+'.join(flag for flag, enabled in disposition.items() if enabled)
+            tags = user_tags(original)
+            title = auto_track_title(original, original, None, title_languages.get(original['index']))
+            tags['title'] = f'{title} · Crop-Adjusted PGS'
+            predicted['tags'] = tags
+            command.extend(('-map', f'{source_input}:s:0', f'-map_metadata:s:{index}', f'0:s:{original["index"]}',
+                            f'-metadata:s:{index}', f'title={tags["title"]}', f'-disposition:{index}', flags or '0'))
+            expected['streams'].append(predicted)
+            cropped_outputs.append((path, index))
         links = {}
         rewrite_fallbacks = False
         if extension == '.mp4':
@@ -680,6 +711,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             cues = subtitle_cues(source, original['index'])
             if not cues or cues != subtitle_cues(partial, tracks[index]['index']):
                 raise RuntimeError(f'Track {original["index"] + 1} changed text or timing in its subtitle companion.')
+        if cropped_outputs:
+            written_folder = Path(stage) / 'verified-pgs'
+            written_folder.mkdir()
+            entries = extract_pgs_sidecars(partial, after, [tracks[index] for _, index in cropped_outputs],
+                                           written_folder)
+            for (path, _), entry in zip(cropped_outputs, entries):
+                if not filecmp.cmp(path, written_folder / entry['file'], shallow=False):
+                    raise RuntimeError('Crop-adjusted PGS packets or timestamps changed during muxing.')
         if preserved_captions:
             report('Preserving the existing closed-caption tracks and their video references…')
             restore_caption_tracks(source, partial, planned, tracks, preserved_captions, source_hash)
@@ -711,13 +750,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 for entry in manifest:
                     if entry['codec'] != 'hdmv_pgs_subtitle':
                         continue
-                    try:
-                        if video is None or video.get('sample_aspect_ratio') not in (None, '0:1', '1:1'):
-                            raise ValueError('Bitmap crop adjustment requires square-pixel video.')
-                        write_cropped_pgs(sidecars, entry, bitmap_crop, (video['width'], video['height']))
-                    except ValueError as error:
-                        entry['crop_rejected'] = str(error)
-                        report(f'{entry["file"]}: {error} The original SUP was kept.')
+                    prepare_cropped_pgs(sidecars, entry, bitmap_crop, video, report)
             for entry in manifest:
                 source_index = entry['source_stream_index']
                 if source_index in subtitle_positions:
@@ -739,6 +772,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     default_summary = f'\nDefault audio track: {default_index + 1}.' if default_index is not None else ''
     fallback_summary = f'\nMP4 fallback links verified: {len(links)}.' if links else ''
     subtitle_summary = f'\nVerified bitmap subtitle sidecars: {len(pgs_tracks)}.' if pgs_tracks else ''
+    if cropped_outputs:
+        subtitle_summary += f'\nVerified crop-adjusted PGS tracks: {len(cropped_outputs)}.'
     caption_count = len(preserved_captions) + (2 * len(inputs) if cea_companions else 0)
     flac_summary = f'\nVerified FLAC companions: {added_flac}.' if added_flac else ''
     if caption_count:
@@ -958,6 +993,33 @@ def extract_pgs_sidecars(source, movie, tracks, folder):
                      for packet in output_packets]):
                 raise RuntimeError(f'{path.name} changed subtitle packets or timestamps.')
     return manifest
+
+
+def ask_pgs_crop():
+    answer = dialog(
+        'return text returned of (display dialog (item 1 of argv) default answer "" '
+        'buttons {"Keep Original Only", "Add Adjusted Track"} default button "Keep Original Only" '
+        'cancel button "Keep Original Only")',
+        'If the video was already cropped, enter the pixels removed from the original PGS canvas '
+        'in left, top, right, bottom order. The original PGS track stays in the MKV.')
+    if not answer or not answer.strip():
+        return None
+    if not re.fullmatch(r'\s*\d+\s*(?:,\s*\d+\s*){3}', answer):
+        raise ValueError('Enter four nonnegative crop margins separated by commas.')
+    crop = tuple(map(int, answer.split(',')))
+    return crop if any(crop) else None
+
+
+def prepare_cropped_pgs(folder, entry, crop, video, report):
+    try:
+        if video is None or video.get('sample_aspect_ratio') not in (None, '0:1', '1:1'):
+            raise ValueError('Bitmap crop adjustment requires square-pixel video.')
+        write_cropped_pgs(folder, entry, crop, (video['width'], video['height']))
+    except ValueError as error:
+        entry['crop_rejected'] = str(error)
+        report(f'{entry["file"]}: {error} The original PGS was kept.')
+        return False
+    return True
 
 
 def write_cropped_pgs(folder, entry, crop, size):
@@ -3114,8 +3176,11 @@ def main(source_path=None):
                                    'Keep the original subtitle tracks and optionally add text companions. '
                                    'The app checks decoded text and timing. Placement and advanced styling may differ.')
                 mkv_subtitle_codec = {'Add SRT': 'subrip', 'Add ASS': 'ass'}.get(subtitles)
+        bitmap_crop = None
+        if extension == '.mkv' and any(s.get('codec_name') == 'hdmv_pgs_subtitle' for s in movie['streams']):
+            bitmap_crop = ask_pgs_crop()
         track_changes = any(options.values()) or bool(
-            alac_tracks or flac_tracks or track_order or alac_replacements or matrix_tracks)
+            alac_tracks or flac_tracks or track_order or alac_replacements or matrix_tracks or bitmap_crop)
         replacing = False
         if same_format and not (auto_titles or track_changes or chapter_changes or mkv_subtitle_codec):
             save = dialog('return button returned of (display dialog (item 1 of argv) '
@@ -3225,7 +3290,6 @@ def main(source_path=None):
         if Path(destination).suffix.lower() != extension:
             raise RuntimeError(f'Use the {extension} extension for this output.')
         subtitle_crop = None
-        bitmap_crop = None
         adjust_bitmap = False
         if pgs_sidecars and any(s.get('codec_name') == 'hdmv_pgs_subtitle' for s in movie['streams']):
             adjust_bitmap = dialog(
