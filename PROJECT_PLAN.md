@@ -103,3 +103,15 @@ The helper is the reference for observed results. The linked projects own implem
 - Test the subtitle conversion confirmation and cancellation from Finder. Check regular and SDH tracks in target players, including the MP4 default subtitle behavior.
 - Confirm that an untagged episode opens with the expected show, title, season and episode. Verify the manually supplied TheTVDB episode ID in the package. Track automated Apple TV and TheTVDB episode lookup separately from verified ID entry.
 - A real TV episode passed MP4 conversion, cue checks, and tagged package readback. Live dialogs, player checks and independent review are pending. [Issue #9](https://github.com/MeedyaSuite/MacRemuxHelper/issues/9)
+
+## 11. Restore features from the pre-GitHub workflow
+
+The original Codex thread `01a1f0d8-f2e9-7e60-b991-aa21aa66d350` used a folder named `Meedya Remux Helper` and a separate `work/` directory. The initial code import at `dd06a3f` includes the launcher and packaging code. The launcher at that commit explicitly rejects PGS in MP4. The separate scripts generated and verified individual versions of the test film. They were never wired into the launcher or included in the import.
+
+| Area | Already in the helper | Work to finish |
+| --- | --- | --- |
+| Subtitle extraction and authoring | Verified original PGS sidecars, optional Vision OCR drafts and reviewed SRT import. Standard timed text omits the format label, while CEA-608 and CEA-708 can be labelled distinctly. | Positioned tx3g and styled TTML, cue-level review for music notes, colour, placement and italics, and separate CEA-608/708 authoring with 708 compatibility data. Verify choices in AVFoundation and target players. Cover VobSub, DVB and teletext. [Issue #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11) |
+| Audio, video and preservation | AAC True VBR, ALAC, verified copy, explicit audio fallback references, video and audio auto-titles, and confirmed qualifying FLAC removal in a package. | Generalize reviewed track ordering, optional FLAC generation, and the file-specific Pro Logic II downmix. Check 7.1 ALAC layout in players, multi-video HDR, attachments and existing caption preservation. [Issue #10](https://github.com/MeedyaSuite/MacRemuxHelper/issues/10) |
+| Tags and packaging | Apple movie ID lookup, manual provider IDs, embedded rating and Apple tag preservation, artwork, NFO, manifest, TV Plex hints, Jellyfin trickplay and Fast Start. | Automatic film and episode lookup beyond Apple movie IDs, sourced regional ratings, and tested player-specific XML and .vsmeta exports. [Issue #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12) |
+
+Six original PGS tracks from the archived film source passed image-data and timestamp checks. A separate export using the real Spanish forced track passed end to end, including its 60-cue Vision draft and tested import of a reviewed SRT with italics and a music-note character. The draft itself still needs proofreading. Live dialogs and independent review are pending.

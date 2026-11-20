@@ -16,6 +16,7 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 - Name video tracks by resolution and detected HDR variants, such as `4K UHD (Dolby Vision / HDR10+)`.
 - Offer a verified update at the existing path for same-container MKV and MP4 edits. Prefer a title-only metadata edit when possible, and stage a remux when needed. Require the user to choose replacement explicitly.
 - Offer SubRip conversion to MP4 timed text and verify subtitle text and cue timing.
+- Preserve PGS images and timing in verified sidecars. Offer OCR drafts for review and accept proofread SRT as verified MP4 timed text.
 - In MP4, highlight tracks without a likely AAC equivalent. Use language, speaker layout, channel count and role as hints. Leave the decision about whether two tracks contain the same mix to the user.
 - Keep matrixed, spatial or uncertain audio in the output. If the available tools can produce a verified AAC companion, include both. Offer replacement only for plain stereo with an explicit declaration and no conflicting playback information detected. Keep Original is the default.
 - Tag and package an existing MP4 with reviewed catalog metadata, artwork, NFO, a manifest and optional Jellyfin previews. This is a separate workflow from MKV remuxing.

@@ -82,7 +82,16 @@ ALAC verifies decoded PCM against the original or the explicitly approved mix an
 
 The app recognizes MPEG-H/360 Reality Audio, Apple APAC/ASAF, Eclipsa Audio/IAMF, ambisonic layouts and spatial Dolby and DTS profiles. It can retain originals only where the output container can carry them and verification passes. Native MPEG-H, IAMF and ambisonic presentations need a renderer, and this FFmpeg build has no MPEG-H, Apple APAC or AC-4 decoder. The app stops if detected IAMF groups, spatial codec configuration or copied packets change.
 
-MP4 outputs place the movie index at the front. TrueHD is retained through FFmpeg's experimental MP4 muxing support and verified as a copied track. Player support varies. With confirmation, SubRip tracks are converted to MP4 timed text and checked for cue text and timing. MP4 may mark the first subtitle as default if the source had no default. MLP, bitmap subtitles, ASS/SSA subtitles and attachments still require MKV in this tool.
+MP4 outputs place the movie index at the front. TrueHD is retained through FFmpeg's experimental MP4 muxing support and verified as a copied track. Player support varies. With confirmation, SubRip tracks are converted to MP4 timed text and checked for cue text and timing. MP4 may mark the first subtitle as default if the source had no default. MLP, other bitmap subtitles, ASS/SSA subtitles and attachments still require MKV in this tool.
+
+### PGS subtitles
+
+When exporting an MKV with PGS subtitles to MP4, choose **Save PGS Sidecars** to keep the original bitmap subtitles in a folder beside the MP4. The app verifies the image data and timestamps and records language, original titles and flags in a manifest. Playback of external SUP files depends on the player.
+
+- **Also Draft OCR** uses on-device Apple Vision to generate SRT drafts and JSON review files with timing, image bounds and confidence scores. It needs the Xcode command-line tools and `pkg-config` with FFmpeg development libraries and libpng. Review the text against the SUP originals, especially music notes, italics, colours and placement. The review file lists cues the app could not include in the draft.
+- **Add Reviewed SRT** lets you select a proofread SRT for each PGS track you want as embedded MP4 timed text. It verifies the imported cue text and timing and retains the original SUP sidecars. The draft path and SRT import do not reconstruct bitmap positioning or style.
+
+Existing CEA-608 and CEA-708 tracks can receive distinct names in a compatible title-only MP4 edit. Authoring new CEA tracks and positioned TTML remain in the project plan.
 
 ## Tag and package an MP4
 

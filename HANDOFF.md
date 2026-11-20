@@ -1,5 +1,7 @@
 # Current handoff
 
+The pre-GitHub audit is in project plan §11. Local changes restore six verified PGS sidecar exports, optional Vision OCR drafts, reviewed SRT import, and explicit CEA format titles. The Spanish forced fixture passed export with 60 OCR review entries outside the sandbox and verified import of a reviewed music-note cue. Run live dialogs and independent review next. Open restoration work is tracked in issues #10–#12, including positioned text, CEA authoring and catalog enrichment.
+
 The TV episode MKV now passes MP4 remux verification with HEVC and E-AC-3 copied and both English subtitle tracks converted to timed text. The verified test package reads back season 3, episode 7 and the reviewed TheTVDB ID. Live dialogs, Apple TV episode lookup and automatic TheTVDB retrieval remain open.
 
 MacRemuxHelper is the interim macOS tool for verified MKV/MP4 remuxing and MP4 library packaging. The README summarizes what users can do. The project outline defines the goal, scope and acceptance checks, and the project plan links the open issues. [README](README.md) · [Project outline](PROJECT_OUTLINE.md) · [Project plan](PROJECT_PLAN.md)
