@@ -270,7 +270,7 @@ def verify_container(movie, extension, label='Output'):
 
 def remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
-          pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None):
+          pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -496,12 +496,15 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         if rewrite_fallbacks:
             report(f'Writing {len(links)} MP4 fallback links…')
             finish_mp4_fallbacks(partial, links, faststart)
-        if subtitle_positions:
+        colors = {len(planned) + i: ranges for i, (srt, _) in enumerate(reviewed_inputs)
+                  if (ranges := reviewed_text_colors(srt))}
+        if subtitle_positions or colors:
             report('Writing and verifying positioned timed text…')
             positioned = {len(planned) + i: subtitle_positions[stream['index']]
                           for i, (_, stream) in enumerate(reviewed_inputs)
                           if stream['index'] in subtitle_positions}
-            width, height = position_reviewed_subtitles(partial, positioned, tool('qt-faststart'))
+            width, height = position_reviewed_subtitles(partial, positioned, tool('qt-faststart'),
+                                                        subtitle_crop, colors)
             for index in positioned:
                 expected['streams'][index].update(width=width, height=height)
         report('Checking track offsets, chapters and compressed packets…')
@@ -593,7 +596,57 @@ def timed_text_packets(path, track):
     return visible
 
 
-def position_reviewed_subtitles(path, positions, faststart):
+def subtitle_rectangle(canvas, box, video_size, crop=None):
+    w, h = canvas
+    x, y, box_width, box_height = box
+    if not (0 <= x < x + box_width <= w and 0 <= y < y + box_height <= h):
+        raise ValueError('The subtitle review contains an invalid bitmap rectangle.')
+    width, height = video_size
+    if crop:
+        left, top, right, bottom = crop
+        w, h = w - left - right, h - top - bottom
+        if min(crop) < 0 or w <= 0 or h <= 0:
+            raise ValueError('The specified crop leaves no subtitle canvas.')
+        if box_width > w or box_height > h:
+            raise ValueError('A subtitle rectangle is too large for the cropped canvas. Adjust its review position.')
+        x = min(max(0, x - left), w - box_width)
+        y = min(max(0, y - top), h - box_height)
+    return (round(y * height / h), round(x * width / w),
+            round((y + box_height) * height / h), round((x + box_width) * width / w))
+
+
+def reviewed_text_colors(path):
+    results = {}
+    for block in subtitle_cues(path, 0).strip().split('\n\n'):
+        lines = block.splitlines()
+        if len(lines) < 3 or '<font color=' not in block:
+            continue
+        start, end = lines[1].split(' --> ')
+        def millis(value):
+            hours, minutes, rest = value.split(':')
+            seconds, fraction = rest.split(',')
+            return ((int(hours) * 60 + int(minutes)) * 60 + int(seconds)) * 1000 + int(fraction)
+        chunks, colors, active = [], [], []
+        tags = re.compile(r'(<font color="#([0-9a-fA-F]{6})">|</font>|</?[ibu]>)')
+        text = '\n'.join(lines[2:])
+        offset = 0
+        for tag in tags.finditer(text):
+            chunk = text[offset:tag.start()]
+            chunks.append(chunk)
+            colors.extend([active[-1] if active else None] * len(chunk))
+            if tag[2]:
+                active.append(bytes.fromhex(tag[2]))
+            elif tag[0] == '</font>' and active:
+                active.pop()
+            offset = tag.end()
+        chunk = text[offset:]
+        chunks.append(chunk)
+        colors.extend([active[-1] if active else None] * len(chunk))
+        results[(millis(start), millis(end))] = ''.join(chunks), colors
+    return results
+
+
+def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=None):
     movie = probe(path)
     video = next((stream for stream in movie['streams'] if is_motion_video(stream)), None)
     if video is None:
@@ -602,33 +655,37 @@ def position_reviewed_subtitles(path, positions, faststart):
     if not (0 < width < 32768 and 0 < height < 32768):
         raise RuntimeError('The video dimensions are outside the timed-text coordinate range.')
     tracks, expected = {}, {}
-    for index, review_path in positions.items():
+    colors = colors or {}
+    for index in positions.keys() | colors.keys():
         geometry = {}
-        for cue in json.loads(Path(review_path).read_text(encoding='utf-8')):
+        review = json.loads(Path(positions[index]).read_text(encoding='utf-8')) if index in positions else []
+        for cue in review:
             if cue['end_90khz'] is None or len(cue['bounding_box']) != 4:
                 continue
-            w, h = cue['canvas']
-            x, y, box_width, box_height = cue['bounding_box']
-            if not (0 <= x < x + box_width <= w and 0 <= y < y + box_height <= h):
-                raise ValueError('The subtitle review contains an invalid bitmap rectangle.')
             timing = tuple(round(Fraction(cue[key], 90)) for key in ('start_90khz', 'end_90khz'))
-            rectangle = (round(y * height / h), round(x * width / w),
-                         round((y + box_height) * height / h), round((x + box_width) * width / w))
+            rectangle = subtitle_rectangle(cue['canvas'], cue['bounding_box'], (width, height), crop)
             if timing in geometry and geometry[timing] != rectangle:
                 raise ValueError('The subtitle review has ambiguous cue positions.')
             geometry[timing] = rectangle
         samples = {}
         expected[index] = []
+        remaining_colors = dict(colors.get(index, {}))
         for offset, start, end, text, boxes in timed_text_packets(path, index):
             rectangle = geometry.get((start, end))
-            if rectangle is None or rectangle[0] >= rectangle[2] or rectangle[1] >= rectangle[3]:
+            if index in positions and (
+                    rectangle is None or rectangle[0] >= rectangle[2] or rectangle[1] >= rectangle[3]):
                 raise ValueError(f'No usable reviewed position for subtitle cue {start}–{end} ms.')
-            samples[offset] = rectangle
-            untouched = [(key, data) for key, data in boxes if key != b'tbox']
+            styled_text, rgb = remaining_colors.pop((start, end), (None, None))
+            if rgb is not None and text[2:].decode('utf-8') != styled_text:
+                raise ValueError('Cannot match the reviewed colour spans to the encoded text.')
+            if rectangle or rgb:
+                samples[offset] = rectangle, rgb
+            untouched = [(key, data) for key, data in boxes if key != b'tbox' and (not rgb or key != b'styl')]
             expected[index].append((start, end, text, untouched, rectangle))
-        if not samples:
-            raise ValueError('The positioned subtitle track has no visible cues.')
-        tracks[int(movie['streams'][index]['id'], 0)] = width, height, samples
+        if not samples or remaining_colors:
+            raise ValueError('Some reviewed subtitle positions or colours could not be matched to the output.')
+        dimensions = (width, height) if index in positions else (None, None)
+        tracks[int(movie['streams'][index]['id'], 0)] = *dimensions, samples
     caption_tracks.position_timed_text(path, tracks)
     optimized = path.with_name('positioned-faststart.mp4')
     run(faststart, str(path), str(optimized))
@@ -638,11 +695,13 @@ def position_reviewed_subtitles(path, positions, faststart):
         actual = []
         for _, start, end, text, boxes in timed_text_packets(optimized, index):
             rectangles = [payload for key, payload in boxes if key == b'tbox']
-            if len(rectangles) != 1:
+            if index in positions and len(rectangles) != 1:
                 raise RuntimeError('Positioned subtitle box could not be read back.')
             rectangle = tuple(int.from_bytes(rectangles[0][i:i+2], 'big', signed=True)
-                              for i in range(0, len(rectangles[0]), 2))
-            actual.append((start, end, text, [(key, data) for key, data in boxes if key != b'tbox'], rectangle))
+                              for i in range(0, len(rectangles[0]), 2)) if rectangles else None
+            rgb = colors.get(index, {}).get((start, end))
+            actual.append((start, end, text, [(key, data) for key, data in boxes
+                                             if key != b'tbox' and (not rgb or key != b'styl')], rectangle))
         if actual != records:
             raise RuntimeError('Positioned subtitle text, timing, style or coordinates changed.')
     optimized.replace(path)
@@ -767,6 +826,8 @@ def write_positioned_ttml(path, language, review, forced=False):
             formatting = {}
             if line.get('italic') is True:
                 formatting[tts + 'fontStyle'] = 'italic'
+            if line.get('underline') is True:
+                formatting[tts + 'textDecoration'] = 'underline'
             if re.fullmatch(r'#[0-9A-Fa-f]{6}', line.get('color') or ''):
                 formatting[tts + 'color'] = line['color']
             last = ElementTree.SubElement(paragraph, tt + 'span', formatting)
@@ -2495,11 +2556,25 @@ def main():
             return
         if Path(destination).suffix.lower() != extension:
             raise RuntimeError(f'Use the {extension} extension for this output.')
+        subtitle_crop = None
+        if subtitle_positions:
+            crop_values = dialog('return text returned of (display dialog (item 1 of argv) '
+                                 'default answer "" buttons {"Cancel", "Continue"} '
+                                 'default button "Continue" cancel button "Cancel")',
+                                 'If this video was cropped, enter the pixels removed from the original '
+                                 'subtitle canvas in left, top, right, bottom order. '
+                                 'Leave blank to use the whole canvas.')
+            if crop_values is None:
+                return
+            if crop_values.strip():
+                if not re.fullmatch(r'\s*\d+\s*(?:,\s*\d+\s*){3}', crop_values):
+                    raise ValueError('Enter four nonnegative crop margins separated by commas.')
+                subtitle_crop = tuple(map(int, crop_values.split(',')))
         message = remux(source, destination, progress, options,
                         alac_tracks, approved_audio_changes, auto_titles=auto_titles,
                         confirm_fallbacks=confirm_existing_fallbacks, replace_revision=revision if replacing else None,
                         pgs_sidecars=pgs_sidecars, pgs_ocr=pgs_ocr, reviewed_subtitles=reviewed_subtitles,
-                        subtitle_positions=subtitle_positions)
+                        subtitle_positions=subtitle_positions, subtitle_crop=subtitle_crop)
         confirm_completion('Verified remux', message, Path(destination).resolve().parent, log_path)
     except Exception as exc:
         LOG.exception('Operation failed')

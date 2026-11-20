@@ -119,3 +119,5 @@ Six original PGS tracks from the archived film source passed image-data and time
 The 60-cue Spanish fixture also passed positioned TTML and foreground-colour readback. A generated SRT passed a complete GStreamer encode and MP4 attachment with both caption tracks. The CEA-608 cue decoded, the CEA-708 and CEA-608 packet hashes and ordered video references matched, and copied video packets stayed unchanged. Separate archived SCC and CEA-708 MOV inputs also passed together. Full target-player and native 708 render checks remain open.
 
 A two-cue positioned tx3g export passed text, timing, style and placement readback, preserved the forced subtitle role and copied video packets, and restored Fast Start. A missing position stopped publication. Live player rendering is pending.
+
+Reviewed MP4 subtitle spans passed italic, underline and RGB readback at millisecond timestamps. The crop-margin option passed interior translation and edge clamping. TTML accepts reviewed line underlining. Repositioning bitmap streams themselves requires codec-specific work. Keep original bitmap samples and validate any repositioned version separately.

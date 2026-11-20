@@ -1,5 +1,6 @@
 """Attach authored QuickTime caption samples without re-encoding the movie."""
 from fractions import Fraction
+from itertools import groupby
 from pathlib import Path
 import struct
 import subprocess
@@ -207,9 +208,40 @@ def tx3g_layout(sample):
     return sample[:end], list(atoms(sample[end:]))
 
 
-def position_samples(file, table, positions, destination_offset):
+def apply_text_colors(text, boxes, colors, default_style):
+    record = struct.Struct('>HHHBB4s')
+    styles = next((data for key, data in boxes if key == b'styl'), b'\0\0')
+    existing = list(record.iter_unpack(styles[2:]))
+    if len(existing) != int.from_bytes(styles[:2], 'big') or len(text.decode('utf-8')) != len(colors):
+        raise ValueError('Cannot match reviewed colours to the encoded subtitle characters.')
+    values = [default_style] * len(colors)
+    for start, end, font, face, size, rgba in existing:
+        if not 0 <= start < end <= len(values):
+            raise ValueError('Invalid timed-text style range.')
+        values[start:end] = [(font, face, size, rgba)] * (end - start)
+    for index, rgb in enumerate(colors):
+        if rgb:
+            font, face, size, rgba = values[index]
+            values[index] = font, face, size, rgb + rgba[3:]
+    runs, start = [], 0
+    for value, group in groupby(values):
+        end = start + sum(1 for _ in group)
+        if value != default_style:
+            runs.append(record.pack(start, end, *value))
+        start = end
+    return [(key, data) for key, data in boxes if key != b'styl'] + [
+        (b'styl', len(runs).to_bytes(2, 'big') + b''.join(runs))]
+
+
+def position_samples(file, table, positions, destination_offset, positioned):
     entries = list(atoms(table))
     fields = dict(entries)
+    descriptions = list(atoms(fields[b'stsd'][8:]))
+    if (int.from_bytes(fields[b'stsd'][4:8], 'big') != 1 or len(descriptions) != 1
+            or descriptions[0][0] != b'tx3g' or len(descriptions[0][1]) < 38):
+        raise ValueError('Expected one tx3g subtitle sample description.')
+    description = descriptions[0][1]
+    default_style = struct.unpack_from('>HBB4s', description, 30)
     sizes = fields[b'stsz']
     fixed, count = struct.unpack_from('>II', sizes, 4)
     sizes = [fixed] * count if fixed else [size for size, in struct.iter_unpack('>I', sizes[12:])]
@@ -240,9 +272,12 @@ def position_samples(file, table, positions, destination_offset):
                 text, boxes = tx3g_layout(sample)
                 if len(text) <= 2:
                     raise ValueError('Expected a visible timed-text cue.')
-                rectangle = remaining_positions.pop(position)
-                boxes = [(kind, data) for kind, data in boxes if kind != b'tbox']
-                boxes.append((b'tbox', struct.pack('>hhhh', *rectangle)))
+                rectangle, colors = remaining_positions.pop(position)
+                if colors:
+                    boxes = apply_text_colors(text[2:], boxes, colors, default_style)
+                if rectangle:
+                    boxes = [(kind, data) for kind, data in boxes if kind != b'tbox']
+                    boxes.append((b'tbox', struct.pack('>hhhh', *rectangle)))
                 sample = text + encode_boxes(boxes)
             payload.extend(sample)
             updated_sizes.append(len(sample))
@@ -251,12 +286,7 @@ def position_samples(file, table, positions, destination_offset):
         raise ValueError('Some subtitle cues could not be matched to their samples.')
     new_entries = []
     for kind, data in entries:
-        if kind == b'stsd':
-            descriptions = list(atoms(data[8:]))
-            if (int.from_bytes(data[4:8], 'big') != 1 or len(descriptions) != 1
-                    or descriptions[0][0] != b'tx3g' or len(descriptions[0][1]) < 12):
-                raise ValueError('Expected one tx3g subtitle sample description.')
-            description = descriptions[0][1]
+        if kind == b'stsd' and positioned:
             flags = int.from_bytes(description[8:12], 'big') | 0x20000000
             description = description[:8] + flags.to_bytes(4, 'big') + description[12:]
             data = data[:8] + box(b'tx3g', description)
@@ -285,12 +315,13 @@ def position_timed_text(path, tracks):
                 if track_id in tracks:
                     found.add(track_id)
                     width, height, positions = tracks[track_id]
-                    track = [(key, value[:-8] + struct.pack('>II', width << 16, height << 16)
-                              if key == b'tkhd' else value) for key, value in track]
+                    if width:
+                        track = [(key, value[:-8] + struct.pack('>II', width << 16, height << 16)
+                                  if key == b'tkhd' else value) for key, value in track]
                     media = list(atoms(dict(track)[b'mdia']))
                     info = list(atoms(dict(media)[b'minf']))
                     table, payload = position_samples(file, dict(info)[b'stbl'], positions,
-                                                      end + 8 + sum(map(len, payloads)))
+                                                      end + 8 + sum(map(len, payloads)), bool(width))
                     payloads.append(payload)
                     info = [(key, table if key == b'stbl' else value) for key, value in info]
                     media = [(key, encode_boxes(info) if key == b'minf' else value) for key, value in media]
