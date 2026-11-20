@@ -6,6 +6,8 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 
 ## Supported workflows
 
+- Replace timestamp-only chapter labels with sequential chapter names during remuxing. Match the timestamp to the chapter start and verify the output chapter timing.
+
 - Launch from a local macOS app bundle with a SwiftUI file picker, progress display and access to run logs. Keep the existing workflow prompts and verification engine available through both launchers.
 
 - Remux an MKV into MKV or MP4. Copy the original tracks by default and offer an optional AAC-LC companion for non-AAC audio.

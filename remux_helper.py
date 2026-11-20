@@ -188,6 +188,22 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
     return new
 
 
+def timestamp_chapter_titles(movie):
+    names = {}
+    for index, chapter in enumerate(movie.get('chapters', [])):
+        title = user_tags(chapter).get('title', '')
+        timestamp = re.fullmatch(
+            r'\s*(?:\(\d+\)\s*)?(\d+):([0-5]\d):([0-5]\d)(?:[:.,](\d{3}))?\s*', title)
+        if not timestamp:
+            continue
+        hours, minutes, seconds, millis = timestamp.groups()
+        milliseconds = (int(hours) * 3600 + int(minutes) * 60 + int(seconds)) * 1000 + int(millis or 0)
+        start = Fraction(chapter['start']) * Fraction(chapter['time_base'])
+        if abs(start * 1000 - milliseconds) <= Fraction(1, 2):
+            names[index] = f'Chapter {index + 1:02d}'
+    return names
+
+
 def verify_track_offset(source, output):
     if (source['codec_type'] not in {'audio', 'video', 'subtitle'}
             or source.get('disposition', {}).get('attached_pic')):
@@ -386,6 +402,15 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', '0', '-map_metadata', '0', '-c', 'copy'))
         expected = deepcopy(before)
         expected['streams'] = []
+        chapter_titles = timestamp_chapter_titles(before)
+        if chapter_titles:
+            report(f'Naming {len(chapter_titles)} timestamp-only chapters…')
+        for index, title in chapter_titles.items():
+            chapter = expected['chapters'][index]
+            chapter['tags'] = {key: value for key, value in chapter['tags'].items()
+                               if key.lower() != 'title'}
+            chapter['tags']['title'] = title
+            command.extend((f'-metadata:c:{index}', f'title={title}'))
         default_index = default_audio_index(planned, iamf_tracks)
         for index, (stream, codec, replace) in enumerate(planned):
             if index in apple_inputs:
@@ -2430,6 +2455,9 @@ def main(source_path=None):
                 caption_attachment_ui(source, log_path)
                 return
         summary = describe(movie)
+        chapter_changes = timestamp_chapter_titles(movie)
+        if chapter_changes:
+            summary = f'{len(chapter_changes)} timestamp-only chapter titles will be renamed.\n\n' + summary
         if source.suffix.lower() == '.mkv' and 'mp4' in movie['format']['format_name'].split(','):
             summary = ('This source contains QuickTime/MP4 data despite its .mkv extension. '
                        'Choose the container for the new file.\n\n' + summary)
@@ -2465,7 +2493,7 @@ def main(source_path=None):
         same_format = extension == source.suffix.lower() and same_container(movie, extension)
         track_changes = any(options.values()) or bool(alac_tracks)
         replacing = False
-        if same_format and not (auto_titles or track_changes):
+        if same_format and not (auto_titles or track_changes or chapter_changes):
             save = dialog('return button returned of (display dialog (item 1 of argv) '
                           'buttons {"Done", "Save New Copy"} default button "Done" cancel button "Done")',
                           f'No track changes were requested. Your existing {extension[1:].upper()} is ready to use.')
@@ -2481,7 +2509,7 @@ def main(source_path=None):
             if save is None:
                 return
             replacing = save == 'Update Existing File'
-        if replacing and auto_titles and not track_changes:
+        if replacing and auto_titles and not (track_changes or chapter_changes):
             edit_tools = mkv_title_edit_tools(source, movie, extension, options, alac_tracks)
             if extension == '.mp4' or edit_tools:
                 try:

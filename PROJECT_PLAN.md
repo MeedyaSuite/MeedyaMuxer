@@ -126,3 +126,8 @@ Reviewed MP4 subtitle spans passed italic, underline and RGB readback at millise
 
 - Verify the bundled SwiftUI window, media picker, progress and logs from Finder. Exercise one successful export and a cancellation.
 - The local arm64 bundle built and passed plist, signature and Launch Services checks. The worker accepted the selected path in a mocked handoff. Live GUI export and independent review are pending. [Issue #13](https://github.com/MeedyaSuite/MacRemuxHelper/issues/13)
+
+## 13. Normalize timestamp-only chapter titles
+
+- During remuxing, name a chapter by its position in the full list only when the whole title is a recognized timestamp label and matches the chapter start to millisecond precision.
+- Mixed-label checks passed for MKV and MP4, including retention of descriptive names, a mismatched timestamp, chapter timing and audio packet hashes. The rebuilt local bundle passed signature and resource checks. Live export and independent review are pending. [Issue #14](https://github.com/MeedyaSuite/MacRemuxHelper/issues/14)

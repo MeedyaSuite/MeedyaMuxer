@@ -24,6 +24,8 @@ After a verified remux or library package, choose **Open Output Folder** to open
 
 ## Edit or remux a file
 
+During remuxing, a chapter title that consists only of its own start timestamp, optionally preceded by a number such as `(01)00:00:00:000`, becomes `Chapter 01`. The number comes from its position in the full chapter list. Descriptive titles and mismatched timestamps are preserved. The app verifies the new titles and chapter times before saving.
+
 When opening an MP4, choose **Edit or Remux** to work with tracks or **Tag and Package** to build a library package.
 
 1. Review the track list and choose **MKV** or **MP4**.
