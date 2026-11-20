@@ -1,0 +1,76 @@
+# MacRemuxHelper project plan
+
+The [project outline](PROJECT_OUTLINE.md) defines the scope and acceptance criteria. The [README](README.md) lists prerequisites. The [handoff](HANDOFF.md) records the current branch, review boundary and next action. GitHub issues track open work and decisions.
+
+For each package, use a capable lower-cost model at medium effort to gather facts and implement. Use the strongest tier at high effort for design and independent review. Keep one active planning agent at a time. Run the checks for real before reporting that a workflow passed.
+
+## 1. Land the AAC companion workflow
+
+[Issue #1](https://github.com/MeedyaSuite/MacRemuxHelper/issues/1) · [AAC companion workflow milestone](https://github.com/MeedyaSuite/MacRemuxHelper/milestone/1)
+
+- Review the local patch independently. Confirm that declining AAC produces a copy-only export, choosing AAC keeps the original by default, and approved replacement applies only to the output.
+- Check the live macOS prompts for MKV and MP4. Include a likely AAC equivalent, an MP4 track without one, Cancel, and a protected audio track. Check at least one real, non-synthetic file.
+- Verify outputs with FFprobe and the app's packet checks. Check AAC-LC, channel layout, language, track role and default disposition. Confirm that a rejected export leaves no output and that the input remains byte-identical.
+- After owner approval and landing, record the commit here and close the issue with the commit link.
+
+**Current state** — Implemented locally. Synthetic copy, add and replacement cases passed in both containers. Live checks, independent review and landing are pending.
+
+## 2. Land the lossless ALAC companion workflow
+
+[Issue #4](https://github.com/MeedyaSuite/MacRemuxHelper/issues/4)
+
+- Review the separate AAC and ALAC choices and verify that the source track is always present when ALAC is selected. Test ALAC alone, AAC plus ALAC, skip, and cancel.
+- Verify the decoded PCM hash, sample rate, channel layout and copied original. Test an intentionally unsupported layout and a PCM mismatch. Confirm both stop before saving a changed result.
+- Test actual DTS:X and Atmos media and Apple-device playback. Investigate exact-layout encoding for side surrounds and wider layouts before adding them. Test experimental TrueHD-in-MP4 with real Atmos sources and verify player behavior. Preserve both audio and playback metadata.
+- Record the commit here and close the issue with its link after owner approval and landing.
+
+**Current state** — Implemented locally. Stereo FLAC passed in MKV and MP4. Stereo TrueHD and 5.1 FLAC passed in MKV. The DTS-HD MA fixture retains the original and adds a verified six-channel ALAC after approval of the speaker-label change. Device, live dialog and independent review checks are pending.
+
+## 3. Land the muxing and fallback policy
+
+[Issue #5](https://github.com/MeedyaSuite/MacRemuxHelper/issues/5)
+
+- Confirm the startup choices with and without Homebrew and FFmpeg Full. Test installation only when authorized. Verify that current FFmpeg can still run copy-only jobs when optional encoders are unavailable.
+- Review confirmed resolution changes and downmixes. Verify nominal rate, layout and bit depth where the codec exposes them, and read back an ALAC's decoded PCM. Exercise 32-bit Apple ALAC and the rule that a gap in its source timeline blocks the staged encode.
+- Verify the selected default within the original language and role, retained TrueHD packets in experimental MP4, and rejection of changed track start offsets. Extend fixtures to validate end timing, edit lists and AAC priming on real media and in target players.
+- Record the landing commit and close the linked issue after review and owner approval.
+
+**Current state** — Implemented locally. TrueHD copy, DTS-HD MA ALAC, 32-bit offsets, fallback consent, default selection and offset rejection were tested. Live installation, independent review, native MPEG-H rendering and device playback are pending.
+
+## 4. Strengthen verification and compatibility reporting
+
+[Issue #3](https://github.com/MeedyaSuite/MacRemuxHelper/issues/3)
+
+- Build a small reproducible fixture set for packet timing, chapters, audio/video sync, track delays and AAC encoder priming. Cover inputs with no default audio and mixed subtitle or attachment types.
+- Test layout, language, roles, track IDs and audio metadata through both containers. Explain any expected muxer changes in the preflight and keep strict checks for meaningful changes.
+- Test default stream selection and seeking in the intended players. Verify copies of HDR metadata and chapter timing. Report subtitle, attachment and TrueHD limits before conversion whenever they can be determined.
+- Review the separate FLAC-to-ALAC removal option. Matching tags and channel counts are a starting point. Decide whether to require decoded PCM and playback metadata equivalence before offering removal.
+
+## 5. Evaluate spatial AAC rendering
+
+[Issue #2](https://github.com/MeedyaSuite/MacRemuxHelper/issues/2)
+
+- Confirm the installed tools can decode Apple APAC and render native ambisonics, Sony 360 Reality Audio/MPEG-H and Eclipsa Audio IAMF mixes. An AAC companion must represent the selected presentation, including any required mixing and spatial instructions.
+- Verify that the original audio, spatial groups and presentation metadata survive in the output. Where the container or toolchain cannot preserve them, explain the blocker and stop the export.
+- Ask the owner whether to accept a supplied compatibility mix in this helper or implement spatial rendering in MeedyaConverter. Verify on actual media before claiming either workflow works.
+
+## 6. Verify chapter-index remuxes and startup reporting
+
+[Issue #6](https://github.com/MeedyaSuite/MacRemuxHelper/issues/6)
+
+- Check a chaptered MKV and an MP4 presented under an MKV extension. Confirm that each chapter survives and that only a track identified by the QuickTime chapter reference is treated as an index.
+- Confirm that usable FFmpeg and FFprobe suppress the installer regardless of Homebrew formula name. Check that a failed export leaves a readable run log and no partial output.
+- After review and owner approval, record the landing commit and close the issue with its link.
+
+**Current state** — The reported file and a native MKV chapter fixture passed. Explicit muxer selection and container verification passed on both output types, and an intentionally mismatched output was rejected. Both installer-suppression cases and failure logging passed with mocked dialogs. Independent review and landing are pending.
+
+
+## 7. Verify completion and Finder handoff
+
+[Issue #7](https://github.com/MeedyaSuite/MacRemuxHelper/issues/7)
+
+- Verify the success prompt for a remux and a library package using the Finder launcher. Check that Done ends the run and Open Output Folder opens the correct directory first.
+- Keep shared Terminal windows and failed runs open. Check the log if macOS declines Terminal automation.
+- After review and owner approval, record the landing commit and close the issue.
+
+**Current state** — Finder choice tests passed with mocks. A disposable Apple Terminal window closed when its command finished. Full live launch and independent review are pending.
