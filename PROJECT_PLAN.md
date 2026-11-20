@@ -160,3 +160,7 @@ Reviewed MP4 subtitle spans passed italic, underline and RGB readback at millise
 ### Reviewed VobSub and DVB-SUB positioning
 
 Generated VobSub and DVB-SUB fixtures passed the reviewed SRT import path with decoder-derived positions, crop translation and explicit span colours. Read back MP4 placement and colour bytes and checked the positioned TTML and ASS exports. Vision returned a CVPixelBuffer error in the automated run. The test used hand-reviewed text matched to the decoder's cue timing and geometry. Both ASS companions were embedded in MKV with packet timing, payload and style header unchanged. Dynamic CEA placement remains open. [Issue #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11)
+
+### Contextual audio titles and LRC
+
+MKV and MP4 fixtures passed lyric readback for line cues, repeated lines, offset and syllable emphasis. The same fixtures retained secondary names detected from MKV role flags and MP4 handler names. Player rendering of lyric emphasis still needs a playback check. An MKV-to-MP4 fixture carrying a visual-impaired disposition stopped at the existing disposition verification before publication.

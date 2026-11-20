@@ -103,6 +103,12 @@ When exporting an MKV with PGS, VobSub or DVB-SUB to MP4, choose **Save Bitmap S
 
 Reviewed SRT can mark individual spans with `<i>`, `<u>`, or `<font color="#RRGGBB">` for MP4 timed text. OCR samples a foreground colour per recognized line and writes it into the draft SRT and TTML. Plain SRT has no portable screen placement, so keep the JSON review file with it. Review character-level styling against the original images. For previously cropped video, enter the removed margins in original subtitle-canvas pixels in left, top, right, bottom order. The app translates the timed-text box to the cropped canvas and moves it inside the nearest edge if needed. When exporting PGS sidecars for square-pixel video, choose **Also Adjust PGS** to use those margins for a separate `.crop-adjusted.sup` file. The original SUP is always kept. The app skips the adjusted copy if a bitmap or window would cross the new edge, or if the new canvas disagrees with the first video track’s aspect ratio. Check the sidecar manifest for any skipped copies. For MKV output, enter the same margins under **Add Adjusted Track** to embed an additional selectable PGS track. The original track retains its flags. The adjusted track is neither default nor forced, and the run log records any track skipped by the crop checks.
 
+### Synchronized lyrics
+
+During a customized remux, choose **Add Lyrics**, select a UTF-8 LRC file, and enter its three-letter language code. The app embeds the lyrics as MP4 timed text or MKV SubRip. Basic LRC displays a whole line. Enhanced LRC switches bold emphasis at each inline word or syllable timestamp. The app reads back the text, cue times and emphasis before publishing. Display of bold emphasis depends on the player.
+
+Auto-title keeps existing contextual names for secondary audio identified by role flags or commentary and audio-description wording. It can still title main audio and newly created companions.
+
 ### CEA closed captions
 
 During a new MP4 remux, **Also Add CEA** creates CEA-708 and CEA-608 companions for timed-text tracks alongside the timed text. Every motion-video track references the captions. The captions have language-based names and a shared alternate group. The video streams are copied, without captions injected into their compressed bitstreams.

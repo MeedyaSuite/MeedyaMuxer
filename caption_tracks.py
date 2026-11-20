@@ -1,8 +1,10 @@
 """Attach authored QuickTime caption samples without re-encoding the movie."""
 from fractions import Fraction
+from html import escape
 from html.parser import HTMLParser
 from itertools import groupby
 from pathlib import Path
+import re
 import struct
 import subprocess
 
@@ -34,6 +36,81 @@ class ReviewedCaption(HTMLParser):
                 color = style.get('font', {}).get('color')
                 self.lines[-1].append({'text': text, 'italic': 'i' in style, 'underline': 'u' in style,
                                        'bold': 'b' in style, 'color': color})
+
+
+def lrc_subrip(source, limit_ms):
+    """Render line cues and enhanced timestamps as individually styled SubRip cues."""
+    clock = r'(\d+):([0-5]\d)(?:[.:](\d{1,3}))?'
+    line_stamp = re.compile(r'\[' + clock + r'\]')
+    word_stamp = re.compile('<' + clock + '>')
+    offset = 0
+    lines = {}
+
+    def milliseconds(match):
+        minutes, seconds, fraction = match.groups()
+        return (int(minutes) * 60 + int(seconds)) * 1000 + int((fraction or '').ljust(3, '0'))
+
+    for number, line in enumerate(Path(source).read_text(encoding='utf-8-sig').splitlines(), 1):
+        line = line.strip()
+        delay = re.fullmatch(r'\[offset:\s*([+-]?\d+)\]', line, re.I)
+        if delay:
+            # Positive LRC offsets bring lyrics forward, matching FFmpeg's LRC demuxer.
+            offset = int(delay[1])
+            continue
+        starts = []
+        while stamp := line_stamp.match(line):
+            starts.append(milliseconds(stamp))
+            line = line[stamp.end():].lstrip()
+        if not starts:
+            continue
+        stamps = list(word_stamp.finditer(line))
+        words = [(0, line[:stamps[0].start()] if stamps else line)]
+        for index, stamp in enumerate(stamps):
+            tail_end = stamps[index + 1].start() if index + 1 < len(stamps) else len(line)
+            words.append((milliseconds(stamp) - starts[0], line[stamp.end():tail_end]))
+        if any(left[0] > right[0] for left, right in zip(words, words[1:])):
+            raise ValueError(f'LRC line {number} has out-of-order word timestamps.')
+        for start in starts:
+            entries = lines.setdefault(start, [])
+            if words not in entries:
+                entries.append(words)
+
+    def timestamp(value):
+        seconds, millis = divmod(value, 1000)
+        minutes, seconds = divmod(seconds, 60)
+        hours, minutes = divmod(minutes, 60)
+        return f'{hours:02}:{minutes:02}:{seconds:02},{millis:03}'
+
+    cues = []
+    times = sorted(lines)
+    for index, time in enumerate(times):
+        start = time - offset
+        end = min(limit_ms, times[index + 1] - offset if index + 1 < len(times) else start + 3000)
+        if end <= max(0, start):
+            continue
+        entries = [words for words in lines[time] if any(word.strip() for _, word in words)]
+        if not entries:
+            continue
+        changes = sorted({max(0, start), end} | {start + stamp for words in entries for stamp, _ in words
+                                                  if max(0, start) < start + stamp < end})
+        for left, right in zip(changes, changes[1:]):
+            rendered = []
+            for words in entries:
+                enhanced = len(words) > 1
+                active = max(i for i, (stamp, _) in enumerate(words) if start + stamp <= left)
+                text = []
+                for i, (_, word) in enumerate(words):
+                    word = escape(word, quote=False)
+                    if enhanced and active == i and word.strip():
+                        leading = len(word) - len(word.lstrip())
+                        trailing = len(word.rstrip())
+                        word = word[:leading] + '<b>' + word[leading:trailing] + '</b>' + word[trailing:]
+                    text.append(word)
+                rendered.append(''.join(text).strip())
+            cues.append(f'{len(cues) + 1}\n{timestamp(left)} --> {timestamp(right)}\n' + '\n'.join(rendered))
+    if not cues:
+        raise ValueError('The LRC file has no lyric cues within the media duration.')
+    return '\n\n'.join(cues) + '\n'
 
 
 def reframe_pgs(source, crop):

@@ -37,3 +37,5 @@ A remux matches the selected container and retains copied compressed packets, tr
 Keep routine copy, compatibility audio and library packaging easy to use. Broader conversion, authoring and renderer work belongs in MeedyaConverter unless the owner accepts a specific interim change.
 
 [Requirements and usage](README.md) · [Project plan](PROJECT_PLAN.md) · [Current handoff](HANDOFF.md)
+
+- Embed basic and enhanced LRC as timed lyric subtitles in MP4 and MKV. Preserve contextual secondary audio titles when auto-titling.

@@ -293,7 +293,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
-          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None):
+          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -483,6 +483,17 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     command.extend(('-i', str(path)))
         for path, _ in ass_inputs.values():
             command.extend(('-i', str(path)))
+        if lyrics:
+            lrc, language = lyrics
+            if not re.fullmatch(r'[a-z]{3}', language):
+                raise ValueError('Use a three-letter ISO 639-2 language code for lyrics.')
+            duration = before['format'].get('duration')
+            if duration is None:
+                raise ValueError('The source has no duration for placing lyrics.')
+            lyric_srt = Path(stage) / 'lyrics.srt'
+            lyric_srt.write_text(caption_tracks.lrc_subrip(lrc, round(Fraction(duration) * 1000)),
+                                 encoding='utf-8')
+            command.extend(('-i', str(lyric_srt)))
         command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', '0', '-map_metadata', '0', '-c', 'copy'))
         expected = deepcopy(before)
         expected['streams'] = []
@@ -567,7 +578,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 # FFmpeg's Matroska muxer drops per-track creation_time; keep the original value as a tag.
                 command.extend((f'-metadata:s:{index}', f'source_creation_time={source_tags["creation_time"]}'))
             renamed = video_titles.get(stream['index'])
-            if auto_titles and stream['codec_type'] in {'audio', 'subtitle'}:
+            if auto_titles and stream['codec_type'] in {'audio', 'subtitle'} and not (
+                    stream['codec_type'] == 'audio' and replace and audio_language_and_role(stream)[1]):
                 renamed = auto_track_title(stream, predicted, codec, title_languages.get(stream['index']))
                 if codec and targets[index].get('matrix'):
                     language, _ = audio_language_and_role(stream)
@@ -638,6 +650,20 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                             f'-metadata:s:{index}', f'title={tags["title"]}', f'-disposition:{index}', flags or '0'))
             expected['streams'].append(predicted)
             (ass_outputs if ass else cropped_outputs).append((path, index))
+        if lyrics:
+            lyric_index = len(expected['streams'])
+            lyric_input = 1 + len(apple_inputs) + len(reviewed_inputs) + len(cropped_inputs) + len(ass_inputs)
+            subtitle_codec = 'mov_text' if extension == '.mp4' else 'subrip'
+            predicted, = probe(lyric_srt)['streams']
+            title = f'{title_case_track_label(language_display_name(language))} · Lyrics'
+            predicted.update(index=lyric_index, codec_name=subtitle_codec,
+                             tags={'language': language, 'title': title})
+            command.extend(('-map', f'{lyric_input}:s:0', f'-c:{lyric_index}', subtitle_codec,
+                            f'-metadata:s:{lyric_index}', f'language={language}',
+                            f'-metadata:s:{lyric_index}', f'title={title}', f'-disposition:{lyric_index}', '0'))
+            if extension == '.mp4':
+                command.extend((f'-metadata:s:{lyric_index}', f'handler_name={title}'))
+            expected['streams'].append(predicted)
         links = {}
         rewrite_fallbacks = False
         if extension == '.mp4':
@@ -725,6 +751,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             cues = subtitle_cues(source, original['index'])
             if not cues or cues != subtitle_cues(partial, tracks[index]['index']):
                 raise RuntimeError(f'Track {original["index"] + 1} changed text or timing in its subtitle companion.')
+        if lyrics and subtitle_cues(lyric_srt, 0) != subtitle_cues(partial, lyric_index):
+            raise RuntimeError('Lyric text, timing or emphasis changed during muxing.')
         if ass_outputs:
             muxed_subtitle_packets = pgs_packet_info(partial)
         for path, index in ass_outputs:
@@ -753,7 +781,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             report('Encoding CEA-708 and CEA-608 from the timed-text tracks…')
             inputs, languages = [], {}
             for stream in tracks:
-                if stream.get('codec_name') != 'mov_text':
+                if stream.get('codec_name') != 'mov_text' or (lyrics and stream['index'] == lyric_index):
                     continue
                 index = stream['index']
                 cues = subtitle_cues(partial, index)
@@ -1535,11 +1563,11 @@ def audio_language_and_role(track):
     roles = ('comment', 'visual_impaired', 'hearing_impaired', 'dub', 'descriptions', 'karaoke', 'clean_effects')
     tags = user_tags(track)
     track_roles = tuple(role for role in roles if track.get('disposition', {}).get(role))
-    title = ' '.join(tags.get(key, '') for key in ('title', 'handler_name'))
+    title = ' '.join(tags.get(key, '') for key in ('title', 'handler_name', 'name'))
     if not track_roles:
         if re.search(r'\bcommentary\b', title, re.I):
             track_roles = ('comment',)
-        elif re.search(r'\b(?:audio description|descriptive audio|described video)\b', title, re.I):
+        elif re.search(r'\b(?:audio description|descriptive audio|described video|visually impaired)\b', title, re.I):
             track_roles = ('descriptions',)
     return tags.get('language', 'und'), track_roles
 
@@ -1940,6 +1968,8 @@ def auto_track_title(source, stream, encoded_codec, extended_language=None):
     parts = [language_display_name(extended_language or tags.get('language_ietf') or language)]
     codec = stream.get('codec_name', 'unknown')
     if source['codec_type'] == 'audio':
+        if roles and not encoded_codec:
+            return None
         labels = {'ac3': 'Dolby Digital', 'eac3': 'Dolby Digital Plus', 'truehd': 'Dolby TrueHD'}
         profile = source.get('profile') or ''
         label = labels.get(codec, codec.upper())
@@ -3291,8 +3321,22 @@ def main(source_path=None):
         bitmap_crop = None
         if extension == '.mkv' and any(s.get('codec_name') == 'hdmv_pgs_subtitle' for s in movie['streams']):
             bitmap_crop = ask_pgs_crop()
+        lyrics = None
+        if not preset and dialog(
+                'return button returned of (display dialog "Add synchronized lyrics from an LRC file?" '
+                'buttons {"Skip", "Add Lyrics"} default button "Skip" cancel button "Skip")') == 'Add Lyrics':
+            lrc = dialog('return POSIX path of (choose file with prompt "Choose a synchronized LRC file" '
+                         'of type {"lrc"})')
+            if lrc is None:
+                return
+            code = dialog('return text returned of (display dialog "Enter the three-letter lyrics language code" '
+                          'default answer "und" buttons {"Cancel", "Continue"} default button "Continue" '
+                          'cancel button "Cancel")')
+            if code is None:
+                return
+            lyrics = lrc, code.strip().lower()
         track_changes = any(options.values()) or bool(
-            alac_tracks or flac_tracks or track_order or alac_replacements or matrix_tracks or bitmap_crop or positioned_ass)
+            alac_tracks or flac_tracks or track_order or alac_replacements or matrix_tracks or bitmap_crop or positioned_ass or lyrics)
         replacing = False
         if same_format and not (auto_titles or track_changes or chapter_changes or mkv_subtitle_codec):
             save = dialog('return button returned of (display dialog (item 1 of argv) '
@@ -3434,7 +3478,7 @@ def main(source_path=None):
                         confirm_fallbacks=confirm_existing_fallbacks, replace_revision=revision if replacing else None,
                         pgs_sidecars=pgs_sidecars, pgs_ocr=pgs_ocr, reviewed_subtitles=reviewed_subtitles,
                         subtitle_positions=subtitle_positions, subtitle_crop=subtitle_crop,
-                        bitmap_crop=bitmap_crop, positioned_ass=positioned_ass,
+                        bitmap_crop=bitmap_crop, positioned_ass=positioned_ass, lyrics=lyrics,
                         cea_companions=cea_companions, mkv_subtitle_codec=mkv_subtitle_codec,
                         flac_tracks=flac_tracks, track_order=track_order, alac_replacements=alac_replacements,
                         matrix_tracks=matrix_tracks)
