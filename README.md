@@ -88,10 +88,14 @@ MP4 outputs place the movie index at the front. TrueHD is retained through FFmpe
 
 When exporting an MKV with PGS subtitles to MP4, choose **Save PGS Sidecars** to keep the original bitmap subtitles in a folder beside the MP4. The app verifies the image data and timestamps and records language, original titles and flags in a manifest. Playback of external SUP files depends on the player.
 
-- **Also Draft OCR** uses on-device Apple Vision to generate SRT drafts and JSON review files with timing, image bounds and confidence scores. It needs the Xcode command-line tools and `pkg-config` with FFmpeg development libraries and libpng. Review the text against the SUP originals, especially music notes, italics, colours and placement. The review file lists cues the app could not include in the draft.
-- **Add Reviewed SRT** lets you select a proofread SRT for each PGS track you want as embedded MP4 timed text. It verifies the imported cue text and timing and retains the original SUP sidecars. The draft path and SRT import do not reconstruct bitmap positioning or style.
+- **Also Draft OCR** uses on-device Apple Vision to generate SRT, positioned TTML and JSON review files with timing, image bounds, sampled foreground colours and confidence scores. It needs the Xcode command-line tools and `pkg-config` with FFmpeg development libraries and libpng. TTML placement follows the original bitmap canvas. Review the result against the SUP originals, especially music notes, italics and placement.
+- **Add Reviewed SRT** lets you select a proofread SRT for each PGS track you want as embedded MP4 timed text. It verifies the imported cue text and timing and retains the original SUP sidecars. Positioned TTML stays a separate file.
 
-Existing CEA-608 and CEA-708 tracks can receive distinct names in a compatible title-only MP4 edit. Authoring new CEA tracks and positioned TTML remain in the project plan.
+### CEA closed captions
+
+Open an MP4 and choose **Edit or Remux**, then **Attach Captions**. Select a reviewed SRT to encode separate CEA-708 and CEA-608 tracks, an SCC for CEA-608, or a MOV/MP4 containing one authored caption track. SRT encoding requires GStreamer with the `closedcaption` and `rsclosedcaption` plugins. The app puts newly added CEA-708 tracks first and links every motion-video track to the new captions. Encoded 708 carries 608 compatibility data. The new MP4 uses a tail movie index and preserves the original MP4. Playback selection and fallback depend on the player.
+
+SRT conversion can change wrapping or timing and can lose unsupported characters and styles. Review the result in the target player. Packet and track checks verify the attachment of the encoded captions.
 
 ## Tag and package an MP4
 

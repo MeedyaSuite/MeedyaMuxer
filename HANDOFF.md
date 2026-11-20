@@ -1,5 +1,7 @@
 # Current handoff
 
+Positioned TTML drafts and CEA-608/708 authoring are implemented locally. The Spanish fixture produced 60 positioned TTML cues. A short SRT encoded and attached both CEA formats through the archived GStreamer runtime, and the CEA-608 text decoded. The separate SCC and authored CEA-708 MOV path also passed. Native 708 rendering and live dialogs remain open. The project plan §11 and issue #11 record the remaining caption work.
+
 The pre-GitHub audit is in project plan §11. Local changes restore six verified PGS sidecar exports, optional Vision OCR drafts, reviewed SRT import, and explicit CEA format titles. The Spanish forced fixture passed export with 60 OCR review entries outside the sandbox and verified import of a reviewed music-note cue. Run live dialogs and independent review next. Open restoration work is tracked in issues #10–#12, including positioned text, CEA authoring and catalog enrichment.
 
 The TV episode MKV now passes MP4 remux verification with HEVC and E-AC-3 copied and both English subtitle tracks converted to timed text. The verified test package reads back season 3, episode 7 and the reviewed TheTVDB ID. Live dialogs, Apple TV episode lookup and automatic TheTVDB retrieval remain open.

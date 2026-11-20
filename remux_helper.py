@@ -16,7 +16,9 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+from xml.etree import ElementTree
 
+import caption_tracks
 import flac_removal
 import library_metadata as library
 import trickplay
@@ -630,6 +632,67 @@ def srt_timestamp(ticks):
     return f'{hours:02}:{minutes:02}:{seconds:02},{millis:03}'
 
 
+def write_positioned_ttml(path, language, review, forced=False):
+    namespace = 'http://www.w3.org/ns/ttml'
+    parameter = namespace + '#parameter'
+    style = namespace + '#styling'
+    xml = 'http://www.w3.org/XML/1998/namespace'
+    imsc_style = 'http://www.w3.org/ns/ttml/profile/imsc1#styling'
+    for prefix, uri in (('', namespace), ('ttp', parameter), ('tts', style), ('itts', imsc_style)):
+        ElementTree.register_namespace(prefix, uri)
+    tt = f'{{{namespace}}}'
+    tts = f'{{{style}}}'
+    root = ElementTree.Element(tt + 'tt', {f'{{{xml}}}lang': language,
+                                           f'{{{parameter}}}tickRate': '90000',
+                                           f'{{{parameter}}}cellResolution': '32 32'})
+    layout = ElementTree.SubElement(ElementTree.SubElement(root, tt + 'head'), tt + 'layout')
+    body = ElementTree.SubElement(ElementTree.SubElement(root, tt + 'body'), tt + 'div')
+    regions = {}
+    count = 0
+    for cue in review:
+        if not cue['included_in_draft']:
+            continue
+        width, height = cue['canvas']
+        if len(cue['bounding_box']) != 4 or width <= 0 or height <= 0:
+            continue
+        x, y, w, h = cue['bounding_box']
+        if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > width or y + h > height:
+            continue
+        origin = f'{100*x/width:.6f}% {100*y/height:.6f}%'
+        extent = f'{100*w/width:.6f}% {100*h/height:.6f}%'
+        geometry = origin, extent
+        if geometry not in regions:
+            region = f'position{len(regions) + 1}'
+            regions[geometry] = region
+            ElementTree.SubElement(layout, tt + 'region', {
+                f'{{{xml}}}id': region, tts + 'origin': origin, tts + 'extent': extent,
+                tts + 'displayAlign': 'center', tts + 'textAlign': 'center',
+            })
+        attributes = {'region': regions[geometry], 'begin': f'{cue["start_90khz"]}t',
+                      'end': f'{cue["end_90khz"]}t', tts + 'fontSize': '0.85c'}
+        if forced:
+            attributes[f'{{{imsc_style}}}forcedDisplay'] = 'true'
+        paragraph = ElementTree.SubElement(body, tt + 'p', attributes)
+        last = None
+        for line in cue['lines']:
+            text = line['text']
+            if not text.strip():
+                continue
+            if last is not None:
+                ElementTree.SubElement(paragraph, tt + 'br')
+            formatting = {}
+            if line.get('italic') is True:
+                formatting[tts + 'fontStyle'] = 'italic'
+            if re.fullmatch(r'#[0-9A-Fa-f]{6}', line.get('color') or ''):
+                formatting[tts + 'color'] = line['color']
+            last = ElementTree.SubElement(paragraph, tt + 'span', formatting)
+            last.text = text
+        count += 1
+    if count:
+        ElementTree.ElementTree(root).write(path, encoding='utf-8', xml_declaration=True)
+    return count
+
+
 def draft_pgs_subtitles(sidecars, manifest, scratch):
     sources = Path(__file__).resolve().parent
     decoder = scratch / 'pgs-images'
@@ -671,6 +734,11 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
             draft = sup.with_suffix('.ocr-draft.srt')
             draft.write_text('\n'.join(cues), encoding='utf-8')
             entry['ocr_draft'] = draft.name
+            positioned = sup.with_suffix('.ocr-draft.ttml')
+            count = write_positioned_ttml(positioned, entry['language'], review,
+                                          forced=entry['disposition'].get('forced') == 1)
+            if count:
+                entry.update(positioned_draft=positioned.name, positioned_cues=count)
 
 
 def publish_pgs_export(media, destination, sidecars):
@@ -1904,6 +1972,145 @@ def remove_verified_flac(target, track_id):
     staged.replace(target)
 
 
+def attach_caption_files(source, destination, inputs, languages=None):
+    source, destination = Path(source), Path(destination)
+    if destination.suffix.lower() != '.mp4':
+        raise RuntimeError('Choose a new .mp4 destination for the caption export.')
+    if os.path.lexists(destination):
+        raise RuntimeError('That caption output already exists. Choose a new name.')
+    languages = languages or {}
+    before = probe(source)
+    verify_container(before, '.mp4', 'Source')
+    video_streams = [stream for stream in before['streams'] if is_motion_video(stream)]
+    videos = {int(stream['id'], 0) for stream in video_streams}
+    if not videos:
+        raise RuntimeError('The MP4 has no video track to link to the captions.')
+    with tempfile.TemporaryDirectory(prefix='.remux-captions-', dir=destination.parent) as folder:
+        stage = Path(folder)
+        output = stage / 'captioned.mp4'
+        run('/bin/cp', '-cp', str(source), str(output))
+        donors = []
+        for index, path in enumerate(map(Path, inputs)):
+            language = languages.get(str(path))
+            if language and not re.fullmatch(r'[a-z]{3}', language):
+                raise ValueError('Use a three-letter ISO 639-2 language code for captions.')
+            suffix = path.suffix.lower()
+            if suffix == '.srt':
+                launcher = find_tool('gst-launch-1.0', (
+                    '/opt/homebrew/bin', '/usr/local/bin',
+                    '/Library/Frameworks/GStreamer.framework/Versions/1.0/bin'))
+                if not launcher:
+                    raise RuntimeError('SRT-to-CEA needs GStreamer with the closedcaption and rsclosedcaption plugins.')
+                rate = Fraction(video_streams[0]['avg_frame_rate'])
+                encodes = stage / f'cea-{index}'
+                encodes.mkdir()
+                paths = caption_tracks.encode_srt(launcher, path, encodes, rate)
+            elif suffix == '.scc':
+                converted = stage / f'caption-{index}.mov'
+                run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path),
+                    '-map', '0:s:0', '-c', 'copy', str(converted))
+                paths = [converted]
+            elif suffix in {'.mp4', '.mov'}:
+                paths = [path]
+            else:
+                raise RuntimeError('Choose a reviewed SRT, an SCC or a MOV/MP4 with one authored caption track.')
+            for donor in paths:
+                captions = [stream for stream in probe(donor)['streams']
+                            if stream.get('codec_tag_string') in {'c608', 'c708'}]
+                if len(captions) != 1:
+                    raise RuntimeError(f'{donor.name} must contain one CEA-608 or CEA-708 track.')
+                donors.append((donor, captions[0], language))
+        if not donors:
+            raise RuntimeError('Select at least one caption file.')
+        donors.sort(key=lambda entry: entry[1]['codec_tag_string'] != 'c708')
+        new_ids = caption_tracks.attach(output, [(path, int(stream['id'], 0), language)
+                                                 for path, stream, language in donors], videos)
+        captions = [dict(stream, tags={**stream.get('tags', {}), 'language': language}) if language else stream
+                    for _, stream, language in donors]
+        library.write_mp4_track_names(output, {
+            track_id: auto_track_title(stream, stream, None)
+            for track_id, stream in zip(new_ids, captions)
+        })
+        after = probe(output)
+        written = {int(stream['id'], 0): stream for stream in after['streams']}
+        previous = {int(stream['id'], 0): stream for stream in before['streams']}
+        old_hashes, new_hashes = packet_hashes(source), packet_hashes(output)
+        if set(written) != previous.keys() | set(new_ids) or before.get('chapters') != after.get('chapters'):
+            raise RuntimeError('Caption attachment changed the existing track or chapter inventory.')
+        for track_id, stream in previous.items():
+            actual = written[track_id]
+            if ({k: v for k, v in stream.items() if k != 'index'} !=
+                    {k: v for k, v in actual.items() if k != 'index'} or
+                    old_hashes.get(stream['index']) != new_hashes.get(actual['index'])):
+                raise RuntimeError(f'Existing track {track_id} changed during caption attachment.')
+        with output.open('rb') as media:
+            _, index, _ = caption_tracks.movie_index(media)
+        with source.open('rb') as media:
+            _, source_index, _ = caption_tracks.movie_index(media)
+        expected_refs = caption_tracks.linked_captions(source_index)
+        for video_id in videos:
+            expected_refs.setdefault(video_id, []).extend(new_ids)
+        if expected_refs != caption_tracks.linked_captions(index):
+            raise RuntimeError('The video caption references did not survive verification.')
+        tolerance = Fraction(1, caption_tracks.scale(dict(index)[b'mvhd'])) + Fraction(1, 1000000)
+        for track_id, (path, stream, language) in zip(new_ids, donors):
+            actual = written[track_id]
+            duration = Fraction(stream.get('duration', '0'))
+            if (actual.get('codec_tag_string') != stream['codec_tag_string'] or
+                    (language and actual.get('tags', {}).get('language') != language) or
+                    abs(Fraction(actual['start_time']) - Fraction(stream['start_time'])) > tolerance or
+                    abs(Fraction(actual.get('duration', '0')) - duration) > tolerance or
+                    Fraction(actual.get('start_time', '0')) + duration >
+                    Fraction(before['format']['duration']) + tolerance or
+                    not new_hashes.get(actual['index']) or
+                    new_hashes[actual['index']] != packet_hashes(path).get(stream['index'])):
+                raise RuntimeError(f'{path.name} failed caption format, timing or packet verification.')
+        original_links, original_groups = library.mp4_fallbacks(source)
+        links, groups = library.mp4_fallbacks(output)
+        if links != original_links or any(groups.get(key) != group for key, group in original_groups.items()):
+            raise RuntimeError('The existing fallback links or alternate groups changed.')
+        os.link(output, destination)
+    return f'Attached and verified {len(new_ids)} caption tracks.\n{destination}'
+
+
+def caption_attachment_ui(source, log_path):
+    inputs = []
+    languages = {}
+    while True:
+        path = dialog('return POSIX path of (choose file with prompt '
+                      '"Choose a reviewed SRT, an SCC, or a MOV/MP4 with one authored CEA caption track")')
+        if path is None:
+            return
+        if Path(path).suffix.lower() == '.srt' and dialog(
+                'return button returned of (display dialog (item 1 of argv) '
+                'buttons {"Cancel", "Encode Captions"} default button "Encode Captions" cancel button "Cancel")',
+                'Create CEA-708 and CEA-608 from this reviewed SRT? Text may wrap, and unsupported '
+                'characters, formatting and cue timing may change in the caption formats.') is None:
+            return
+        if Path(path).suffix.lower() in {'.srt', '.scc'}:
+            language = dialog('return text returned of (display dialog (item 1 of argv) '
+                              'default answer "" buttons {"Cancel", "Continue"} '
+                              'default button "Continue" cancel button "Cancel")',
+                              'Enter a three-letter caption language code such as eng or spa, or leave blank.')
+            if language is None:
+                return
+            if language.strip():
+                languages[path] = language.strip().lower()
+        inputs.append(path)
+        choice = dialog('return button returned of (display dialog "Add another caption file?" '
+                        'buttons {"Cancel", "Add Another", "Save Captions"} '
+                        'default button "Save Captions" cancel button "Cancel")')
+        if choice is None:
+            return
+        if choice == 'Save Captions':
+            break
+    path = dialog('return POSIX path of (choose file name with prompt "Save MP4 with captions" '
+                  'default name (item 1 of argv))', f'{source.stem} - captions.mp4')
+    if path is not None:
+        message = attach_caption_files(source, path, inputs, languages)
+        confirm_completion('Verified captions', message, Path(path).parent, log_path)
+
+
 def library_ui(source, log_path):
     record = library.from_embedded(source)
     if record['type'] == 'movie':
@@ -2065,6 +2272,14 @@ def main():
                 return
             if workflow == 'Tag and Package':
                 library_ui(source, log_path)
+                return
+            edit = dialog('return button returned of (display dialog "Edit tracks or attach authored captions?" '
+                          'buttons {"Cancel", "Attach Captions", "Remux"} '
+                          'default button "Remux" cancel button "Cancel")')
+            if edit is None:
+                return
+            if edit == 'Attach Captions':
+                caption_attachment_ui(source, log_path)
                 return
         summary = describe(movie)
         if source.suffix.lower() == '.mkv' and 'mp4' in movie['format']['format_name'].split(','):
