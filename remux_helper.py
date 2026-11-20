@@ -203,7 +203,7 @@ def verify_track_offset(source, output):
 def check_mux_compatibility(movie, extension):
     if extension == '.mp4':
         unsupported = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'dvb_teletext',
-                       'ass', 'ssa', 'subrip'}
+                       'ass', 'ssa'}
         blockers = [s for s in movie['streams'] if s.get('codec_name') in unsupported
                     or s['codec_type'] == 'attachment']
         if blockers:
@@ -358,6 +358,12 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         expected = deepcopy(before)
         expected['streams'] = []
         default_index = default_audio_index(planned, iamf_tracks)
+        subtitles = [index for index, (stream, _, _) in enumerate(planned)
+                     if stream['codec_type'] == 'subtitle']
+        # The MP4 muxer enables the first subtitle when none is explicitly enabled.
+        implicit_subtitle = (subtitles[0] if extension == '.mp4' and subtitles and
+                             not any(planned[index][0].get('disposition', {}).get('default')
+                                     for index in subtitles) else None)
         for index, (stream, codec, replace) in enumerate(planned):
             if index in apple_inputs:
                 command.extend(('-map', f'{apple_inputs[index]}:a:0'))
@@ -366,6 +372,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             command.extend((f'-map_metadata:s:{index}', f'0:s:{stream["index"]}'))
             predicted = deepcopy(stream)
             predicted['index'] = index
+            if extension == '.mp4' and stream.get('codec_name') == 'subrip':
+                predicted['codec_name'] = 'mov_text'
+                command.extend((f'-c:{index}', 'mov_text'))
             source_tags = user_tags(stream)
             title = source_tags.get('title')
             handler_name = source_tags.get('handler_name')
@@ -441,6 +450,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             if any(stream.get('codec_name') == 'truehd' for stream in before['streams']):
                 command.extend(('-strict', 'experimental'))
         run(*command, '-f', muxer, '-n', str(partial))
+        if implicit_subtitle is not None:
+            expected['streams'][implicit_subtitle]['disposition']['default'] = 1
         if rewrite_fallbacks:
             report(f'Writing {len(links)} MP4 fallback links…')
             finish_mp4_fallbacks(partial, links, faststart)
@@ -457,6 +468,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks)
         source_hash, output_hash = packet_hashes(source), packet_hashes(partial)
         for index, ((original, codec, _), written) in enumerate(zip(planned, tracks)):
+            if original.get('codec_name') == 'subrip' and written.get('codec_name') == 'mov_text':
+                if subtitle_cues(source, original['index']) != subtitle_cues(partial, written['index']):
+                    raise RuntimeError(f'Track {original["index"] + 1} changed subtitle text or cue timing.')
+                continue
             verify_track_offset(original, written)
             if codec == 'aac':
                 if written.get('profile') != 'LC' or not output_hash.get(written['index']):
@@ -488,6 +503,12 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     fallback_summary = f'\nMP4 fallback links verified: {len(links)}.' if links else ''
     return (f'Saved and verified {len(tracks)} tracks, including {added_aac} new AAC tracks '
             f'and {len(alac_indices)} new ALAC tracks.{default_summary}{fallback_summary}\n{destination}')
+
+
+def subtitle_cues(path, index):
+    # Decode both codecs to the same representation, retaining the source timeline.
+    return run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-copyts',
+               '-i', str(path), '-map', f'0:{index}', '-c:s', 'srt', '-f', 'srt', '-')
 
 
 def ac3_stereo_frame(header):
@@ -1690,6 +1711,18 @@ def remove_verified_flac(target, track_id):
 def library_ui(source, log_path):
     record = library.from_embedded(source)
     if record['type'] == 'movie':
+        episode = library.episode_from_filename(source)
+        if episode:
+            match = dialog('return button returned of (display dialog (item 1 of argv) '
+                           'buttons {"Cancel", "Keep as Movie", "Use Episode"} '
+                           'default button "Use Episode" cancel button "Cancel")',
+                           f'Use this episode identification from the filename?\n\n{episode["show"]} '
+                           f'S{episode["season"]:02}E{episode["episode"]:02} · {episode["title"]}')
+            if match is None:
+                return
+            if match == 'Use Episode':
+                record.update(episode)
+    if record['type'] == 'movie':
         identifier = dialog('return text returned of (display dialog "Apple catalog ID (optional)" '
                             'default answer "" buttons {"Cancel", "Continue"} default button "Continue" '
                             'cancel button "Cancel")')
@@ -1786,13 +1819,14 @@ def library_ui(source, log_path):
     if optimize is None:
         return
     faststart = None
-    if (optimize == 'Fast Start' or transform) and not library.movie_layout(source)['fast_start']:
+    if optimize == 'Fast Start' or transform or library.movie_layout(source)['fast_start']:
         try:
             faststart = tool('qt-faststart')
         except RuntimeError:
             if dialog('return button returned of (display dialog (item 1 of argv) '
                       'buttons {"Cancel", "Keep Layout"} default button "Keep Layout" cancel button "Cancel")',
-                      'qt-faststart is unavailable. Continue with the current MP4 layout and all audio tracks?') is None:
+                      'qt-faststart is unavailable. Continue with all audio tracks? '
+                      'The movie index may move to the end to fit the new tags.') is None:
                 return
             transform = None
     previews = dialog('return button returned of (display dialog "Generate Jellyfin seek previews? '
@@ -1804,7 +1838,7 @@ def library_ui(source, log_path):
     if destination is None:
         return
     output = Path(destination) / (source.stem + ' - library package')
-    print('Writing movie tags and library files…', flush=True)
+    print('Writing media tags and library files…', flush=True)
     res = library.package(source, output, record, probe, assets,
                           generate_preview if previews == 'Generate' else None, faststart, transform)
     confirm_completion('Library package saved', f'{res["quality"]} · {res["width"]} × {res["height"]}\n{output}',
@@ -1902,6 +1936,15 @@ def main():
                     confirm_completion('Verified track titles', message, source.parent, log_path)
                     return
         check_mux_compatibility(movie, extension)
+        if extension == '.mp4' and any(s.get('codec_name') == 'subrip' for s in movie['streams']):
+            subtitles = dialog('return button returned of (display dialog (item 1 of argv) '
+                               'buttons {"Cancel", "Convert Subtitles"} '
+                               'default button "Convert Subtitles" cancel button "Cancel")',
+                               'Convert the SubRip tracks to MP4 timed text? The app checks subtitle text '
+                               'and cue timing after conversion. SubRip formatting support can differ. '
+                               'MP4 may enable the first subtitle when the source has no default.')
+            if subtitles is None:
+                return
         destination = source if replacing else dialog('return POSIX path of (choose file name with prompt "Save a new copy" '
                              'default name (item 1 of argv))', f'{source.stem} - remux{extension}')
         if destination is None:

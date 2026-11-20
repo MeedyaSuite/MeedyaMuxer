@@ -97,3 +97,9 @@ For each package, use a capable lower-cost model at medium effort to gather fact
 - [MeedyaSuite-core plan](https://github.com/MWBMPartners/MeedyaSuite-core/issues/112) owns the shared language, track and fallback models. Language display policy is [issue #99](https://github.com/MWBMPartners/MeedyaSuite-core/issues/99).
 
 The helper is the reference for observed results. The linked projects own implementation and player-level acceptance.
+
+## 10. Verify MP4 subtitle conversion and episode packaging
+
+- Test the subtitle conversion confirmation and cancellation from Finder. Check regular and SDH tracks in target players, including the MP4 default subtitle behavior.
+- Confirm that an untagged episode opens with the expected show, title, season and episode. Verify the manually supplied TheTVDB episode ID in the package. Track automated Apple TV and TheTVDB episode lookup separately from verified ID entry.
+- A real TV episode passed MP4 conversion, cue checks, and tagged package readback. Live dialogs, player checks and independent review are pending. [Issue #9](https://github.com/MeedyaSuite/MacRemuxHelper/issues/9)

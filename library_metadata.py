@@ -198,22 +198,25 @@ def inspect_mp4(file):
         _, pos, length, head = wrapper
         file.seek(pos + head)
         body = list(atoms(file.read(length-head)))
-    metadata = next((value for k, value in body if k == b'meta'), None)
-    if metadata is not None:
+    apple_index = None
+    meta = [(b'hdlr', bytes(8)+b'mdirappl'+bytes(9)), (b'ilst', b'')]
+    for index, (key, metadata) in enumerate(body):
+        if key != b'meta':
+            continue
         if len(metadata) < 4 or metadata[:4] != bytes(4):
             raise ValueError('Unsupported MP4 metadata layout.')
-        meta = list(atoms(metadata[4:]))
-        handler = next((value for k, value in meta if k == b'hdlr'), b'')
-        if handler[8:12] != b'mdir' or sum(k == b'ilst' for k, _ in meta) != 1:
-            raise ValueError('This helper supports iTunes-style MP4 metadata only.')
-    else:
-        meta = [(b'hdlr', bytes(8)+b'mdirappl'+bytes(9)), (b'ilst', b'')]
-    return movie, wrapper, body, meta
+        entries = list(atoms(metadata[4:]))
+        handler = next((value for k, value in entries if k == b'hdlr'), b'')
+        if handler[8:12] == b'mdir':
+            if apple_index is not None or sum(k == b'ilst' for k, _ in entries) != 1:
+                raise ValueError('Ambiguous iTunes-style MP4 metadata.')
+            apple_index, meta = index, entries
+    return movie, wrapper, body, meta, apple_index
 
 
 def read_apple_tags(path):
     with Path(path).open('rb') as file:
-        _, _, _, meta = inspect_mp4(file)
+        _, _, _, meta, _ = inspect_mp4(file)
     tags = {}
     for kind, value in atoms(dict(meta)[b'ilst']):
         item = dict(atoms(value))
@@ -256,7 +259,7 @@ def dimensions(probe):
 
 def write_mp4(path, record, resolution, cover=None):
     with path.open('r+b') as file:
-        (_, start, size, _), old, body, meta = inspect_mp4(file)
+        (_, start, size, _), old, body, meta, apple_index = inspect_mp4(file)
         current = list(atoms(dict(meta)[b'ilst']))
         changes = {b'hdvd': data(bytes([resolution['quality'] != 'SD']), 21),
                    b'\xa9nam': data(record['title']),
@@ -340,8 +343,9 @@ def write_mp4(path, record, resolution, cover=None):
             keep.append((key, payload))
         ilst = encode_boxes(keep + list(changes.items()) + additions)
         updated_meta = bytes(4) + encode_boxes((k, ilst if k == b'ilst' else v) for k, v in meta)
-        replaced = [(k, updated_meta if k == b'meta' else v) for k, v in body]
-        if not any(k == b'meta' for k, _ in body):
+        replaced = [(k, updated_meta if index == apple_index else v)
+                    for index, (k, v) in enumerate(body)]
+        if apple_index is None:
             replaced.append((b'meta', updated_meta))
         updated = box(b'udta', encode_boxes(replaced))
         end = start + size
@@ -351,8 +355,17 @@ def write_mp4(path, record, resolution, cover=None):
             delta = len(updated) - (old[2] if old else 0)
             reserve = max(((len(v), i) for i, (k, v) in enumerate(entries) if k == b'free'),
                           default=(-1, -1))
-            if delta > 0 and reserve[0] < delta:
-                raise ValueError('The front movie index has insufficient padding for these tags.')
+            if (delta > 0 and reserve[0] < delta) or -8 < delta < 0:
+                # Preserve absolute media offsets by leaving the old box's space in place.
+                if any(k in {b'cmov', b'mvex'} for k, _ in entries):
+                    raise ValueError('This MP4 movie index cannot be safely relocated.')
+                replacement = [(k, v) for k, v in entries if k != b'udta']
+                replacement.extend(atoms(updated))
+                file.seek(0, 2)
+                file.write(box(b'moov', encode_boxes(replacement)))
+                file.seek(start + 4)
+                file.write(b'free')
+                return
             resized = []
             for i, (key, value) in enumerate(entries):
                 if key == b'udta':
@@ -442,6 +455,15 @@ def from_embedded(path):
                             **{k: v for k, v in info.items() if k != 'rating'}})
         record['parental_age_rating'] = {'schema_version': 1, 'ratings': entries}
     return record
+
+
+def episode_from_filename(path):
+    match = re.fullmatch(r'(?P<show>.+?)\s+[sS](?P<season>\d{1,3})[eE](?P<episode>\d{1,4})'
+                         r'\s+\((?P<title>.+?)\)(?:\s+-\s+.*)?', path.stem)
+    if not match:
+        return None
+    return dict(type='episode', show=match['show'], title=match['title'],
+                season=int(match['season']), episode=int(match['episode']))
 
 
 def fetch_apple_movie(identifier):

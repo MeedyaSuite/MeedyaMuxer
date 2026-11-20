@@ -1,5 +1,7 @@
 # Current handoff
 
+The TV episode MKV now passes MP4 remux verification with HEVC and E-AC-3 copied and both English subtitle tracks converted to timed text. The verified test package reads back season 3, episode 7 and the reviewed TheTVDB ID. Live dialogs, Apple TV episode lookup and automatic TheTVDB retrieval remain open.
+
 MacRemuxHelper is the interim macOS tool for verified MKV/MP4 remuxing and MP4 library packaging. The README summarizes what users can do. The project outline defines the goal, scope and acceptance checks, and the project plan links the open issues. [README](README.md) · [Project outline](PROJECT_OUTLINE.md) · [Project plan](PROJECT_PLAN.md)
 
 `main` at `0434f29` holds local audio companion patches for AAC #1, ALAC #4, and [muxing policy #5](https://github.com/MeedyaSuite/MacRemuxHelper/issues/5). The owner chose default ranking within the source language and role, with spatial first and channel count second. Downmixes and other changes require confirmation. Verifiable TrueHD now passes through experimental MP4. The app accepts either usable FFmpeg build without an installer prompt, and writes a private run log for each launch.
