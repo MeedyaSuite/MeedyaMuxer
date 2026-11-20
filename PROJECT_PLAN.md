@@ -121,3 +121,8 @@ The 60-cue Spanish fixture also passed positioned TTML and foreground-colour rea
 A two-cue positioned tx3g export passed text, timing, style and placement readback, preserved the forced subtitle role and copied video packets, and restored Fast Start. A missing position stopped publication. Live player rendering is pending.
 
 Reviewed MP4 subtitle spans passed italic, underline and RGB readback at millisecond timestamps. The crop-margin option passed interior translation and edge clamping. TTML accepts reviewed line underlining. Repositioning bitmap streams themselves requires codec-specific work. Keep original bitmap samples and validate any repositioned version separately.
+
+## 12. Verify the native app launcher
+
+- Verify the bundled SwiftUI window, media picker, progress and logs from Finder. Exercise one successful export and a cancellation.
+- The local arm64 bundle built and passed plist, signature and Launch Services checks. The worker accepted the selected path in a mocked handoff. Live GUI export and independent review are pending. [Issue #13](https://github.com/MeedyaSuite/MacRemuxHelper/issues/13)

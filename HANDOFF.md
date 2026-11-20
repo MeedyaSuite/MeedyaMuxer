@@ -1,5 +1,7 @@
 # Current handoff
 
+The SwiftUI launcher and local app build are implemented on `main` at base `3ddb91d`. The arm64 bundle built, passed plist and signature checks, and opened through Launch Services outside the sandbox. The worker accepted a selected path in a mocked handoff. The UI inspection service failed to start, so live export and independent review remain pending. [Issue #13](https://github.com/MeedyaSuite/MacRemuxHelper/issues/13)
+
 Reviewed SRT import now supports positioned MP4 timed text using the matching OCR review JSON. Local checks passed for two cue locations, kept italics and a music note, preserved video packets and rejected an export with missing geometry. Finder and player rendering remain pending on issue #11.
 
 Positioned TTML drafts and CEA-608/708 authoring are implemented locally. The Spanish fixture produced 60 positioned TTML cues. A short SRT encoded and attached both CEA formats through the archived GStreamer runtime, and the CEA-608 text decoded. The separate SCC and authored CEA-708 MOV path also passed. Native 708 rendering and live dialogs remain open. The project plan §11 and issue #11 record the remaining caption work.

@@ -1174,6 +1174,9 @@ def localized_subtag(kind, value, locale):
 def language_display_name(language):
     code = (language or 'und').casefold().replace('_', '-')
     names = load_language_names(Path(__file__).with_name('language-names.txt'))
+    overrides = Path.home() / 'Library/Application Support/MacRemuxHelper/language-names.txt'
+    if overrides.is_file():
+        names = {**names, **load_language_names(overrides)}
     if code in names:
         return names[code]
     if not re.fullmatch(r'[a-z]{1,8}(?:-[a-z0-9]{1,8})*', code):
@@ -2393,11 +2396,11 @@ def library_ui(source, log_path):
                        output, log_path)
 
 
-def main():
+def main(source_path=None):
     log_path, log_handler = start_run_log()
     progress(f'Run log: {log_path}')
     try:
-        source = dialog('return POSIX path of (choose file with prompt "Choose an MKV or MP4")')
+        source = source_path or dialog('return POSIX path of (choose file with prompt "Choose an MKV or MP4")')
         if source is None:
             return
         LOG.info('Selected source: %s', source)
@@ -2590,4 +2593,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main(sys.argv[1] if len(sys.argv) > 1 else None)

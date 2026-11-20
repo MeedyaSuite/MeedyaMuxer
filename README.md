@@ -10,7 +10,9 @@ MacRemuxHelper is a local macOS tool for remuxing MKV and MP4 files and preparin
 
 ## Requirements and launch
 
-Double-click **Launch.command** in Finder. Pick an MKV or MP4. Terminal shows processing and verification progress and prints the path to a run log. Each launch writes a separate log under `~/Library/Logs/MacRemuxHelper` or the system temporary directory if the log folder is unavailable. The failure dialog shows the log path. Logs contain local file paths and verification details.
+On macOS 13 or later, double-click **BuildApp.command** once to build **Meedya Remux Helper.app** beside it. The build requires the Xcode Command Line Tools or Xcode and produces an ad hoc signed app for the current Mac architecture. Open the app in Finder, then use **Choose Media** for an MKV or MP4. The window shows progress and provides access to the logs. The existing remux, caption and packaging dialogs guide the rest of the workflow.
+
+**Launch.command** also opens the original Terminal workflow. Each run writes a separate log under `~/Library/Logs/MacRemuxHelper` or the system temporary directory if the log folder is unavailable. Logs contain local file paths and verification details.
 
 After a verified remux or library package, choose **Open Output Folder** to open it in Finder or **Done** to finish. If MacRemuxHelper is running in a single-tab Apple Terminal window, it closes that window after the command finishes. Shared Terminal windows and failed runs stay open.
 
@@ -44,7 +46,7 @@ The default audio is selected within the original default language and role. The
 
 ### Edit language names
 
-Edit the language names file beside the launcher and save it as UTF-8. List aliases separated by commas, with the display name after `=`. Start a line with `#` to add a comment. [language-names.txt](language-names.txt)
+For either launcher, put custom entries in `~/Library/Application Support/MacRemuxHelper/language-names.txt` and save it as UTF-8. Those entries override the defaults. You can also edit the repository’s default file beside the Terminal launcher and rebuild the app to include those defaults. List aliases separated by commas, with the display name after `=`. Start a line with `#` to add a comment. [language-names.txt](language-names.txt)
 
 ```text
 fr, fra, fre = Français
