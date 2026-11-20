@@ -1,0 +1,510 @@
+"""Build a local library package without remuxing MP4 media samples."""
+import json
+import plistlib
+import re
+import struct
+import subprocess
+import tempfile
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+
+def box(kind, data):
+    return struct.pack('>I4s', len(data) + 8, kind) + data
+
+
+def atoms(data):
+    cursor = 0
+    while cursor < len(data):
+        size, key = struct.unpack_from('>I4s', data, cursor)
+        if not 8 <= size <= len(data) - cursor:
+            raise ValueError('Unexpected metadata box size.')
+        yield key, data[cursor+8:cursor+size]
+        cursor += size
+
+
+def find_boxes(file, start, end):
+    cursor = start
+    while cursor < end:
+        file.seek(cursor)
+        size, name = struct.unpack('>I4s', file.read(8))
+        header = 8
+        if size == 1:
+            size, = struct.unpack('>Q', file.read(8))
+            header = 16
+        if not header <= size <= end - cursor:
+            raise ValueError('Unsupported MP4 box size.')
+        yield name, cursor, size, header
+        cursor += size
+
+
+def encode_boxes(items):
+    return b''.join(box(k, v) for k, v in items)
+
+
+def data(value, kind=1):
+    if isinstance(value, str):
+        value = value.encode('utf-8')
+    return box(b'data', struct.pack('>II', kind, 0) + value)
+
+
+def freeform(label, value, domain=b'org.meedyasuite.metadata'):
+    return (box(b'mean', bytes(4) + domain) +
+            box(b'name', bytes(4) + label.encode()) + data(value))
+
+
+def inspect_mp4(file):
+    top = list(find_boxes(file, 0, file.seek(0, 2)))
+    if any(entry[0] == b'moof' for entry in top):
+        raise ValueError('Fragmented MP4 needs a different tagging backend.')
+    movie, = (entry for entry in top if entry[0] == b'moov')
+    _, start, size, header = movie
+    if header != 8:
+        raise ValueError('Unsupported movie index header.')
+    wrappers = [entry for entry in find_boxes(file, start + header, start + size) if entry[0] == b'udta']
+    if len(wrappers) > 1:
+        raise ValueError('Multiple movie metadata containers need manual review.')
+    wrapper = wrappers[0] if wrappers else None
+    body = []
+    if wrapper:
+        _, pos, length, head = wrapper
+        file.seek(pos + head)
+        body = list(atoms(file.read(length-head)))
+    metadata = next((value for k, value in body if k == b'meta'), None)
+    if metadata is not None:
+        if len(metadata) < 4 or metadata[:4] != bytes(4):
+            raise ValueError('Unsupported MP4 metadata layout.')
+        meta = list(atoms(metadata[4:]))
+        handler = next((value for k, value in meta if k == b'hdlr'), b'')
+        if handler[8:12] != b'mdir' or sum(k == b'ilst' for k, _ in meta) != 1:
+            raise ValueError('This helper supports iTunes-style MP4 metadata only.')
+    else:
+        meta = [(b'hdlr', bytes(8)+b'mdirappl'+bytes(9)), (b'ilst', b'')]
+    return movie, wrapper, body, meta
+
+
+def read_apple_tags(path):
+    with Path(path).open('rb') as file:
+        _, _, _, meta = inspect_mp4(file)
+    tags = {}
+    for kind, value in atoms(dict(meta)[b'ilst']):
+        item = dict(atoms(value))
+        raw = item.get(b'data', b'')
+        if len(raw) < 8:
+            continue
+        dtype, = struct.unpack_from('>I', raw)
+        value = raw[8:]
+        if kind == b'----':
+            domain = item.get(b'mean', b'')[4:].decode('utf-8', 'replace')
+            name = item.get(b'name', b'')[4:].decode('utf-8', 'replace')
+            kind = domain + ':' + name
+        if dtype == 1:
+            value = value.decode('utf-8', 'replace')
+        elif dtype == 21:
+            value = int.from_bytes(value, 'big')
+        tags[kind] = value
+    return tags
+
+
+def dimensions(probe):
+    videos = [s for s in probe['streams'] if s['codec_type'] == 'video'
+              and not s.get('disposition', {}).get('attached_pic')]
+    if not videos:
+        raise ValueError('No playable video dimensions available.')
+    video = videos[0]
+    w, h = video['width'], video['height']
+    long, short = sorted((w, h), reverse=True)
+    # Heuristic accommodates common cinema crops but rejects narrow strips.
+    if long >= 3600 and short >= 1260:
+        quality = '4K'
+    elif long >= 1800 and short >= 630:
+        quality = '1080-class'
+    elif long >= 1200 and short >= 420:
+        quality = '720-class'
+    else:
+        quality = 'SD'
+    return {'width': w, 'height': h, 'quality': quality, 'stream_index': video['index']}
+
+
+def write_mp4(path, record, resolution, cover=None):
+    with path.open('r+b') as file:
+        (_, start, size, _), old, body, meta = inspect_mp4(file)
+        current = list(atoms(dict(meta)[b'ilst']))
+        changes = {b'hdvd': data(bytes([resolution['quality'] != 'SD']), 21),
+                   b'\xa9nam': data(record['title']),
+                   b'stik': data(bytes([10 if record['type'] == 'episode' else 9]), 21)}
+        for field, key in [('date', b'\xa9day'), ('plot', b'ldes'), ('director', b'\xa9dir'),
+                           ('show', b'tvsh'), ('network', b'tvnn')]:
+            if record.get(field):
+                changes[key] = data(record[field])
+        if record.get('ids', {}).get('apple'):
+            changes[b'cnID'] = data(struct.pack('>I', int(record['ids']['apple'])), 21)
+        if cover is not None:
+            if cover.startswith(b'\xff\xd8'):
+                changes[b'covr'] = data(cover, 13)
+            elif cover.startswith(b'\x89PNG\r\n\x1a\n'):
+                changes[b'covr'] = data(cover, 14)
+            else:
+                raise ValueError('Cover must be a JPEG or PNG.')
+        if record['type'] == 'episode':
+            for field, key in [('season', b'tvsn'), ('episode', b'tves')]:
+                changes[key] = data(struct.pack('>I', int(record[field])), 21)
+        provenance = json.dumps(record, ensure_ascii=False, separators=(',', ':'))
+        additions = [(b'----', freeform('Library Metadata', provenance)),
+                     (b'----', freeform('Video Resolution', json.dumps(resolution)))]
+        writer = record.get('screenwriters', [])
+        if writer:
+            changes[b'\xa9wrt'] = data(' / '.join(writer))
+        if record.get('apple_advisory') in (0, 1, 2, 4):
+            changes[b'rtng'] = data(bytes([record['apple_advisory']]), 21)
+        if record.get('apple_classification'):
+            additions.append((b'----', freeform('iTunEXTC', record['apple_classification'], b'com.apple.iTunes')))
+        if record.get('parental_age_rating'):
+            additions.append((b'----', freeform('ParentalAgeRating', json.dumps(record['parental_age_rating'],
+                              ensure_ascii=False, separators=(',', ':')), b'MeedyaMeta')))
+        for provider, key in [('imdb', 'IMDbId'), ('tmdb', 'TMDbId')]:
+            value = record.get('ids', {}).get(provider)
+            if value:
+                additions.append((b'----', freeform(key, str(value), b'MeedyaMeta')))
+        def identity(payload):
+            parts = dict(atoms(payload))
+            return parts.get(b'mean'), parts.get(b'name')
+        keep = []
+        managed = {identity(payload) for _, payload in additions}
+        prior = {identity(payload): payload for key, payload in current if key == b'----'}
+        movie_info = (bytes(4) + b'com.apple.iTunes', bytes(4) + b'iTunMOVI')
+        if movie_info not in prior:
+            credits = {}
+            for source, target in [('cast', 'cast'), ('screenwriters', 'screenwriters'), ('producers', 'producers')]:
+                if record.get(source):
+                    credits[target] = [{'name': name} for name in record[source]]
+            if record.get('director'):
+                credits['directors'] = [{'name': record['director']}]
+            if record.get('studio'):
+                credits['studio'] = record['studio']
+            if credits:
+                payload = freeform('iTunMOVI', plistlib.dumps(credits), b'com.apple.iTunes')
+                additions.append((b'----', payload))
+                managed.add(identity(payload))
+        for provider, key in [('imdb', 'IMDb'), ('tmdb', 'TMDb')]:
+            current_id = record.get('ids', {}).get(provider)
+            domain = bytes(4) + b'MeedyaMeta'
+            existing_id = prior.get((domain, bytes(4) + (key + 'Id').encode()))
+            if not existing_id or not current_id:
+                continue
+            previous_id = dict(atoms(existing_id))[b'data'][8:].decode()
+            former_name = key + 'FormerIds'
+            former = prior.get((domain, bytes(4) + former_name.encode()), b'')
+            previous = [value[8:].decode() for kind, value in atoms(former) if kind == b'data']
+            if previous_id == str(current_id):
+                continue
+            values = dict.fromkeys(value for value in [*previous, previous_id] if value != str(current_id))
+            payload = (box(b'mean', domain) + box(b'name', bytes(4) + former_name.encode()) +
+                       b''.join(data(value) for value in values))
+            additions.append((b'----', payload))
+            managed.add(identity(payload))
+        for key, payload in current:
+            if key in changes:
+                continue
+            if key == b'----':
+                if identity(payload) in managed:
+                    continue
+            keep.append((key, payload))
+        ilst = encode_boxes(keep + list(changes.items()) + additions)
+        updated_meta = bytes(4) + encode_boxes((k, ilst if k == b'ilst' else v) for k, v in meta)
+        replaced = [(k, updated_meta if k == b'meta' else v) for k, v in body]
+        if not any(k == b'meta' for k, _ in body):
+            replaced.append((b'meta', updated_meta))
+        updated = box(b'udta', encode_boxes(replaced))
+        end = start + size
+        if end != file.seek(0, 2):
+            file.seek(start + 8)
+            entries = list(atoms(file.read(size - 8)))
+            delta = len(updated) - (old[2] if old else 0)
+            reserve = max(((len(v), i) for i, (k, v) in enumerate(entries) if k == b'free'),
+                          default=(-1, -1))
+            if delta > 0 and reserve[0] < delta:
+                raise ValueError('The front movie index has insufficient padding for these tags.')
+            resized = []
+            for i, (key, value) in enumerate(entries):
+                if key == b'udta':
+                    resized.append(updated)
+                elif i == reserve[1] and delta > 0:
+                    resized.append(box(key, value[:-delta]))
+                else:
+                    resized.append(box(key, value))
+            if not old:
+                resized.append(updated)
+            if delta < 0:
+                if -delta < 8:
+                    raise ValueError('This edit needs a larger padding adjustment.')
+                resized.append(box(b'free', bytes(-delta - 8)))
+            index = b''.join(resized)
+            if len(index) != size - 8:
+                raise ValueError('Front movie index size changed.')
+            file.seek(start + 8)
+            file.write(index)
+            return
+        if old and old[1] + old[2] == end:
+            write_at = old[1]
+        else:
+            write_at = end
+            if old:
+                file.seek(old[1] + 4)
+                file.write(b'free')
+        file.seek(write_at)
+        file.write(updated)
+        file.truncate()
+        file.seek(start)
+        file.write(struct.pack('>I', write_at + len(updated) - start))
+
+
+def from_embedded(path):
+    tags = read_apple_tags(path)
+    embedded = tags.get('org.meedyasuite.metadata:Library Metadata')
+    existing = json.loads(embedded) if embedded else {}
+    title = tags.get(b'\xa9nam') or path.stem
+    cast = []
+    crew = tags.get('com.apple.iTunes:iTunMOVI')
+    if crew:
+        credits = plistlib.loads(crew.encode())
+        cast = [p['name'] for p in credits.get('cast', [])]
+        director = tags.get(b'\xa9dir') or ', '.join(p['name'] for p in credits.get('directors', []))
+    else:
+        credits, director = {}, tags.get(b'\xa9dir', '')
+    rating = tags.get('com.apple.iTunes:iTunEXTC', '').split('|')
+    record = {'type': 'episode' if tags.get(b'stik') == 10 else 'movie',
+              'title': title, 'date': tags.get(b'\xa9day', '')[:10],
+              'plot': tags.get(b'ldes', tags.get(b'desc', '')), 'director': director,
+              'studio': credits.get('studio', ''), 'cast': cast,
+              'genres': tags.get(b'\xa9gen', '').split(', ') if tags.get(b'\xa9gen') else [],
+              'certification': rating[1] if len(rating) > 1 else '', 'ids': {}}
+    if tags.get(b'cnID'):
+        record['ids']['apple'] = str(tags[b'cnID'])
+    regional = tags.get('org.codex.metadata:Film Ratings by Country')
+    if regional:
+        record['regional_ratings'] = json.loads(regional)
+    if record['type'] == 'episode':
+        record.update(show=tags.get(b'tvsh', ''), season=tags.get(b'tvsn'), episode=tags.get(b'tves'),
+                      network=tags.get(b'tvnn', ''))
+    record.update(existing)
+    record.setdefault('ids', {})
+    for provider, key in [('imdb', 'IMDbId'), ('tmdb', 'TMDbId')]:
+        current = tags.get('MeedyaMeta:' + key)
+        if current:
+            record['ids'][provider] = current
+    if credits.get('producers'):
+        record['producers'] = [person['name'] for person in credits['producers']]
+    screenwriters = [person['name'] for person in credits.get('screenwriters', [])]
+    if not screenwriters and tags.get(b'\xa9wrt') and record['type'] == 'movie':
+        screenwriters = [tags[b'\xa9wrt']]
+    if screenwriters:
+        record['screenwriters'] = screenwriters
+    if tags.get(b'rtng') in (0, 1, 2, 4):
+        record['apple_advisory'] = tags[b'rtng']
+    if len(rating) >= 3:
+        record['apple_classification'] = '|'.join(rating)
+    native_regional = tags.get('MeedyaMeta:ParentalAgeRating')
+    if native_regional:
+        record['parental_age_rating'] = json.loads(native_regional)
+    elif record.get('regional_ratings'):
+        entries = []
+        for country, info in record['regional_ratings'].items():
+            entries.append({'territory': country, 'label': info['rating'],
+                            **{k: v for k, v in info.items() if k != 'rating'}})
+        record['parental_age_rating'] = {'schema_version': 1, 'ratings': entries}
+    return record
+
+
+def fetch_apple_movie(identifier):
+    if not identifier.isdecimal():
+        raise ValueError('Enter the numeric Apple catalog ID.')
+    query = urllib.parse.urlencode({'id': identifier, 'country': 'us'})
+    with urllib.request.urlopen('https://itunes.apple.com/lookup?' + query, timeout=15) as response:
+        results = json.load(response)['results']
+    matches = [r for r in results if r.get('kind') == 'feature-movie' and str(r.get('trackId')) == identifier]
+    if len(matches) != 1:
+        raise ValueError('Apple returned no exact feature-film match.')
+    return matches[0]
+
+
+def nfo(record):
+    root = ET.Element('episodedetails' if record['type'] == 'episode' else 'movie')
+    fields = {'title': record['title'], 'premiered': record.get('date'),
+              'year': record.get('date', '')[:4], 'plot': record.get('plot'),
+              'director': record.get('director'), 'studio': record.get('studio'),
+              'mpaa': record.get('certification'), 'showtitle': record.get('show'),
+              'season': record.get('season'), 'episode': record.get('episode')}
+    for key, value in fields.items():
+        if value not in (None, ''):
+            ET.SubElement(root, key).text = str(value)
+    ids = record.get('ids', {})
+    preferred = next((p for p in ('tmdb', 'imdb', 'tvdb') if ids.get(p)), None)
+    for provider in ('tmdb', 'imdb', 'tvdb'):
+        if ids.get(provider):
+            ET.SubElement(root, 'uniqueid', type=provider, default=str(provider == preferred).lower()).text = str(ids[provider])
+    for genre in record.get('genres', []):
+        ET.SubElement(root, 'genre').text = genre
+    for name in record.get('cast', []):
+        ET.SubElement(ET.SubElement(root, 'actor'), 'name').text = name
+    for writer in record.get('screenwriters', []):
+        ET.SubElement(root, 'credits').text = writer
+    ET.indent(root)
+    return ET.tostring(root, encoding='utf-8', xml_declaration=True)
+
+
+def local_artwork(source):
+    siblings = list(source.parent.iterdir())
+    only_movie = sum(p.suffix.lower() in ('.mp4', '.mkv', '.m4v', '.mov')
+                     for p in siblings if p.is_file()) == 1
+    groups = {'poster': ('',), 'fanart': ('-fanart', '-backdrop'),
+              'landscape': ('-landscape',), 'clearlogo': ('-clearlogo', '-logo')}
+    result = {}
+    for role, suffixes in groups.items():
+        names = [source.stem + suffix for suffix in suffixes]
+        if only_movie:
+            names += [role]
+        for name in names:
+            candidates = [(source.parent / (name + ext), ext) for ext in ('.jpg', '.png')]
+            match = next(((p, ext) for p, ext in candidates if p.is_file() and not p.is_symlink()), None)
+            if match:
+                path, ext = match
+                result[role + ext] = path.read_bytes()
+                break
+    return result
+
+
+def artwork_aliases(art):
+    art = dict(art)
+    for role, aliases in [('poster', ('folder',)), ('fanart', ('backdrop', 'landscape')),
+                          ('clearlogo', ('logo',))]:
+        original = next((name for name in art if name.rsplit('.', 1)[0] == role), None)
+        if original:
+            for alias in aliases:
+                if not any(name.rsplit('.', 1)[0] == alias for name in art):
+                    art[alias + Path(original).suffix] = art[original]
+    return art
+
+
+def plex_hint(record, filename):
+    if record['type'] != 'episode':
+        return None
+    show = record['show']
+    if any(c in show + filename for c in '\r\n'):
+        raise ValueError('Plex match hints must fit on one line.')
+    season = int(record['season'])
+    number = int(record['episode'])
+    if not 0 <= season <= 999 or not 1 <= number <= 9999:
+        raise ValueError('Season or episode number is out of range.')
+    episode = f'SP{number:02d}' if not season else str(number)
+    return f'title: {show}\nseason: {season}\nep: {episode}: {filename}\n'
+
+
+def package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None):
+    source, output = Path(source), Path(output)
+    if output.exists() or output.is_symlink():
+        raise ValueError('Choose a new package folder.')
+    before = probe(source)
+    resolution = dimensions(before)
+    if record['type'] == 'episode' and any(record.get(k) in (None, '') for k in ('show', 'season', 'episode')):
+        raise ValueError('TV episodes need a show name, season and episode number.')
+    art = dict(artwork or {})
+    chosen_cover = art.get('poster.jpg') or art.get('poster.png')
+    if 'poster.jpg' not in art and 'poster.png' not in art:
+        poster = read_apple_tags(source).get(b'covr')
+        if poster:
+            art['poster.jpg' if poster.startswith(b'\xff\xd8') else 'poster.png'] = poster
+    cover = art.get('poster.jpg') or art.get('poster.png')
+    art = artwork_aliases(art)
+    for name in art:
+        if not re.fullmatch(r'(?:(?:poster|folder|fanart|backdrop|landscape|clearlogo|logo)|season(?:[0-9]{2,3}|-specials)-poster)\.(?:jpg|png)', name):
+            raise ValueError('Unrecognised artwork role.')
+        if name.startswith('season') and record['type'] != 'episode':
+            raise ValueError('Season art belongs in a TV package.')
+    with tempfile.TemporaryDirectory(prefix='.library-package-', dir=output.parent) as scratch:
+        staging = Path(scratch, 'package')
+        staging.mkdir()
+        target = staging / source.name
+        subprocess.run(['/bin/cp', '-c', str(source), str(target)], check=True)
+        write_mp4(target, record, resolution, chosen_cover)
+        if faststart and not movie_layout(target)['fast_start']:
+            optimized = Path(scratch) / 'optimized.mp4'
+            subprocess.run([faststart, str(target), str(optimized)], check=True)
+            if not movie_layout(optimized)['fast_start']:
+                raise ValueError('Fast-start verification failed.')
+            optimized.replace(target)
+        verify_media_boxes(source, target)
+        if transform:
+            transform(target)
+        after = probe(target)
+        def media(p):
+            return [{k: v for k, v in s.items() if k != 'index'} for s in p['streams']
+                    if not s.get('disposition', {}).get('attached_pic')]
+        expected = media(before)
+        if transform:
+            expected = [s for s in expected if s.get('codec_name') != 'flac']
+        if expected != media(after) or before.get('chapters') != after.get('chapters'):
+            raise ValueError('Track or chapter verification failed.')
+        tags = read_apple_tags(target)
+        if tags[b'hdvd'] != int(resolution['quality'] != 'SD') or (cover and tags[b'covr'] != cover):
+            raise ValueError('Apple tag or cover readback failed.')
+        filename_nfo = target.stem + '.nfo'
+        (staging / filename_nfo).write_bytes(nfo(record))
+        nfo_names = [filename_nfo]
+        if record['type'] == 'movie' and filename_nfo != 'movie.nfo':
+            (staging / 'movie.nfo').write_bytes(nfo(record))
+            nfo_names.append('movie.nfo')
+        for role, pattern in [('poster', ''), ('fanart', '-fanart'), ('clearlogo', '-logo')]:
+            filename = next((name for name in art if Path(name).stem == role), None)
+            if filename:
+                art[target.stem + pattern + Path(filename).suffix] = art[filename]
+        for name, contents in art.items():
+            (staging / name).write_bytes(contents)
+        matching = plex_hint(record, target.name)
+        if matching:
+            (staging / '.plexmatch').write_text(matching, encoding='utf-8')
+        preview_info = preview(target, staging / (target.stem + '.trickplay'), after) if preview else None
+        manifest = {'schema_version': 1, 'media': target.name, 'metadata': record,
+                    'video': resolution, 'artwork': sorted(art), 'nfo_aliases': nfo_names,
+                    'mp4_layout': movie_layout(target)}
+        if matching:
+            manifest['plexmatch'] = '.plexmatch'
+        if preview_info:
+            manifest['trickplay'] = preview_info
+        (staging / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2)+'\n')
+        # Reserve the output directory without ever replacing existing files.
+        output.mkdir()
+        for item in staging.iterdir():
+            item.rename(output / item.name)
+    return resolution
+
+
+def verify_media_boxes(source, target):
+    def payloads(file):
+        return [(offset + header, size - header) for kind, offset, size, header
+                in find_boxes(file, 0, file.seek(0, 2)) if kind == b'mdat']
+    with Path(source).open('rb') as a, Path(target).open('rb') as b:
+        original, updated = payloads(a), payloads(b)
+        if not original or [n for _, n in original] != [n for _, n in updated]:
+            raise ValueError('Media box sizes changed unexpectedly.')
+        for (x, remaining), (y, _) in zip(original, updated):
+            a.seek(x)
+            b.seek(y)
+            while remaining:
+                count = min(8 * 1024 * 1024, remaining)
+                left = a.read(count)
+                if len(left) != count or left != b.read(count):
+                    raise ValueError('Media bytes changed unexpectedly.')
+                remaining -= count
+
+
+def movie_layout(path):
+    with Path(path).open('rb') as file:
+        entries = list(find_boxes(file, 0, file.seek(0, 2)))
+    index, = [item for item in entries if item[0] == b'moov']
+    if any(item[0] == b'moof' for item in entries):
+        raise ValueError('Fragmented MP4 needs a different tagging backend.')
+    return {'fast_start': index[1] < next(item[1] for item in entries if item[0] == b'mdat'),
+            'movie_index_offset_bytes': index[1], 'movie_index_size_bytes': index[2]}
