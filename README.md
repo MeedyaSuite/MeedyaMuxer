@@ -10,7 +10,7 @@ MacRemuxHelper is a local macOS tool for remuxing MKV and MP4 files and preparin
 
 ## Requirements and launch
 
-On macOS 13 or later, double-click **BuildApp.command** once to build **Meedya Remux Helper.app** beside it. The build requires the Xcode Command Line Tools or Xcode and produces an ad hoc signed app for the current Mac architecture. Open the app in Finder, then use **Choose Media** for an MKV or MP4. The window shows progress and provides access to the logs. The existing remux, caption and packaging dialogs guide the rest of the workflow.
+On macOS 13 or later, build **Meedya Remux Helper.app** by double-clicking **BuildApp.command**, then drag the resulting app into **Applications** in Finder. The bundle contains the helper’s code and resources, so you can open it from Applications or Spotlight independently of the repository. The build requires the Xcode Command Line Tools or Xcode and produces an ad hoc signed app for the current Mac architecture. In the app, use **Choose Media** for an MKV or MP4. The window shows progress and gives you access to the logs.
 
 **Launch.command** also opens the original Terminal workflow. Each run writes a separate log under `~/Library/Logs/MacRemuxHelper` or the system temporary directory if the log folder is unavailable. Logs contain local file paths and verification details.
 
