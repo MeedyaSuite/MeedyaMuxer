@@ -291,7 +291,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
-          alac_replacements=None, matrix_tracks=None):
+          alac_replacements=None, matrix_tracks=None, bitmap_crop=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -706,6 +706,18 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             sidecars = Path(stage) / 'subtitles'
             sidecars.mkdir()
             manifest = extract_pgs_sidecars(source, before, pgs_tracks, sidecars)
+            if bitmap_crop:
+                video = next((track for track in tracks if is_motion_video(track)), None)
+                for entry in manifest:
+                    if entry['codec'] != 'hdmv_pgs_subtitle':
+                        continue
+                    try:
+                        if video is None or video.get('sample_aspect_ratio') not in (None, '0:1', '1:1'):
+                            raise ValueError('Bitmap crop adjustment requires square-pixel video.')
+                        write_cropped_pgs(sidecars, entry, bitmap_crop, (video['width'], video['height']))
+                    except ValueError as error:
+                        entry['crop_rejected'] = str(error)
+                        report(f'{entry["file"]}: {error} The original SUP was kept.')
             for entry in manifest:
                 source_index = entry['source_stream_index']
                 if source_index in subtitle_positions:
@@ -946,6 +958,37 @@ def extract_pgs_sidecars(source, movie, tracks, folder):
                      for packet in output_packets]):
                 raise RuntimeError(f'{path.name} changed subtitle packets or timestamps.')
     return manifest
+
+
+def write_cropped_pgs(folder, entry, crop, size):
+    if len(crop) != 4 or min(crop) < 0 or not any(crop):
+        raise ValueError('Enter four nonnegative crop margins, with at least one nonzero margin.')
+    original = folder / entry['file']
+    target = original.with_suffix('.crop-adjusted.sup')
+    width, height = size
+    with tempfile.TemporaryDirectory(dir=folder) as workspace:
+        partial = Path(workspace) / 'crop.sup'
+        with partial.open('wb') as file:
+            for header, payload in caption_tracks.reframe_pgs(original, crop):
+                if header[10] == 0x16:
+                    canvas_width = int.from_bytes(payload[:2], 'big')
+                    canvas_height = int.from_bytes(payload[2:4], 'big')
+                    if canvas_width * height != canvas_height * width:
+                        raise ValueError('The adjusted bitmap canvas does not match the video aspect ratio.')
+                file.write(header)
+                file.write(payload)
+        reverse = hashlib.sha256()
+        for header, payload in caption_tracks.reframe_pgs(partial, tuple(-margin for margin in crop)):
+            reverse.update(header)
+            reverse.update(payload)
+        original_hash = hashlib.sha256()
+        with original.open('rb') as file:
+            for chunk in iter(lambda: file.read(1024 * 1024), b''):
+                original_hash.update(chunk)
+        if reverse.digest() != original_hash.digest():
+            raise ValueError('The crop-adjusted PGS failed reversible verification.')
+        partial.rename(target)
+    entry.update(crop_adjusted=target.name, crop_margins=list(crop))
 
 
 def srt_timestamp(ticks):
@@ -3182,7 +3225,16 @@ def main(source_path=None):
         if Path(destination).suffix.lower() != extension:
             raise RuntimeError(f'Use the {extension} extension for this output.')
         subtitle_crop = None
-        if subtitle_positions:
+        bitmap_crop = None
+        adjust_bitmap = False
+        if pgs_sidecars and any(s.get('codec_name') == 'hdmv_pgs_subtitle' for s in movie['streams']):
+            adjust_bitmap = dialog(
+                'return button returned of (display dialog (item 1 of argv) '
+                'buttons {"Keep Original Only", "Also Adjust PGS"} default button "Keep Original Only" '
+                'cancel button "Keep Original Only")',
+                'If the video was cropped, you can create an additional crop-adjusted PGS sidecar. '
+                'The app keeps the original and skips any adjusted version that would clip a subtitle.') == 'Also Adjust PGS'
+        if subtitle_positions or adjust_bitmap:
             crop_values = dialog('return text returned of (display dialog (item 1 of argv) '
                                  'default answer "" buttons {"Cancel", "Continue"} '
                                  'default button "Continue" cancel button "Cancel")',
@@ -3194,12 +3246,17 @@ def main(source_path=None):
             if crop_values.strip():
                 if not re.fullmatch(r'\s*\d+\s*(?:,\s*\d+\s*){3}', crop_values):
                     raise ValueError('Enter four nonnegative crop margins separated by commas.')
-                subtitle_crop = tuple(map(int, crop_values.split(',')))
+                crop = tuple(map(int, crop_values.split(',')))
+                if subtitle_positions:
+                    subtitle_crop = crop
+                if adjust_bitmap and any(crop):
+                    bitmap_crop = crop
         message = remux(source, destination, progress, options,
                         alac_tracks, approved_audio_changes, auto_titles=auto_titles,
                         confirm_fallbacks=confirm_existing_fallbacks, replace_revision=revision if replacing else None,
                         pgs_sidecars=pgs_sidecars, pgs_ocr=pgs_ocr, reviewed_subtitles=reviewed_subtitles,
                         subtitle_positions=subtitle_positions, subtitle_crop=subtitle_crop,
+                        bitmap_crop=bitmap_crop,
                         cea_companions=cea_companions, mkv_subtitle_codec=mkv_subtitle_codec,
                         flac_tracks=flac_tracks, track_order=track_order, alac_replacements=alac_replacements,
                         matrix_tracks=matrix_tracks)

@@ -36,6 +36,87 @@ class ReviewedCaption(HTMLParser):
                                        'bold': 'b' in style, 'color': color})
 
 
+def reframe_pgs(source, crop):
+    """Yield SUP display sets translated to a different canvas without changing their images."""
+    left, top, right, bottom = crop
+    objects = {}
+    with Path(source).open('rb') as file:
+        display = []
+        saw_display = False
+        while header := file.read(13):
+            if len(header) != 13 or header[:2] != b'PG':
+                raise ValueError('Invalid PGS segment header.')
+            size = int.from_bytes(header[11:], 'big')
+            data = file.read(size)
+            if len(data) != size:
+                raise ValueError('Truncated PGS segment.')
+            kind = header[10]
+            display.append((header, data))
+            if kind != 0x80:
+                continue
+            compositions = [data for header, data in display if header[10] == 0x16]
+            if len(compositions) != 1 or len(compositions[0]) < 11:
+                raise ValueError('Expected one composition per PGS display set.')
+            composition = compositions[0]
+            if composition[7] & 0x80:
+                objects.clear()
+            width, height = struct.unpack_from('>HH', composition)
+            width, height = width - left - right, height - top - bottom
+            if not (0 < width <= 65535 and 0 < height <= 65535):
+                raise ValueError('The crop leaves no valid PGS canvas.')
+            for segment, object_data in display:
+                if segment[10] == 0x15 and len(object_data) >= 4 and object_data[3] & 0x80:
+                    if len(object_data) < 11:
+                        raise ValueError('Truncated PGS bitmap dimensions.')
+                    object_id, = struct.unpack_from('>H', object_data)
+                    objects[object_id] = struct.unpack_from('>HH', object_data, 7)
+
+            def translate(x, y, w, h):
+                x, y = x - left, y - top
+                if not (0 <= x < x + w <= width and 0 <= y < y + h <= height):
+                    raise ValueError('A PGS bitmap or window overlaps a cropped edge.')
+                return x, y
+
+            for segment, data in display:
+                modified = bytearray(data)
+                if segment[10] == 0x16:
+                    struct.pack_into('>HH', modified, 0, width, height)
+                    offset = 11
+                    for _ in range(data[10]):
+                        if offset + 8 > len(data):
+                            raise ValueError('Truncated PGS composition object.')
+                        object_id, _, flags, x, y = struct.unpack_from('>HBBHH', data, offset)
+                        if object_id not in objects:
+                            raise ValueError('A PGS composition refers to an unavailable bitmap.')
+                        w, h = objects[object_id]
+                        extra = 0
+                        if flags & 0x80:
+                            if offset + 16 > len(data):
+                                raise ValueError('Truncated PGS bitmap crop.')
+                            crop_x, crop_y, crop_w, crop_h = struct.unpack_from('>HHHH', data, offset + 8)
+                            if not (0 < crop_w <= w - crop_x and 0 < crop_h <= h - crop_y):
+                                raise ValueError('Invalid PGS bitmap crop.')
+                            w, h = crop_w, crop_h
+                            extra = 8
+                        struct.pack_into('>HH', modified, offset + 4, *translate(x, y, w, h))
+                        offset += 8 + extra
+                    if offset != len(data):
+                        raise ValueError('Unexpected data in a PGS composition.')
+                elif segment[10] == 0x17:
+                    if not data or len(data) != 1 + 9 * data[0]:
+                        raise ValueError('Invalid PGS window list.')
+                    for offset in range(2, len(data), 9):
+                        x, y, w, h = struct.unpack_from('>HHHH', data, offset)
+                        struct.pack_into('>HH', modified, offset, *translate(x, y, w, h))
+                yield segment, modified
+            display.clear()
+            saw_display = True
+        if not saw_display and not display:
+            raise ValueError('The PGS stream contains no display sets.')
+        if display:
+            raise ValueError('A PGS display set is missing its end segment.')
+
+
 def encode_srt(launcher, source, folder, frame_rate):
     supported = {Fraction(rate) for rate in ('24000/1001', '24', '25', '30000/1001', '30',
                                               '50', '60000/1001', '60')}

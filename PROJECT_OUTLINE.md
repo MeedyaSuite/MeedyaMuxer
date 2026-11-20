@@ -23,7 +23,7 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 - Name video tracks by resolution and detected HDR variants, such as `4K UHD (Dolby Vision / HDR10+)`.
 - Offer a verified update at the existing path for same-container MKV and MP4 edits. Prefer a title-only metadata edit when possible, and stage a remux when needed. Require the user to choose replacement explicitly.
 - Offer SubRip conversion to MP4 timed text and verify subtitle text and cue timing.
-- Preserve PGS, VobSub and DVB-SUB images and timing in verified sidecars. Offer OCR drafts for review and accept proofread SRT as verified MP4 timed text or positioned TTML.
+- Preserve PGS, VobSub and DVB-SUB images and timing in verified sidecars. Offer a separate crop-adjusted PGS sidecar when the images and windows fit the new canvas. Offer OCR drafts for review and accept proofread SRT as verified MP4 timed text or positioned TTML.
 - Offer positioned TTML drafts and encode or attach separate CEA-708 and CEA-608 tracks to MP4.
 - Offer SRT and ASS companions in MKV and let users reuse remux settings while keeping per-file and replacement choices explicit.
 - In MP4, highlight tracks without a likely AAC equivalent. Use language, speaker layout, channel count and role as hints. Leave the decision about whether two tracks contain the same mix to the user.

@@ -110,7 +110,7 @@ The original Codex thread `01a1f0d8-f2e9-7e60-b991-aa21aa66d350` used a folder n
 
 | Area | Already in the helper | Work to finish |
 | --- | --- | --- |
-| Subtitle extraction and authoring | Verified PGS sidecars, Vision OCR drafts, positioned TTML and tx3g, reviewed SRT import, SRT/ASS companions in MKV, and separate CEA-608/708 authoring with video references. | Fuller OCR review for music notes and character-level style, bitmap repositioning and VobSub/DVB/teletext conversion, styled and positioned CEA, and playback and fallback checks. [Issue #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11) |
+| Subtitle extraction and authoring | Verified PGS sidecars, Vision OCR drafts, positioned TTML and tx3g, reviewed SRT import, SRT/ASS companions in MKV, and separate CEA-608/708 authoring with video references. | Fuller OCR review for music notes and character-level style, bitmap repositioning for VobSub and DVB-SUB, teletext conversion, styled and positioned CEA, and playback and fallback checks. [Issue #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11) |
 | Audio, video and preservation | AAC True VBR, ALAC, FLAC, manual ordering, selected ALAC replacement, Pro Logic II stereo companions, explicit fallback references, auto-titles, and qualifying FLAC removal. | Check 7.1 ALAC speaker assignment, automatic fallback and matrix switching on playback hardware, multi-video HDR, attachments, and preservation of existing caption tracks when remuxing. [Issue #10](https://github.com/MeedyaSuite/MacRemuxHelper/issues/10) |
 | Tags and packaging | Apple, IMDb, TMDB and TheTVDB lookup, manual provider IDs, optional Apple/TMDB artwork and TMDB regional certifications, local artwork, NFO and manifest, TV Plex hints, Jellyfin trickplay and Fast Start. | Live authenticated TMDB and TVDB, Finder acceptance and player-specific XML and .vsmeta exports. [Issue #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12) |
 
@@ -122,7 +122,7 @@ The 60-cue Spanish fixture also passed positioned TTML and foreground-colour rea
 
 A two-cue positioned tx3g export passed text, timing, style and placement readback, preserved the forced subtitle role and copied video packets, and restored Fast Start. A missing position stopped publication. Live player rendering is pending.
 
-Reviewed MP4 subtitle spans passed italic, underline and RGB readback at millisecond timestamps. The crop-margin option passed interior translation and edge clamping. TTML accepts reviewed line underlining. Repositioning bitmap streams themselves requires codec-specific work. Keep original bitmap samples and validate any repositioned version separately.
+Reviewed MP4 subtitle spans passed italic, underline and RGB readback at millisecond timestamps. The crop-margin option passed interior translation and edge clamping. TTML accepts reviewed line underlining. PGS crop adjustment writes a separate verified SUP and keeps the original. VobSub and DVB-SUB bitmap repositioning remains open.
 
 ## 12. Verify the native app launcher
 
@@ -150,5 +150,9 @@ Reviewed MP4 subtitle spans passed italic, underline and RGB readback at millise
 ## 16. Verify retained captions and bitmap recognition
 
 - MP4 remux with two video tracks passed original CEA-608 and CEA-708 packet and video-reference verification. Run against additional older MP4s and verify in target players. [Issue #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11)
-- Generated VobSub and DVB-SUB fixtures passed sidecar configuration, packet, timestamp and OCR draft checks. Reviewed TTML passed cue timing, crop translation, italics, underline, RGB colour and music-note readback. Teletext conversion and rewriting the bitmap canvas remain open.
+- Generated VobSub and DVB-SUB fixtures passed sidecar configuration, packet, timestamp and OCR draft checks. Reviewed TTML passed cue timing, crop translation, italics, underline, RGB colour and music-note readback. Teletext conversion remains open.
 - Synology documents exporting Video Station metadata but provides no writer format in the reviewed documentation. A verified format and a target application are needed before offering new .vsmeta authoring. [Issue #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12)
+
+### PGS crop-adjusted sidecars
+
+- The MKV-to-MP4 fixture passed with a translated SUP and byte-identical video packets. Reversing the translation reproduced the original SUP byte for byte. Cropped-edge overlap and a mismatched aspect ratio each kept the original SUP and completed the remux. Real-player placement and MKV embedding remain open. [Issue #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11)
