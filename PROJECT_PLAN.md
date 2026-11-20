@@ -156,3 +156,7 @@ Reviewed MP4 subtitle spans passed italic, underline and RGB readback at millise
 ### PGS crop-adjusted sidecars
 
 - The MKV-to-MP4 fixture passed with a translated SUP and byte-identical video packets. Reversing the translation reproduced the original SUP byte for byte. Cropped-edge overlap and a mismatched aspect ratio each kept the original SUP and completed the remux. MKV embedding passed with the original PGS and video packets unchanged, the companion language retained, and its default and forced flags off. A separate FFmpeg decode check confirmed that 60 cues retained identical pixels and timing and moved by exactly the requested margins. Target-player checks remain open. [Issue #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11)
+
+### Reviewed VobSub and DVB-SUB positioning
+
+Generated VobSub and DVB-SUB fixtures passed the reviewed SRT import path with decoder-derived positions, crop translation and explicit span colours. Read back MP4 placement and colour bytes and checked the positioned TTML and ASS exports. Vision returned a CVPixelBuffer error in the automated run. The test used hand-reviewed text matched to the decoder's cue timing and geometry. Both ASS companions were embedded in MKV with packet timing, payload and style header unchanged. Dynamic CEA placement remains open. [Issue #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11)

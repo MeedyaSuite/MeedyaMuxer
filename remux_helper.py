@@ -5,6 +5,7 @@ from fractions import Fraction
 from functools import lru_cache
 import ctypes
 import filecmp
+from html import escape
 import hashlib
 import json
 import logging
@@ -292,7 +293,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
-          alac_replacements=None, matrix_tracks=None, bitmap_crop=None):
+          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -459,6 +460,15 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             reviewed_inputs.append((path, stream))
             command.extend(('-i', str(path)))
         cropped_inputs = []
+        ass_inputs = {}
+        for source_index, path in (positioned_ass or {}).items():
+            original = source_streams.get(source_index, {})
+            if extension != '.mkv' or original.get('codec_name') not in BITMAP_SUBTITLE_CODECS:
+                raise ValueError('A positioned ASS companion requires MKV and a matching bitmap track.')
+            streams = probe(path)['streams']
+            if len(streams) != 1 or streams[0].get('codec_name') != 'ass':
+                raise ValueError(f'{Path(path).name} must contain one ASS subtitle track.')
+            ass_inputs[source_index] = (Path(path), original)
         if extension == '.mkv' and bitmap_crop:
             originals = [stream for stream in before['streams'] if stream.get('codec_name') == 'hdmv_pgs_subtitle']
             crop_folder = Path(stage) / 'pgs-crop'
@@ -471,6 +481,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     stream = source_streams[entry['source_stream_index']]
                     cropped_inputs.append((path, stream))
                     command.extend(('-i', str(path)))
+        for path, _ in ass_inputs.values():
+            command.extend(('-i', str(path)))
         command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', '0', '-map_metadata', '0', '-c', 'copy'))
         expected = deepcopy(before)
         expected['streams'] = []
@@ -607,8 +619,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 expected['streams'].append({'index': index, 'codec_name': mkv_subtitle_codec,
                                             'codec_type': 'subtitle', 'disposition': disposition, 'tags': tags})
                 mkv_subtitle_inputs.append((original, index))
-        cropped_outputs = []
-        for position, (path, original) in enumerate(cropped_inputs):
+        cropped_outputs, ass_outputs = [], []
+        for position, (path, original) in enumerate(cropped_inputs + list(ass_inputs.values())):
             index = len(expected['streams'])
             source_input = 1 + len(apple_inputs) + len(reviewed_inputs) + position
             predicted, = probe(path)['streams']
@@ -618,12 +630,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             flags = '+'.join(flag for flag, enabled in disposition.items() if enabled)
             tags = user_tags(original)
             title = auto_track_title(original, original, None, title_languages.get(original['index']))
-            tags['title'] = f'{title} · Crop-Adjusted PGS'
+            ass = position >= len(cropped_inputs)
+            label = 'Positioned ASS' if ass else 'Crop-Adjusted PGS'
+            tags['title'] = f'{title} · {label}'
             predicted['tags'] = tags
             command.extend(('-map', f'{source_input}:s:0', f'-map_metadata:s:{index}', f'0:s:{original["index"]}',
                             f'-metadata:s:{index}', f'title={tags["title"]}', f'-disposition:{index}', flags or '0'))
             expected['streams'].append(predicted)
-            cropped_outputs.append((path, index))
+            (ass_outputs if ass else cropped_outputs).append((path, index))
         links = {}
         rewrite_fallbacks = False
         if extension == '.mp4':
@@ -711,6 +725,19 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             cues = subtitle_cues(source, original['index'])
             if not cues or cues != subtitle_cues(partial, tracks[index]['index']):
                 raise RuntimeError(f'Track {original["index"] + 1} changed text or timing in its subtitle companion.')
+        if ass_outputs:
+            muxed_subtitle_packets = pgs_packet_info(partial)
+        for path, index in ass_outputs:
+            written = tracks[index]
+            original, = probe(path)['streams']
+            source_packets = pgs_packet_info(path).get(original['index'], [])
+            output_packets = muxed_subtitle_packets.get(written['index'], [])
+            def payload(packets):
+                return [tuple(packet.get(key) for key in ('pts_time', 'duration_time', 'data_hash'))
+                        for packet in packets]
+            if (not source_packets or payload(source_packets) != payload(output_packets)
+                    or original.get('extradata_hash') != written.get('extradata_hash')):
+                raise RuntimeError(f'{path.name} changed timing, placement or style during MKV muxing.')
         if cropped_outputs:
             written_folder = Path(stage) / 'verified-pgs'
             written_folder.mkdir()
@@ -774,6 +801,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     subtitle_summary = f'\nVerified bitmap subtitle sidecars: {len(pgs_tracks)}.' if pgs_tracks else ''
     if cropped_outputs:
         subtitle_summary += f'\nVerified crop-adjusted PGS tracks: {len(cropped_outputs)}.'
+    if ass_outputs:
+        subtitle_summary += f'\nVerified positioned ASS companions: {len(ass_outputs)}.'
     caption_count = len(preserved_captions) + (2 * len(inputs) if cea_companions else 0)
     flac_summary = f'\nVerified FLAC companions: {added_flac}.' if added_flac else ''
     if caption_count:
@@ -1126,6 +1155,60 @@ def write_positioned_ttml(path, language, review, forced=False):
     return count
 
 
+def write_positioned_ass(path, review):
+    # Use a shared script canvas so cues from changing bitmap canvases scale alike.
+    width, height = 1920, 1080
+    header = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {width}
+PlayResY: {height}
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,42,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,8,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    def timestamp(ticks):
+        seconds, centis = divmod(round(Fraction(ticks, 900)), 100)
+        minutes, seconds = divmod(seconds, 60)
+        hours, minutes = divmod(minutes, 60)
+        return f'{hours}:{minutes:02}:{seconds:02}.{centis:02}'
+
+    events = []
+    for cue in review:
+        if not cue['included_in_draft']:
+            continue
+        start, end = (timestamp(cue[key]) for key in ('start_90khz', 'end_90khz'))
+        if round(Fraction(cue['start_90khz'], 900)) >= round(Fraction(cue['end_90khz'], 900)):
+            raise ValueError('A cue is too short to preserve at ASS centisecond precision.')
+        y, x, bottom, right = subtitle_rectangle(cue['canvas'], cue['bounding_box'], (width, height))
+        lines = []
+        for line in cue['lines']:
+            spans = []
+            for span in line.get('spans', [line]):
+                # Avoid interpreting literal OCR text as ASS override tags or escapes.
+                content = span['text']
+                if any(char in content for char in '{}\\\r\n'):
+                    raise ValueError('Literal braces or backslashes cannot safely be written in ASS.')
+                style = ''.join(f'\\{tag}{int(span.get(key) is True)}'
+                                for tag, key in (('i', 'italic'), ('u', 'underline'), ('b', 'bold')))
+                color = span.get('color') or ''
+                style += ('\\1c&H' + color[5:7] + color[3:5] + color[1:3] + '&'
+                          if re.fullmatch(r'#[0-9A-Fa-f]{6}', color) else '\\1c')
+                spans.append('{' + style + '}' + content)
+            if spans:
+                lines.append(''.join(spans))
+        font_size = max(1, round((bottom - y) / max(1, len(lines))))
+        anchor = f'{{\\an8\\pos({(x + right) // 2},{y})\\fs{font_size}}}'
+        events.append(f'Dialogue: 0,{start},{end},Default,,0,0,0,,{anchor}' + r'\N'.join(lines))
+    if events:
+        path.write_text(header + '\n'.join(events) + '\n', encoding='utf-8')
+    return len(events)
+
+
 def positioned_ttml_from_review(entry, sidecars, srt_path, review_path, crop):
     review = json.loads(Path(review_path).read_text(encoding='utf-8'))
     cues = {}
@@ -1159,6 +1242,13 @@ def positioned_ttml_from_review(entry, sidecars, srt_path, review_path, crop):
     if count != len(selected) or not count:
         raise RuntimeError('Could not export all reviewed cues as positioned TTML.')
     entry['reviewed_ttml'] = output.name
+    ass = output.with_suffix('.ass')
+    try:
+        write_positioned_ass(ass, selected)
+    except ValueError as error:
+        entry['positioned_ass_skipped'] = str(error)
+    else:
+        entry['reviewed_ass'] = ass.name
 
 
 def draft_pgs_subtitles(sidecars, manifest, scratch):
@@ -1195,6 +1285,14 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
                            'bounding_box': box, 'lines': lines, 'error': result.get('error'),
                            'included_in_draft': valid})
             if valid:
+                styled = []
+                for line in lines:
+                    color = line.get('color') or ''
+                    content = escape(line['text'], quote=False)
+                    if re.fullmatch(r'#[0-9A-Fa-f]{6}', color):
+                        content = f'<font color="{color}">{content}</font>'
+                    styled.append(content)
+                text = '\n'.join(styled)
                 cues.append(f'{len(cues) + 1}\n{srt_timestamp(start)} --> {srt_timestamp(end)}\n{text}\n')
             else:
                 unresolved += 1
@@ -3176,11 +3274,25 @@ def main(source_path=None):
                                    'Keep the original subtitle tracks and optionally add text companions. '
                                    'The app checks decoded text and timing. Placement and advanced styling may differ.')
                 mkv_subtitle_codec = {'Add SRT': 'subrip', 'Add ASS': 'ass'}.get(subtitles)
+        positioned_ass = {}
+        bitmap_tracks = [s for s in movie['streams'] if s.get('codec_name') in BITMAP_SUBTITLE_CODECS]
+        if extension == '.mkv' and bitmap_tracks:
+            add_ass = dialog('return button returned of (display dialog (item 1 of argv) '
+                             'buttons {"Keep Original Only", "Add Reviewed ASS"} default button "Keep Original Only" '
+                             'cancel button "Keep Original Only")',
+                             'Add a reviewed positioned ASS companion alongside an original bitmap subtitle?')
+            if add_ass == 'Add Reviewed ASS':
+                for stream in bitmap_tracks:
+                    index = stream['index']
+                    path = dialog('return POSIX path of (choose file with prompt (item 1 of argv))',
+                                  f'Select the reviewed ASS for track {index + 1}. Cancel skips this track.')
+                    if path:
+                        positioned_ass[index] = path
         bitmap_crop = None
         if extension == '.mkv' and any(s.get('codec_name') == 'hdmv_pgs_subtitle' for s in movie['streams']):
             bitmap_crop = ask_pgs_crop()
         track_changes = any(options.values()) or bool(
-            alac_tracks or flac_tracks or track_order or alac_replacements or matrix_tracks or bitmap_crop)
+            alac_tracks or flac_tracks or track_order or alac_replacements or matrix_tracks or bitmap_crop or positioned_ass)
         replacing = False
         if same_format and not (auto_titles or track_changes or chapter_changes or mkv_subtitle_codec):
             save = dialog('return button returned of (display dialog (item 1 of argv) '
@@ -3279,7 +3391,9 @@ def main(source_path=None):
                                   'buttons {"Cancel", "Timed Text Only", "Also Add CEA"} '
                                   'default button "Timed Text Only" cancel button "Cancel")',
                                   'Also encode CEA-708 and CEA-608 for the timed-text tracks? '
-                                  'This requires GStreamer. Caption wrapping, styles and timing may differ.')
+                                  'This requires GStreamer. CEA uses standard placement and does not carry the '
+                                  'bitmap cue positions or sampled colours. The timed-text track still keeps its '
+                                  'reviewed placement and styles.')
                 if captions is None:
                     return
                 cea_companions = captions == 'Also Add CEA'
@@ -3320,7 +3434,7 @@ def main(source_path=None):
                         confirm_fallbacks=confirm_existing_fallbacks, replace_revision=revision if replacing else None,
                         pgs_sidecars=pgs_sidecars, pgs_ocr=pgs_ocr, reviewed_subtitles=reviewed_subtitles,
                         subtitle_positions=subtitle_positions, subtitle_crop=subtitle_crop,
-                        bitmap_crop=bitmap_crop,
+                        bitmap_crop=bitmap_crop, positioned_ass=positioned_ass,
                         cea_companions=cea_companions, mkv_subtitle_codec=mkv_subtitle_codec,
                         flac_tracks=flac_tracks, track_order=track_order, alac_replacements=alac_replacements,
                         matrix_tracks=matrix_tracks)
