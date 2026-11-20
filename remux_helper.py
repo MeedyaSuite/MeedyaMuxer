@@ -270,7 +270,7 @@ def verify_container(movie, extension, label='Output'):
 
 def remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
-          pgs_ocr=False, reviewed_subtitles=None):
+          pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -313,6 +313,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         raise RuntimeError('The subtitle sidecar folder already exists. Choose a new destination.')
     pgs_indices = {stream['index'] for stream in pgs_tracks}
     reviewed_subtitles = reviewed_subtitles or {}
+    subtitle_positions = subtitle_positions or {}
+    if subtitle_positions.keys() - reviewed_subtitles.keys():
+        raise RuntimeError('Position data must be paired with a reviewed SRT.')
     if reviewed_subtitles.keys() - pgs_indices:
         raise RuntimeError('Reviewed subtitles must be matched to a PGS track being exported.')
     check_mux_compatibility(before, extension, pgs_sidecars)
@@ -493,6 +496,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         if rewrite_fallbacks:
             report(f'Writing {len(links)} MP4 fallback links…')
             finish_mp4_fallbacks(partial, links, faststart)
+        if subtitle_positions:
+            report('Writing and verifying positioned timed text…')
+            positioned = {len(planned) + i: subtitle_positions[stream['index']]
+                          for i, (_, stream) in enumerate(reviewed_inputs)
+                          if stream['index'] in subtitle_positions}
+            width, height = position_reviewed_subtitles(partial, positioned, tool('qt-faststart'))
+            for index in positioned:
+                expected['streams'][index].update(width=width, height=height)
         report('Checking track offsets, chapters and compressed packets…')
         after = probe(partial)
         verify_container(after, extension)
@@ -563,6 +574,79 @@ def subtitle_cues(path, index):
     # Decode both codecs to the same representation, retaining the source timeline.
     return run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-copyts',
                '-i', str(path), '-map', f'0:{index}', '-c:s', 'srt', '-f', 'srt', '-')
+
+
+def timed_text_packets(path, track):
+    data = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(track),
+                          '-show_packets', '-show_entries', 'packet=pos,size,pts_time,duration_time',
+                          '-of', 'json', str(path)))
+    visible = []
+    with path.open('rb') as file:
+        for packet in data.get('packets', []):
+            offset = int(packet['pos'])
+            file.seek(offset)
+            text, boxes = caption_tracks.tx3g_layout(file.read(int(packet['size'])))
+            if len(text) > 2:
+                start = Fraction(packet['pts_time'])
+                end = start + Fraction(packet['duration_time'])
+                visible.append((offset, round(start * 1000), round(end * 1000), text, boxes))
+    return visible
+
+
+def position_reviewed_subtitles(path, positions, faststart):
+    movie = probe(path)
+    video = next((stream for stream in movie['streams'] if is_motion_video(stream)), None)
+    if video is None:
+        raise RuntimeError('Positioned timed text requires a video track.')
+    width, height = video['width'], video['height']
+    if not (0 < width < 32768 and 0 < height < 32768):
+        raise RuntimeError('The video dimensions are outside the timed-text coordinate range.')
+    tracks, expected = {}, {}
+    for index, review_path in positions.items():
+        geometry = {}
+        for cue in json.loads(Path(review_path).read_text(encoding='utf-8')):
+            if cue['end_90khz'] is None or len(cue['bounding_box']) != 4:
+                continue
+            w, h = cue['canvas']
+            x, y, box_width, box_height = cue['bounding_box']
+            if not (0 <= x < x + box_width <= w and 0 <= y < y + box_height <= h):
+                raise ValueError('The subtitle review contains an invalid bitmap rectangle.')
+            timing = tuple(round(Fraction(cue[key], 90)) for key in ('start_90khz', 'end_90khz'))
+            rectangle = (round(y * height / h), round(x * width / w),
+                         round((y + box_height) * height / h), round((x + box_width) * width / w))
+            if timing in geometry and geometry[timing] != rectangle:
+                raise ValueError('The subtitle review has ambiguous cue positions.')
+            geometry[timing] = rectangle
+        samples = {}
+        expected[index] = []
+        for offset, start, end, text, boxes in timed_text_packets(path, index):
+            rectangle = geometry.get((start, end))
+            if rectangle is None or rectangle[0] >= rectangle[2] or rectangle[1] >= rectangle[3]:
+                raise ValueError(f'No usable reviewed position for subtitle cue {start}–{end} ms.')
+            samples[offset] = rectangle
+            untouched = [(key, data) for key, data in boxes if key != b'tbox']
+            expected[index].append((start, end, text, untouched, rectangle))
+        if not samples:
+            raise ValueError('The positioned subtitle track has no visible cues.')
+        tracks[int(movie['streams'][index]['id'], 0)] = width, height, samples
+    caption_tracks.position_timed_text(path, tracks)
+    optimized = path.with_name('positioned-faststart.mp4')
+    run(faststart, str(path), str(optimized))
+    if not library.movie_layout(optimized)['fast_start']:
+        raise RuntimeError('Fast Start could not be restored after positioning subtitles.')
+    for index, records in expected.items():
+        actual = []
+        for _, start, end, text, boxes in timed_text_packets(optimized, index):
+            rectangles = [payload for key, payload in boxes if key == b'tbox']
+            if len(rectangles) != 1:
+                raise RuntimeError('Positioned subtitle box could not be read back.')
+            rectangle = tuple(int.from_bytes(rectangles[0][i:i+2], 'big', signed=True)
+                              for i in range(0, len(rectangles[0]), 2))
+            actual.append((start, end, text, [(key, data) for key, data in boxes if key != b'tbox'], rectangle))
+        if actual != records:
+            raise RuntimeError('Positioned subtitle text, timing, style or coordinates changed.')
+    optimized.replace(path)
+    return width, height
 
 
 def pgs_packet_info(path):
@@ -2350,6 +2434,7 @@ def main():
             s.get('codec_name') == 'hdmv_pgs_subtitle' for s in movie['streams'])
         pgs_ocr = False
         reviewed_subtitles = {}
+        subtitle_positions = {}
         check_mux_compatibility(movie, extension, pgs_sidecars)
         if pgs_sidecars:
             subtitles = dialog('return button returned of (display dialog (item 1 of argv) '
@@ -2381,6 +2466,20 @@ def main():
                                       f'({label}). Cancel skips this track.')
                         if path is not None:
                             reviewed_subtitles[stream['index']] = path
+                            choice = dialog(
+                                'return button returned of (display dialog (item 1 of argv) '
+                                'buttons {"Cancel", "Standard Text", "Use Cue Positions"} '
+                                'default button "Standard Text" cancel button "Cancel")',
+                                'Use the matching OCR review JSON to preserve cue positions in the MP4? '
+                                'The reviewed SRT must keep the original cue times.')
+                            if choice is None:
+                                return
+                            if choice == 'Use Cue Positions':
+                                geometry = dialog('return POSIX path of (choose file with prompt '
+                                                  '"Choose the matching OCR review JSON")')
+                                if geometry is None:
+                                    return
+                                subtitle_positions[stream['index']] = geometry
         if extension == '.mp4' and any(s.get('codec_name') == 'subrip' for s in movie['streams']):
             subtitles = dialog('return button returned of (display dialog (item 1 of argv) '
                                'buttons {"Cancel", "Convert Subtitles"} '
@@ -2399,7 +2498,8 @@ def main():
         message = remux(source, destination, progress, options,
                         alac_tracks, approved_audio_changes, auto_titles=auto_titles,
                         confirm_fallbacks=confirm_existing_fallbacks, replace_revision=revision if replacing else None,
-                        pgs_sidecars=pgs_sidecars, pgs_ocr=pgs_ocr, reviewed_subtitles=reviewed_subtitles)
+                        pgs_sidecars=pgs_sidecars, pgs_ocr=pgs_ocr, reviewed_subtitles=reviewed_subtitles,
+                        subtitle_positions=subtitle_positions)
         confirm_completion('Verified remux', message, Path(destination).resolve().parent, log_path)
     except Exception as exc:
         LOG.exception('Operation failed')

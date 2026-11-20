@@ -196,3 +196,102 @@ def attach(path, donors, video_ids):
         destination.seek(old_index + 4)
         destination.write(b'free')
     return [track_id for track_id, _ in added]
+
+
+def tx3g_layout(sample):
+    if len(sample) < 2:
+        raise ValueError('Truncated timed-text sample.')
+    end = 2 + int.from_bytes(sample[:2], 'big')
+    if end > len(sample):
+        raise ValueError('Invalid timed-text sample text length.')
+    return sample[:end], list(atoms(sample[end:]))
+
+
+def position_samples(file, table, positions, destination_offset):
+    entries = list(atoms(table))
+    fields = dict(entries)
+    sizes = fields[b'stsz']
+    fixed, count = struct.unpack_from('>II', sizes, 4)
+    sizes = [fixed] * count if fixed else [size for size, in struct.iter_unpack('>I', sizes[12:])]
+    offset_type = b'co64' if b'co64' in fields else b'stco'
+    chunks = list(struct.iter_unpack('>Q' if offset_type == b'co64' else '>I', fields[offset_type][8:]))
+    runs = list(struct.iter_unpack('>III', fields[b'stsc'][8:]))
+    if (len(sizes) != count or not runs or runs[0][0] != 1 or
+            len(chunks) != int.from_bytes(fields[offset_type][4:8], 'big') or
+            len(runs) != int.from_bytes(fields[b'stsc'][4:8], 'big')):
+        raise ValueError('Invalid timed-text sample table.')
+    payload, updated_sizes, updated_chunks = bytearray(), [], []
+    index, run = 0, 0
+    remaining_positions = dict(positions)
+    for chunk_index, (offset,) in enumerate(chunks, 1):
+        while run + 1 < len(runs) and runs[run + 1][0] <= chunk_index:
+            run += 1
+        per_chunk = runs[run][1]
+        if not per_chunk or index + per_chunk > count:
+            raise ValueError('Invalid timed-text chunk size.')
+        updated_chunks.append(destination_offset + len(payload))
+        file.seek(offset)
+        for size in sizes[index:index + per_chunk]:
+            position = file.tell()
+            sample = file.read(size)
+            if len(sample) != size:
+                raise ValueError('Timed-text sample could not be read.')
+            if position in remaining_positions:
+                text, boxes = tx3g_layout(sample)
+                if len(text) <= 2:
+                    raise ValueError('Expected a visible timed-text cue.')
+                rectangle = remaining_positions.pop(position)
+                boxes = [(kind, data) for kind, data in boxes if kind != b'tbox']
+                boxes.append((b'tbox', struct.pack('>hhhh', *rectangle)))
+                sample = text + encode_boxes(boxes)
+            payload.extend(sample)
+            updated_sizes.append(len(sample))
+        index += per_chunk
+    if remaining_positions or index != count:
+        raise ValueError('Some subtitle cues could not be matched to their samples.')
+    new_entries = []
+    for kind, data in entries:
+        if kind == b'stsz':
+            data = data[:4] + struct.pack('>II', 0, count)
+            data += b''.join(struct.pack('>I', size) for size in updated_sizes)
+        elif kind == offset_type:
+            kind = b'co64'
+            data = data[:8] + b''.join(struct.pack('>Q', offset) for offset in updated_chunks)
+        new_entries.append((kind, data))
+    return encode_boxes(new_entries), payload
+
+
+def position_timed_text(path, tracks):
+    """Rewrite selected timed-text samples with per-cue text boxes."""
+    with Path(path).open('r+b') as file:
+        old_index, movie, _ = movie_index(file)
+        end = file.seek(0, 2)
+        payloads = []
+        updated = []
+        found = set()
+        for kind, data in movie:
+            if kind == b'trak':
+                track = list(atoms(data))
+                track_id, _ = mp4_track_header(track)
+                if track_id in tracks:
+                    found.add(track_id)
+                    width, height, positions = tracks[track_id]
+                    track = [(key, value[:-8] + struct.pack('>II', width << 16, height << 16)
+                              if key == b'tkhd' else value) for key, value in track]
+                    media = list(atoms(dict(track)[b'mdia']))
+                    info = list(atoms(dict(media)[b'minf']))
+                    table, payload = position_samples(file, dict(info)[b'stbl'], positions,
+                                                      end + 8 + sum(map(len, payloads)))
+                    payloads.append(payload)
+                    info = [(key, table if key == b'stbl' else value) for key, value in info]
+                    media = [(key, encode_boxes(info) if key == b'minf' else value) for key, value in media]
+                    data = encode_boxes((key, encode_boxes(media) if key == b'mdia' else value)
+                                        for key, value in track)
+            updated.append((kind, data))
+        if found != tracks.keys():
+            raise ValueError('Could not match all positioned subtitle tracks.')
+        file.seek(end)
+        file.write(box(b'mdat', b''.join(payloads)))
+        file.write(box(b'moov', encode_boxes(updated)))
+        file.seek(old_index + 4)
+        file.write(b'free')

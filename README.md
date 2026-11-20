@@ -89,7 +89,7 @@ MP4 outputs place the movie index at the front. TrueHD is retained through FFmpe
 When exporting an MKV with PGS subtitles to MP4, choose **Save PGS Sidecars** to keep the original bitmap subtitles in a folder beside the MP4. The app verifies the image data and timestamps and records language, original titles and flags in a manifest. Playback of external SUP files depends on the player.
 
 - **Also Draft OCR** uses on-device Apple Vision to generate SRT, positioned TTML and JSON review files with timing, image bounds, sampled foreground colours and confidence scores. It needs the Xcode command-line tools and `pkg-config` with FFmpeg development libraries and libpng. TTML placement follows the original bitmap canvas. Review the result against the SUP originals, especially music notes, italics and placement.
-- **Add Reviewed SRT** lets you select a proofread SRT for each PGS track you want as embedded MP4 timed text. It verifies the imported cue text and timing and retains the original SUP sidecars. Positioned TTML stays a separate file.
+- **Add Reviewed SRT** lets you select a proofread SRT for each PGS track you want as embedded MP4 timed text. Choose **Use Cue Positions** and supply the matching OCR review JSON to embed the positions. Keep the original cue start and end times when proofreading. The app verifies the text, timing, style bytes and placement and retains the original SUP sidecars. Positioned TTML is also available as a separate file from the OCR draft workflow.
 
 ### CEA closed captions
 
