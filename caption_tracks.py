@@ -251,7 +251,16 @@ def position_samples(file, table, positions, destination_offset):
         raise ValueError('Some subtitle cues could not be matched to their samples.')
     new_entries = []
     for kind, data in entries:
-        if kind == b'stsz':
+        if kind == b'stsd':
+            descriptions = list(atoms(data[8:]))
+            if (int.from_bytes(data[4:8], 'big') != 1 or len(descriptions) != 1
+                    or descriptions[0][0] != b'tx3g' or len(descriptions[0][1]) < 12):
+                raise ValueError('Expected one tx3g subtitle sample description.')
+            description = descriptions[0][1]
+            flags = int.from_bytes(description[8:12], 'big') | 0x20000000
+            description = description[:8] + flags.to_bytes(4, 'big') + description[12:]
+            data = data[:8] + box(b'tx3g', description)
+        elif kind == b'stsz':
             data = data[:4] + struct.pack('>II', 0, count)
             data += b''.join(struct.pack('>I', size) for size in updated_sizes)
         elif kind == offset_type:
