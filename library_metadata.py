@@ -1,4 +1,7 @@
 """Build a local library package without remuxing MP4 media samples."""
+import csv
+import gzip
+from html.parser import HTMLParser
 import json
 import plistlib
 import re
@@ -466,16 +469,129 @@ def episode_from_filename(path):
                 season=int(match['season']), episode=int(match['episode']))
 
 
-def fetch_apple_movie(identifier):
-    if not identifier.isdecimal():
-        raise ValueError('Enter the numeric Apple catalog ID.')
-    query = urllib.parse.urlencode({'id': identifier, 'country': 'us'})
-    with urllib.request.urlopen('https://itunes.apple.com/lookup?' + query, timeout=15) as response:
-        results = json.load(response)['results']
-    matches = [r for r in results if r.get('kind') == 'feature-movie' and str(r.get('trackId')) == identifier]
-    if len(matches) != 1:
-        raise ValueError('Apple returned no exact feature-film match.')
-    return matches[0]
+def catalog_json(root, route, params=None, payload=None, token=None):
+    url = root + route + ('?' + urllib.parse.urlencode(params) if params else '')
+    headers = {'Accept': 'application/json'}
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    if payload is not None:
+        headers['Content-Type'] = 'application/json'
+    request = urllib.request.Request(url, json.dumps(payload).encode() if payload is not None else None,
+                                     headers)
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.load(response)
+
+
+def search_apple(phrase, episode=False):
+    root = 'https://itunes.apple.com'
+    if phrase.startswith('https://'):
+        return [apple_tv_page(phrase, episode)]
+    if phrase.isascii() and phrase.isdecimal():
+        values = catalog_json(root, '/lookup', {'id': phrase, 'country': 'us'})['results']
+        values = [entry for entry in values if str(entry.get('trackId')) == phrase]
+    else:
+        params = {'term': phrase, 'country': 'us', 'limit': 20,
+                  'media': 'tvShow' if episode else 'movie',
+                  'entity': 'tvEpisode' if episode else 'movie'}
+        if episode:
+            params['attribute'] = 'tvEpisodeTerm'
+        values = catalog_json(root, '/search', params)['results']
+    return [entry for entry in values if entry.get('kind') == ('tv-episode' if episode else 'feature-movie')
+            and entry.get('trackName') and entry.get('trackId')]
+
+
+class ApplePageMetadata(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.values = {}
+
+    def handle_starttag(self, tag, attributes):
+        if tag == 'meta':
+            attributes = dict(attributes)
+            key = attributes.get('property') or attributes.get('name')
+            if key and attributes.get('content'):
+                self.values.setdefault(key, attributes['content'])
+
+
+def apple_tv_page(url, episode):
+    page = urllib.parse.urlsplit(url)
+    kind = 'episode' if episode else 'movie'
+    if page.scheme != 'https' or page.netloc != 'tv.apple.com' or not re.fullmatch(
+            rf'/[a-z]{{2}}/{kind}/[^/]+/umc\.cmc\.[a-z0-9]+/?', page.path):
+        raise ValueError(f'Enter a public Apple TV {kind} URL.')
+    canonical = page._replace(query='', fragment='').geturl()
+    parser = ApplePageMetadata()
+    with urllib.request.urlopen(canonical, timeout=15) as response:
+        if urllib.parse.urlsplit(response.geturl()).netloc != 'tv.apple.com':
+            raise ValueError('The Apple TV page redirected outside the catalog.')
+        parser.feed(response.read(4_000_000).decode('utf-8', 'replace'))
+    values = parser.values
+    content_id = page.path.rstrip('/').rsplit('/', 1)[-1]
+    og_type = values.get('og:type', '').lower()
+    if values.get('apple:content_id') != content_id or og_type != ('episode' if episode else 'video.movie'):
+        raise ValueError(f'Apple TV did not return the requested {kind}.')
+    title = re.sub(r'\s+-\s+Apple\s+TV\s*$', '', values['og:title'])
+    entry = {'trackName': title, 'appleTVId': content_id, 'trackViewUrl': canonical,
+             'releaseDate': values.get('og:video:release_date', '')}
+    if episode:
+        label = re.fullmatch(r'(.+) - (.+) \((?:Season|Series) (\d+), Episode (\d+)\)', title)
+        if not label:
+            raise ValueError('The Apple TV page does not specify show, season and episode.')
+        title, show, season, number = label.groups()
+        entry.update(trackName=title, collectionName=f'{show} S{int(season):02}E{int(number):02}',
+                     season=int(season), episode=int(number))
+    elif values.get('og:video:director'):
+        entry['artistName'] = values['og:video:director']
+    return entry
+
+
+def imdb_movies(dataset, phrase):
+    title = re.sub(r'\s*\((?:19|20)\d{2}\)\s*$', '', phrase)
+    year = re.search(r'\(((?:19|20)\d{2})\)\s*$', phrase)
+    words = re.findall(r'\w+', title.casefold())
+    if not words:
+        return []
+    open_dataset = gzip.open if Path(dataset).suffix == '.gz' else open
+    matches = []
+    with open_dataset(dataset, 'rt', encoding='utf-8', newline='') as source:
+        fields = csv.DictReader(source, delimiter='\t', quoting=csv.QUOTE_NONE)
+        if not {'tconst', 'titleType', 'primaryTitle', 'originalTitle', 'startYear'} <= set(fields.fieldnames or []):
+            raise ValueError('Choose the IMDb title.basics.tsv or title.basics.tsv.gz dataset.')
+        for row in fields:
+            if row['titleType'] != 'movie' or (year and row['startYear'] != year[1]):
+                continue
+            names = [re.findall(r'\w+', row[key].casefold()) for key in ('primaryTitle', 'originalTitle')]
+            exact = phrase.casefold() == row['tconst'] or words in names
+            if exact or any(set(words) <= set(name) for name in names):
+                matches.append((not exact, row['primaryTitle'], row['startYear'], row['tconst']))
+                matches.sort()
+                del matches[20:]
+    return matches
+
+
+TVDB_API = 'https://api4.thetvdb.com/v4'
+
+
+def tvdb_login(api_key, pin):
+    payload = {'apikey': api_key}
+    if pin:
+        payload['pin'] = pin
+    return catalog_json(TVDB_API, '/login', payload=payload)['data']['token']
+
+
+def tvdb_series(token, phrase):
+    results = catalog_json(TVDB_API, '/search', {'query': phrase, 'type': 'series', 'limit': 15},
+                           token=token)['data']
+    return [series for series in results if str(series.get('tvdb_id', '')).isdigit() and series.get('name')]
+
+
+def tvdb_episodes(token, series_id, season, episode):
+    if not str(series_id).isdigit():
+        raise ValueError('Unexpected TheTVDB series ID.')
+    params = {'page': 0, 'season': season, 'episodeNumber': episode}
+    results = catalog_json(TVDB_API, f'/series/{series_id}/episodes/official', params, token=token)['data']
+    return [entry for entry in results['episodes'] if entry.get('seasonNumber') == season
+            and entry.get('number') == episode and entry.get('name') and entry.get('id')]
 
 
 def nfo(record):

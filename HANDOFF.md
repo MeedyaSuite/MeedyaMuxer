@@ -1,5 +1,7 @@
 # Current handoff
 
+Local MP4 packaging now offers optional catalog search with editable text and confirmed selection. Apple movie ID and movie and episode links passed live checks. Apple title search returned no results in the tested requests. IMDb title/year matching and TheTVDB authentication and selection passed using a local fixture and mocked responses respectively. Live TheTVDB requires credentials. [Issue #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12)
+
 On `main` at base `aec0285`, local remuxing now normalizes timestamp-only chapter labels. Mixed-label fixtures passed in MKV and MP4. The rebuilt local app passed signature and resource checks. The installed app was running and remains in place. Live export and independent review are pending. [Issue #14](https://github.com/MeedyaSuite/MacRemuxHelper/issues/14)
 
 The SwiftUI launcher and local app build are implemented on `main` at base `3ddb91d`. The arm64 bundle built, passed plist and signature checks, and opened through Launch Services outside the sandbox. The worker accepted a selected path in a mocked handoff. The UI inspection service failed to start, so live export and independent review remain pending. [Issue #13](https://github.com/MeedyaSuite/MacRemuxHelper/issues/13)

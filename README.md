@@ -105,7 +105,13 @@ SRT conversion can change wrapping or timing and can lose unsupported characters
 
 ## Tag and package an MP4
 
-The helper reads existing metadata and optionally checks an exact Apple movie catalog ID. For an untagged file named like `Show S03E07 (Episode Title) - Release.mp4`, it asks you to confirm the episode details before packaging. Enter reviewed IMDb/TMDB IDs for films or a TheTVDB episode ID for TV. The Apple lookup is for films, and TheTVDB IDs are entered manually. The helper preserves existing Apple credit plists and creates one for known credits when needed. It writes native writer credits, supported Apple advisory/classification values, MeedyaMeta provider IDs and parental ratings from existing regional metadata. It does not invent ratings or use Apple partner delivery XML as an MP4 tag.
+Choose **Tag and Package** when opening an MP4 or after a verified MP4 remux. Lookup is optional. Choose **Done** to use the existing metadata, or choose a provider and edit the suggested search phrase. Review a result before applying it. The app can also suggest episode details for an untagged file named like `Show S03E07 (Episode Title) - Release.mp4`.
+
+- **Apple** accepts a title search, a numeric catalog ID, or a public `tv.apple.com` movie or episode URL. Availability varies by storefront. Try the exact link if Apple title search comes back empty.
+- **IMDb movies** use the official local `title.basics.tsv.gz` dataset. Select the downloaded file or place it in `~/Library/Application Support/MacRemuxHelper/`. This supplies the title, year, and IMDb ID. [IMDb dataset and terms](https://developer.imdb.com/non-commercial-datasets/)
+- **TheTVDB episodes** use the v4 API. Enter your API key and subscriber PIN if required. The app does not save them. Select the show, then confirm the matching season and episode in aired order.
+
+You can still enter reviewed provider IDs manually. The helper preserves existing Apple credit plists and creates one for known credits when needed. It writes native writer credits, supported Apple advisory/classification values, MeedyaMeta provider IDs, and parental ratings from existing regional metadata.
 
 Choose existing or local artwork and optional Jellyfin seek previews. The output includes a JSON manifest, matching NFO and artwork aliases, TV-only Plex hints and selected season art. The same NFO data is written under both supported movie filenames. Trickplay uses 320px JPEG grids at ten-second intervals and needs matching Jellyfin settings. HDR preview generation requires an aligned SDR track.
 

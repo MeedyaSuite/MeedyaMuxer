@@ -6,6 +6,8 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 
 ## Supported workflows
 
+- Offer optional Apple movie and episode lookup, IMDb local movie search and TheTVDB episode lookup during MP4 tagging and packaging. Apply metadata only after the user chooses a match.
+
 - Replace timestamp-only chapter labels with sequential chapter names during remuxing. Match the timestamp to the chapter start and verify the output chapter timing.
 
 - Launch from a local macOS app bundle with a SwiftUI file picker, progress display and access to run logs. Keep the existing workflow prompts and verification engine available through both launchers.

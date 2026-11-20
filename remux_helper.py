@@ -2016,11 +2016,14 @@ def close_launch_terminal(log_path):
         LOG.exception('Unable to schedule Terminal window closure')
 
 
-def confirm_completion(title, message, folder, log_path):
+def confirm_completion(title, message, folder, log_path, package_source=None):
     progress(message)
+    buttons = '{"Done", "Open Output Folder", "Tag and Package"}' if package_source else '{"Done", "Open Output Folder"}'
     choice = dialog('return button returned of (display dialog (item 1 of argv) '
-                    'with title (item 2 of argv) buttons {"Done", "Open Output Folder"} '
+                    f'with title (item 2 of argv) buttons {buttons} '
                     'default button "Open Output Folder" cancel button "Done")', message, title)
+    if choice == 'Tag and Package' and package_source:
+        library_ui(package_source, log_path)
     if choice == 'Open Output Folder':
         try:
             run('/usr/bin/open', str(folder.resolve()))
@@ -2284,6 +2287,157 @@ def caption_attachment_ui(source, log_path):
         confirm_completion('Verified captions', message, Path(path).parent, log_path)
 
 
+def choose_catalog_result(prompt, rows):
+    if not rows:
+        dialog('display dialog (item 1 of argv) buttons {"OK"}', 'No matching catalog entries were found.')
+        return None
+    labels = [f'{index + 1}. {" ".join(label.split())}' for index, label in enumerate(rows)]
+    selected = dialog(
+        'set picked to choose from list (items 2 thru -1 of argv) with prompt (item 1 of argv) '
+        'OK button name "Use Match" cancel button name "Skip"\n'
+        'if picked is false then return ""\nreturn item 1 of picked',
+        prompt, *labels)
+    return labels.index(selected) if selected in labels else None
+
+
+def lookup_library_metadata(record):
+    episode = record['type'] == 'episode'
+    other = 'TheTVDB' if episode else 'IMDb'
+    used = set()
+    full_title = record['title']
+    if not episode:
+        clean = re.match(r'^(.+?\s*\((?:19|20)\d{2}\))(?:\s+-\s+.*)?$', full_title)
+        if clean:
+            full_title = clean[1]
+    defaults = {'Apple': record['title'] if episode else re.sub(r'\s*\(\d{4}\)$', '', full_title),
+                other: record.get('show', '') if episode else full_title}
+    while len(used) < 2:
+        providers = [provider for provider in ('Apple', other) if provider not in used]
+        script = ', '.join(f'"Search {provider}"' for provider in providers)
+        choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                        f'buttons {{"Done", {script}}} default button "Done" cancel button "Done")',
+                        'Look up catalog metadata for this package? Searches are optional. '
+                        'Only selected matches will be applied.')
+        if not choice or choice == 'Done':
+            return
+        provider = choice.removeprefix('Search ')
+        phrase = dialog('return text returned of (display dialog (item 1 of argv) '
+                        'default answer (item 2 of argv) buttons {"Skip", "Search"} '
+                        'default button "Search" cancel button "Skip")',
+                        f'Search {provider} by title' + (' or enter a catalog ID or Apple TV URL'
+                                                       if provider == 'Apple' else ''),
+                        defaults[provider])
+        if not phrase or not phrase.strip():
+            used.add(provider)
+            continue
+        phrase = defaults[provider] = phrase.strip()
+        try:
+            if provider == 'Apple':
+                entries = library.search_apple(phrase, episode)
+                if not entries:
+                    dialog('display dialog (item 1 of argv) buttons {"OK"}',
+                           'Apple returned no results. Try another title or paste a public Apple TV link. '
+                           'You can also enter a numeric Apple catalog ID.')
+                    continue
+                labels = [f'{entry["trackName"]} · {entry.get("collectionName") or entry.get("artistName", "")} '
+                          f'· {entry.get("releaseDate", "")[:10]} · {entry.get("trackId") or entry["appleTVId"]}'
+                          for entry in entries]
+                heading = (f'Check the title and show against {record.get("show", "")} '
+                           f'S{record.get("season") or 0:02}E{record.get("episode") or 0:02}.'
+                           if episode else 'Choose the matching Apple movie.')
+                selection = choose_catalog_result(heading, labels)
+                if selection is not None:
+                    entry = entries[selection]
+                    if episode and 'season' in entry and (entry['season'], entry['episode']) != (
+                            record.get('season'), record.get('episode')):
+                        raise ValueError('The Apple TV episode number differs from the file.')
+                    record['title'] = entry['trackName']
+                    for key, value in (('date', entry.get('releaseDate', '')[:10]),
+                                       ('plot', entry.get('longDescription') or entry.get('shortDescription')),
+                                       ('director', None if episode else entry.get('artistName'))):
+                        if value:
+                            record[key] = value
+                    if entry.get('trackId'):
+                        record.setdefault('ids', {})['apple'] = str(entry['trackId'])
+                    if entry.get('appleTVId'):
+                        record.setdefault('ids', {})['apple_tv'] = entry['appleTVId']
+                    if entry.get('trackViewUrl'):
+                        record.setdefault('sources', {})['apple'] = entry['trackViewUrl']
+                    if entry.get('trackExplicitness') == 'notExplicit':
+                        record['apple_advisory'] = 0
+                    if not episode and entry.get('contentAdvisoryRating') == 'PG-13' and not record.get('apple_classification'):
+                        record.update(apple_classification='mpaa|PG-13|300|', certification='PG-13')
+                    if entry.get('primaryGenreName') and not record.get('genres'):
+                        record['genres'] = [entry['primaryGenreName']]
+                    used.add(provider)
+            elif provider == 'IMDb':
+                dataset = Path.home() / 'Library/Application Support/MacRemuxHelper/title.basics.tsv.gz'
+                if not dataset.is_file():
+                    path = dialog('return POSIX path of (choose file with prompt '
+                                  '"Choose the IMDb title.basics.tsv.gz or title.basics.tsv dataset")')
+                    if path is None:
+                        used.add(provider)
+                        continue
+                    dataset = Path(path)
+                entries = library.imdb_movies(dataset, phrase)
+                selection = choose_catalog_result('Choose the matching IMDb movie from the local dataset.',
+                                                  [f'{title} · {year} · {identifier}'
+                                                   for _, title, year, identifier in entries])
+                if selection is not None:
+                    _, title, year, identifier = entries[selection]
+                    record.setdefault('ids', {})['imdb'] = identifier
+                    record.setdefault('sources', {})['imdb'] = f'https://www.imdb.com/title/{identifier}/'
+                    if not any(key in record['ids'] for key in ('apple', 'apple_tv')):
+                        record['title'] = title
+                        if not record.get('date') and re.fullmatch(r'\d{4}', year):
+                            record['date'] = year
+                    used.add(provider)
+            else:
+                key = os.getenv('TVDB_API_KEY') or dialog(
+                    'return text returned of (display dialog "Enter your TheTVDB API key" '
+                    'default answer "" with hidden answer buttons {"Skip", "Continue"} '
+                    'default button "Continue" cancel button "Skip")')
+                if not key or not key.strip():
+                    used.add(provider)
+                    continue
+                pin = os.getenv('TVDB_PIN')
+                if pin is None:
+                    pin = dialog('return text returned of (display dialog "TheTVDB subscriber PIN (optional)" '
+                                 'default answer "" with hidden answer buttons {"Skip", "Continue"} '
+                                 'default button "Continue" cancel button "Skip")')
+                    if pin is None:
+                        used.add(provider)
+                        continue
+                token = library.tvdb_login(key.strip(), pin.strip())
+                series = library.tvdb_series(token, phrase)
+                selection = choose_catalog_result('Choose the show in TheTVDB.',
+                                                  [f'{row["name"]} · {row.get("year", "")} · {row["tvdb_id"]}'
+                                                   for row in series])
+                if selection is None:
+                    continue
+                show = series[selection]
+                season, number = int(record['season']), int(record['episode'])
+                entries = library.tvdb_episodes(token, show['tvdb_id'], season, number)
+                selection = choose_catalog_result('Confirm the episode in TheTVDB aired order.',
+                                                  [f'{show["name"]} S{season:02}E{number:02} · {row["name"]} '
+                                                   f'· {row.get("aired", "")}' for row in entries])
+                if selection is not None:
+                    entry = entries[selection]
+                    record.setdefault('ids', {})['tvdb'] = str(entry['id'])
+                    record.setdefault('sources', {})['tvdb'] = f'https://thetvdb.com/dereferrer/episode/{entry["id"]}'
+                    record['show'] = show['name']
+                    record['title'] = entry['name']
+                    for key, value in (('date', entry.get('aired')), ('plot', entry.get('overview'))):
+                        if value:
+                            record[key] = value
+                    used.add(provider)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            LOG.info('%s catalog lookup failed (%s).', provider, type(error).__name__)
+            dialog('display dialog (item 1 of argv) buttons {"OK"}',
+                   f'{provider} lookup could not be completed. Check the connection, dataset or credentials. '
+                   'You can retry or continue using the existing metadata.')
+
+
 def library_ui(source, log_path):
     record = library.from_embedded(source)
     if record['type'] == 'movie':
@@ -2298,30 +2452,7 @@ def library_ui(source, log_path):
                 return
             if match == 'Use Episode':
                 record.update(episode)
-    if record['type'] == 'movie':
-        identifier = dialog('return text returned of (display dialog "Apple catalog ID (optional)" '
-                            'default answer "" buttons {"Cancel", "Continue"} default button "Continue" '
-                            'cancel button "Cancel")')
-        if identifier is None:
-            return
-        if identifier.strip():
-            movie = library.fetch_apple_movie(identifier.strip())
-            match = dialog('return button returned of (display dialog (item 1 of argv) '
-                           'buttons {"Cancel", "Use Match"} default button "Use Match" cancel button "Cancel")',
-                           f'{movie["trackName"]} ({movie["releaseDate"][:4]})\n{movie["artistName"]}')
-            if match is None:
-                return
-            record.update(title=movie['trackName'], date=movie['releaseDate'][:10],
-                          director=movie['artistName'])
-            record.setdefault('ids', {})['apple'] = str(movie['trackId'])
-            record.setdefault('sources', {})['apple'] = movie['trackViewUrl']
-            if movie.get('trackExplicitness') == 'notExplicit':
-                record['apple_advisory'] = 0
-            if (movie.get('contentAdvisoryRating') == 'PG-13' and not record.get('apple_classification')):
-                record['apple_classification'] = 'mpaa|PG-13|300|'
-                record['certification'] = 'PG-13'
-            if not record.get('genres') and movie.get('primaryGenreName'):
-                record['genres'] = [movie['primaryGenreName']]
+    lookup_library_metadata(record)
     for provider, pattern in (('tmdb', r'[0-9]+'), ('imdb', r'tt[0-9]+'), ('tvdb', r'[0-9]+')):
         if provider == 'tvdb' and record['type'] != 'episode':
             continue
@@ -2606,7 +2737,9 @@ def main(source_path=None):
                         confirm_fallbacks=confirm_existing_fallbacks, replace_revision=revision if replacing else None,
                         pgs_sidecars=pgs_sidecars, pgs_ocr=pgs_ocr, reviewed_subtitles=reviewed_subtitles,
                         subtitle_positions=subtitle_positions, subtitle_crop=subtitle_crop)
-        confirm_completion('Verified remux', message, Path(destination).resolve().parent, log_path)
+        output = Path(destination).resolve()
+        confirm_completion('Verified remux', message, output.parent, log_path,
+                           package_source=output if extension == '.mp4' else None)
     except Exception as exc:
         LOG.exception('Operation failed')
         print(str(exc), file=sys.stderr, flush=True)
