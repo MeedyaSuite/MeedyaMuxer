@@ -24,6 +24,8 @@ After a verified remux or library package, choose **Open Output Folder** to open
 
 ## Edit or remux a file
 
+After a verified remux, choose **Save Preset** to save the output format, title and subtitle choices. On subsequent jobs, choose **Use Preset** or **Customize**. A preset can remember copy-only audio. It does not authorize replacement, audio conversions that need track-by-track choices, or reuse of subtitle and crop files from another job.
+
 During remuxing, a chapter title that consists only of its own start timestamp, optionally preceded by a number such as `(01)00:00:00:000`, becomes `Chapter 01`. The number comes from its position in the full chapter list. Descriptive titles and mismatched timestamps are preserved. The app verifies the new titles and chapter times before saving.
 
 When opening an MP4, choose **Edit or Remux** to work with tracks or **Tag and Package** to build a library package.
@@ -99,9 +101,13 @@ Reviewed SRT can mark individual spans with `<i>`, `<u>`, or `<font color="#RRGG
 
 ### CEA closed captions
 
+During a new MP4 remux, **Also Add CEA** creates CEA-708 and CEA-608 companions for timed-text tracks alongside the timed text. Every motion-video track references the captions. The captions have language-based names and a shared alternate group. The video streams are copied, without captions injected into their compressed bitstreams.
+
 Open an MP4 and choose **Edit or Remux**, then **Attach Captions**. Select a reviewed SRT to encode separate CEA-708 and CEA-608 tracks, an SCC for CEA-608, or a MOV/MP4 containing one authored caption track. SRT encoding requires GStreamer with the `closedcaption` and `rsclosedcaption` plugins. The app puts newly added CEA-708 tracks first and links every motion-video track to the new captions. Encoded 708 carries 608 compatibility data. The new MP4 uses a tail movie index and preserves the original MP4. Playback selection and fallback depend on the player.
 
 SRT conversion can change wrapping or timing and can lose unsupported characters and styles. Review the result in the target player. Packet and track checks verify the attachment of the encoded captions.
+
+For MKV, **Add SRT** or **Add ASS** creates text companions alongside supported original text tracks. The app checks text and cue timing. Placement or advanced styling can differ. Existing DVB-SUB tracks can be copied into MKV. DVB-SUB conversion is not offered.
 
 ## Tag and package an MP4
 

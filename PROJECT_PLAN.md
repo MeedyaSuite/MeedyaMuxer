@@ -133,3 +133,9 @@ Reviewed MP4 subtitle spans passed italic, underline and RGB readback at millise
 
 - During remuxing, name a chapter by its position in the full list only when the whole title is a recognized timestamp label and matches the chapter start to millisecond precision.
 - Mixed-label checks passed for MKV and MP4, including retention of descriptive names, a mismatched timestamp, chapter timing and audio packet hashes. The rebuilt local bundle passed signature and resource checks. Live export and independent review are pending. [Issue #14](https://github.com/MeedyaSuite/MacRemuxHelper/issues/14)
+
+## 14. Verify subtitle formats and repeat remuxes
+
+- A two-video MP4 remux passed with timed text, CEA-708 and CEA-608, shared ordered references on both video tracks, Fast Start, unchanged video packets and CEA-608 text readback. Verify native 708 rendering in target players.
+- SRT-to-ASS and ASS-to-SRT MKV companions passed text and timing verification with the original tracks retained. DVB-SUB stream copy remains available. A PGS-to-DVB-SUB probe produced invalid cue timing. Keep conversion open pending a verifiable renderer or encoder path.
+- Preset save and readback passed. Test the full Finder choice flow and confirm replacement and per-file inputs are always explicit.

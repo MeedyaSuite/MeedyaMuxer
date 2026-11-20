@@ -24,6 +24,7 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 - Offer SubRip conversion to MP4 timed text and verify subtitle text and cue timing.
 - Preserve PGS images and timing in verified sidecars. Offer OCR drafts for review and accept proofread SRT as verified MP4 timed text.
 - Offer positioned TTML drafts and encode or attach separate CEA-708 and CEA-608 tracks to MP4.
+- Offer SRT and ASS companions in MKV and let users reuse remux settings while keeping per-file and replacement choices explicit.
 - In MP4, highlight tracks without a likely AAC equivalent. Use language, speaker layout, channel count and role as hints. Leave the decision about whether two tracks contain the same mix to the user.
 - Keep matrixed, spatial or uncertain audio in the output. If the available tools can produce a verified AAC companion, include both. Offer replacement only for plain stereo with an explicit declaration and no conflicting playback information detected. Keep Original is the default.
 - Tag and package an existing MP4 with reviewed catalog metadata, artwork, NFO, a manifest and optional Jellyfin previews. This is a separate workflow from MKV remuxing.

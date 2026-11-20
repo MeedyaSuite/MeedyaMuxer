@@ -1,5 +1,7 @@
 # Current handoff
 
+Local subtitle follow-up adds optional CEA companions during MP4 remux, SRT and ASS companions in MKV, and one saved remux preset. A two-video GStreamer test passed both video references and copied-packet checks. DVB-SUB authoring is still open after incorrect timestamps in an encoder probe. Live Finder and player review are pending.
+
 Local MP4 packaging now offers optional catalog search with editable text and confirmed selection. Apple movie ID and movie and episode links passed live checks. Apple title search returned no results in the tested requests. IMDb title/year matching and TheTVDB authentication and selection passed using a local fixture and mocked responses respectively. Live TheTVDB requires credentials. [Issue #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12)
 
 On `main` at base `aec0285`, local remuxing now normalizes timestamp-only chapter labels. Mixed-label fixtures passed in MKV and MP4. The rebuilt local app passed signature and resource checks. The installed app was running and remains in place. Live export and independent review are pending. [Issue #14](https://github.com/MeedyaSuite/MacRemuxHelper/issues/14)

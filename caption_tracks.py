@@ -110,7 +110,7 @@ def relocate_chunks(payload, path, bounds, shift):
     return encode_boxes(children)
 
 
-def author_track(track, new_id, ratio, bounds, shift, language):
+def author_track(track, new_id, ratio, bounds, shift, language, group):
     updated = []
     for key, data in atoms(track):
         if key == b'tkhd':
@@ -119,6 +119,7 @@ def author_track(track, new_id, ratio, bounds, shift, language):
             header[3] &= ~1
             wide = header[0] == 1
             struct.pack_into('>I', header, 20 if wide else 12, new_id)
+            struct.pack_into('>H', header, 46 if wide else 34, group)
             offset, fmt = (28, '>Q') if wide else (20, '>I')
             duration, = struct.unpack_from(fmt, header, offset)
             struct.pack_into(fmt, header, offset, round(duration * ratio))
@@ -143,13 +144,20 @@ def author_track(track, new_id, ratio, bounds, shift, language):
     return encode_boxes(updated)
 
 
-def attach(path, donors, video_ids):
+def attach(path, donors, video_ids, subtitle_ids=()):
     """Add (movie path, track ID, language override) entries in selection order."""
     with Path(path).open('r+b') as destination:
         old_index, movie, _ = movie_index(destination)
         header = dict(movie)[b'mvhd']
-        ids = [mp4_track_header(list(atoms(item)))[0] for kind, item in movie if kind == b'trak']
-        next_id = max(int.from_bytes(header[-4:], 'big'), max(ids, default=0) + 1)
+        groups = dict(mp4_track_header(list(atoms(item))) for kind, item in movie if kind == b'trak')
+        next_id = max(int.from_bytes(header[-4:], 'big'), max(groups, default=0) + 1)
+        existing = {groups[track_id] for track_id in subtitle_ids if groups.get(track_id)}
+        occupied = {group for track_id, group in groups.items() if track_id not in subtitle_ids}
+        group = min(existing - occupied, default=0)
+        if not group:
+            group = next((value for value in range(1, 32768) if value not in groups.values()), None)
+        if group is None:
+            raise ValueError('No subtitle alternate group is available.')
         added = []
         destination.seek(0, 2)
         for source, track_id, language in donors:
@@ -165,7 +173,7 @@ def attach(path, donors, video_ids):
                 ratio = Fraction(scale(header), scale(dict(donor_movie)[b'mvhd']))
                 shift = destination.tell() - offset
                 added.append((next_id, author_track(tracks[0], next_id, ratio,
-                                                    (offset + head, offset + size), shift, language)))
+                                                    (offset + head, offset + size), shift, language, group)))
                 donor.seek(offset)
                 remaining = size
                 while remaining:

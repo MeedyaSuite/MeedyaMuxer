@@ -286,7 +286,8 @@ def verify_container(movie, extension, label='Output'):
 
 def remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
-          pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None):
+          pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
+          cea_companions=False, mkv_subtitle_codec=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -306,6 +307,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     before = probe(source)
     if replace_revision is not None and not same_container(before, extension):
         raise RuntimeError('Replacement requires the same input and output container.')
+    if cea_companions and (extension != '.mp4' or replace_revision is not None):
+        raise RuntimeError('Adding CEA captions requires a new MP4.')
+    if mkv_subtitle_codec and (extension != '.mkv' or mkv_subtitle_codec not in {'subrip', 'ass'}):
+        raise RuntimeError('Choose MKV for SRT or ASS subtitle companions.')
     title_languages = source_title_languages(source, before) if auto_titles or reviewed_subtitles else {}
     video_titles = video_track_titles(source, before) if auto_titles else {}
     aac_actions = aac_actions or {}
@@ -505,6 +510,26 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             expected['streams'].append({'index': index, 'codec_name': 'mov_text',
                                         'codec_type': 'subtitle', 'disposition': disposition,
                                         'tags': {'language': language, 'title': title}})
+        mkv_subtitle_inputs = []
+        if mkv_subtitle_codec:
+            for original in before['streams']:
+                if original.get('codec_name') not in {'subrip', 'ass', 'ssa', 'mov_text'} - {mkv_subtitle_codec}:
+                    continue
+                index = len(expected['streams'])
+                disposition = {flag: value if flag != 'default' else 0
+                               for flag, value in original['disposition'].items()}
+                flags = '+'.join(key for key, value in disposition.items() if value)
+                tags = user_tags(original)
+                format_name = {'subrip': 'SRT', 'ass': 'ASS'}[mkv_subtitle_codec]
+                title = auto_track_title(original, original, None, title_languages.get(original['index']))
+                tags['title'] = f'{title} · {format_name}'
+                command.extend(('-map', f'0:{original["index"]}', f'-c:{index}', mkv_subtitle_codec,
+                                f'-map_metadata:s:{index}', f'0:s:{original["index"]}',
+                                f'-metadata:s:{index}', f'title={tags["title"]}',
+                                f'-disposition:{index}', flags or '0'))
+                expected['streams'].append({'index': index, 'codec_name': mkv_subtitle_codec,
+                                            'codec_type': 'subtitle', 'disposition': disposition, 'tags': tags})
+                mkv_subtitle_inputs.append((original, index))
         links = {}
         rewrite_fallbacks = False
         if extension == '.mp4':
@@ -523,6 +548,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             finish_mp4_fallbacks(partial, links, faststart)
         colors = {len(planned) + i: ranges for i, (srt, _) in enumerate(reviewed_inputs)
                   if (ranges := reviewed_text_colors(srt))}
+        if extension == '.mp4':
+            colors.update({i: ranges for i, (stream, _, _) in enumerate(planned)
+                           if stream.get('codec_name') == 'subrip'
+                           and (ranges := reviewed_text_colors(source, stream['index']))})
         if subtitle_positions or colors:
             report('Writing and verifying positioned timed text…')
             positioned = {len(planned) + i: subtitle_positions[stream['index']]
@@ -574,6 +603,38 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             cues = subtitle_cues(path, 0)
             if not cues or cues != subtitle_cues(partial, written['index']):
                 raise RuntimeError(f'{Path(path).name} changed subtitle text or cue timing.')
+        for original, index in mkv_subtitle_inputs:
+            cues = subtitle_cues(source, original['index'])
+            if not cues or cues != subtitle_cues(partial, tracks[index]['index']):
+                raise RuntimeError(f'Track {original["index"] + 1} changed text or timing in its subtitle companion.')
+        if cea_companions:
+            report('Encoding CEA-708 and CEA-608 from the timed-text tracks…')
+            inputs, languages = [], {}
+            for stream in tracks:
+                if stream.get('codec_name') != 'mov_text':
+                    continue
+                index = stream['index']
+                cues = subtitle_cues(partial, index)
+                if cues.strip():
+                    srt = Path(stage) / f'caption-{index}.srt'
+                    srt.write_text(cues, encoding='utf-8')
+                    inputs.append(srt)
+                    languages[str(srt)] = user_tags(stream).get('language', 'und')
+            if not inputs:
+                raise RuntimeError('No nonempty timed-text track was available for CEA encoding.')
+            captioned = Path(stage) / 'with-captions.mp4'
+            attach_caption_files(partial, captioned, inputs, languages)
+            optimized = Path(stage) / 'caption-faststart.mp4'
+            run(tool('qt-faststart'), str(captioned), str(optimized))
+            with captioned.open('rb') as original, optimized.open('rb') as optimized_file:
+                _, original_index, _ = caption_tracks.movie_index(original)
+                _, optimized_index, _ = caption_tracks.movie_index(optimized_file)
+            if (not library.movie_layout(optimized)['fast_start']
+                    or packet_hashes(optimized) != packet_hashes(captioned)
+                    or caption_tracks.linked_captions(original_index) != caption_tracks.linked_captions(optimized_index)
+                    or library.mp4_fallbacks(captioned) != library.mp4_fallbacks(optimized)):
+                raise RuntimeError('Captioned MP4 failed Fast Start verification.')
+            optimized.replace(partial)
         if pgs_tracks:
             report('Extracting and verifying original PGS subtitle sidecars…')
             sidecars = Path(stage) / 'subtitles'
@@ -594,7 +655,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     default_summary = f'\nDefault audio track: {default_index + 1}.' if default_index is not None else ''
     fallback_summary = f'\nMP4 fallback links verified: {len(links)}.' if links else ''
     subtitle_summary = f'\nVerified PGS sidecars: {len(pgs_tracks)}.' if pgs_tracks else ''
-    return (f'Saved and verified {len(tracks)} tracks, including {added_aac} new AAC tracks '
+    caption_count = 2 * len(inputs) if cea_companions else 0
+    if caption_count:
+        subtitle_summary += f'\nVerified CEA caption tracks: {caption_count}.'
+    return (f'Saved and verified {len(tracks) + caption_count} tracks, including {added_aac} new AAC tracks '
             f'and {len(alac_indices)} new ALAC tracks.{default_summary}{fallback_summary}{subtitle_summary}\n{destination}')
 
 
@@ -640,9 +704,9 @@ def subtitle_rectangle(canvas, box, video_size, crop=None):
             round((y + box_height) * height / h), round((x + box_width) * width / w))
 
 
-def reviewed_text_colors(path):
+def reviewed_text_colors(path, index=0):
     results = {}
-    for block in subtitle_cues(path, 0).strip().split('\n\n'):
+    for block in subtitle_cues(path, index).strip().split('\n\n'):
         lines = block.splitlines()
         if len(lines) < 3 or '<font color=' not in block:
             continue
@@ -2177,7 +2241,7 @@ def attach_caption_files(source, destination, inputs, languages=None):
                     '/Library/Frameworks/GStreamer.framework/Versions/1.0/bin'))
                 if not launcher:
                     raise RuntimeError('SRT-to-CEA needs GStreamer with the closedcaption and rsclosedcaption plugins.')
-                rate = Fraction(video_streams[0]['avg_frame_rate'])
+                rate = Fraction(video_streams[0]['r_frame_rate'])
                 encodes = stage / f'cea-{index}'
                 encodes.mkdir()
                 paths = caption_tracks.encode_srt(launcher, path, encodes, rate)
@@ -2199,8 +2263,11 @@ def attach_caption_files(source, destination, inputs, languages=None):
         if not donors:
             raise RuntimeError('Select at least one caption file.')
         donors.sort(key=lambda entry: entry[1]['codec_tag_string'] != 'c708')
+        chapters = chapter_index_streams(source, before)
+        subtitle_ids = {int(stream['id'], 0) for stream in before['streams']
+                        if stream['codec_type'] == 'subtitle' and stream['index'] not in chapters}
         new_ids = caption_tracks.attach(output, [(path, int(stream['id'], 0), language)
-                                                 for path, stream, language in donors], videos)
+                                                 for path, stream, language in donors], videos, subtitle_ids)
         captions = [dict(stream, tags={**stream.get('tags', {}), 'language': language}) if language else stream
                     for _, stream, language in donors]
         library.write_mp4_track_names(output, {
@@ -2245,6 +2312,9 @@ def attach_caption_files(source, destination, inputs, languages=None):
         links, groups = library.mp4_fallbacks(output)
         if links != original_links or any(groups.get(key) != group for key, group in original_groups.items()):
             raise RuntimeError('The existing fallback links or alternate groups changed.')
+        caption_groups = {groups[track_id] for track_id in new_ids}
+        if len(caption_groups) != 1 or 0 in caption_groups:
+            raise RuntimeError('The new caption tracks did not retain their alternate group.')
         os.link(output, destination)
     return f'Attached and verified {len(new_ids)} caption tracks.\n{destination}'
 
@@ -2552,6 +2622,32 @@ def library_ui(source, log_path):
                        output, log_path)
 
 
+def remux_preset_path():
+    return Path.home() / 'Library/Application Support/MacRemuxHelper/remux-preset.json'
+
+
+def read_remux_preset():
+    try:
+        data = json.loads(remux_preset_path().read_text(encoding='utf-8'))
+        if (isinstance(data, dict) and data.get('container') in ('MKV', 'MP4')
+                and all(type(data.get(key)) is bool for key in
+                        ('auto_titles', 'copy_audio', 'timed_text', 'cea_companions'))
+                and data.get('mkv_subtitle_codec') in (None, 'subrip', 'ass')):
+            return data
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def save_remux_preset(data):
+    destination = remux_preset_path()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as folder:
+        staged = Path(folder) / destination.name
+        staged.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+        staged.replace(destination)
+
+
 def main(source_path=None):
     log_path, log_handler = start_run_log()
     progress(f'Run log: {log_path}')
@@ -2596,22 +2692,33 @@ def main(source_path=None):
         visible = summary.splitlines()[:14]
         if len(visible) < len(summary.splitlines()):
             visible.append('Full track list is in the Terminal window.')
-        choice = dialog('return button returned of (display dialog (item 1 of argv) '
-                        'with title "Meedya Remux Helper" buttons {"Close", "MKV", "MP4"} '
-                        'default button (item 2 of argv) cancel button "Close")', '\n'.join(visible),
-                        source.suffix[1:].upper())
+        preset = read_remux_preset()
+        if preset:
+            selection = dialog('return button returned of (display dialog (item 1 of argv) '
+                               'buttons {"Cancel", "Customize", "Use Preset"} '
+                               'default button "Use Preset" cancel button "Cancel")',
+                               f'Use the saved {preset["container"]} remux settings?\n\n' + '\n'.join(visible))
+            if selection is None:
+                return
+            if selection != 'Use Preset':
+                preset = None
+        choice = preset['container'] if preset else dialog(
+            'return button returned of (display dialog (item 1 of argv) '
+            'with title "Meedya Remux Helper" buttons {"Close", "MKV", "MP4"} '
+            'default button (item 2 of argv) cancel button "Close")', '\n'.join(visible),
+            source.suffix[1:].upper())
         if choice is None:
             return
         extension = '.mkv' if choice == 'MKV' else '.mp4'
         approved_audio_changes = {}
-        options = choose_aac(source, extension, approved_audio_changes)
+        options = {} if preset and preset['copy_audio'] else choose_aac(source, extension, approved_audio_changes)
         if options is None:
             return
-        alac_tracks = choose_alac(source, extension, approved_audio_changes)
+        alac_tracks = set() if preset and preset['copy_audio'] else choose_alac(source, extension, approved_audio_changes)
         if alac_tracks is None:
             return
-        auto_titles = False
-        if any(is_motion_video(stream) or stream['codec_type'] in {'audio', 'subtitle'}
+        auto_titles = bool(preset and preset['auto_titles'])
+        if not preset and any(is_motion_video(stream) or stream['codec_type'] in {'audio', 'subtitle'}
                for stream in movie['streams']):
             naming = dialog('return button returned of (display dialog (item 1 of argv) '
                             'buttons {"Cancel", "Keep Current Titles", "Auto-Title Tracks"} '
@@ -2622,9 +2729,20 @@ def main(source_path=None):
                 return
             auto_titles = naming == 'Auto-Title Tracks'
         same_format = extension == source.suffix.lower() and same_container(movie, extension)
+        mkv_subtitle_codec = None
+        if extension == '.mkv' and any(s.get('codec_name') in {'subrip', 'ass', 'ssa', 'mov_text'} for s in movie['streams']):
+            if preset:
+                mkv_subtitle_codec = preset.get('mkv_subtitle_codec')
+            else:
+                subtitles = dialog('return button returned of (display dialog (item 1 of argv) '
+                                   'buttons {"Copy Only", "Add SRT", "Add ASS"} '
+                                   'default button "Copy Only" cancel button "Copy Only")',
+                                   'Keep the original subtitle tracks and optionally add text companions. '
+                                   'The app checks decoded text and timing. Placement and advanced styling may differ.')
+                mkv_subtitle_codec = {'Add SRT': 'subrip', 'Add ASS': 'ass'}.get(subtitles)
         track_changes = any(options.values()) or bool(alac_tracks)
         replacing = False
-        if same_format and not (auto_titles or track_changes or chapter_changes):
+        if same_format and not (auto_titles or track_changes or chapter_changes or mkv_subtitle_codec):
             save = dialog('return button returned of (display dialog (item 1 of argv) '
                           'buttons {"Done", "Save New Copy"} default button "Done" cancel button "Done")',
                           f'No track changes were requested. Your existing {extension[1:].upper()} is ready to use.')
@@ -2640,7 +2758,7 @@ def main(source_path=None):
             if save is None:
                 return
             replacing = save == 'Update Existing File'
-        if replacing and auto_titles and not (track_changes or chapter_changes):
+        if replacing and auto_titles and not (track_changes or chapter_changes or mkv_subtitle_codec):
             edit_tools = mkv_title_edit_tools(source, movie, extension, options, alac_tracks)
             if extension == '.mp4' or edit_tools:
                 try:
@@ -2703,15 +2821,28 @@ def main(source_path=None):
                                 if geometry is None:
                                     return
                                 subtitle_positions[stream['index']] = geometry
-        if extension == '.mp4' and any(s.get('codec_name') == 'subrip' for s in movie['streams']):
+        timed_text = extension == '.mp4' and any(s.get('codec_name') == 'subrip' for s in movie['streams'])
+        cea_companions = False
+        if timed_text and not (preset and preset['timed_text']):
             subtitles = dialog('return button returned of (display dialog (item 1 of argv) '
                                'buttons {"Cancel", "Convert Subtitles"} '
                                'default button "Convert Subtitles" cancel button "Cancel")',
-                               'Convert the SubRip tracks to MP4 timed text? The app checks subtitle text '
-                               'and cue timing after conversion. SubRip formatting support can differ. '
+                               'Convert the SubRip tracks to MP4 timed text? The app verifies text and cue timing. '
                                'MP4 may enable the first subtitle when the source has no default.')
             if subtitles is None:
                 return
+        if extension == '.mp4' and not replacing and (timed_text or reviewed_subtitles):
+            if preset:
+                cea_companions = preset['cea_companions']
+            else:
+                captions = dialog('return button returned of (display dialog (item 1 of argv) '
+                                  'buttons {"Cancel", "Timed Text Only", "Also Add CEA"} '
+                                  'default button "Timed Text Only" cancel button "Cancel")',
+                                  'Also encode CEA-708 and CEA-608 for the timed-text tracks? '
+                                  'This requires GStreamer. Caption wrapping, styles and timing may differ.')
+                if captions is None:
+                    return
+                cea_companions = captions == 'Also Add CEA'
         destination = source if replacing else dialog('return POSIX path of (choose file name with prompt "Save a new copy" '
                              'default name (item 1 of argv))', f'{source.stem} - remux{extension}')
         if destination is None:
@@ -2736,7 +2867,20 @@ def main(source_path=None):
                         alac_tracks, approved_audio_changes, auto_titles=auto_titles,
                         confirm_fallbacks=confirm_existing_fallbacks, replace_revision=revision if replacing else None,
                         pgs_sidecars=pgs_sidecars, pgs_ocr=pgs_ocr, reviewed_subtitles=reviewed_subtitles,
-                        subtitle_positions=subtitle_positions, subtitle_crop=subtitle_crop)
+                        subtitle_positions=subtitle_positions, subtitle_crop=subtitle_crop,
+                        cea_companions=cea_companions, mkv_subtitle_codec=mkv_subtitle_codec)
+        if not preset:
+            save = dialog('return button returned of (display dialog (item 1 of argv) '
+                          'buttons {"No", "Save Preset"} default button "No" cancel button "No")',
+                          'Save the format, track naming and subtitle choices for future remuxes? '
+                          'Audio choices will be asked per track if you added or replaced audio.')
+            if save == 'Save Preset':
+                try:
+                    save_remux_preset({'container': choice, 'auto_titles': auto_titles,
+                                       'copy_audio': not track_changes, 'timed_text': timed_text,
+                                       'cea_companions': cea_companions, 'mkv_subtitle_codec': mkv_subtitle_codec})
+                except OSError as error:
+                    progress(f'The export was saved. Could not save the preset: {error}')
         output = Path(destination).resolve()
         confirm_completion('Verified remux', message, output.parent, log_path,
                            package_source=output if extension == '.mp4' else None)
