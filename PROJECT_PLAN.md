@@ -110,9 +110,9 @@ The original Codex thread `01a1f0d8-f2e9-7e60-b991-aa21aa66d350` used a folder n
 
 | Area | Already in the helper | Work to finish |
 | --- | --- | --- |
-| Subtitle extraction and authoring | Verified PGS sidecars, Vision OCR drafts, positioned TTML with sampled colour, reviewed SRT import with optional positioned tx3g, and separate CEA-608/708 authoring with 708 compatibility data and ordered video references. | Fuller cue-level review for music notes and italics, playback and fallback checks in AVFoundation and target players, and VobSub, DVB and teletext. [Issue #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11) |
-| Audio, video and preservation | AAC True VBR, ALAC, verified copy, explicit audio fallback references, video and audio auto-titles, and confirmed qualifying FLAC removal in a package. | Generalize reviewed track ordering, optional FLAC generation, and the file-specific Pro Logic II downmix. Check 7.1 ALAC layout in players, multi-video HDR, attachments and existing caption preservation. [Issue #10](https://github.com/MeedyaSuite/MacRemuxHelper/issues/10) |
-| Tags and packaging | Optional Apple movie and episode lookup, IMDb local movie search, TheTVDB episode lookup, manual provider IDs, embedded rating and Apple tag preservation, artwork, NFO, manifest, TV Plex hints, Jellyfin trickplay and Fast Start. | Live authenticated TVDB and Finder acceptance, sourced regional ratings, and tested player-specific XML and .vsmeta exports. [Issue #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12) |
+| Subtitle extraction and authoring | Verified PGS sidecars, Vision OCR drafts, positioned TTML and tx3g, reviewed SRT import, SRT/ASS companions in MKV, and separate CEA-608/708 authoring with video references. | Fuller OCR review for music notes and character-level style, bitmap repositioning and VobSub/DVB/teletext conversion, styled and positioned CEA, and playback and fallback checks. [Issue #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11) |
+| Audio, video and preservation | AAC True VBR, ALAC, FLAC, manual ordering, selected ALAC replacement, Pro Logic II stereo companions, explicit fallback references, auto-titles, and qualifying FLAC removal. | Check 7.1 ALAC speaker assignment, automatic fallback and matrix switching on playback hardware, multi-video HDR, attachments, and preservation of existing caption tracks when remuxing. [Issue #10](https://github.com/MeedyaSuite/MacRemuxHelper/issues/10) |
+| Tags and packaging | Apple, IMDb, TMDB and TheTVDB lookup, manual provider IDs, optional Apple/TMDB artwork and TMDB regional certifications, local artwork, NFO and manifest, TV Plex hints, Jellyfin trickplay and Fast Start. | Live authenticated TMDB and TVDB, Finder acceptance and player-specific XML and .vsmeta exports. [Issue #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12) |
 
 Apple numeric movie ID and public movie and episode URL requests passed live checks. Apple title requests returned no results for the tested titles. IMDb title/year matching passed with a compressed dataset fixture. TheTVDB login, show selection and episode application passed with mocked provider responses.
 
@@ -139,3 +139,10 @@ Reviewed MP4 subtitle spans passed italic, underline and RGB readback at millise
 - A two-video MP4 remux passed with timed text, CEA-708 and CEA-608, shared ordered references on both video tracks, Fast Start, unchanged video packets and CEA-608 text readback. Verify native 708 rendering in target players.
 - SRT-to-ASS and ASS-to-SRT MKV companions passed text and timing verification with the original tracks retained. DVB-SUB stream copy remains available. A PGS-to-DVB-SUB probe produced invalid cue timing. Keep conversion open pending a verifiable renderer or encoder path.
 - Preset save and readback passed. Test the full Finder choice flow and confirm replacement and per-file inputs are always explicit.
+
+## 15. Verify restored audio and catalogue options
+
+- Manual reordering and FLAC generation passed in MKV and MP4. The archived 7.1 TrueHD sample produced 24-bit FLAC with identical PCM. Selected ALAC replacement passed in both containers, retaining the donor.
+- A generated 7.1 source passed AC-3 and AAC Pro Logic II export, timing, packet and AC-3 flag checks. Receiver auto-selection remains pending.
+- TMDB selection, IDs, artwork URL and regional rating import passed with mocked responses. A public Apple poster download passed. Authenticated TMDB and TheTVDB testing remain pending.
+- Native CEA-708 rendered through GStreamer with 608 compatibility decoding disabled. Target-player fallback remains pending.

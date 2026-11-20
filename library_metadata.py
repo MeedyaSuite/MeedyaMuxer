@@ -532,7 +532,8 @@ def apple_tv_page(url, episode):
         raise ValueError(f'Apple TV did not return the requested {kind}.')
     title = re.sub(r'\s+-\s+Apple\s+TV\s*$', '', values['og:title'])
     entry = {'trackName': title, 'appleTVId': content_id, 'trackViewUrl': canonical,
-             'releaseDate': values.get('og:video:release_date', '')}
+             'releaseDate': values.get('og:video:release_date', ''),
+             'artworkUrl100': values.get('og:image')}
     if episode:
         label = re.fullmatch(r'(.+) - (.+) \((?:Season|Series) (\d+), Episode (\d+)\)', title)
         if not label:
@@ -570,6 +571,65 @@ def imdb_movies(dataset, phrase):
 
 
 TVDB_API = 'https://api4.thetvdb.com/v4'
+TMDB_API = 'https://api.themoviedb.org/3'
+
+
+def tmdb_movies(token, phrase):
+    if phrase.isascii() and phrase.isdecimal():
+        values = [catalog_json(TMDB_API, f'/movie/{phrase}', token=token)]
+    else:
+        year = re.search(r'\(((?:19|20)\d{2})\)\s*$', phrase)
+        params = {'query': phrase[:year.start()].strip() if year else phrase, 'include_adult': 'false'}
+        if year:
+            params['primary_release_year'] = year[1]
+        values = catalog_json(TMDB_API, '/search/movie', params, token=token)['results']
+    return [entry for entry in values if isinstance(entry.get('id'), int) and entry.get('title')]
+
+
+def tmdb_movie_details(token, identifier):
+    return catalog_json(TMDB_API, f'/movie/{int(identifier)}',
+                        {'append_to_response': 'release_dates,external_ids'}, token=token)
+
+
+def tmdb_regional_ratings(entry):
+    source = f'https://www.themoviedb.org/movie/{entry["id"]}/releases'
+    ratings = []
+    seen = set()
+    for country in entry.get('release_dates', {}).get('results', []):
+        territory = country.get('iso_3166_1', '')
+        if not re.fullmatch(r'[A-Z]{2}', territory):
+            continue
+        for release in country.get('release_dates', []):
+            label = release.get('certification', '').strip()
+            kind = release.get('type')
+            key = territory, label, kind
+            if label and kind in {2, 3, 4, 5, 6} and key not in seen:
+                seen.add(key)
+                ratings.append({'territory': territory, 'label': label, 'release_type': kind, 'source': source})
+    return ratings
+
+
+def catalog_artwork(url):
+    def allowed(value):
+        address = urllib.parse.urlsplit(value)
+        return (address.scheme == 'https' and address.port in (None, 443)
+                and not address.username and not address.password and
+                (address.hostname == 'image.tmdb.org' or
+                 (address.hostname or '').endswith('.mzstatic.com')))
+    if not allowed(url):
+        raise ValueError('The artwork URL is outside the supported catalog image servers.')
+    limit = 16 * 1024 * 1024
+    with urllib.request.urlopen(url, timeout=20) as response:
+        if not allowed(response.geturl()):
+            raise ValueError('The artwork was redirected outside the supported image servers.')
+        image = response.read(limit + 1)
+    if len(image) > limit:
+        raise ValueError('The catalog artwork is too large.')
+    if image.startswith(b'\xff\xd8\xff'):
+        return '.jpg', image
+    if image.startswith(b'\x89PNG\r\n\x1a\n'):
+        return '.png', image
+    raise ValueError('The catalog did not return JPEG or PNG artwork.')
 
 
 def tvdb_login(api_key, pin):

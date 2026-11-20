@@ -258,6 +258,7 @@ def verify_contiguous_audio(path, stream):
                     expected = start + Fraction(int(fields['nb_samples']), rate)
                 if process.wait() or errors.tell() or expected is None:
                     raise ValueError('The audio timeline could not be verified for Apple ALAC staging.')
+                return expected
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -287,7 +288,8 @@ def verify_container(movie, extension, label='Output'):
 def remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
-          cea_companions=False, mkv_subtitle_codec=None):
+          cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
+          alac_replacements=None, matrix_tracks=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -316,6 +318,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     aac_actions = aac_actions or {}
     approved_audio_changes = approved_audio_changes or {}
     alac_tracks = set(alac_tracks or ())
+    flac_tracks = set(flac_tracks or ())
+    matrix_tracks = set(matrix_tracks or ())
     LOG.info('Remux source: %s. Destination: %s. AAC choices: %s. ALAC tracks: %s.',
              source, destination, aac_actions, sorted(alac_tracks))
     LOG.info('Source container: %s. Tracks (index, type, codec): %s. Chapters: %d.',
@@ -340,21 +344,49 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     if reviewed_subtitles.keys() - pgs_indices:
         raise RuntimeError('Reviewed subtitles must be matched to a PGS track being exported.')
     check_mux_compatibility(before, extension, pgs_sidecars)
-    if (set(aac_actions) | alac_tracks) - ({s['index'] for s in before['streams']} - chapter_indices):
+    source_streams = {stream['index']: stream for stream in before['streams']}
+    alac_replacements = alac_replacements or {}
+    valid_replacements = alac_replacement_pairs(before)
+    for slot, donor in alac_replacements.items():
+        if (slot, donor) not in valid_replacements or slot in aac_actions or slot in flac_tracks:
+            raise ValueError('The ALAC replacement source and slot do not have matching audio properties.')
+        old, lossless = source_streams[slot], source_streams[donor]
+        verify_track_offset(old, lossless)
+        tolerance = max(Fraction(old['time_base']), Fraction(lossless['time_base']))
+        if abs(verify_contiguous_audio(source, old) - verify_contiguous_audio(source, lossless)) > tolerance:
+            raise ValueError('The ALAC replacement and the old track have different end times.')
+    if track_order is not None and (len(track_order) != len(source_streams) or set(track_order) != source_streams.keys()):
+        raise ValueError('Track order must list each original track exactly once.')
+    if (set(aac_actions) | alac_tracks | flac_tracks | matrix_tracks) - (source_streams.keys() - chapter_indices):
         raise ValueError('An audio conversion refers to an unknown track.')
     layouts = {}
-    if alac_tracks:
+    if alac_tracks or alac_replacements:
         layouts['alac'] = encoder_layouts('alac')
+    if flac_tracks:
+        layouts['flac'] = encoder_layouts('flac')
     if any(aac_actions.values()):
         layouts['aac'] = encoder_layouts('aac_at')
     planned = []
     targets = {}
-    for stream in before['streams']:
+    for stream in (source_streams[index] for index in track_order or source_streams):
         stream_index = stream['index']
         if stream_index in chapter_indices or stream_index in pgs_indices:
             continue
         action = aac_actions.get(stream_index)
         add_alac = stream_index in alac_tracks
+        add_flac = stream_index in flac_tracks
+        if stream_index in alac_replacements:
+            if stream_index in matrix_tracks:
+                raise ValueError('Choose either ALAC replacement or a matrix companion for this track.')
+            donor = source_streams[alac_replacements[stream_index]]
+            target, reason = companion_parameters(donor, 'alac', layouts['alac'])
+            if reason or target['changes']:
+                raise ValueError(reason or 'ALAC replacement requires exact sample parameters.')
+            if target['depth'] < int(stream.get('bits_per_raw_sample') or 0):
+                raise ValueError('The replacement would reduce the existing ALAC bit depth.')
+            targets[len(planned)] = target
+            planned.append((stream, 'alac', True))
+            continue
         if action not in (None, 'add', 'replace') or (action and
                 (stream['codec_type'] != 'audio' or stream.get('codec_name') == 'aac')):
             raise ValueError('Invalid AAC action.')
@@ -362,13 +394,15 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                     or is_lossless_source(stream)
                                     or audio_preservation_status(source, stream) != 'plain'):
             raise ValueError('Replacement requires verified plain stereo without detected playback metadata.')
-        if add_alac and not is_lossless_source(stream):
-            raise ValueError('ALAC companions require a supported lossless audio source.')
-        if (action or add_alac) and needs_spatial_render(stream, iamf_tracks):
+        if ((add_alac or add_flac) and not is_lossless_source(stream)
+                or add_alac and stream.get('codec_name') == 'alac'
+                or add_flac and stream.get('codec_name') == 'flac'):
+            raise ValueError('Lossless companions require a supported lossless audio source.')
+        if (action or add_alac or add_flac) and needs_spatial_render(stream, iamf_tracks):
             raise ValueError('This spatial audio needs a rendered mix before a companion can be created.')
         if action != 'replace':
             planned.append((stream, None, False))
-        for codec, selected in (('aac', action), ('alac', add_alac)):
+        for codec, selected in (('aac', action), ('alac', add_alac), ('flac', add_flac)):
             if not selected:
                 continue
             target, reason = companion_parameters(stream, codec, layouts[codec])
@@ -380,6 +414,18 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 raise ValueError('A conversion with changed audio parameters must keep the original track.')
             targets[len(planned)] = target
             planned.append((stream, codec, codec == 'aac' and action == 'replace'))
+        if stream_index in matrix_tracks:
+            if action or not matrix_source(stream, iamf_tracks):
+                raise ValueError('Matrix companions need a supported multichannel source without another AAC conversion.')
+            rate = int(stream['sample_rate'])
+            if highest_aac_rate(rate, 'stereo', 's16') != rate:
+                raise ValueError('AudioToolbox AAC cannot encode this stereo matrix at the source sample rate.')
+            for codec, sample_format in (('ac3', 'fltp'), ('aac', 's16')):
+                targets[len(planned)] = {'layout': 'stereo', 'channels': 2, 'rate': rate,
+                                         'sample_format': sample_format,
+                                         'filter': 'aresample=out_chlayout=stereo:matrix_encoding=dplii',
+                                         'matrix': True}
+                planned.append((stream, codec, False))
     with tempfile.TemporaryDirectory(prefix='.meedya-remux-', dir=destination.parent) as stage:
         partial = Path(stage, f'media{extension}')
         report('Copying tracks and encoding selected audio companions…')
@@ -388,10 +434,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         for index, (stream, codec, _) in enumerate(planned):
             if codec != 'alac' or not targets[index]['apple_encoder']:
                 continue
-            if stream.get('start_time') is None:
+            encode_source = source_streams[alac_replacements.get(stream['index'], stream['index'])]
+            if encode_source.get('start_time') is None:
                 raise ValueError(f'Track {stream["index"] + 1} has no offset for staging Apple ALAC.')
             report(f'Encoding track {stream["index"] + 1} at {targets[index]["depth"]} bits with Apple ALAC…')
-            encoded = stage_apple_alac(source, stream, targets[index], Path(stage))
+            encoded = stage_apple_alac(source, encode_source, targets[index], Path(stage))
             apple_inputs[index] = len(apple_inputs) + 1
             command.extend(('-itsoffset', stream['start_time'], '-i', str(encoded)))
         reviewed_inputs = []
@@ -421,7 +468,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             if index in apple_inputs:
                 command.extend(('-map', f'{apple_inputs[index]}:a:0'))
             else:
-                command.extend(('-map', f'0:{stream["index"]}'))
+                command.extend(('-map', f'0:{alac_replacements.get(stream["index"], stream["index"])}'))
             command.extend((f'-map_metadata:s:{index}', f'0:s:{stream["index"]}'))
             predicted = deepcopy(stream)
             predicted['index'] = index
@@ -441,7 +488,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 predicted['channel_layout'] = target['layout']
                 predicted['channels'] = target['channels']
                 predicted['sample_rate'] = str(target['rate'])
-                if codec == 'alac':
+                if codec in {'alac', 'flac'}:
                     predicted['bits_per_raw_sample'] = str(target['depth'])
                 if not replace:
                     predicted['disposition']['default'] = 0
@@ -451,7 +498,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if not title:
                     label = f'{codec.upper()} ({layout})' if layout else codec.upper()
                     title = handler_name or title_case_track_label(label)
-                if target['channels'] < stream['channels']:
+                if target.get('matrix'):
+                    title = ('Dolby Digital' if codec == 'ac3' else 'AAC') + ' with Dolby Pro Logic II'
+                elif target['channels'] < stream['channels']:
                     title += ' Downmix'
                 tags = predicted['tags'] = source_tags.copy()
                 tags['title'] = title
@@ -462,7 +511,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     if codec == 'aac':
                         command.extend((f'-c:{index}', 'aac_at', f'-aac_at_mode:{index}', 'vbr', f'-q:{index}', '9'))
                     else:
-                        command.extend((f'-c:{index}', 'alac'))
+                        command.extend((f'-c:{index}', codec))
+                        if codec == 'ac3' and target.get('matrix'):
+                            command.extend((f'-dsur_mode:{index}', 'on', f'-b:{index}', '448k'))
+                        if codec == 'flac':
+                            command.extend((f'-bits_per_raw_sample:{index}', str(target['depth'])))
                     command.extend((f'-ar:{index}', str(target['rate']), f'-sample_fmt:{index}', target['sample_format']))
                     if target['filter']:
                         command.extend((f'-filter:{index}', target['filter']))
@@ -484,6 +537,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             renamed = video_titles.get(stream['index'])
             if auto_titles and stream['codec_type'] in {'audio', 'subtitle'}:
                 renamed = auto_track_title(stream, predicted, codec, title_languages.get(stream['index']))
+                if codec and targets[index].get('matrix'):
+                    language, _ = audio_language_and_role(stream)
+                    label = language_display_name(title_languages.get(stream['index']) or language)
+                    renamed = f'{title_case_track_label(label)} · {title}'
             if renamed:
                 tags = predicted['tags'] = user_tags(predicted)
                 tags['title'] = renamed
@@ -579,19 +636,29 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     raise RuntimeError(f'Track {original["index"] + 1} changed subtitle text or cue timing.')
                 continue
             verify_track_offset(original, written)
+            if codec and targets[index].get('matrix'):
+                frame_samples = 1536 if codec == 'ac3' else 1024
+                duration_error = abs(verify_contiguous_audio(source, original) -
+                                     verify_contiguous_audio(partial, written))
+                if duration_error > Fraction(frame_samples, int(written['sample_rate'])):
+                    raise ValueError('The stereo matrix changed the audio end time by more than one codec frame.')
             if codec == 'aac':
                 if written.get('profile') != 'LC' or not output_hash.get(written['index']):
                     raise ValueError('AAC-LC encoding could not be verified.')
-            elif codec == 'alac':
-                report(f'Comparing decoded PCM for the ALAC companion to track {original["index"] + 1}…')
+            elif codec == 'ac3' and targets[index].get('matrix'):
+                if scan_stereo_bitstream(partial, written) != 'matrix':
+                    raise ValueError('The AC-3 stereo matrix flag could not be verified.')
+            elif codec in {'alac', 'flac'}:
+                report(f'Comparing decoded PCM for the {codec.upper()} companion to track {original["index"] + 1}…')
                 target = targets[index]
                 pcm_codec = (f'pcm_s{target["depth"]}le' if target['depth_reduced'] and not target['apple_encoder']
                              else 'pcm_s32le')
+                donor_index = alac_replacements.get(original['index'], original['index'])
                 if (not output_hash.get(written['index']) or
-                        decoded_pcm_hash(source, original['index'], pcm_codec, target['filter']) !=
+                        decoded_pcm_hash(source, donor_index, pcm_codec, target['filter']) !=
                         decoded_pcm_hash(partial, written['index'], pcm_codec,
                                          decoder='alac_at' if index in apple_inputs else None)):
-                    raise ValueError(f'ALAC PCM differs from source track {original["index"] + 1}.')
+                    raise ValueError(f'{codec.upper()} PCM differs from source track {original["index"] + 1}.')
             elif source_hash.get(original['index']) != output_hash.get(written['index']):
                 raise RuntimeError(f'Track {original["index"] + 1} packet payload changed.')
             elif original['codec_type'] == 'audio' and (is_spatial_audio(original) or original['index'] in iamf_tracks):
@@ -652,14 +719,17 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             partial.chmod(stat.S_IMODE(source.stat().st_mode))
             replace_verified_source(partial, source, replace_revision)
     added_aac = sum(codec == 'aac' for _, codec, _ in planned)
+    added_flac = sum(codec == 'flac' for _, codec, _ in planned)
     default_summary = f'\nDefault audio track: {default_index + 1}.' if default_index is not None else ''
     fallback_summary = f'\nMP4 fallback links verified: {len(links)}.' if links else ''
     subtitle_summary = f'\nVerified PGS sidecars: {len(pgs_tracks)}.' if pgs_tracks else ''
     caption_count = 2 * len(inputs) if cea_companions else 0
+    flac_summary = f'\nVerified FLAC companions: {added_flac}.' if added_flac else ''
     if caption_count:
         subtitle_summary += f'\nVerified CEA caption tracks: {caption_count}.'
     return (f'Saved and verified {len(tracks) + caption_count} tracks, including {added_aac} new AAC tracks '
-            f'and {len(alac_indices)} new ALAC tracks.{default_summary}{fallback_summary}{subtitle_summary}\n{destination}')
+            f'and {len(alac_indices)} new ALAC tracks.{default_summary}{fallback_summary}'
+            f'{flac_summary}{subtitle_summary}\n{destination}')
 
 
 def subtitle_cues(path, index):
@@ -1136,7 +1206,7 @@ def is_lossless_source(stream):
     codec = stream.get('codec_name', '')
     if codec == 'dts':
         return stream.get('profile') in {'DTS-HD MA', 'DTS-HD MA + DTS:X', 'DTS-HD MA + DTS:X IMAX'}
-    return (codec in {'truehd', 'mlp', 'flac', 'ape', 'tta', 'tak', 'shorten', 'wmalossless'}
+    return (codec in {'truehd', 'mlp', 'alac', 'flac', 'ape', 'tta', 'tak', 'shorten', 'wmalossless'}
             or bool(re.fullmatch(r'pcm_[su](?:8|16|24|32)(?:le|be)?(?:_planar)?', codec)))
 
 
@@ -1648,6 +1718,8 @@ def auto_track_title(source, stream, encoded_codec, extended_language=None):
             parts.append('Subtitles')
         if flags.get('forced') or re.search(r'\bforced\b', label, re.I):
             parts.append('Forced')
+        if re.search(r'\bsing[\s-]*along\b|\bchant\b', label, re.I):
+            parts.append('Sing-Along')
     return ' · '.join(title_case_track_label(part) for part in parts)
 
 
@@ -1663,7 +1735,8 @@ def audio_fallback_kind(track):
 
 def plan_mp4_fallbacks(source, before, planned, streams, confirm):
     audio = {i: stream for i, stream in enumerate(streams) if stream['codec_type'] == 'audio'}
-    originals = {track['index']: i for i, (track, codec, _) in enumerate(planned) if i in audio and not codec}
+    originals = {track['index']: i for i, (track, codec, replace) in enumerate(planned)
+                 if i in audio and (not codec or (codec == 'alac' and replace))}
     roles = {i: audio_language_and_role(planned[i][0]) for i in audio}
     rules = {'truehd': 'eac3_atmos', 'dts_hd': 'alac', 'flac': 'alac', 'alac': 'aac',
              'ac3': 'aac', 'dts': 'aac', 'eac3': 'aac', 'eac3_atmos': 'alac'}
@@ -1771,6 +1844,25 @@ def default_audio_index(planned, iamf_tracks):
                                        entry[1].get('disposition', {}).get('default', 0)))[0]
 
 
+def alac_replacement_pairs(movie):
+    audio = [stream for stream in movie['streams'] if stream['codec_type'] == 'audio']
+    spatial_groups = iamf_track_indices(movie)
+    return [(old['index'], donor['index']) for old in audio
+            if old.get('codec_name') == 'alac' and not significant_side_data(old)
+            and old['index'] not in spatial_groups and not is_spatial_audio(old)
+            for donor in audio
+            if is_lossless_source(donor) and donor['index'] != old['index']
+            and not needs_spatial_render(donor, spatial_groups) and old.get('channel_layout')
+            and audio_language_and_role(old) == audio_language_and_role(donor)
+            and all(old.get(key) == donor.get(key) for key in ('channel_layout', 'channels', 'sample_rate'))]
+
+
+def matrix_source(stream, iamf_tracks):
+    return (is_lossless_source(stream) and stream.get('channels', 0) > 2 and stream.get('channel_layout')
+            and stream.get('sample_rate') in {'32000', '44100', '48000'}
+            and not needs_spatial_render(stream, iamf_tracks))
+
+
 def possible_audio_matches(track, streams, codec):
     layout = track.get('channel_layout')
     if not layout:
@@ -1870,6 +1962,13 @@ def companion_parameters(track, codec, layouts):
             rate = supported_rate
         if source_depth > depth:
             changes.append(f'AudioToolbox input precision: {source_depth} → {depth} bits before lossy AAC encoding.')
+    elif codec == 'flac':
+        if source_depth not in (16, 24):
+            return None, 'FLAC companions currently require a known 16- or 24-bit source.'
+        if channels > 8:
+            return None, 'FLAC supports at most eight channels.'
+        depth = source_depth
+        sample_format = 's16' if depth == 16 else 's32'
     else:
         if source_depth < 16:
             return None, 'The source bit depth is unknown or below the ALAC encoder’s minimum of 16 bits.'
@@ -1890,49 +1989,51 @@ def companion_parameters(track, codec, layouts):
             'apple_encoder': apple_encoder}, None
 
 
-def choose_alac(source, output_extension, approved_audio_changes=None):
+def choose_alac(source, output_extension, approved_audio_changes=None, codec='alac'):
     movie = probe(source)
     streams = [stream for stream in movie['streams'] if stream['codec_type'] == 'audio']
     iamf_tracks = iamf_track_indices(movie)
     candidates = [track for track in streams if is_lossless_source(track)
+                  and track.get('codec_name') != codec
                   and not needs_spatial_render(track, iamf_tracks)]
     tracks = set()
     if not candidates:
         return tracks
-    layouts = optional_encoder_layouts('alac', 'ALAC')
+    label_codec = codec.upper()
+    layouts = optional_encoder_layouts(codec, label_codec)
     if layouts is None:
         return None
     if not layouts:
         return tracks
     for track in candidates:
-        target, reason = companion_parameters(track, 'alac', layouts)
+        target, reason = companion_parameters(track, codec, layouts)
         if reason:
             if dialog('return button returned of (display dialog (item 1 of argv) '
                       'buttons {"Cancel", "Continue"} default button "Continue" cancel button "Cancel")',
-                      f'Track {track["index"] + 1} · ALAC unavailable\n\n{reason}\n\n'
+                      f'Track {track["index"] + 1} · {label_codec} unavailable\n\n{reason}\n\n'
                       'The original track will be kept.') is None:
                 return None
             continue
-        matches = possible_audio_matches(track, streams, 'alac')
-        evidence = (f'Possible existing ALAC companions ({", ".join(matches)}). Check that the mix is the same.\n\n'
+        matches = possible_audio_matches(track, streams, codec)
+        evidence = (f'Possible existing {label_codec} companions ({", ".join(matches)}). Check that the mix is the same.\n\n'
                     if matches else '')
         if target['changes']:
             evidence += '\n'.join(target['changes']) + '\n\n'
         label = track.get('profile') or track['codec_name'].upper()
         choice = dialog('return button returned of (display dialog (item 1 of argv) '
-                        'buttons {"Cancel", "Skip Track", "Add ALAC"} '
+                        f'buttons {{"Cancel", "Skip Track", "Add {label_codec}"}} '
                         'default button "Skip Track" cancel button "Cancel")',
                         f'Track {track["index"] + 1} · {label}\n\n{evidence}'
-                        f'Add an ALAC companion to the new {output_extension[1:].upper()}? '
+                        f'Add a {label_codec} companion to the new {output_extension[1:].upper()}? '
                         f'{target["layout"]}, {target["rate"]} Hz, {target["depth"]}-bit. '
-                        'The original track will be kept. The ALAC carries decoded audio samples. '
+                        'The original track will be kept. The companion carries decoded audio samples. '
                         'Any object or spatial metadata stays with the original.')
         if choice is None:
             return None
-        if choice == 'Add ALAC':
+        if choice == f'Add {label_codec}':
             tracks.add(track['index'])
             if approved_audio_changes is not None and target['changes']:
-                approved_audio_changes[(track['index'], 'alac')] = target
+                approved_audio_changes[(track['index'], codec)] = target
     return tracks
 
 
@@ -2101,6 +2202,9 @@ def confirm_completion(title, message, folder, log_path, package_source=None):
 def optional_encoder_layouts(encoder, label):
     try:
         layouts = encoder_layouts(encoder)
+        if encoder == 'flac' and not layouts:
+            layouts = {'mono', 'stereo', '3.0', 'quad', '4.0', '5.0', '5.0(side)',
+                       '5.1', '5.1(side)', '6.1', '7.1'}
         if layouts:
             return layouts
         message = 'The installed encoder does not report which layouts it supports.'
@@ -2381,13 +2485,19 @@ def lookup_library_metadata(record):
             full_title = clean[1]
     defaults = {'Apple': record['title'] if episode else re.sub(r'\s*\(\d{4}\)$', '', full_title),
                 other: record.get('show', '') if episode else full_title}
-    while len(used) < 2:
-        providers = [provider for provider in ('Apple', other) if provider not in used]
-        script = ', '.join(f'"Search {provider}"' for provider in providers)
-        choice = dialog('return button returned of (display dialog (item 1 of argv) '
-                        f'buttons {{"Done", {script}}} default button "Done" cancel button "Done")',
-                        'Look up catalog metadata for this package? Searches are optional. '
-                        'Only selected matches will be applied.')
+    if not episode:
+        defaults['TMDB'] = full_title
+    while len(used) < len(defaults):
+        providers = [provider for provider in defaults if provider not in used]
+        if len(providers) == 3:
+            selection = choose_catalog_result('Choose a catalog to search. Skip uses the existing metadata.', providers)
+            choice = f'Search {providers[selection]}' if selection is not None else None
+        else:
+            script = ', '.join(f'"Search {provider}"' for provider in providers)
+            choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                            f'buttons {{"Done", {script}}} default button "Done" cancel button "Done")',
+                            'Look up catalog metadata for this package? Searches are optional. '
+                            'Only selected matches will be applied.')
         if not choice or choice == 'Done':
             return
         provider = choice.removeprefix('Search ')
@@ -2439,6 +2549,8 @@ def lookup_library_metadata(record):
                         record.update(apple_classification='mpaa|PG-13|300|', certification='PG-13')
                     if entry.get('primaryGenreName') and not record.get('genres'):
                         record['genres'] = [entry['primaryGenreName']]
+                    if entry.get('artworkUrl100'):
+                        record.setdefault('catalog_artwork', {}).setdefault('poster', entry['artworkUrl100'])
                     used.add(provider)
             elif provider == 'IMDb':
                 dataset = Path.home() / 'Library/Application Support/MacRemuxHelper/title.basics.tsv.gz'
@@ -2462,6 +2574,44 @@ def lookup_library_metadata(record):
                         if not record.get('date') and re.fullmatch(r'\d{4}', year):
                             record['date'] = year
                     used.add(provider)
+            elif provider == 'TMDB':
+                token = os.getenv('TMDB_READ_TOKEN') or dialog(
+                    'return text returned of (display dialog "Enter your TMDB API read access token" '
+                    'default answer "" with hidden answer buttons {"Skip", "Continue"} '
+                    'default button "Continue" cancel button "Skip")')
+                if not token or not token.strip():
+                    used.add(provider)
+                    continue
+                entries = library.tmdb_movies(token.strip(), phrase)
+                selection = choose_catalog_result('Choose the matching TMDB movie.', [
+                    f'{entry["title"]} · {entry.get("release_date", "")} · {entry["id"]}' for entry in entries])
+                if selection is None:
+                    continue
+                entry = library.tmdb_movie_details(token.strip(), entries[selection]['id'])
+                record.setdefault('ids', {})['tmdb'] = str(entry['id'])
+                imdb = entry.get('external_ids', {}).get('imdb_id')
+                if imdb and re.fullmatch(r'tt\d+', imdb):
+                    record['ids'].setdefault('imdb', imdb)
+                record.setdefault('sources', {})['tmdb'] = f'https://www.themoviedb.org/movie/{entry["id"]}'
+                for key, value in (('title', entry.get('title')), ('date', entry.get('release_date')),
+                                   ('plot', entry.get('overview')), ('genres', [genre['name']
+                                    for genre in entry.get('genres', []) if genre.get('name')])):
+                    if value:
+                        record[key] = value
+                for key, role in (('poster_path', 'poster'), ('backdrop_path', 'fanart')):
+                    image = entry.get(key) or ''
+                    if re.fullmatch(r'/[A-Za-z0-9_-]+\.(?:jpg|png)', image):
+                        record.setdefault('catalog_artwork', {})[role] = 'https://image.tmdb.org/t/p/w1280' + image
+                ratings = library.tmdb_regional_ratings(entry)
+                if ratings and dialog(
+                        'return button returned of (display dialog (item 1 of argv) '
+                        'buttons {"Keep Existing", "Add Ratings"} default button "Keep Existing" '
+                        'cancel button "Keep Existing")',
+                        'Add these release-specific TMDB certifications alongside existing ratings?\n\n' +
+                        ', '.join(sorted({f'{item["territory"]} {item["label"]}' for item in ratings}))) == 'Add Ratings':
+                    current = record.setdefault('parental_age_rating', {'schema_version': 1, 'ratings': []})['ratings']
+                    current.extend(item for item in ratings if item not in current)
+                used.add(provider)
             else:
                 key = os.getenv('TVDB_API_KEY') or dialog(
                     'return text returned of (display dialog "Enter your TheTVDB API key" '
@@ -2542,6 +2692,24 @@ def library_ui(source, log_path):
             record.setdefault('ids', {})[provider] = value
 
     assets = library.local_artwork(source)
+    catalog_images = record.pop('catalog_artwork', {})
+    if catalog_images and dialog(
+            'return button returned of (display dialog (item 1 of argv) '
+            'buttons {"Keep Existing", "Download Artwork"} default button "Keep Existing" '
+            'cancel button "Keep Existing")',
+            'Download artwork from the selected catalog match? This will replace the corresponding '
+            'artwork in the new package.') == 'Download Artwork':
+        for role, url in catalog_images.items():
+            try:
+                extension, image = library.catalog_artwork(url)
+                if role == 'fanart' and extension != '.jpg':
+                    continue
+                assets.pop(role + '.jpg', None)
+                assets.pop(role + '.png', None)
+                assets[role + extension] = image
+                record.setdefault('sources', {})[role + '_artwork'] = url
+            except (OSError, ValueError) as error:
+                progress(f'Could not download the catalog {role}. {error}')
     art_choice = dialog('return button returned of (display dialog "Add local artwork?" '
                         'buttons {"Cancel", "Use Existing Artwork", "Choose Artwork"} '
                         'default button "Use Existing Artwork" cancel button "Cancel")')
@@ -2717,6 +2885,55 @@ def main(source_path=None):
         alac_tracks = set() if preset and preset['copy_audio'] else choose_alac(source, extension, approved_audio_changes)
         if alac_tracks is None:
             return
+        flac_tracks = set()
+        if not preset and any(is_lossless_source(track) and track.get('codec_name') != 'flac'
+                              for track in movie['streams']):
+            flac = dialog('return button returned of (display dialog (item 1 of argv) '
+                          'buttons {"Cancel", "Skip FLAC", "Choose FLAC Tracks"} '
+                          'default button "Skip FLAC" cancel button "Cancel")',
+                          'Optionally add verified FLAC companions for lossless audio.')
+            if flac is None:
+                return
+            if flac == 'Choose FLAC Tracks':
+                flac_tracks = choose_alac(source, extension, approved_audio_changes, codec='flac')
+                if flac_tracks is None:
+                    return
+        track_order = None
+        if not preset and len(movie['streams']) > 1:
+            order = dialog('return text returned of (display dialog (item 1 of argv) '
+                           'default answer "" buttons {"Cancel", "Continue"} '
+                           'default button "Continue" cancel button "Cancel")',
+                           'Leave blank to keep the original track order, or enter all original track numbers '
+                           'in the desired order, separated by commas. New companions follow their source.')
+            if order is None:
+                return
+            if order.strip():
+                if not re.fullmatch(r'\s*\d+\s*(?:,\s*\d+\s*)*', order):
+                    raise ValueError('Enter track numbers separated by commas.')
+                track_order = [int(number) - 1 for number in order.split(',')]
+        alac_replacements = {}
+        pairs = [(slot, donor) for slot, donor in alac_replacement_pairs(movie)
+                 if slot not in options and slot not in flac_tracks]
+        if not preset and pairs:
+            selection = choose_catalog_result(
+                'Optional ALAC replacement. Choose only tracks you know contain the same mix. '
+                'The old slot is replaced in the new output and the donor track is kept. Skip keeps all tracks.',
+                [f'Replace ALAC track {slot + 1} using track {donor + 1}' for slot, donor in pairs])
+            if selection is not None:
+                slot, donor = pairs[selection]
+                alac_replacements[slot] = donor
+        matrix_tracks = set()
+        matrix_candidates = [track for track in movie['streams']
+                             if matrix_source(track, iamf_track_indices(movie))
+                             and track['index'] not in options and track['index'] not in alac_replacements]
+        if not preset and matrix_candidates:
+            selection = choose_catalog_result(
+                'Optional Pro Logic II stereo downmix. Choose a source to add Dolby Digital and AAC '
+                'matrix companions. Skip keeps the current choices.',
+                [f'Track {track["index"] + 1} · {track["codec_name"].upper()} · {track["channel_layout"]}'
+                 for track in matrix_candidates])
+            if selection is not None:
+                matrix_tracks.add(matrix_candidates[selection]['index'])
         auto_titles = bool(preset and preset['auto_titles'])
         if not preset and any(is_motion_video(stream) or stream['codec_type'] in {'audio', 'subtitle'}
                for stream in movie['streams']):
@@ -2740,7 +2957,8 @@ def main(source_path=None):
                                    'Keep the original subtitle tracks and optionally add text companions. '
                                    'The app checks decoded text and timing. Placement and advanced styling may differ.')
                 mkv_subtitle_codec = {'Add SRT': 'subrip', 'Add ASS': 'ass'}.get(subtitles)
-        track_changes = any(options.values()) or bool(alac_tracks)
+        track_changes = any(options.values()) or bool(
+            alac_tracks or flac_tracks or track_order or alac_replacements or matrix_tracks)
         replacing = False
         if same_format and not (auto_titles or track_changes or chapter_changes or mkv_subtitle_codec):
             save = dialog('return button returned of (display dialog (item 1 of argv) '
@@ -2868,7 +3086,9 @@ def main(source_path=None):
                         confirm_fallbacks=confirm_existing_fallbacks, replace_revision=revision if replacing else None,
                         pgs_sidecars=pgs_sidecars, pgs_ocr=pgs_ocr, reviewed_subtitles=reviewed_subtitles,
                         subtitle_positions=subtitle_positions, subtitle_crop=subtitle_crop,
-                        cea_companions=cea_companions, mkv_subtitle_codec=mkv_subtitle_codec)
+                        cea_companions=cea_companions, mkv_subtitle_codec=mkv_subtitle_codec,
+                        flac_tracks=flac_tracks, track_order=track_order, alac_replacements=alac_replacements,
+                        matrix_tracks=matrix_tracks)
         if not preset:
             save = dialog('return button returned of (display dialog (item 1 of argv) '
                           'buttons {"No", "Save Preset"} default button "No" cancel button "No")',

@@ -26,6 +26,10 @@ After a verified remux or library package, choose **Open Output Folder** to open
 
 After a verified remux, choose **Save Preset** to save the output format, title and subtitle choices. On subsequent jobs, choose **Use Preset** or **Customize**. A preset can remember copy-only audio. It does not authorize replacement, audio conversions that need track-by-track choices, or reuse of subtitle and crop files from another job.
 
+When customizing, you can enter the original track numbers in a new order. Companions follow their source. You can also add PCM-verified FLAC from supported 16- or 24-bit lossless tracks, or select a matching lossless track to re-encode an existing ALAC slot. The replacement must keep the layout, rate and timing and must pass decoded PCM verification against the selected source. Confirm that the two tracks contain the same mix before replacing the slot.
+
+For a supported multichannel source, the Pro Logic II option adds stereo AC-3 and AAC companions while retaining the original. The app verifies the AC-3 Dolby Surround flag and checks track timing. AAC carries the matrix in the stereo audio. Receiver auto-selection is player- and device-dependent.
+
 During remuxing, a chapter title that consists only of its own start timestamp, optionally preceded by a number such as `(01)00:00:00:000`, becomes `Chapter 01`. The number comes from its position in the full chapter list. Descriptive titles and mismatched timestamps are preserved. The app verifies the new titles and chapter times before saving.
 
 When opening an MP4, choose **Edit or Remux** to work with tracks or **Tag and Package** to build a library package.
@@ -116,6 +120,7 @@ Choose **Tag and Package** when opening an MP4 or after a verified MP4 remux. Lo
 - **Apple** accepts a title search, a numeric catalog ID, or a public `tv.apple.com` movie or episode URL. Availability varies by storefront. Try the exact link if Apple title search comes back empty.
 - **IMDb movies** use the official local `title.basics.tsv.gz` dataset. Select the downloaded file or place it in `~/Library/Application Support/MacRemuxHelper/`. This supplies the title, year, and IMDb ID. [IMDb dataset and terms](https://developer.imdb.com/non-commercial-datasets/)
 - **TheTVDB episodes** use the v4 API. Enter your API key and subscriber PIN if required. The app does not save them. Select the show, then confirm the matching season and episode in aired order.
+- **TMDB movies** can be found by title or numeric ID using a TMDB API read access token. After confirming a match, you can add release-specific regional certifications and download its artwork. Available Apple catalogue artwork can also be downloaded. Both are optional and apply to the new package.
 
 You can still enter reviewed provider IDs manually. The helper preserves existing Apple credit plists and creates one for known credits when needed. It writes native writer credits, supported Apple advisory/classification values, MeedyaMeta provider IDs, and parental ratings from existing regional metadata.
 
