@@ -163,4 +163,10 @@ Generated VobSub and DVB-SUB fixtures passed the reviewed SRT import path with d
 
 ### Contextual audio titles and LRC
 
-MKV and MP4 fixtures passed lyric readback for line cues, repeated lines, offset and syllable emphasis. The same fixtures retained secondary names detected from MKV role flags and MP4 handler names. Player rendering of lyric emphasis still needs a playback check. An MKV-to-MP4 fixture carrying a visual-impaired disposition stopped at the existing disposition verification before publication.
+MKV and MP4 fixtures passed lyric readback for line cues, repeated lines, offset and syllable emphasis. The same fixtures retained secondary names detected from MKV role flags and MP4 handler names. Player rendering of lyric emphasis still needs a playback check. An MKV-to-MP4 fixture initially stopped at disposition verification. The audio-description fix below resolved it.
+
+### Audio description in MP4
+
+The formerly blocked MKV-to-MP4 fixture now passes. It writes the QuickTime track characteristic for audio description and reads it back. AVFoundation identified the described track and its audible selection option without relying on the title. A return remux to MKV restored the flag and preserved the original packet hashes. A separate fixture passed Fast Start, fallback reference and accessibility checks with an existing AAC companion. Automatic hardware selection remains open.
+
+The workstation rerun preserved positioned VobSub and DVB-SUB text and lyric cues. Vision returned CVPixelBuffer errors for both bitmap fixtures. The archived ALAC sample reported 7.1(wide) in FFprobe, but the standalone AVFoundation format probe did not expose a layout. Neither result establishes speaker routing. The installed AudioToolbox AAC encoder failed to initialize in the automated session, so fallback metadata was verified using an existing AAC track. Native app automation could not start, leaving Finder export, cancellation and player display unverified. The installed FFmpeg has no teletext decoder. Authenticated providers and Video Station round trips could not be tested with the local inputs.

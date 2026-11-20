@@ -1,5 +1,5 @@
 # Handoff
 
-On `main` at `f4162b4`, the working copy preserves contextual secondary audio titles and imports UTF-8 LRC during customized remuxes. Basic line timing and enhanced word or syllable emphasis passed readback in MP4 and MKV. The test preserved secondary names using MKV flags and MP4 handler names. An MKV-to-MP4 fixture with a visual-impaired flag stopped at the existing disposition verification. See the [project plan](PROJECT_PLAN.md).
+On `main` at `c95c28b`, the working copy maps flagged audio description to its QuickTime track characteristic in MP4. The MKV-to-MP4-to-MKV test preserved the accessibility role and packet hashes. AVFoundation identified the narrated track and its selection option. A separate fixture verified a fallback reference alongside the audio-description tags.
 
-Verify lyric emphasis in target players. Continue caption playback, dynamic CEA placement, VobSub and DVB-SUB bitmap repositioning, teletext and authenticated catalogue checks. No publication or installation is pending without owner approval.
+Remaining work is tracked in the [project plan](PROJECT_PLAN.md). Continue graphical player and Finder verification, hardware routing and fallback, dynamic CEA placement, bitmap repositioning and teletext. Vision still returns a CVPixelBuffer error on the bitmap fixtures in the automated session. Authenticated metadata verification and Video Station authoring need credentials and a tested target respectively.

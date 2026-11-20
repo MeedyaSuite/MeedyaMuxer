@@ -107,7 +107,7 @@ Reviewed SRT can mark individual spans with `<i>`, `<u>`, or `<font color="#RRGG
 
 During a customized remux, choose **Add Lyrics**, select a UTF-8 LRC file, and enter its three-letter language code. The app embeds the lyrics as MP4 timed text or MKV SubRip. Basic LRC displays a whole line. Enhanced LRC switches bold emphasis at each inline word or syllable timestamp. The app reads back the text, cue times and emphasis before publishing. Display of bold emphasis depends on the player.
 
-Auto-title keeps existing contextual names for secondary audio identified by role flags or commentary and audio-description wording. It can still title main audio and newly created companions.
+Auto-title keeps existing contextual names for secondary audio identified by role flags or commentary and audio-description wording. It can still title main audio and newly created companions. When remuxing flagged audio description into MP4, the helper writes and verifies the track-level accessibility characteristic so AVFoundation can identify it independently of the title.
 
 ### CEA closed captions
 

@@ -74,9 +74,15 @@ def run(*args):
 
 
 def probe(path):
-    return json.loads(run(tool('ffprobe'), '-v', 'error', '-show_streams',
-                          '-show_stream_groups', '-show_chapters', '-show_format',
-                          '-show_data_hash', 'sha256', '-of', 'json', str(path)))
+    media = json.loads(run(tool('ffprobe'), '-v', 'error', '-show_streams',
+                           '-show_stream_groups', '-show_chapters', '-show_format',
+                           '-show_data_hash', 'sha256', '-of', 'json', str(path)))
+    if 'mp4' in media.get('format', {}).get('format_name', '').split(','):
+        described = library.mp4_audio_description_ids(path)
+        for track in media['streams']:
+            if track['codec_type'] == 'audio' and track.get('id') and int(track['id'], 0) in described:
+                track['disposition'].update(visual_impaired=1, descriptions=0)
+    return media
 
 
 def packet_hashes(path):
@@ -666,10 +672,17 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             expected['streams'].append(predicted)
         links = {}
         rewrite_fallbacks = False
+        described_indices = set()
         if extension == '.mp4':
             links, rewrite_fallbacks = plan_mp4_fallbacks(source, before, planned, expected['streams'], confirm_fallbacks)
-            faststart = tool('qt-faststart') if rewrite_fallbacks else None
-            command.extend(('-movflags', '+use_metadata_tags' if rewrite_fallbacks else '+faststart+use_metadata_tags'))
+            for stream in expected['streams']:
+                flags = stream['disposition']
+                if stream['codec_type'] == 'audio' and (flags.get('visual_impaired') or flags.get('descriptions')):
+                    described_indices.add(stream['index'])
+                    flags.update(visual_impaired=1, descriptions=0)
+            rewrite_index = rewrite_fallbacks or described_indices
+            faststart = tool('qt-faststart') if rewrite_index else None
+            command.extend(('-movflags', '+use_metadata_tags' if rewrite_index else '+faststart+use_metadata_tags'))
             if any(stream.get('codec_name') == 'truehd' for stream in before['streams']):
                 command.extend(('-strict', 'experimental'))
         run(*command, '-f', muxer, '-n', str(partial))
@@ -677,9 +690,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         # The MP4 muxer enables the first subtitle when none is explicitly enabled.
         if extension == '.mp4' and subtitles and not any(s['disposition']['default'] for s in subtitles):
             subtitles[0]['disposition']['default'] = 1
-        if rewrite_fallbacks:
-            report(f'Writing {len(links)} MP4 fallback links…')
-            finish_mp4_fallbacks(partial, links, faststart)
+        if rewrite_fallbacks or described_indices:
+            report(f'Writing {len(links)} MP4 fallback links and {len(described_indices)} audio-description tags…')
+            finish_mp4_fallbacks(partial, links, faststart, described_indices)
         colors = {len(planned) + i: ranges for i, (srt, _) in enumerate(reviewed_inputs)
                   if (ranges := reviewed_text_colors(srt))}
         if extension == '.mp4':
@@ -2107,13 +2120,18 @@ def confirm_existing_fallbacks(links, streams):
                   f'Link these suggested fallback pairs only if they contain the same mix.\n\n{choices}') == 'Link Suggested'
 
 
-def finish_mp4_fallbacks(partial, links, faststart):
+def finish_mp4_fallbacks(partial, links, faststart, described_indices=()):
     staged = probe(partial)
     ids = {stream['index']: int(stream['id'], 0) for stream in staged['streams'] if stream.get('id')}
     expected = {ids[owner]: ids[target] for owner, target in links.items()}
     library.write_mp4_fallbacks(partial, expected)
+    described = {ids[index] for index in described_indices}
+    if described:
+        library.write_mp4_audio_description(partial, described)
     optimized = partial.parent / 'fallback-faststart.mp4'
     run(faststart, str(partial), str(optimized))
+    if library.mp4_audio_description_ids(optimized) != described:
+        raise RuntimeError('MP4 audio-description tags could not be verified.')
     actual, groups = library.mp4_fallbacks(optimized)
     if actual != expected or any(not groups.get(owner) or groups[owner] != groups.get(target)
                                  for owner, target in expected.items()):

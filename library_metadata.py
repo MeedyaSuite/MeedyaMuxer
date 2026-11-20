@@ -146,6 +146,57 @@ def write_mp4_track_names(path, names):
             file.truncate()
 
 
+AUDIO_DESCRIPTION_TAG = b'public.accessibility.describes-video'
+
+
+def mp4_audio_description_ids(path):
+    with Path(path).open('rb') as file:
+        _, _, movie = mp4_movie_index(file)
+    ids = set()
+    for kind, payload in movie:
+        if kind != b'trak':
+            continue
+        track = list(atoms(payload))
+        if any(tag == b'tagc' and value == AUDIO_DESCRIPTION_TAG
+               for child, user in track if child == b'udta' for tag, value in atoms(user)):
+            ids.add(mp4_track_header(track)[0])
+    return ids
+
+
+def write_mp4_audio_description(path, ids):
+    with Path(path).open('r+b') as file:
+        offset, at_end, movie = mp4_movie_index(file)
+        if not at_end:
+            raise ValueError('Audio description tagging requires a staged tail movie index.')
+        found = set()
+        for index, (kind, payload) in enumerate(movie):
+            if kind != b'trak':
+                continue
+            track = list(atoms(payload))
+            track_id, _ = mp4_track_header(track)
+            if track_id not in ids:
+                continue
+            found.add(track_id)
+            users = [i for i, (child, _) in enumerate(track) if child == b'udta']
+            if len(users) > 1:
+                raise ValueError('Multiple MP4 track user data boxes.')
+            tags = list(atoms(track[users[0]][1])) if users else []
+            tag = (b'tagc', AUDIO_DESCRIPTION_TAG)
+            if tag not in tags:
+                tags.append(tag)
+            user = b'udta', encode_boxes(tags)
+            if users:
+                track[users[0]] = user
+            else:
+                track.append(user)
+            movie[index] = kind, encode_boxes(track)
+        if found != ids:
+            raise ValueError('Could not match the MP4 audio description tracks.')
+        file.seek(offset)
+        file.write(box(b'moov', encode_boxes(movie)))
+        file.truncate()
+
+
 def write_mp4_fallbacks(path, links):
     # Editing a tail index leaves all existing media chunk offsets intact.
     with Path(path).open('r+b') as file:
