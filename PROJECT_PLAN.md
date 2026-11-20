@@ -74,3 +74,26 @@ For each package, use a capable lower-cost model at medium effort to gather fact
 - After review and owner approval, record the landing commit and close the issue.
 
 **Current state** — Finder choice tests passed with mocks. A disposable Apple Terminal window closed when its command finished. Full live launch and independent review are pending.
+
+
+## 8. Verify MP4 fallbacks and optional track titles
+
+[Issue #8](https://github.com/MeedyaSuite/MacRemuxHelper/issues/8)
+
+- Verify explicit `fall` links, shared alternate groups, packet integrity, and fast start. Test direct AAC links, longer chains, and rejection of ambiguous or mismatched existing candidates.
+- Check Keep Current Titles and Auto-Title Tracks in the live app. Verify visible audio, subtitle, and caption labels in target players. Generated labels use Title Case and preserve abbreviations, codec spellings and embedded language-tag annotations. Use conventional native regional names, such as Português brasileiro, with exact overrides and composed labels for unlisted combinations. Check custom display names and regional aliases from `language-names.txt`.
+- Check automatic fallback on a player that supports one encoding in a chain but lacks the preceding one. After independent review and owner approval, record the landing commit and close the issue.
+- Check **Update Existing File**, **Save New Copy** and Cancel from the launcher for MKV and MP4. Verify title-only edits and staged remux replacement, including unchanged chapters, offsets and copied packets and a byte-identical source on verification failure. [MKV title update progress](https://github.com/MeedyaSuite/MacRemuxHelper/issues/8#issuecomment-7043878662)
+- Verify generated video titles for SDR, PQ HDR, HLG, and real Dolby Vision and HDR10+ sources, including a hybrid stream. Check cropped video and cover art. A tagged HLG fixture passed in MKV and MP4 remuxes and an existing-MKV edit. Dolby Vision and HDR10+ rules were checked with representative metadata.
+- Verify that generated audio titles omit Stereo, retain Mono and label channel-based surround layouts. Include generated companion titles and the **Keep Current Titles** path.
+
+**Current state** — The real export and readback tests passed for an AC-3 to AAC reference. Codec preferences across layouts and languages passed planning checks. All 11 historical links were verified against the archived MP4. A staged library package preserved its original fallback reference and alternate group. Editable aliases, coverage against the IANA snapshot, full-tag native titles in MKV and MP4, and MOV extended-tag readback passed. Live playback, live dialogs, independent review, and landing are pending.
+
+## 9. Carry the verified workflow into MeedyaSuite
+
+- [MeedyaConverter plan](https://github.com/MWBMPartners/MeedyaConverter/issues/551) owns muxing, audio companions, verification and export UX.
+- [MeedyaManager plan](https://github.com/MWBMPartners/MeedyaManager/issues/264) owns inspection and preservation during library operations.
+- [MeedyaSubtitler plan](https://github.com/MeedyaSuite/MeedyaSubtitler/issues/19) owns subtitle and caption authoring and handoff.
+- [MeedyaSuite-core plan](https://github.com/MWBMPartners/MeedyaSuite-core/issues/112) owns the shared language, track and fallback models. Language display policy is [issue #99](https://github.com/MWBMPartners/MeedyaSuite-core/issues/99).
+
+The helper is the reference for observed results. The linked projects own implementation and player-level acceptance.

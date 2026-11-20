@@ -1,6 +1,8 @@
 # Current handoff
 
-`main` at `dd06a3f` holds local audio companion patches for AAC #1, ALAC #4, and [muxing policy #5](https://github.com/MeedyaSuite/MacRemuxHelper/issues/5). The owner chose default ranking within the source language and role, with spatial first and channel count second. Downmixes and other changes require confirmation. Verifiable TrueHD now passes through experimental MP4. The app accepts either usable FFmpeg build without an installer prompt, and writes a private run log for each launch.
+MacRemuxHelper is the interim macOS tool for verified MKV/MP4 remuxing and MP4 library packaging. The README summarizes what users can do. The project outline defines the goal, scope and acceptance checks, and the project plan links the open issues. [README](README.md) · [Project outline](PROJECT_OUTLINE.md) · [Project plan](PROJECT_PLAN.md)
+
+`main` at `0434f29` holds local audio companion patches for AAC #1, ALAC #4, and [muxing policy #5](https://github.com/MeedyaSuite/MacRemuxHelper/issues/5). The owner chose default ranking within the source language and role, with spatial first and channel count second. Downmixes and other changes require confirmation. Verifiable TrueHD now passes through experimental MP4. The app accepts either usable FFmpeg build without an installer prompt, and writes a private run log for each launch.
 
 Local checks passed for stereo and 5.1 TrueHD into MP4, real DTS-HD MA with approved 5.1(side) to 5.1 ALAC, 32-bit Apple ALAC with a 125 ms offset, a confirmed 7.1 downmix, AAC sample-rate fallback, and default ranking. The app rejected a source gap in Apple ALAC staging and a 125 ms to 120 ms start change in MP4. The install command was mocked and nothing was installed. A direct 20-bit Apple encoder smoke test passed and a true 20-bit input remux remains to be tested.
 
@@ -9,5 +11,21 @@ Local checks passed for stereo and 5.1 TrueHD into MP4, real DTS-HD MA with appr
 [Issue #7](https://github.com/MeedyaSuite/MacRemuxHelper/issues/7) adds the Finder folder choice and Apple Terminal closure after a successful export or package. A disposable Terminal window closed after its command finished. The Finder choices and failure handling were tested with mocks.
 
 The reported source was already MP4 under an MKV filename. The saved AAC export is MP4. Explicit muxing and pre-save inspection now enforce the selected container. Copy-only tests on the reported source passed in both containers, and an intentionally mismatched output was rejected.
+
+[Issue #8](https://github.com/MeedyaSuite/MacRemuxHelper/issues/8) adds explicit MP4 fallback links and optional audio and subtitle titles. The earlier 11-chapter source passed an actual AAC export with a verified AC-3 to AAC reference and generated titles. The original pre-GitHub fallback writer was a per-file script outside the folder imported at `dd06a3f`. The archive contains all 11 verified links. Codec preferences now apply across layouts and languages, and a library package fixture retained its existing fallback links and groups. MKV and MP4 title preservation and subtitle naming passed, and a second remux retained an existing `fall` link. Player fallback and live prompts still need review.
+
+Auto-title language labels are editable in `language-names.txt`. Alias, region and duplicate-code checks passed. The file now has 11,459 lookup entries from IANA, MKVToolNix aliases and CLDR 48 native labels where available. Checked registry coverage and composed tags, read native extended tags from MOV, and verified Serbian and Brazilian Portuguese titles in real MKV and MP4 outputs.
+
+Conventional native regional names now include Português brasileiro, Français canadien and British English. Alias and compound-tag checks passed. Real MKV and MP4 exports showed Português brasileiro and retained the source code and audio packets. Cross-suite adoption is recorded in 13 existing issues and the four local project plans linked from `PROJECT_PLAN.md`.
+
+Generated track labels now use Title Case. Real MKV and MP4 exports produced Português Brasileiro. A real AAC companion used AAC (Stereo), kept the original title and retained its fallback link.
+
+The title-only MKV update is implemented locally. A temporary MKV with Portuguese audio, forced subtitles and a chapter passed title readback and packet verification. A simulated verification failure kept the source byte-identical. Live Finder prompts and independent review are pending. [Issue #8 update](https://github.com/MeedyaSuite/MacRemuxHelper/issues/8#issuecomment-7043878662)
+
+Video auto-titles now use resolution and slash-separated HDR variants. A tagged HEVC HLG fixture passed title and packet verification in both output containers and an existing-MKV update. Dolby Vision and HDR10+ checks used representative metadata. Real hybrid content still needs testing.
+
+The original stereo naming rule is restored. Stereo AC-3 title readback and packet checks passed for MKV, MP4 and an existing-MKV edit. A generated stereo ALAC companion was titled ALAC. Mono and surround labels passed formatter checks. The AAC companion check stopped during AudioToolbox capability detection.
+
+Same-container replacement is implemented locally for MKV and MP4. Temporary ALAC fixtures passed title-only editing and verified remux replacement in both containers. Injected verification failures left the inputs byte-identical and stale revisions were rejected. Live Finder prompts and independent review remain pending.
 
 Next session starts at independent review of `git diff`, live dialogs, real Atmos and DTS:X playback, and longer timing checks in target players. Native MPEG-H/360 Reality Audio, APAC, ambisonic and IAMF rendering remain in #2. Extended verification is in #3. The workstation runtime has no MacRemuxHelper entry. Leave issues open until landing. Push and publication wait for the owner.

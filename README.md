@@ -1,31 +1,74 @@
 # Meedya Remux Helper
 
-MacRemuxHelper is a local macOS tool for verified remuxing and library packaging while [MeedyaConverter](https://github.com/MeedyaSuite/MeedyaConverter) is under development. [Project outline](PROJECT_OUTLINE.md) · [Project plan](PROJECT_PLAN.md) · [Current handoff](HANDOFF.md)
+MacRemuxHelper is a local macOS tool for remuxing MKV and MP4 files and preparing MP4 files for a media library while MeedyaConverter is under development. It keeps original tracks by default and checks the exported file before saving it. [MeedyaConverter](https://github.com/MeedyaSuite/MeedyaConverter)
+
+- **Remux to MKV or MP4.** Copy tracks or add optional AAC and eligible lossless ALAC companions. MP4 can link a retained original to its AAC fallback.
+- **Keep or generate track titles.** Use resolution and HDR formats for video, such as `4K UHD (Dolby Vision / HDR10+)`, and editable native language names for audio and subtitles, such as `Português Brasileiro · Dolby Digital`.
+- **Package an existing MP4.** Add reviewed metadata, artwork, and library sidecars, with optional Jellyfin seek previews.
+
+[Project goals and outline](PROJECT_OUTLINE.md) · [Project plan](PROJECT_PLAN.md) · [Current handoff](HANDOFF.md)
 
 ## Requirements and launch
 
-Double-click **Launch.command** in Finder. Pick an MKV to remux or an MP4 to tag and package. Terminal shows processing and verification progress and prints the path to a run log. Each launch writes a separate log under `~/Library/Logs/MacRemuxHelper` or the system temporary directory if the log folder is unavailable. The failure dialog shows the log path. Logs contain local file paths and verification details.
+Double-click **Launch.command** in Finder. Pick an MKV or MP4. Terminal shows processing and verification progress and prints the path to a run log. Each launch writes a separate log under `~/Library/Logs/MacRemuxHelper` or the system temporary directory if the log folder is unavailable. The failure dialog shows the log path. Logs contain local file paths and verification details.
 
 After a verified remux or library package, choose **Open Output Folder** to open it in Finder or **Done** to finish. If MacRemuxHelper is running in a single-tab Apple Terminal window, it closes that window after the command finishes. Shared Terminal windows and failed runs stay open.
 
 - macOS with the system Python 3 and AppleScript.
 - FFmpeg and FFprobe with stream-group support. The app accepts a usable FFmpeg or `ffmpeg-full` installation without an installer prompt. When neither is installed and Homebrew is available, it offers to install `ffmpeg-full`.
 - macOS supplies AudioToolbox and VideoToolbox. The app checks both. AAC requires the AudioToolbox AAC encoder and a source decoder. VideoToolbox is optional for current workflows because remuxing copies the video. ALAC uses FFmpeg or Apple's `afconvert` and AudioToolbox decoder for supported 20- and 32-bit conversions.
-- `qt-faststart` for relocating the movie index in the MP4 packaging workflow. Optional FLAC removal requires Apple Command Line Tools. If they are missing, the app offers installation or lets you keep both tracks.
-- A writable destination with room for the temporary output. The app saves under a new name and leaves the source file intact.
+- `qt-faststart` for MP4 fallback authoring and for relocating the movie index in the MP4 packaging workflow. Optional FLAC removal requires Apple Command Line Tools. If they are missing, the app offers installation or lets you keep both tracks.
+- A writable destination with room for the temporary output. For title-only updates to an existing MKV, install MKVToolNix so `mkvmerge` and `mkvpropedit` are available.
 
-## Remux an MKV
+## Edit or remux a file
 
-1. Review the track list and choose **Copy to MKV** or **Copy to MP4**.
+When opening an MP4, choose **Edit or Remux** to work with tracks or **Tag and Package** to build a library package.
+
+1. Review the track list and choose **MKV** or **MP4**.
 2. For each non-AAC audio track, choose **Add AAC** or **Skip Track**. The app lists possible equivalents by language, channel count, speaker layout, and track role. You decide whether they contain the same mix. **Add AAC** is the suggested choice for MP4 when there is no likely equivalent. You can also copy every track without conversion.
 3. For recognized lossless sources, choose **Add ALAC** or **Skip Track** separately. You can add AAC, ALAC, both, or neither. Existing ALAC tracks are kept.
-4. Added AAC-LC uses True VBR and is nondefault. For verified plain stereo, **Keep Original** is the default and **Replace** requires an explicit choice. The dialog explains that AAC is lossy and that replacement applies only to the new file.
+4. Choose **Auto-Title Tracks** to name video, audio, subtitle and caption tracks. **Keep Current Titles** is the default. Audio and subtitle names use language, format, layout and role where applicable. Generated names use Title Case and preserve acronyms and established codec spellings, such as AAC, DTS-HD, and TrueHD.
+5. Added AAC-LC uses True VBR and is nondefault. For verified plain stereo, **Keep Original** is the default and **Replace** requires an explicit choice. The dialog explains that AAC is lossy and that replacement applies only to the new file.
+
+When the input and output use the same container, eligible files offer **Update Existing File** alongside **Save New Copy**. For title-only changes, the app first tries a metadata edit in a temporary copy. It uses a filesystem clone where available. If the edit is unavailable or you change the tracks, the app writes and verifies a temporary remux beside the source. It then swaps the verified file into the original path in one operation. A failed check leaves the source intact. **Save New Copy** is the default and an update leaves no separate backup. If you keep all current titles and skip conversion, you can finish without making a copy. The **Tag and Package** workflow creates a separate library package.
+
+Video titles use the resolution followed by detected HDR variants in parentheses, separated by ` / `. The app reads stream metadata and samples the first 120 packets for frame-level metadata on H.264, HEVC, VP9 and AV1 tracks. Dynamic metadata that appears later can be missed. With no detected variant, the title is just the resolution, such as `1080p Full HD`. Cover art retains its title.
+
+Stereo is implicit in generated audio titles. Mono and other layouts are written out, as in `English · AAC Mono` and `English · Dolby TrueHD 7.1 Surround`.
 
 The app checks tracks at any channel count for playback information exposed by FFmpeg. It also checks explicit stereo declarations in AC-3, independent E-AC-3 and supported DTS core. Detected matrix encoding, downmix or gain information, spatial audio, and inconclusive results keep the original track. An unflagged matrix can still look like ordinary stereo. The app verifies supported track properties, chapters and compressed packets before saving. It verifies each reported audio, video and subtitle start offset against the source, allowing one timestamp tick for container rounding. MP4 may expose different timing for delayed audio with codec priming. An export that changes an offset fails verification.
 
 QuickTime/MP4 files sometimes have an `.mkv` extension. The app checks the actual container for a referenced QuickTime chapter index, rebuilds the index for the output, and verifies chapter titles and timing. Other data tracks still go through normal verification. The app flags the unexpected source container before export, explicitly selects the output muxer, and checks the staged container before saving. Matroska exports preserve per-track MP4 creation times in a `SOURCE_CREATION_TIME` tag.
 
 The default audio is selected within the original default language and role. The app prefers spatial audio first and a greater channel count second. Companions remain nondefault.
+
+### Edit language names
+
+Edit the language names file beside the launcher and save it as UTF-8. List aliases separated by commas, with the display name after `=`. Start a line with `#` to add a comment. [language-names.txt](language-names.txt)
+
+```text
+fr, fra, fre = Français
+fr-CA, fra-CA, fre-CA = Français canadien
+```
+
+You can use a native, English, or bilingual label. The file includes the [IANA Language Subtag Registry snapshot](https://www.iana.org/assignments/language-subtags-tags-extensions) dated 18 November 2026, legacy ISO aliases used by MKVToolNix, and native names from Unicode CLDR 48 where available. A registered descriptive name is used when the data has no native label.
+
+An exact full-tag entry takes precedence. Prefer a conventional native regional name where one is available, such as `pt-BR = Português brasileiro`, `fr-CA = Français canadien`, or `en-GB = British English`. Native word order varies by language. When the data has no conventional regional name, the app composes the name from the most specific known language and the remaining script, region, variant, or extension. It localizes those component names where macOS provides them. Arbitrary extension payloads and private-use values remain visible as codes. To customize a composed label, add an exact entry such as `sr-Latn-RS = srpski (latinica, Srbija)`. Restart the app after editing.
+
+For auto-titles, the app reads the extended tag from an MP4 or MOV source when present. When `mkvmerge` from MKVToolNix is installed, the app can also read the full Matroska tag in cases where FFprobe reports only the legacy language code. These lookups affect generated titles only. Fallback matching and muxer language metadata are unchanged.
+
+### MP4 fallback links
+
+When an original and its new AAC companion are both retained, the app writes and verifies explicit MP4 `fall` references in the same audio alternate group. The AAC is the final option in the chain. Existing candidate tracks must match language and role. When exactly one candidate fits a rule, the app asks you to confirm that it contains the same mix before linking it. The MP4 library packaging workflow verifies that existing fallback references and their alternate groups survive. Player support for automatic fallback varies.
+
+| Main track | Preferred fallback |
+| --- | --- |
+| Dolby TrueHD | Dolby Digital Plus with Dolby Atmos |
+| Dolby Digital Plus with Dolby Atmos | ALAC |
+| DTS-HD or FLAC | ALAC |
+| ALAC, Dolby Digital, Dolby Digital Plus without Atmos, or DTS core | AAC |
+
+These preferences apply at any channel count and in any language. When multiple tracks qualify, the app prefers the same speaker layout, then the same channel count. A different layout can be suggested if it is the sole candidate. Conversion does not upmix to satisfy a fallback rule.
 
 ### Lossless ALAC companions
 

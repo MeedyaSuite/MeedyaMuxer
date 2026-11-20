@@ -1,6 +1,8 @@
 # MacRemuxHelper project outline
 
-MacRemuxHelper is a small macOS utility for making a new media file or preparing a library package. It fills an interim need while MeedyaConverter is developed. Its main job is to save time on routine muxing while keeping the source media available as the master.
+## Project goal
+
+Make routine macOS remuxing and library packaging easier while MeedyaConverter is developed. Keep the source file intact, preserve original tracks by default, and give the user clear choices about compatibility audio, track titles and changes to the exported file.
 
 ## Supported workflows
 
@@ -8,13 +10,18 @@ MacRemuxHelper is a small macOS utility for making a new media file or preparing
 - Offer a separate nondefault ALAC companion for recognized lossless sources. Verify decoded PCM and preserve the original, including its object audio and playback metadata.
 - Preserve companion audio parameters wherever supported. Show the best supported alternative without increasing source rate, bit depth or channel count. Add a labelled downmix only after confirmation.
 - Keep the original default language and role, then choose spatial audio first and more channels second.
+- Write and verify MP4 fallback references to retained audio companions, matching language and track role. Ask the user to confirm an existing candidate contains the same mix before linking it.
+- Offer Title Case names for audio and separate subtitle or caption tracks. Keep current titles by default. Use editable native language labels and conventional regional names where available, and preserve established spellings such as AAC, DTS-HD and TrueHD.
+- Treat stereo as implicit in generated audio titles. Keep Mono and other channel layouts visible.
+- Name video tracks by resolution and detected HDR variants, such as `4K UHD (Dolby Vision / HDR10+)`.
+- Offer a verified update at the existing path for same-container MKV and MP4 edits. Prefer a title-only metadata edit when possible, and stage a remux when needed. Require the user to choose replacement explicitly.
 - In MP4, highlight tracks without a likely AAC equivalent. Use language, speaker layout, channel count and role as hints. Leave the decision about whether two tracks contain the same mix to the user.
 - Keep matrixed, spatial or uncertain audio in the output. If the available tools can produce a verified AAC companion, include both. Offer replacement only for plain stereo with an explicit declaration and no conflicting playback information detected. Keep Original is the default.
 - Tag and package an existing MP4 with reviewed catalog metadata, artwork, NFO, a manifest and optional Jellyfin previews. This is a separate workflow from MKV remuxing.
 
 ## What counts as done
 
-A copy-only export retains the original compressed packets and the track start offsets, chapter and metadata properties the app checks. An AAC export retains the original track unless the user explicitly approved an eligible replacement for the new file. The app verifies the resulting AAC profile and expected audio layout. If verification fails, the app stops before making the output available. It leaves the input file intact.
+A remux matches the selected container and retains copied compressed packets, track start offsets, and the chapter and metadata properties covered by verification. Companion tracks pass their AAC or ALAC checks, and MP4 fallback references point to the intended tracks. If verification fails, the app leaves the input intact and reports the run log. After a successful export or package, it offers to open the output folder.
 
 Keep routine copy, compatibility audio and library packaging easy to use. Broader conversion, authoring and renderer work belongs in MeedyaConverter unless the owner accepts a specific interim change.
 

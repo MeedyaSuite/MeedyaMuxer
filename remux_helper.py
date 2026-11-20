@@ -3,15 +3,18 @@
 from copy import deepcopy
 from fractions import Fraction
 from functools import lru_cache
+import ctypes
 import hashlib
 import json
 import logging
 import os
 import re
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 import flac_removal
 import library_metadata as library
@@ -137,7 +140,7 @@ def chapter_index_streams(path, movie):
     return {candidates[track_id] for track_id in chapter_ids if track_id in candidates}
 
 
-def verify_metadata(before, after):
+def verify_metadata(before, after, verify_fallbacks_separately=False):
     old, new = before['streams'], after['streams']
     if len(old) != len(new):
         raise RuntimeError(f'Track count changed. Expected {len(old)} media tracks and found {len(new)}.')
@@ -146,7 +149,10 @@ def verify_metadata(before, after):
                   'color_space', 'color_transfer', 'color_primaries', 'color_range')
     for source, output in zip(old, new):
         prefix = f'Track {source["index"] + 1}'
-        if significant_side_data(source) != significant_side_data(output):
+        def side_data(stream):
+            return [item for item in significant_side_data(stream) if not (
+                verify_fallbacks_separately and item.get('side_data_type', '').casefold() == 'fallback track')]
+        if side_data(source) != side_data(output):
             raise RuntimeError(f'{prefix} changed its side data list.')
         for field in properties + ('disposition',):
             if source.get(field) != output.get(field):
@@ -257,17 +263,29 @@ def verify_container(movie, extension, label='Output'):
         raise RuntimeError(f'{label} container does not match {extension}. FFprobe reported {reported}.')
 
 
-def remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None):
+def remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
+          auto_titles=False, confirm_fallbacks=None, replace_revision=None):
+    if replace_revision is not None:
+        source = Path(source)
+        if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
+            raise RuntimeError('The source is no longer safe to replace. Open it again or save a new copy.')
+        if Path(destination).absolute() != source.absolute():
+            raise RuntimeError('Replacement requires the original path.')
+        destination = source.resolve()
     source, destination = Path(source).resolve(), Path(destination)
-    if not source.is_file() or source.suffix.lower() != '.mkv':
-        raise RuntimeError('Choose a Matroska (.mkv) source file.')
+    if not source.is_file() or source.suffix.lower() not in {'.mkv', '.mp4'}:
+        raise RuntimeError('Choose an MKV or MP4 source file.')
     extension = destination.suffix.lower()
     muxer = {'.mkv': 'matroska', '.mp4': 'mp4'}.get(extension)
     if not muxer:
         raise RuntimeError('Choose an .mkv or .mp4 destination.')
-    if destination.exists() or destination.is_symlink():
+    if replace_revision is None and (destination.exists() or destination.is_symlink()):
         raise RuntimeError('That output already exists. Choose a new name.')
     before = probe(source)
+    if replace_revision is not None and not same_container(before, extension):
+        raise RuntimeError('Replacement requires the same input and output container.')
+    title_languages = source_title_languages(source, before) if auto_titles else {}
+    video_titles = video_track_titles(source, before) if auto_titles else {}
     aac_actions = aac_actions or {}
     approved_audio_changes = approved_audio_changes or {}
     alac_tracks = set(alac_tracks or ())
@@ -323,7 +341,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             targets[len(planned)] = target
             planned.append((stream, codec, codec == 'aac' and action == 'replace'))
     with tempfile.TemporaryDirectory(prefix='.meedya-remux-', dir=destination.parent) as stage:
-        partial = Path(stage, destination.name)
+        partial = Path(stage, f'media{extension}')
         report('Copying tracks and encoding selected audio companions…')
         command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-copyts', '-i', str(source)]
         apple_inputs = {}
@@ -365,17 +383,19 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     predicted['bits_per_raw_sample'] = str(target['depth'])
                 if not replace:
                     predicted['disposition']['default'] = 0
-                layout = target['layout']
+                layout = audio_title_layout(predicted)
                 if not replace:
                     title = handler_name = None
                 if not title:
-                    title = handler_name or (f'{codec.upper()} ({layout})' if layout else codec.upper())
+                    label = f'{codec.upper()} ({layout})' if layout else codec.upper()
+                    title = handler_name or title_case_track_label(label)
                 if target['channels'] < stream['channels']:
-                    title += ' downmix'
+                    title += ' Downmix'
                 tags = predicted['tags'] = source_tags.copy()
                 tags['title'] = title
                 if not replace:
                     tags.pop('handler_name', None)
+                    tags.pop('name', None)
                 if index not in apple_inputs:
                     if codec == 'aac':
                         command.extend((f'-c:{index}', 'aac_at', f'-aac_at_mode:{index}', 'vbr', f'-q:{index}', '9'))
@@ -389,6 +409,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             if destination.suffix.lower() == '.mp4':
                 if handler_name or title:
                     command.extend((f'-metadata:s:{index}', f'handler_name={handler_name or title}'))
+                mp4_title = title if codec and not replace else (source_tags.get('name') or title)
+                if mp4_title:
+                    command.extend((f'-metadata:s:{index}', f'title={mp4_title}'))
             elif codec:
                 command.extend((f'-metadata:s:{index}', f'title={title}'))
                 if not replace:
@@ -396,12 +419,31 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             if extension == '.mkv' and 'creation_time' in source_tags and 'source_creation_time' not in source_tags:
                 # FFmpeg's Matroska muxer drops per-track creation_time; keep the original value as a tag.
                 command.extend((f'-metadata:s:{index}', f'source_creation_time={source_tags["creation_time"]}'))
+            renamed = video_titles.get(stream['index'])
+            if auto_titles and stream['codec_type'] in {'audio', 'subtitle'}:
+                renamed = auto_track_title(stream, predicted, codec, title_languages.get(stream['index']))
+            if renamed:
+                tags = predicted['tags'] = user_tags(predicted)
+                tags['title'] = renamed
+                command.extend((f'-metadata:s:{index}', f'title={renamed}'))
+                if extension == '.mp4':
+                    tags['handler_name'] = renamed
+                    if 'name' in tags:
+                        tags['name'] = renamed
+                    command.extend((f'-metadata:s:{index}', f'handler_name={renamed}'))
             expected['streams'].append(predicted)
-        if destination.suffix.lower() == '.mp4':
-            command.extend(('-movflags', '+faststart+use_metadata_tags'))
+        links = {}
+        rewrite_fallbacks = False
+        if extension == '.mp4':
+            links, rewrite_fallbacks = plan_mp4_fallbacks(source, before, planned, expected['streams'], confirm_fallbacks)
+            faststart = tool('qt-faststart') if rewrite_fallbacks else None
+            command.extend(('-movflags', '+use_metadata_tags' if rewrite_fallbacks else '+faststart+use_metadata_tags'))
             if any(stream.get('codec_name') == 'truehd' for stream in before['streams']):
                 command.extend(('-strict', 'experimental'))
         run(*command, '-f', muxer, '-n', str(partial))
+        if rewrite_fallbacks:
+            report(f'Writing {len(links)} MP4 fallback links…')
+            finish_mp4_fallbacks(partial, links, faststart)
         report('Checking track offsets, chapters and compressed packets…')
         after = probe(partial)
         verify_container(after, extension)
@@ -412,7 +454,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         actual = dict(after, streams=[stream for stream in after['streams'] if stream['index'] not in output_chapters])
         LOG.info('Staged tracks (index, type, codec): %s. Chapter index tracks: %s.',
                  [(s['index'], s['codec_type'], s.get('codec_name')) for s in after['streams']], sorted(output_chapters))
-        tracks = verify_metadata(expected, actual)
+        tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks)
         source_hash, output_hash = packet_hashes(source), packet_hashes(partial)
         for index, ((original, codec, _), written) in enumerate(zip(planned, tracks)):
             verify_track_offset(original, written)
@@ -436,11 +478,16 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     raise RuntimeError(f'Track {original["index"] + 1} changed its spatial codec configuration.')
         if not source_hash:
             raise RuntimeError('No input packets could be verified.')
-        os.link(partial, destination)
+        if replace_revision is None:
+            os.link(partial, destination)
+        else:
+            partial.chmod(stat.S_IMODE(source.stat().st_mode))
+            replace_verified_source(partial, source, replace_revision)
     added_aac = sum(codec == 'aac' for _, codec, _ in planned)
     default_summary = f'\nDefault audio track: {default_index + 1}.' if default_index is not None else ''
+    fallback_summary = f'\nMP4 fallback links verified: {len(links)}.' if links else ''
     return (f'Saved and verified {len(tracks)} tracks, including {added_aac} new AAC tracks '
-            f'and {len(alac_indices)} new ALAC tracks.{default_summary}\n{destination}')
+            f'and {len(alac_indices)} new ALAC tracks.{default_summary}{fallback_summary}\n{destination}')
 
 
 def ac3_stereo_frame(header):
@@ -658,6 +705,533 @@ def audio_language_and_role(track):
         elif re.search(r'\b(?:audio description|descriptive audio|described video)\b', title, re.I):
             track_roles = ('descriptions',)
     return tags.get('language', 'und'), track_roles
+
+
+@lru_cache(maxsize=1)
+def load_language_names(path):
+    names = {}
+    valid_key = re.compile(r'(?:[a-z]{1,8}(?:-[a-z0-9]{1,8})*|script:[a-z]{4}|'
+                           r'region:(?:[a-z]{2}|[0-9]{3})|variant:[a-z0-9]{4,8}|extension:[a-z0-9])')
+    for number, line in enumerate(path.read_text(encoding='utf-8-sig').splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        aliases, separator, name = line.partition('=')
+        if not separator or not name.strip():
+            raise ValueError(f'{path.name}, line {number}: expected language codes = display name.')
+        for alias in aliases.split(','):
+            code = alias.strip().casefold()
+            if not valid_key.fullmatch(code) or code in names:
+                raise ValueError(f'{path.name}, line {number}: invalid or duplicate language code {code!r}.')
+            names[code] = name.strip()
+    return names
+
+
+@lru_cache(maxsize=1)
+def locale_display_functions():
+    try:
+        icu = ctypes.CDLL('/usr/lib/libicucore.A.dylib')
+        functions = {'script': icu.uloc_getDisplayScript, 'region': icu.uloc_getDisplayCountry,
+                     'variant': icu.uloc_getDisplayVariant}
+    except (OSError, AttributeError):
+        return {}
+    for function in functions.values():
+        function.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint16),
+                             ctypes.c_int32, ctypes.POINTER(ctypes.c_int32))
+        function.restype = ctypes.c_int32
+    return functions
+
+
+def localized_subtag(kind, value, locale):
+    function = locale_display_functions().get(kind)
+    if not function:
+        return None
+    prefix = {'script': 'und_', 'region': 'und_', 'variant': 'und__'}[kind]
+    label = (prefix + value).encode('ascii')
+    output = (ctypes.c_uint16 * 256)()
+    status = ctypes.c_int32()
+    length = function(label, locale.encode('ascii'), output, len(output), ctypes.byref(status))
+    if status.value == -127 or status.value > 0 or not 0 < length < len(output):
+        return None
+    name = bytes(output)[:length * 2].decode('utf-16-le')
+    return name if name.casefold() != value else None
+
+
+@lru_cache(maxsize=256)
+def language_display_name(language):
+    code = (language or 'und').casefold().replace('_', '-')
+    names = load_language_names(Path(__file__).with_name('language-names.txt'))
+    if code in names:
+        return names[code]
+    if not re.fullmatch(r'[a-z]{1,8}(?:-[a-z0-9]{1,8})*', code):
+        return code.upper()
+    subtags = code.split('-')
+    if subtags[0] == 'x':
+        return f'{names.get("x", "Private use")} [{code}]'
+    for length in range(len(subtags) - 1, 0, -1):
+        base = '-'.join(subtags[:length])
+        if base in names:
+            break
+    else:
+        return code.upper()
+    name = names[base]
+    regional_position = None
+    if length <= 2 and len(subtags) > 2 and len(subtags[1]) == 4 and subtags[1].isalpha():
+        region = subtags[2]
+        regional_name = names.get(f'{subtags[0]}-{region}') if f'region:{region}' in names else None
+        if regional_name and not any(mark in regional_name for mark in '（('):
+            name, length, regional_position = regional_name, 1, 2
+    locale_parts = subtags[:next((i for i, item in enumerate(subtags) if i and len(item) == 1), len(subtags))]
+    if (len(locale_parts) > 1 and len(locale_parts[1]) == 3 and locale_parts[1].isalpha()
+            and '-'.join(locale_parts[:2]) in names):
+        locale_parts = locale_parts[1:]
+    locale = '_'.join(locale_parts)
+    qualifiers = []
+    while length < len(subtags):
+        if length == regional_position:
+            length += 1
+            continue
+        value = subtags[length]
+        length += 1
+        if len(value) == 1:
+            start = length
+            while length < len(subtags) and (value == 'x' or len(subtags[length]) > 1):
+                length += 1
+            extension = '-'.join([value, *subtags[start:length]])
+            label = names.get(f'extension:{value}')
+            qualifiers.append(f'{label} [{extension}]' if label else extension)
+            continue
+        kind = ('script' if len(value) == 4 and value.isalpha() else
+                'region' if len(value) == 2 or (len(value) == 3 and value.isdecimal()) else 'variant')
+        qualifiers.append(localized_subtag(kind, value, locale) or names.get(f'{kind}:{value}') or value.upper())
+    details = ', '.join(qualifiers)
+    if name.endswith(')') and '(' in name:
+        return f'{name[:-1]}, {details})'
+    if name.endswith('）') and '（' in name:
+        return f'{name[:-1]}，{"，".join(qualifiers)}）'
+    return f'{name} ({details})'
+
+
+def source_title_languages(path, movie):
+    """Read extended source tags that FFprobe may omit from track metadata."""
+    formats = movie['format']['format_name'].split(',')
+    tracks = [stream for stream in movie['streams'] if stream['codec_type'] != 'attachment'
+              and not stream.get('disposition', {}).get('attached_pic')]
+    try:
+        if 'matroska' in formats:
+            identified = json.loads(run(tool('mkvmerge'), '-J', str(path)))['tracks']
+            types = {'video': 'video', 'audio': 'audio', 'subtitles': 'subtitle', 'buttons': 'data'}
+            if [types.get(track['type']) for track in identified] != [stream['codec_type'] for stream in tracks]:
+                LOG.warning('Could not match MKVToolNix language metadata to FFprobe tracks.')
+                return {}
+            return {stream['index']: track['properties']['language_ietf']
+                    for stream, track in zip(tracks, identified) if track['properties'].get('language_ietf')}
+        if 'mov' in formats:
+            indices = {int(stream['id'], 0): stream['index'] for stream in tracks if stream.get('id')}
+            with Path(path).open('rb') as file:
+                _, _, index = library.mp4_movie_index(file)
+            languages = {}
+            for kind, payload in index:
+                if kind != b'trak':
+                    continue
+                track = list(library.atoms(payload))
+                track_id, _ = library.mp4_track_header(track)
+                if track_id not in indices:
+                    continue
+                for child, media in track:
+                    if child == b'mdia':
+                        for field, value in library.atoms(media):
+                            if field == b'elng' and value[:4] == b'\0\0\0\0':
+                                languages[indices[track_id]] = value[4:].split(b'\0', 1)[0].decode('ascii')
+            return languages
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        LOG.info('Using FFprobe language tags: %s', error)
+    return {}
+
+
+def mkv_title_edit_tools(source, movie, extension, aac_actions, alac_tracks):
+    if (extension != '.mkv' or any(aac_actions.values()) or alac_tracks
+            or 'matroska' not in movie['format']['format_name'].split(',')
+            or not can_replace_source(source)):
+        return None
+    try:
+        return tool('mkvmerge'), tool('mkvpropedit')
+    except RuntimeError as error:
+        LOG.info('Editing the existing MKV is unavailable: %s', error)
+        return None
+
+
+def file_revision(path):
+    info = path.lstat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink
+
+
+def can_replace_source(path):
+    return (not path.is_symlink() and path.is_file() and path.stat().st_nlink == 1
+            and os.access(path, os.W_OK) and os.access(path.parent, os.W_OK))
+
+
+def same_container(movie, extension):
+    formats = movie['format']['format_name'].split(',')
+    if extension == '.mkv':
+        return 'matroska' in formats
+    return (extension == '.mp4' and 'mp4' in formats
+            and movie['format'].get('tags', {}).get('major_brand') != 'qt  ')
+
+
+def replace_verified_source(staged, source, revision):
+    if not can_replace_source(source) or file_revision(source) != revision:
+        raise RuntimeError('The source changed during verification. The staged file was discarded.')
+    os.replace(staged, source)
+
+
+def edit_mp4_titles(source, before, revision):
+    if file_revision(source) != revision:
+        raise RuntimeError('The source changed after it was opened.')
+    languages = source_title_languages(source, before)
+    video_titles = video_track_titles(source, before)
+    chapters = chapter_index_streams(source, before)
+    expected = deepcopy(before)
+    names = {}
+    for stream in expected['streams']:
+        if stream['index'] in chapters:
+            continue
+        title = video_titles.get(stream['index'])
+        if stream['codec_type'] in {'audio', 'subtitle'}:
+            title = auto_track_title(stream, stream, None, languages.get(stream['index']))
+        if not title:
+            continue
+        tags = stream.setdefault('tags', {})
+        if tags.get('handler_name') == title and tags.get('name') == title:
+            continue
+        if not stream.get('id'):
+            raise ValueError('The MP4 track ID is missing.')
+        names[int(stream['id'], 0)] = title
+        tags.update(handler_name=title, name=title)
+    if not names:
+        return f'{source.name} already has the requested titles.'
+    with tempfile.TemporaryDirectory(prefix='.remux-titles-', dir=source.parent) as folder:
+        staged = Path(folder, source.name)
+        run('/bin/cp', '-cp', str(source), str(staged))
+        library.write_mp4_track_names(staged, names)
+        after = probe(staged)
+        for movie in (expected, after):
+            for key in ('filename', 'size', 'bit_rate'):
+                movie['format'].pop(key, None)
+        library.verify_media_boxes(source, staged)
+        if expected != after or library.mp4_fallbacks(source) != library.mp4_fallbacks(staged):
+            raise RuntimeError('The MP4 title edit failed track or metadata verification.')
+        replace_verified_source(staged, source, revision)
+    return f'Updated track titles in {source.name}.'
+
+
+def edit_mkv_titles(source, before, revision, merge_tool, edit_tool):
+    """Verify a staged metadata edit before putting it at the original path."""
+    def identify(path):
+        result = json.loads(run(merge_tool, '-J', str(path)))
+        result.pop('file_name', None)
+        return result
+
+    if file_revision(source) != revision:
+        raise RuntimeError('The source changed after it was opened. Open it again before editing.')
+    identified = identify(source)
+    container = identified['container']
+    if container['type'] != 'Matroska' or not container['supported']:
+        raise RuntimeError('MKVToolNix could not confirm a supported Matroska file.')
+    streams = [stream for stream in before['streams'] if stream['codec_type'] != 'attachment'
+               and not stream.get('disposition', {}).get('attached_pic')]
+    tracks = identified['tracks']
+    kinds = {'video': 'video', 'audio': 'audio', 'subtitles': 'subtitle', 'buttons': 'data'}
+    if [kinds.get(track['type']) for track in tracks] != [stream['codec_type'] for stream in streams]:
+        raise RuntimeError('Could not match MKVToolNix and FFprobe tracks safely.')
+    expected = deepcopy(before)
+    edits = []
+    renamed_indices = set()
+    renamed_uids = set()
+    video_titles = video_track_titles(source, before)
+    uids = [track['properties'].get('uid') for track in tracks]
+    if not all(uids) or len(set(uids)) != len(uids):
+        raise RuntimeError('The MKV track identifiers are missing or ambiguous.')
+    for stream, track, uid in zip(streams, tracks, uids):
+        props = track['properties']
+        title = video_titles.get(stream['index'])
+        if stream['codec_type'] in {'audio', 'subtitle'}:
+            title = auto_track_title(stream, stream, None, props.get('language_ietf'))
+        if not title:
+            continue
+        title = unicodedata.normalize('NFC', title)
+        if all(title == unicodedata.normalize('NFC', old or '')
+               for old in (props.get('track_name'), user_tags(stream).get('title'))):
+            continue
+        edits.extend(('--edit', f'track:={uid}', '--set', f'name={title}'))
+        renamed_indices.add(stream['index'])
+        renamed_uids.add(uid)
+        props['track_name'] = title
+        tags = expected['streams'][stream['index']].setdefault('tags', {})
+        for key in list(tags):
+            if key.lower() == 'title':
+                del tags[key]
+        tags['title'] = title
+    if not edits:
+        return 'The MKV already has the requested titles.'
+    progress('Updating MKV track titles in a temporary copy…')
+    with tempfile.TemporaryDirectory(prefix='.remux-titles-', dir=source.parent) as folder:
+        staged = Path(folder, source.name)
+        run('/bin/cp', '-cp', str(source), str(staged))
+        run(edit_tool, str(staged), *edits)
+        progress('Checking MKV titles, track offsets, chapters and compressed packets…')
+        after = probe(staged)
+        # The location, byte size and derived overall bitrate can change after editing headers.
+        for movie in (expected, after):
+            for key in ('filename', 'size', 'bit_rate'):
+                movie['format'].pop(key, None)
+            for stream in movie['streams']:
+                stream['tags'] = {k.lower(): v for k, v in stream.get('tags', {}).items()}
+                if stream['index'] in renamed_indices and 'title' in stream['tags']:
+                    stream['tags']['title'] = unicodedata.normalize('NFC', stream['tags']['title'])
+        edited = identify(staged)
+        for result in (identified, edited):
+            for track in result['tracks']:
+                props = track['properties']
+                if props.get('uid') in renamed_uids and 'track_name' in props:
+                    props['track_name'] = unicodedata.normalize('NFC', props['track_name'])
+        if expected != after or identified != edited or packet_hashes(source) != packet_hashes(staged):
+            raise RuntimeError('The edited MKV failed verification. The source has been kept.')
+        replace_verified_source(staged, source, revision)
+    return f'Updated track titles in {source.name}.'
+
+
+def is_motion_video(stream):
+    return stream['codec_type'] == 'video' and not stream.get('disposition', {}).get('attached_pic')
+
+
+def video_resolution_label(width, height):
+    # Recognize widescreen crops by their width and portrait video by its short edge.
+    width, height = max(width, height), min(width, height)
+    for tier_width, tier_height, label in (
+        (7680, 4320, '8K UHD'), (3840, 2160, '4K UHD'), (2560, 1440, '1440p QHD'),
+        (1920, 1080, '1080p Full HD'), (1280, 720, '720p HD'),
+    ):
+        if (width >= tier_width and height >= tier_height * 0.65) or height == tier_height:
+            return label
+    if width <= 1024 and height <= 576:
+        return 'SD'
+    return f'{height}p'
+
+
+def video_track_title(stream, frames):
+    width, height = stream.get('width', 0), stream.get('height', 0)
+    if not width or not height:
+        return None
+    sources = [stream, *frames]
+    side_data = [item for source in sources for item in source.get('side_data_list', [])]
+    names = [item.get('side_data_type', '').casefold() for item in side_data]
+    transfers = {source.get('color_transfer') for source in sources}
+    dolby_vision = any('dovi' in name or 'dolby vision' in name for name in names)
+    hdr10_plus = any('hdr10+' in name or '2094-40' in name for name in names)
+    hlg = 'arib-std-b67' in transfers or any(item.get('dv_bl_signal_compatibility_id') == 4 for item in side_data)
+    pq = 'smpte2084' in transfers
+    hdr_base = any(item.get('dv_bl_signal_compatibility_id') in {1, 6}
+                   or item.get('dv_profile') == 7 for item in side_data)
+    variants = []
+    if dolby_vision:
+        variants.append('Dolby Vision')
+    if hdr10_plus:
+        variants.append('HDR10+')
+    elif hdr_base or (pq and not dolby_vision):
+        variants.append('HDR')
+    if hlg:
+        variants.append('HLG')
+    resolution = video_resolution_label(width, height)
+    return f'{resolution} ({" / ".join(variants)})' if variants else resolution
+
+
+def video_track_titles(path, movie):
+    titles = {}
+    for stream in movie['streams']:
+        if not is_motion_video(stream):
+            continue
+        frames = []
+        if stream.get('codec_name') in {'hevc', 'av1', 'vp9', 'h264'}:
+            try:
+                frames = json.loads(run(
+                    tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
+                    '-read_intervals', '%+#120', '-show_frames',
+                    '-show_entries', 'frame=color_transfer:frame_side_data',
+                    '-of', 'json', str(path),
+                )).get('frames', [])
+            except (RuntimeError, ValueError) as error:
+                LOG.info('Using stream metadata for video track %s: %s', stream['index'] + 1, error)
+        titles[stream['index']] = video_track_title(stream, frames)
+    return titles
+
+
+def title_case_track_label(label):
+    minor_words = {'a', 'an', 'and', 'at', 'by', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'with',
+                   'da', 'das', 'de', 'del', 'do', 'dos', 'du', 'et', 'y'}
+
+    def capitalize(match):
+        word = match[0]
+        if word.startswith('[') or not word.islower():
+            return word
+        if word in minor_words and match.start() > 0 and match.end() < len(label):
+            return word
+        return word[0].title() + word[1:]
+
+    return re.sub(r"\[[^\]]*\]|\w[\w\u0300-\u036f’']*", capitalize, label)
+
+
+def audio_title_layout(stream):
+    layout = stream.get('channel_layout')
+    if layout == 'stereo':
+        return ''
+    if layout == 'mono' or stream.get('channels') == 1:
+        return 'Mono'
+    surround = re.fullmatch(r'([57]\.[01])(?:\(([^)]+)\))?', layout or '')
+    if surround:
+        count, placement = surround.groups()
+        return f'{count} Surround ({placement})' if placement else f'{count} Surround'
+    return layout or f'{stream.get("channels", "?")} channels'
+
+
+def auto_track_title(source, stream, encoded_codec, extended_language=None):
+    language, roles = audio_language_and_role(source)
+    tags = user_tags(source)
+    parts = [language_display_name(extended_language or tags.get('language_ietf') or language)]
+    codec = stream.get('codec_name', 'unknown')
+    if source['codec_type'] == 'audio':
+        labels = {'ac3': 'Dolby Digital', 'eac3': 'Dolby Digital Plus', 'truehd': 'Dolby TrueHD'}
+        profile = source.get('profile') or ''
+        label = labels.get(codec, codec.upper())
+        if not encoded_codec and (codec == 'dts' or 'atmos' in profile.casefold()) and profile:
+            label = profile
+        layout = audio_title_layout(stream)
+        parts.append(f'{label} {layout}' if layout else label)
+        if encoded_codec and stream['channels'] < source['channels']:
+            parts.append('Downmix')
+        for role, title in (('comment', 'Commentary'), ('descriptions', 'Audio Description'),
+                            ('visual_impaired', 'Audio Description'), ('dub', 'Dub'),
+                            ('hearing_impaired', 'Hearing Impaired'), ('karaoke', 'Karaoke'),
+                            ('clean_effects', 'Clean Effects')):
+            if role in roles and title not in parts:
+                parts.append(title)
+    else:
+        flags = source.get('disposition', {})
+        label = ' '.join(tags.get(key, '') for key in ('title', 'handler_name'))
+        if flags.get('hearing_impaired') or re.search(r'\bSDH\b', label, re.I):
+            parts.append('SDH Subtitles')
+        elif flags.get('captions') or codec in {'eia_608', 'eia_708'} or re.search(r'\bCC\b', label, re.I):
+            parts.append('Closed Captions')
+        else:
+            parts.append('Subtitles')
+        if flags.get('forced') or re.search(r'\bforced\b', label, re.I):
+            parts.append('Forced')
+    return ' · '.join(title_case_track_label(part) for part in parts)
+
+
+def audio_fallback_kind(track):
+    codec = track.get('codec_name')
+    profile = (track.get('profile') or '').casefold()
+    if codec == 'eac3' and 'atmos' in profile:
+        return 'eac3_atmos'
+    if codec == 'dts' and profile.startswith('dts-hd'):
+        return 'dts_hd'
+    return codec
+
+
+def plan_mp4_fallbacks(source, before, planned, streams, confirm):
+    audio = {i: stream for i, stream in enumerate(streams) if stream['codec_type'] == 'audio'}
+    originals = {track['index']: i for i, (track, codec, _) in enumerate(planned) if i in audio and not codec}
+    roles = {i: audio_language_and_role(planned[i][0]) for i in audio}
+    rules = {'truehd': 'eac3_atmos', 'dts_hd': 'alac', 'flac': 'alac', 'alac': 'aac',
+             'ac3': 'aac', 'dts': 'aac', 'eac3': 'aac', 'eac3_atmos': 'alac'}
+    links = {}
+    suggestions = {}
+    for index, track in audio.items():
+        codec = rules.get(audio_fallback_kind(track))
+        if not codec:
+            continue
+        candidates = [other for other, target in audio.items() if other != index and roles[other] == roles[index]
+                      and audio_fallback_kind(target) == codec
+                      and (not planned[other][1] or planned[other][0]['index'] == planned[index][0]['index'])]
+        companions = [other for other in candidates if planned[other][1]]
+        if companions:
+            links[index] = companions[0]
+            continue
+        for field in ('channel_layout', 'channels'):
+            value = track.get(field)
+            matches = [other for other in candidates if value and audio[other].get(field) == value]
+            if matches:
+                candidates = matches
+        if len(candidates) == 1 and roles[index][0] != 'und':
+            suggestions[index] = candidates[0]
+
+    existing = {}
+    if 'mov' in before['format']['format_name'].split(','):
+        existing, _ = library.mp4_fallbacks(source)
+        ids = {int(track['id'], 0): originals[track['index']] for track in before['streams']
+               if track['index'] in originals and track.get('id')}
+        for owner, target in existing.items():
+            left, right = ids.get(owner), ids.get(target)
+            if left is not None and right is not None and roles[left] == roles[right] and left != right:
+                links.setdefault(left, right)
+    suggestions = {left: right for left, right in suggestions.items() if left not in links}
+    if suggestions and confirm and confirm(suggestions, streams):
+        links.update(suggestions)
+
+    own_aac = {originals[track['index']]: index for index, (track, codec, _) in enumerate(planned)
+               if codec == 'aac' and track['index'] in originals}
+    claimed = set()
+    for owner, companion in own_aac.items():
+        chain = {owner}
+        node = owner
+        while node in links:
+            target = links[node]
+            if target == companion:
+                break
+            if target in claimed or target in own_aac or target in chain:
+                node, chain = owner, {owner}
+                break
+            node = target
+            chain.add(node)
+        links[node] = companion
+        claimed.update(chain)
+    for owner in links:
+        visited = set()
+        node = owner
+        while node in links:
+            if node in visited:
+                raise ValueError('The proposed MP4 audio fallbacks contain a circular reference.')
+            visited.add(node)
+            node = links[node]
+    return links, bool(links or existing)
+
+
+def confirm_existing_fallbacks(links, streams):
+    choices = '\n'.join(f'Track {left + 1} → Track {right + 1} '
+                        f'({audio_fallback_kind(streams[left])} → {audio_fallback_kind(streams[right])})'
+                        for left, right in links.items())
+    return dialog('return button returned of (display dialog (item 1 of argv) '
+                  'buttons {"Skip Suggested", "Link Suggested"} default button "Skip Suggested" '
+                  'cancel button "Skip Suggested")',
+                  f'Link these suggested fallback pairs only if they contain the same mix.\n\n{choices}') == 'Link Suggested'
+
+
+def finish_mp4_fallbacks(partial, links, faststart):
+    staged = probe(partial)
+    ids = {stream['index']: int(stream['id'], 0) for stream in staged['streams'] if stream.get('id')}
+    expected = {ids[owner]: ids[target] for owner, target in links.items()}
+    library.write_mp4_fallbacks(partial, expected)
+    optimized = partial.parent / 'fallback-faststart.mp4'
+    run(faststart, str(partial), str(optimized))
+    actual, groups = library.mp4_fallbacks(optimized)
+    if actual != expected or any(not groups.get(owner) or groups[owner] != groups.get(target)
+                                 for owner, target in expected.items()):
+        raise RuntimeError('MP4 fallback references or alternate groups could not be verified.')
+    if not library.movie_layout(optimized)['fast_start']:
+        raise RuntimeError('MP4 fast-start verification failed after writing fallback references.')
+    LOG.info('Verified MP4 fallback track IDs: %s.', actual)
+    optimized.replace(partial)
 
 
 def default_audio_index(planned, iamf_tracks):
@@ -1241,22 +1815,29 @@ def main():
     log_path, log_handler = start_run_log()
     progress(f'Run log: {log_path}')
     try:
-        source = dialog('return POSIX path of (choose file with prompt "Choose an MKV to remux or an MP4 to tag")')
+        source = dialog('return POSIX path of (choose file with prompt "Choose an MKV or MP4")')
         if source is None:
             return
         LOG.info('Selected source: %s', source)
         if not check_dependencies():
             return
         source = Path(source)
-        if source.suffix.lower() == '.mp4':
-            verify_container(probe(source), '.mp4', 'Source')
-            library_ui(source, log_path)
-            return
-        if source.suffix.lower() != '.mkv':
-            raise RuntimeError('Choose a Matroska (.mkv) source file.')
+        if source.suffix.lower() not in {'.mkv', '.mp4'}:
+            raise RuntimeError('Choose an MKV or MP4 source file.')
+        revision = file_revision(source)
         movie = probe(source)
+        if source.suffix.lower() == '.mp4':
+            verify_container(movie, '.mp4', 'Source')
+            workflow = dialog('return button returned of (display dialog "What would you like to do with this MP4?" '
+                              'buttons {"Cancel", "Tag and Package", "Edit or Remux"} '
+                              'default button "Edit or Remux" cancel button "Cancel")')
+            if workflow is None:
+                return
+            if workflow == 'Tag and Package':
+                library_ui(source, log_path)
+                return
         summary = describe(movie)
-        if 'mp4' in movie['format']['format_name'].split(','):
+        if source.suffix.lower() == '.mkv' and 'mp4' in movie['format']['format_name'].split(','):
             summary = ('This source contains QuickTime/MP4 data despite its .mkv extension. '
                        'Choose the container for the new file.\n\n' + summary)
         progress(summary)
@@ -1264,18 +1845,12 @@ def main():
         if len(visible) < len(summary.splitlines()):
             visible.append('Full track list is in the Terminal window.')
         choice = dialog('return button returned of (display dialog (item 1 of argv) '
-                        'with title "Meedya Remux Helper" buttons {"Close", "Copy to MKV", "Copy to MP4"} '
-                        'default button "Copy to MKV" cancel button "Close")', '\n'.join(visible))
+                        'with title "Meedya Remux Helper" buttons {"Close", "MKV", "MP4"} '
+                        'default button (item 2 of argv) cancel button "Close")', '\n'.join(visible),
+                        source.suffix[1:].upper())
         if choice is None:
             return
-        extension = '.mkv' if choice == 'Copy to MKV' else '.mp4'
-        check_mux_compatibility(movie, extension)
-        destination = dialog('return POSIX path of (choose file name with prompt "Save a new copy" '
-                             'default name (item 1 of argv))', f'{source.stem} - remux{extension}')
-        if destination is None:
-            return
-        if Path(destination).suffix.lower() != extension:
-            raise RuntimeError(f'Use the {extension} extension for this output.')
+        extension = '.mkv' if choice == 'MKV' else '.mp4'
         approved_audio_changes = {}
         options = choose_aac(source, extension, approved_audio_changes)
         if options is None:
@@ -1283,8 +1858,59 @@ def main():
         alac_tracks = choose_alac(source, extension, approved_audio_changes)
         if alac_tracks is None:
             return
+        auto_titles = False
+        if any(is_motion_video(stream) or stream['codec_type'] in {'audio', 'subtitle'}
+               for stream in movie['streams']):
+            naming = dialog('return button returned of (display dialog (item 1 of argv) '
+                            'buttons {"Cancel", "Keep Current Titles", "Auto-Title Tracks"} '
+                            'default button "Keep Current Titles" cancel button "Cancel")',
+                            'Name video tracks by resolution and HDR formats, and audio, subtitle and caption '
+                            'tracks by language, format, layout and role?')
+            if naming is None:
+                return
+            auto_titles = naming == 'Auto-Title Tracks'
+        same_format = extension == source.suffix.lower() and same_container(movie, extension)
+        track_changes = any(options.values()) or bool(alac_tracks)
+        replacing = False
+        if same_format and not (auto_titles or track_changes):
+            save = dialog('return button returned of (display dialog (item 1 of argv) '
+                          'buttons {"Done", "Save New Copy"} default button "Done" cancel button "Done")',
+                          f'No track changes were requested. Your existing {extension[1:].upper()} is ready to use.')
+            if save != 'Save New Copy':
+                return
+        elif same_format and can_replace_source(source):
+            save = dialog('return button returned of (display dialog (item 1 of argv) '
+                          'buttons {"Cancel", "Save New Copy", "Update Existing File"} '
+                          'default button "Save New Copy" cancel button "Cancel")',
+                          f'Update the existing file?\n\n{source}\n\n'
+                          'This replaces the file at the same path after verification. '
+                          'A separate backup is not kept.')
+            if save is None:
+                return
+            replacing = save == 'Update Existing File'
+        if replacing and auto_titles and not track_changes:
+            edit_tools = mkv_title_edit_tools(source, movie, extension, options, alac_tracks)
+            if extension == '.mp4' or edit_tools:
+                try:
+                    if extension == '.mp4':
+                        message = edit_mp4_titles(source, movie, revision)
+                    else:
+                        message = edit_mkv_titles(source, movie, revision, *edit_tools)
+                except (ValueError, RuntimeError, OSError) as error:
+                    progress(f'Title-only edit unavailable. Trying a verified remux. {error}')
+                else:
+                    confirm_completion('Verified track titles', message, source.parent, log_path)
+                    return
+        check_mux_compatibility(movie, extension)
+        destination = source if replacing else dialog('return POSIX path of (choose file name with prompt "Save a new copy" '
+                             'default name (item 1 of argv))', f'{source.stem} - remux{extension}')
+        if destination is None:
+            return
+        if Path(destination).suffix.lower() != extension:
+            raise RuntimeError(f'Use the {extension} extension for this output.')
         message = remux(source, destination, progress, options,
-                        alac_tracks, approved_audio_changes)
+                        alac_tracks, approved_audio_changes, auto_titles=auto_titles,
+                        confirm_fallbacks=confirm_existing_fallbacks, replace_revision=revision if replacing else None)
         confirm_completion('Verified remux', message, Path(destination).resolve().parent, log_path)
     except Exception as exc:
         LOG.exception('Operation failed')

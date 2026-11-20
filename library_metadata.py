@@ -44,6 +44,132 @@ def encode_boxes(items):
     return b''.join(box(k, v) for k, v in items)
 
 
+def mp4_movie_index(file):
+    size = file.seek(0, 2)
+    boxes = list(find_boxes(file, 0, size))
+    indexes = [(offset, length, header) for kind, offset, length, header in boxes if kind == b'moov']
+    if len(indexes) != 1:
+        raise ValueError('Expected one MP4 movie index.')
+    offset, length, header = indexes[0]
+    file.seek(offset + header)
+    return offset, offset + length == size, list(atoms(file.read(length - header)))
+
+
+def mp4_track_header(track):
+    headers = [payload for kind, payload in track if kind == b'tkhd']
+    if len(headers) != 1 or not headers[0] or headers[0][0] not in (0, 1):
+        raise ValueError('Unexpected MP4 track header.')
+    header = headers[0]
+    id_offset, group_offset = (12, 34) if header[0] == 0 else (20, 46)
+    if len(header) < group_offset + 2:
+        raise ValueError('Truncated MP4 track header.')
+    return struct.unpack_from('>I', header, id_offset)[0], struct.unpack_from('>H', header, group_offset)[0]
+
+
+def mp4_fallbacks(path):
+    with Path(path).open('rb') as file:
+        _, _, movie = mp4_movie_index(file)
+    links, groups = {}, {}
+    for kind, payload in movie:
+        if kind != b'trak':
+            continue
+        track = list(atoms(payload))
+        track_id, group = mp4_track_header(track)
+        groups[track_id] = group
+        references = [data for child, ref in track if child == b'tref'
+                      for ref_type, data in atoms(ref) if ref_type == b'fall']
+        if references:
+            if len(references) != 1 or len(references[0]) != 4:
+                raise ValueError('Expected one target per MP4 fallback reference.')
+            links[track_id], = struct.unpack('>I', references[0])
+    return links, groups
+
+
+def write_mp4_track_names(path, names):
+    with Path(path).open('r+b') as file:
+        end = file.seek(0, 2)
+        boxes = list(find_boxes(file, 0, end))
+        if any(kind == b'moof' for kind, *_ in boxes):
+            raise ValueError('Fragmented MP4 needs a new movie index.')
+        offset, at_end, movie = mp4_movie_index(file)
+        _, _, size, header = next(entry for entry in boxes if entry[0] == b'moov')
+        if header != 8:
+            raise ValueError('Unsupported MP4 movie index header.')
+        found = set()
+        for index, (kind, payload) in enumerate(movie):
+            if kind != b'trak':
+                continue
+            track = list(atoms(payload))
+            track_id, _ = mp4_track_header(track)
+            if track_id not in names:
+                continue
+            found.add(track_id)
+            title = names[track_id].encode('utf-8')
+            for child_index, (child, content) in enumerate(track):
+                if child == b'mdia':
+                    media = list(atoms(content))
+                    handlers = [i for i, (key, _) in enumerate(media) if key == b'hdlr']
+                    if len(handlers) != 1 or len(media[handlers[0]][1]) < 24:
+                        raise ValueError('Could not identify the MP4 track handler.')
+                    handler = handlers[0]
+                    media[handler] = b'hdlr', media[handler][1][:24] + title + b'\0'
+                    track[child_index] = child, encode_boxes(media)
+            users = [i for i, (child, _) in enumerate(track) if child == b'udta']
+            if len(users) > 1:
+                raise ValueError('Multiple MP4 track user data boxes.')
+            user = [(key, value) for key, value in atoms(track[users[0]][1]) if key != b'name'] if users else []
+            user.append((b'name', title))
+            if users:
+                track[users[0]] = b'udta', encode_boxes(user)
+            else:
+                track.append((b'udta', encode_boxes(user)))
+            movie[index] = kind, encode_boxes(track)
+        if found != names.keys():
+            raise ValueError('Could not match all MP4 track IDs.')
+        encoded = box(b'moov', encode_boxes(movie))
+        if not at_end and len(encoded) != size:
+            padding = next((i for i, (key, _) in enumerate(movie) if key == b'free'), None)
+            if padding is not None:
+                del movie[padding]
+            remaining = size - len(box(b'moov', encode_boxes(movie)))
+            if remaining < 0 or 0 < remaining < 8:
+                raise ValueError('The MP4 movie index has insufficient padding for these titles.')
+            if remaining:
+                movie.append((b'free', bytes(remaining - 8)))
+            encoded = box(b'moov', encode_boxes(movie))
+        file.seek(offset)
+        file.write(encoded)
+        if at_end:
+            file.truncate()
+
+
+def write_mp4_fallbacks(path, links):
+    # Editing a tail index leaves all existing media chunk offsets intact.
+    with Path(path).open('r+b') as file:
+        offset, at_end, movie = mp4_movie_index(file)
+        if not at_end:
+            raise ValueError('Fallback authoring requires a staged MP4 with its movie index at the end.')
+        updated = []
+        for kind, payload in movie:
+            if kind == b'trak':
+                track = list(atoms(payload))
+                track_id, _ = mp4_track_header(track)
+                references = [(ref_type, data) for child, ref in track if child == b'tref'
+                              for ref_type, data in atoms(ref) if ref_type != b'fall']
+                if track_id in links:
+                    references.append((b'fall', struct.pack('>I', links[track_id])))
+                if track_id in links or any(child == b'tref' for child, _ in track):
+                    track = [(child, data) for child, data in track if child != b'tref']
+                    if references:
+                        track.append((b'tref', encode_boxes(references)))
+                    payload = encode_boxes(track)
+            updated.append((kind, payload))
+        encoded = box(b'moov', encode_boxes(updated))
+        file.seek(offset)
+        file.write(encoded)
+        file.truncate()
+
+
 def data(value, kind=1):
     if isinstance(value, str):
         value = value.encode('utf-8')
@@ -407,6 +533,7 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
     if output.exists() or output.is_symlink():
         raise ValueError('Choose a new package folder.')
     before = probe(source)
+    source_fallbacks, source_groups = mp4_fallbacks(source)
     resolution = dimensions(before)
     if record['type'] == 'episode' and any(record.get(k) in (None, '') for k in ('show', 'season', 'episode')):
         raise ValueError('TV episodes need a show name, season and episode number.')
@@ -447,6 +574,13 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
             expected = [s for s in expected if s.get('codec_name') != 'flac']
         if expected != media(after) or before.get('chapters') != after.get('chapters'):
             raise ValueError('Track or chapter verification failed.')
+        output_fallbacks, output_groups = mp4_fallbacks(target)
+        expected_fallbacks = {owner: fallback for owner, fallback in source_fallbacks.items()
+                              if not transform or owner in output_groups}
+        linked_tracks = set(expected_fallbacks) | set(expected_fallbacks.values())
+        if output_fallbacks != expected_fallbacks or any(output_groups.get(track) != source_groups.get(track)
+                                                        for track in linked_tracks):
+            raise ValueError('The audio fallback links or alternate groups changed during packaging.')
         tags = read_apple_tags(target)
         if tags[b'hdvd'] != int(resolution['quality'] != 'SD') or (cover and tags[b'covr'] != cover):
             raise ValueError('Apple tag or cover readback failed.')
