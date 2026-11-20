@@ -63,8 +63,10 @@ int main(int argc,char **argv) {
     AVFormatContext *fmt=NULL;
     if(avformat_open_input(&fmt,argv[1],NULL,NULL)<0 || fmt->nb_streams != 1) return 1;
     AVStream *st=fmt->streams[0];
-    if (st->codecpar->codec_id != AV_CODEC_ID_HDMV_PGS_SUBTITLE) return 1;
-    const AVCodec *codec=avcodec_find_decoder(AV_CODEC_ID_HDMV_PGS_SUBTITLE);
+    enum AVCodecID id=st->codecpar->codec_id;
+    if (id != AV_CODEC_ID_HDMV_PGS_SUBTITLE && id != AV_CODEC_ID_DVD_SUBTITLE &&
+        id != AV_CODEC_ID_DVB_SUBTITLE) return 1;
+    const AVCodec *codec=avcodec_find_decoder(id);
     if (!codec) return 1;
     AVCodecContext *dec=avcodec_alloc_context3(codec);
     if(!dec || avcodec_parameters_to_context(dec,st->codecpar)<0) return 1;
@@ -81,8 +83,14 @@ int main(int argc,char **argv) {
         if(result<0) return 1;
         if(got) {
             if (pkt->pts == AV_NOPTS_VALUE) return 1;
-            printf("%lld\t%u\t%u\t%d\t%d\t",(long long)av_rescale_q(pkt->pts,st->time_base,(AVRational){1,90000}),
-                   frame,sub.num_rects,dec->width,dec->height);
+            long long start=av_rescale_q(pkt->pts,st->time_base,(AVRational){1,90000});
+            int duration=0;
+            if (id != AV_CODEC_ID_HDMV_PGS_SUBTITLE) {
+                start+=(long long)sub.start_display_time*90;
+                if (sub.end_display_time != UINT32_MAX && sub.end_display_time > sub.start_display_time)
+                    duration=(int)(sub.end_display_time-sub.start_display_time);
+            }
+            printf("%lld\t%u\t%u\t%d\t%d\t%d\t",start,frame,sub.num_rects,dec->width,dec->height,duration);
             if(sub.num_rects && write_image(argv[2],frame,&sub)<0) return 1;
             puts("");
             frame++;

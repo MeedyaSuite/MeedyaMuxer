@@ -94,12 +94,12 @@ The app recognizes MPEG-H/360 Reality Audio, Apple APAC/ASAF, Eclipsa Audio/IAMF
 
 MP4 outputs place the movie index at the front. TrueHD is retained through FFmpeg's experimental MP4 muxing support and verified as a copied track. Player support varies. With confirmation, SubRip tracks are converted to MP4 timed text and checked for cue text and timing. MP4 may mark the first subtitle as default if the source had no default. MLP, other bitmap subtitles, ASS/SSA subtitles and attachments still require MKV in this tool.
 
-### PGS subtitles
+### Bitmap subtitles
 
-When exporting an MKV with PGS subtitles to MP4, choose **Save PGS Sidecars** to keep the original bitmap subtitles in a folder beside the MP4. The app verifies the image data and timestamps and records language, original titles and flags in a manifest. Playback of external SUP files depends on the player.
+When exporting an MKV with PGS, VobSub or DVB-SUB to MP4, choose **Save Bitmap Sidecars** to keep the originals beside the MP4. PGS uses SUP. VobSub and DVB-SUB use subtitle-only Matroska files so their codec configuration is included. The app verifies the packet payloads and timestamps and records language, titles and flags in a manifest. External subtitle support varies by player.
 
 - **Also Draft OCR** uses on-device Apple Vision to generate SRT, positioned TTML and JSON review files with timing, image bounds, sampled foreground colours and confidence scores. It needs the Xcode command-line tools and `pkg-config` with FFmpeg development libraries and libpng. TTML placement follows the original bitmap canvas. Review the result against the SUP originals, especially music notes, italics and placement.
-- **Add Reviewed SRT** lets you select a proofread SRT for each PGS track you want as embedded MP4 timed text. Choose **Use Cue Positions** and supply the matching OCR review JSON to embed the positions. Keep the original cue start and end times when proofreading. The app verifies the text, timing, style bytes and placement and retains the original SUP sidecars. Positioned TTML is also available as a separate file from the OCR draft workflow.
+- **Add Reviewed SRT** lets you select a proofread SRT for each bitmap track you want as embedded MP4 timed text. Choose **Use Cue Positions** and supply the matching OCR review JSON to embed the positions. Keep the original cue start and end times when proofreading. The app verifies the text, timing, style bytes and placement and retains the original bitmap sidecars. It also writes reviewed positioned TTML with inline styling when you supply positions.
 
 Reviewed SRT can mark individual spans with `<i>`, `<u>`, or `<font color="#RRGGBB">` for MP4 timed text. OCR samples a foreground colour per recognized line. Review character-level styling against the original images. For previously cropped video, enter the removed margins in original subtitle-canvas pixels in left, top, right, bottom order. The app translates the timed-text box to the cropped canvas and moves it inside the nearest edge if needed. This setting does not alter the original bitmap tracks or sidecars.
 
@@ -107,11 +107,13 @@ Reviewed SRT can mark individual spans with `<i>`, `<u>`, or `<font color="#RRGG
 
 During a new MP4 remux, **Also Add CEA** creates CEA-708 and CEA-608 companions for timed-text tracks alongside the timed text. Every motion-video track references the captions. The captions have language-based names and a shared alternate group. The video streams are copied, without captions injected into their compressed bitstreams.
 
+An MP4-to-MP4 remux also preserves existing CEA-608 and CEA-708 tracks and their original video reference pattern. Caption packet data, timing, track flags and labels are checked before saving.
+
 Open an MP4 and choose **Edit or Remux**, then **Attach Captions**. Select a reviewed SRT to encode separate CEA-708 and CEA-608 tracks, an SCC for CEA-608, or a MOV/MP4 containing one authored caption track. SRT encoding requires GStreamer with the `closedcaption` and `rsclosedcaption` plugins. The app puts newly added CEA-708 tracks first and links every motion-video track to the new captions. Encoded 708 carries 608 compatibility data. The new MP4 uses a tail movie index and preserves the original MP4. Playback selection and fallback depend on the player.
 
 SRT conversion can change wrapping or timing and can lose unsupported characters and styles. Review the result in the target player. Packet and track checks verify the attachment of the encoded captions.
 
-For MKV, **Add SRT** or **Add ASS** creates text companions alongside supported original text tracks. The app checks text and cue timing. Placement or advanced styling can differ. Existing DVB-SUB tracks can be copied into MKV. DVB-SUB conversion is not offered.
+For MKV, **Add SRT** or **Add ASS** creates text companions alongside supported original text tracks. The app checks text and cue timing. Placement or advanced styling can differ. Existing DVB-SUB tracks can be copied into MKV or used as a source for OCR. The helper does not author new DVB-SUB tracks.
 
 ## Tag and package an MP4
 

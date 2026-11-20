@@ -1,11 +1,39 @@
 """Attach authored QuickTime caption samples without re-encoding the movie."""
 from fractions import Fraction
+from html.parser import HTMLParser
 from itertools import groupby
 from pathlib import Path
 import struct
 import subprocess
 
 from library_metadata import atoms, box, encode_boxes, find_boxes, mp4_track_header
+
+
+class ReviewedCaption(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.stack = []
+        self.lines = [[]]
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {'i', 'u', 'b', 'font'}:
+            self.stack.append((tag, dict(attrs)))
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index]
+                break
+
+    def handle_data(self, data):
+        for index, text in enumerate(data.split('\n')):
+            if index:
+                self.lines.append([])
+            if text:
+                style = dict(self.stack)
+                color = style.get('font', {}).get('color')
+                self.lines[-1].append({'text': text, 'italic': 'i' in style, 'underline': 'u' in style,
+                                       'bold': 'b' in style, 'color': color})
 
 
 def encode_srt(launcher, source, folder, frame_rate):
@@ -86,7 +114,7 @@ def rescale_edits(payload, ratio):
     return encode_boxes(parts)
 
 
-def relocate_chunks(payload, path, bounds, shift):
+def relocate_chunks(payload, path, positions):
     children = list(atoms(payload))
     matched = False
     for index, (kind, data) in enumerate(children):
@@ -96,27 +124,28 @@ def relocate_chunks(payload, path, bounds, shift):
             raise ValueError('Ambiguous caption chunk table.')
         matched = True
         if len(path) > 1:
-            children[index] = kind, relocate_chunks(data, path[1:], bounds, shift)
+            children[index] = kind, relocate_chunks(data, path[1:], positions)
             continue
         entries = list(struct.iter_unpack('>Q' if kind == b'co64' else '>I', data[8:]))
         if int.from_bytes(data[4:8], 'big') != len(entries) or not entries:
             raise ValueError('Invalid caption chunk table.')
-        if any(not bounds[0] <= offset < bounds[1] for offset, in entries):
+        if any(offset not in positions for offset, in entries):
             raise ValueError('Caption chunks must refer to the supplied file.')
         children[index] = b'co64', data[:8] + b''.join(
-            struct.pack('>Q', offset + shift) for offset, in entries)
+            struct.pack('>Q', positions[offset]) for offset, in entries)
     if not matched:
         raise ValueError('Missing caption chunk table.')
     return encode_boxes(children)
 
 
-def author_track(track, new_id, ratio, bounds, shift, language, group):
+def author_track(track, new_id, ratio, positions, language, group, preserve=False):
     updated = []
     for key, data in atoms(track):
         if key == b'tkhd':
             header = bytearray(data)
             # Track enabled only on user selection, rather than at movie startup.
-            header[3] &= ~1
+            if not preserve:
+                header[3] &= ~1
             wide = header[0] == 1
             struct.pack_into('>I', header, 20 if wide else 12, new_id)
             struct.pack_into('>H', header, 46 if wide else 34, group)
@@ -127,7 +156,7 @@ def author_track(track, new_id, ratio, bounds, shift, language, group):
         elif key == b'edts':
             data = rescale_edits(data, ratio)
         elif key == b'mdia':
-            data = relocate_chunks(data, ({b'minf'}, {b'stbl'}, {b'stco', b'co64'}), bounds, shift)
+            data = relocate_chunks(data, ({b'minf'}, {b'stbl'}, {b'stco', b'co64'}), positions)
             if language:
                 media = list(atoms(data))
                 for index, (kind, contents) in enumerate(media):
@@ -144,7 +173,37 @@ def author_track(track, new_id, ratio, bounds, shift, language, group):
     return encode_boxes(updated)
 
 
-def attach(path, donors, video_ids, subtitle_ids=()):
+def caption_chunks(track):
+    table = track
+    for key in (b'mdia', b'minf', b'stbl'):
+        table = dict(atoms(table))[key]
+    fields = dict(atoms(table))
+    sizes = fields[b'stsz']
+    fixed, count = struct.unpack_from('>II', sizes, 4)
+    sizes = [fixed] * count if fixed else [entry[0] for entry in struct.iter_unpack('>I', sizes[12:])]
+    offset_type = b'co64' if b'co64' in fields else b'stco'
+    offsets = [value for value, in struct.iter_unpack('>Q' if offset_type == b'co64' else '>I',
+                                                      fields[offset_type][8:])]
+    table = fields[b'stsc']
+    runs = list(struct.iter_unpack('>III', table[8:]))
+    if (len(sizes) != count or not runs or runs[0][0] != 1 or len(set(offsets)) != len(offsets)
+            or len(runs) != int.from_bytes(table[4:8], 'big')
+            or len(offsets) != int.from_bytes(fields[offset_type][4:8], 'big')):
+        raise ValueError('Invalid caption sample table.')
+    index, run = 0, 0
+    for position, offset in enumerate(offsets, 1):
+        while run + 1 < len(runs) and runs[run + 1][0] <= position:
+            run += 1
+        samples = runs[run][1]
+        if samples <= 0 or index + samples > count:
+            raise ValueError('Invalid caption chunk length.')
+        yield offset, sum(sizes[index:index + samples])
+        index += samples
+    if index != count:
+        raise ValueError('The caption chunks do not account for all samples.')
+
+
+def attach(path, donors, video_ids, subtitle_ids=(), preserved_links=None):
     """Add (movie path, track ID, language override) entries in selection order."""
     with Path(path).open('r+b') as destination:
         old_index, movie, _ = movie_index(destination)
@@ -159,29 +218,36 @@ def attach(path, donors, video_ids, subtitle_ids=()):
         if group is None:
             raise ValueError('No subtitle alternate group is available.')
         added = []
+        donor_ids = {}
         destination.seek(0, 2)
         for source, track_id, language in donors:
             with Path(source).open('rb') as donor:
                 _, donor_movie, media = movie_index(donor)
-                if len(media) != 1:
-                    raise ValueError('A caption input must have one media data box.')
-                _, offset, size, head = media[0]
                 tracks = [item for kind, item in donor_movie if kind == b'trak'
                           and mp4_track_header(list(atoms(item)))[0] == track_id]
                 if len(tracks) != 1:
                     raise ValueError('The supplied caption track could not be identified.')
                 ratio = Fraction(scale(header), scale(dict(donor_movie)[b'mvhd']))
-                shift = destination.tell() - offset
-                added.append((next_id, author_track(tracks[0], next_id, ratio,
-                                                    (offset + head, offset + size), shift, language, group)))
-                donor.seek(offset)
-                remaining = size
-                while remaining:
-                    payload = donor.read(min(remaining, 1024 * 1024))
-                    if not payload:
-                        raise ValueError('The caption media data ended early.')
-                    destination.write(payload)
-                    remaining -= len(payload)
+                chunks = list(caption_chunks(tracks[0]))
+                positions = {}
+                length = sum(size for _, size in chunks)
+                destination.write(struct.pack('>I4sQ', 1, b'mdat', length + 16))
+                for offset, size in chunks:
+                    if not any(start + head <= offset and offset + size <= start + total
+                               for _, start, total, head in media):
+                        raise ValueError('Caption chunks must stay inside the supplied media data.')
+                    positions[offset] = destination.tell()
+                    donor.seek(offset)
+                    remaining = size
+                    while remaining:
+                        payload = donor.read(min(remaining, 1024 * 1024))
+                        if not payload:
+                            raise ValueError('The caption media data ended early.')
+                        destination.write(payload)
+                        remaining -= len(payload)
+                added.append((next_id, author_track(tracks[0], next_id, ratio, positions, language,
+                                                    group, preserve=preserved_links is not None)))
+                donor_ids[track_id] = next_id
                 next_id += 1
         references = b''.join(struct.pack('>I', track_id) for track_id, _ in added)
         updated = []
@@ -192,6 +258,12 @@ def attach(path, donors, video_ids, subtitle_ids=()):
                 items = list(atoms(data))
                 track_id, _ = mp4_track_header(items)
                 if track_id in video_ids:
+                    if preserved_links is not None:
+                        references = b''.join(struct.pack('>I', donor_ids[caption_id])
+                                              for caption_id in preserved_links.get(track_id, []))
+                        if not references:
+                            updated.append((kind, data))
+                            continue
                     refs = list(atoms(dict(items).get(b'tref', b'')))
                     current = dict(refs).get(b'clcp', b'')
                     refs = [(key, payload) for key, payload in refs if key != b'clcp']

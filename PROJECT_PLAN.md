@@ -146,3 +146,9 @@ Reviewed MP4 subtitle spans passed italic, underline and RGB readback at millise
 - A generated 7.1 source passed AC-3 and AAC Pro Logic II export, timing, packet and AC-3 flag checks. Receiver auto-selection remains pending.
 - TMDB selection, IDs, artwork URL and regional rating import passed with mocked responses. A public Apple poster download passed. Authenticated TMDB and TheTVDB testing remain pending.
 - Native CEA-708 rendered through GStreamer with 608 compatibility decoding disabled. Target-player fallback remains pending.
+
+## 16. Verify retained captions and bitmap recognition
+
+- MP4 remux with two video tracks passed original CEA-608 and CEA-708 packet and video-reference verification. Run against additional older MP4s and verify in target players. [Issue #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11)
+- Generated VobSub and DVB-SUB fixtures passed sidecar configuration, packet, timestamp and OCR draft checks. Reviewed TTML passed cue timing, crop translation, italics, underline, RGB colour and music-note readback. Teletext conversion and rewriting the bitmap canvas remain open.
+- Synology documents exporting Video Station metadata but provides no writer format in the reviewed documentation. A verified format and a target application are needed before offering new .vsmeta authoring. [Issue #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12)
