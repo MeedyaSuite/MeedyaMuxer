@@ -3219,6 +3219,7 @@ def lookup_library_metadata(record):
                 if selection is not None:
                     entry = entries[selection]
                     record.setdefault('ids', {})['tvdb'] = str(entry['id'])
+                    record['ids']['tvdb_series'] = str(show['tvdb_id'])
                     record.setdefault('sources', {})['tvdb'] = f'https://thetvdb.com/dereferrer/episode/{entry["id"]}'
                     record['show'] = show['name']
                     record['title'] = entry['name']

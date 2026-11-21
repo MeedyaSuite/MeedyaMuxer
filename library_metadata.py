@@ -1,6 +1,9 @@
 """Build a local library package without remuxing MP4 media samples."""
+import base64
 import csv
+import hashlib
 import gzip
+from datetime import date
 from html.parser import HTMLParser
 import json
 import os
@@ -793,6 +796,64 @@ def artwork_aliases(art):
     return art
 
 
+def vsmeta_varint(value):
+    encoded = bytearray()
+    while value >= 128:
+        encoded.append((value & 127) | 128)
+        value >>= 7
+    encoded.append(value)
+    return bytes(encoded)
+
+
+def vsmeta_field(tag, value):
+    key = bytes([tag])
+    if isinstance(value, int):
+        return key + vsmeta_varint(value)
+    payload = value.encode('utf-8') if isinstance(value, str) else value
+    return key + vsmeta_varint(len(payload)) + payload
+
+
+def vsmeta(record, artwork):
+    """Encode the Video Station movie and episode layouts documented by the public readers."""
+    episode = record['type'] == 'episode'
+    title = record['title']
+    show = record['show'] if episode else title
+    fields = [b'\x08\x02' if episode else b'\x08\x01',
+              vsmeta_field(0x12, show), vsmeta_field(0x1a, show),
+              vsmeta_field(0x22, title if episode else '')]
+    release = record.get('date') or ''
+    if re.fullmatch(r'[0-9]{4}(?:-.*)?', release) and int(release[:4]):
+        fields.append(vsmeta_field(0x28, int(release[:4])))
+    try:
+        full_date = date.fromisoformat(release[:10])
+    except ValueError:
+        pass
+    else:
+        fields.append(vsmeta_field(0x32, full_date.isoformat()))
+    if record.get('plot'):
+        fields.append(vsmeta_field(0x42, record['plot']))
+    credits = b''.join(vsmeta_field(tag, value)
+                       for tag, values in ((0x0a, record.get('cast', [])), (0x12, [record.get('director')]),
+                                           (0x1a, record.get('genres', [])), (0x22, [record.get('writer')]))
+                       for value in values if isinstance(value, str) and value)
+    if credits:
+        fields.append(vsmeta_field(0x52, credits))
+    if record.get('certification'):
+        fields.append(vsmeta_field(0x5a, record['certification']))
+    fields.append(vsmeta_field(0x60, (1 << 64) - 1))
+    poster = artwork.get('poster.jpg')
+    if poster and poster.startswith(b'\xff\xd8'):
+        fields.extend((b'\x8a' + vsmeta_field(1, base64.encodebytes(poster)),
+                       b'\x92' + vsmeta_field(1, hashlib.md5(poster).hexdigest())))
+    if episode:
+        season, number = int(record['season']), int(record['episode'])
+        if season < 0 or number < 1:
+            raise ValueError('Unexpected season or episode for Video Station metadata.')
+        details = vsmeta_field(0x08, season) + vsmeta_field(0x10, number) + vsmeta_field(0x18, 0)
+        fields.append(b'\x9a' + vsmeta_field(1, details))
+    return b''.join(fields)
+
+
 def plex_hint(record, filename):
     if record['type'] != 'episode':
         return None
@@ -804,7 +865,12 @@ def plex_hint(record, filename):
     if not 0 <= season <= 999 or not 1 <= number <= 9999:
         raise ValueError('Season or episode number is out of range.')
     episode = f'SP{number:02d}' if not season else str(number)
-    return f'title: {show}\nseason: {season}\nep: {episode}: {filename}\n'
+    fields = [f'title: {show}', f'season: {season}']
+    series_id = str(record.get('ids', {}).get('tvdb_series', ''))
+    if re.fullmatch(r'[0-9]+', series_id):
+        fields.append(f'tvdbid: {series_id}')
+    fields.append(f'ep: {episode}: {filename}')
+    return '\n'.join(fields) + '\n'
 
 
 def package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None):
@@ -875,12 +941,14 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
                 art[target.stem + pattern + Path(filename).suffix] = art[filename]
         for name, contents in art.items():
             (staging / name).write_bytes(contents)
+        synology = target.name + '.vsmeta'
+        (staging / synology).write_bytes(vsmeta(record, art))
         matching = plex_hint(record, target.name)
         if matching:
             (staging / '.plexmatch').write_text(matching, encoding='utf-8')
         preview_info = preview(target, staging / (target.stem + '.trickplay'), after) if preview else None
         manifest = {'schema_version': 1, 'media': target.name, 'metadata': record,
-                    'video': resolution, 'artwork': sorted(art), 'nfo_aliases': nfo_names,
+                    'video': resolution, 'artwork': sorted(art), 'nfo_aliases': nfo_names, 'vsmeta': synology,
                     'mp4_layout': movie_layout(target)}
         if matching:
             manifest['plexmatch'] = '.plexmatch'
@@ -916,9 +984,14 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
                 previous = target.read_bytes()
                 incoming = item.read_bytes()
                 old_lines, new_lines = previous.splitlines(), incoming.splitlines()
-                if old_lines[:2] == new_lines[:2] and all(line.startswith(b'ep: ') for line in old_lines[2:]):
-                    if new_lines[2] not in old_lines[2:]:
-                        plex_update = target, previous, previous.rstrip(b'\r\n') + b'\n' + new_lines[2] + b'\n'
+                old_headers = [line for line in old_lines if not line.startswith(b'ep: ')]
+                new_headers = [line for line in new_lines if not line.startswith(b'ep: ')]
+                if (old_headers[:2] == new_headers[:2]
+                        and (set(old_headers).issubset(new_headers) or set(new_headers).issubset(old_headers))):
+                    episode_line = new_lines[-1]
+                    merged = b'\\n'.join(dict.fromkeys(old_headers + new_headers + old_lines + [episode_line])) + b'\\n'
+                    if merged != previous:
+                        plex_update = target, previous, merged
                     continue
             name = f'{stem}.plexmatch'
         names[item.name] = name

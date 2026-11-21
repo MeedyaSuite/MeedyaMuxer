@@ -194,3 +194,7 @@ The batch worker writes tagged media and sidecars directly into the output folde
 ### Wishlist
 
 Native macOS Live Activities and Dynamic Island progress presentation on supported hardware. [Issue #15](https://github.com/MeedyaSuite/MacRemuxHelper/issues/15)
+
+### Plex and Video Station sidecars
+
+Packaging writes Video Station movie and episode sidecars alongside the media. The reference decoder read back title, summary, season and episode. Plex hints use the series ID when available and retain episode mappings when merging a compatible season. Imports into Plex Media Server and Synology Video Station remain open. [Issue #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12)
