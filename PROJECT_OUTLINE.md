@@ -39,3 +39,5 @@ Keep routine copy, compatibility audio and library packaging easy to use. Broade
 [Requirements and usage](README.md) · [Project plan](PROJECT_PLAN.md) · [Current handoff](HANDOFF.md)
 
 - Embed basic and enhanced LRC as timed lyric subtitles in MP4 and MKV. Preserve contextual secondary audio titles when auto-titling.
+
+- Queue multiple files with shared options, automatic subtitle handling and visible progress. Publish one final media file when a tagged package is selected.

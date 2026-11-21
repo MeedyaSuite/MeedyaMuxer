@@ -20,8 +20,8 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleDisplayName</key><string>Meedya Remux Helper</string>
-    <key>CFBundleName</key><string>MeedyaRemuxHelper</string>
+    <key>CFBundleDisplayName</key><string>Meedya Remux Helper for Mac</string>
+    <key>CFBundleName</key><string>Meedya Remux Helper for Mac</string>
     <key>CFBundleIdentifier</key><string>org.meedyasuite.MacRemuxHelper</string>
     <key>CFBundleExecutable</key><string>MeedyaRemuxHelper</string>
     <key>CFBundlePackageType</key><string>APPL</string>

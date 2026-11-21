@@ -10,7 +10,7 @@ MacRemuxHelper is a local macOS tool for remuxing MKV and MP4 files and preparin
 
 ## Requirements and launch
 
-On macOS 13 or later, build **Meedya Remux Helper.app** by double-clicking **BuildApp.command**, then drag the resulting app into **Applications** in Finder. The bundle contains the helper’s code and resources, so you can open it from Applications or Spotlight independently of the repository. The build requires the Xcode Command Line Tools or Xcode and produces an ad hoc signed app for the current Mac architecture. In the app, use **Choose Media** for an MKV or MP4. The window shows progress and gives you access to the logs.
+On macOS 13 or later, build **Meedya Remux Helper.app** by double-clicking **BuildApp.command**, then drag the resulting app into **Applications** in Finder. The bundle contains the helper’s code and resources, so you can open it from Applications or Spotlight independently of the repository. The build requires the Xcode Command Line Tools or Xcode and produces an ad hoc signed app for the current Mac architecture. The app displays **Meedya Remux Helper for Mac**. Use **Add Files** to queue one or more MKV or MP4 files. Set the destination container, title, audio and caption options once, then choose **Remux** and an output folder. The progress bar and Dock badge show batch progress. **Advanced** opens the single-file workflow for detailed per-track choices.
 
 **Launch.command** also opens the original Terminal workflow. Each run writes a separate log under `~/Library/Logs/MacRemuxHelper` or the system temporary directory if the log folder is unavailable. Logs contain local file paths and verification details.
 
@@ -123,9 +123,11 @@ SRT-to-CEA conversion uses standard placement. It does not transfer per-cue bitm
 
 For MKV, **Add SRT** or **Add ASS** creates text companions alongside supported original text tracks. The app checks text and cue timing. Placement or advanced styling can differ. For bitmap sources, choose **Add Reviewed ASS** to embed a previously reviewed positioned ASS sidecar in MKV. The original remains alongside it, and the app checks the ASS timing, packets and style header before publishing. Existing DVB-SUB tracks can be copied into MKV or used as a source for OCR. The helper does not author new DVB-SUB tracks.
 
+The batch workflow includes subtitles by default. MP4 converts supported text tracks to timed text and attempts OCR for PGS, VobSub and DVB-SUB. It keeps the verified bitmap originals and available OCR review files as sidecars. If OCR cannot recognize a cue, the original bitmap remains available for review. Turn off **Keep Subtitles and Captions** to omit those tracks. Newly encoded CEA titles distinguish SDH from regular captions.
+
 ## Tag and package an MP4
 
-Choose **Tag and Package** when opening an MP4 or after a verified MP4 remux. Lookup is optional. Choose **Done** to use the existing metadata, or choose a provider and edit the suggested search phrase. Review a result before applying it. The app can also suggest episode details for an untagged file named like `Show S03E07 (Episode Title) - Release.mp4`.
+In the queue, enable **Save as a Tagged Library Package** to publish only a packaged copy with existing metadata and local artwork. Use **Advanced** and **Tag and Package** to look up metadata for an existing MP4. Lookup is optional. Choose **Done** to use the existing metadata, or choose a provider and edit the suggested search phrase. Review a result before applying it. The app can also suggest episode details for an untagged file named like `Show S03E07 (Episode Title) - Release.mp4`.
 
 - **Apple** accepts a title search, a numeric catalog ID, or a public `tv.apple.com` movie or episode URL. Availability varies by storefront. Try the exact link if Apple title search comes back empty.
 - **IMDb movies** use the official local `title.basics.tsv.gz` dataset. Select the downloaded file or place it in `~/Library/Application Support/MacRemuxHelper/`. This supplies the title, year, and IMDb ID. [IMDb dataset and terms](https://developer.imdb.com/non-commercial-datasets/)

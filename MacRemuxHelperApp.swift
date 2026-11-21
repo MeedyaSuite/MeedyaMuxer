@@ -24,7 +24,7 @@ private struct TrackTitleSettings: View {
             Toggle("Rename video tracks", isOn: $video)
             Toggle("Rename audio tracks", isOn: $audio)
             Toggle("Rename subtitle and caption tracks", isOn: $subtitle)
-            Text("These defaults preselect track types when customizing a remux. Saved presets use their own choices.")
+            Text("These defaults apply to new queues and custom advanced remuxes. Saved presets use their own choices.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -33,26 +33,90 @@ private struct TrackTitleSettings: View {
     }
 }
 
+private let appTitle = "Meedya Remux Helper for Mac"
+
+private struct RemuxJob: Encodable {
+    let source: String
+    let destination: String
+    let subtitles: Bool
+    let cea: Bool
+    let aac: Bool
+    let audio_changes: Bool
+    let titles: [String]
+    let package: Bool
+}
+
 @MainActor
 final class Workflow: ObservableObject {
     static let shared = Workflow()
 
     @Published private(set) var running = false
-    @Published private(set) var status = "Choose a media file to begin."
+    @Published private(set) var inspecting = false
+    @Published private(set) var status = "Add MKV or MP4 files to begin."
     @Published private(set) var transcript = ""
+    @Published private(set) var sources: [URL] = []
+    @Published private(set) var mediaTypes: Set<String> = []
+    @Published private(set) var progressValue = 0.0
+    @Published private(set) var outputFolder: URL?
+    @Published var format = "MP4"
+    @Published var includeSubtitles = true
+    @Published var cea = false
+    @Published var aac = false
+    @Published var audioChanges = false
+    @Published var package = false
+    @Published var renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
+    @Published var renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
+    @Published var renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
 
-    func chooseFile() {
+    private func selectMedia(multiple: Bool) -> [URL] {
         let picker = NSOpenPanel()
-        picker.title = "Choose an MKV or MP4"
-        picker.canChooseFiles = true
+        picker.title = "Choose MKV or MP4 files"
         picker.canChooseDirectories = false
-        picker.allowsMultipleSelection = false
-        guard picker.runModal() == .OK, let url = picker.url else { return }
-        guard ["mkv", "mp4"].contains(url.pathExtension.lowercased()) else {
-            status = "Choose an MKV or MP4 file."
-            return
+        picker.allowsMultipleSelection = multiple
+        guard picker.runModal() == .OK else { return [] }
+        return picker.urls.filter { ["mkv", "mp4"].contains($0.pathExtension.lowercased()) }
+    }
+
+    func addFiles() {
+        let added = selectMedia(multiple: true).filter { !sources.contains($0) }
+        guard !added.isEmpty, let script = engine else { return }
+        if sources.isEmpty {
+            renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
+            renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
+            renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
         }
-        start(url)
+        sources.append(contentsOf: added)
+        inspecting = true
+        Task {
+            let types = await Task.detached {
+                var found: Set<String> = []
+                for url in added {
+                    let worker = Process()
+                    let pipe = Pipe()
+                    worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                    worker.arguments = ["-B", script.path, "--inspect", url.path]
+                    worker.standardOutput = pipe
+                    worker.standardError = FileHandle.nullDevice
+                    guard (try? worker.run()) != nil else { continue }
+                    try? pipe.fileHandleForWriting.close()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    worker.waitUntilExit()
+                    if let result = try? JSONDecoder().decode([String].self, from: data) {
+                        found.formUnion(result)
+                    }
+                }
+                return found
+            }.value
+            mediaTypes.formUnion(types)
+            inspecting = false
+            status = "Ready to remux."
+        }
+    }
+
+    func clear() {
+        sources.removeAll()
+        mediaTypes.removeAll()
+        status = "Add MKV or MP4 files to begin."
     }
 
     func openLogs() {
@@ -66,18 +130,79 @@ final class Workflow: ObservableObject {
         }
     }
 
-    private func start(_ source: URL) {
-        guard !running, let script = Bundle.main.url(forResource: "remux_helper", withExtension: "py") else {
-            status = "The app bundle is missing its remux engine."
-            return
+    func openOutput() {
+        if let outputFolder { NSWorkspace.shared.open(outputFolder) }
+    }
+
+    private var engine: URL? {
+        Bundle.main.url(forResource: "remux_helper", withExtension: "py")
+    }
+
+    func advanced() {
+        let selected = sources.count == 1 ? sources : selectMedia(multiple: false)
+        guard let source = selected.first else { return }
+        runJobs([([source.path], source.lastPathComponent)], batch: false)
+    }
+
+    func start() {
+        let picker = NSOpenPanel()
+        picker.title = "Choose an output folder"
+        picker.canChooseDirectories = true
+        picker.canChooseFiles = false
+        guard picker.runModal() == .OK, let folder = picker.url else { return }
+        outputFolder = folder
+        let titles = [(renameVideo, "video"), (renameAudio, "audio"), (renameSubtitles, "subtitle")]
+            .compactMap { $0.0 ? $0.1 : nil }
+        var used: Set<String> = []
+        let jobs: [([String], String)] = sources.compactMap { source in
+            let stem = source.deletingPathExtension().lastPathComponent
+            let ext = format.lowercased()
+            var sequence = 1
+            var filename = "\(stem) - remux.\(ext)"
+            while used.contains(filename.lowercased()) {
+                sequence += 1
+                filename = "\(stem) - remux \(sequence).\(ext)"
+            }
+            used.insert(filename.lowercased())
+            let job = RemuxJob(source: source.path, destination: folder.appendingPathComponent(filename).path,
+                               subtitles: includeSubtitles, cea: cea, aac: aac && mediaTypes.contains("audio"),
+                               audio_changes: audioChanges, titles: titles, package: package)
+            guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
+                return nil
+            }
+            return (["--job", json], source.lastPathComponent)
         }
+        runJobs(jobs, batch: true)
+    }
+
+    private func runJobs(_ jobs: [([String], String)], batch: Bool) {
+        guard !running, !jobs.isEmpty, let script = engine else { return }
         running = true
-        status = source.lastPathComponent
         transcript = ""
+        progressValue = 0
+        Task {
+            var failures = 0
+            for (index, job) in jobs.enumerated() {
+                status = "\(index + 1) of \(jobs.count) · \(job.1)"
+                let success = await run(script, arguments: job.0) { fraction in
+                    self.progressValue = max(self.progressValue, (Double(index) + fraction) / Double(jobs.count))
+                    NSApplication.shared.dockTile.badgeLabel = "\(Int(self.progressValue * 100))%"
+                }
+                if !success { failures += 1 }
+                progressValue = Double(index + 1) / Double(jobs.count)
+            }
+            NSApplication.shared.dockTile.badgeLabel = nil
+            status = failures > 0 ? "\(failures) of \(jobs.count) jobs failed. See the log." :
+                (batch ? "Finished \(jobs.count) jobs." : "Ready for another file.")
+            running = false
+        }
+    }
+
+    private func run(_ script: URL, arguments: [String], update: (Double) -> Void) async -> Bool {
         let worker = Process()
         let pipe = Pipe()
         worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        worker.arguments = ["-B", "-u", script.path, source.path]
+        worker.arguments = ["-B", "-u", script.path] + arguments
         var environment = ProcessInfo.processInfo.environment
         environment["MEEDYA_TITLE_DEFAULTS"] = TrackTitleDefaults.selected
         worker.environment = environment
@@ -87,29 +212,20 @@ final class Workflow: ObservableObject {
         worker.standardError = pipe
         do {
             try worker.run()
-        } catch {
-            running = false
-            status = "Could not start the remux engine."
-            transcript = error.localizedDescription
-            return
-        }
-        try? pipe.fileHandleForWriting.close()
-
-        Task {
-            do {
-                for try await line in pipe.fileHandleForReading.bytes.lines {
+            try? pipe.fileHandleForWriting.close()
+            for try await line in pipe.fileHandleForReading.bytes.lines {
+                if line.hasPrefix("MEEDYA_PROGRESS="), let fraction = Double(line.dropFirst(16)) {
+                    update(fraction)
+                } else {
                     transcript.append(line + "\n")
-                    if transcript.count > 40_000 {
-                        transcript = String(transcript.suffix(32_000))
-                    }
+                    if transcript.count > 40_000 { transcript = String(transcript.suffix(32_000)) }
                 }
-            } catch {
-                transcript.append(error.localizedDescription)
             }
-            // The output pipe reaches EOF as the engine exits.
             worker.waitUntilExit()
-            status = worker.terminationStatus == 0 ? "Ready for another file." : "The operation failed. See the log."
-            running = false
+            return worker.terminationStatus == 0
+        } catch {
+            transcript.append(error.localizedDescription + "\n")
+            return false
         }
     }
 }
@@ -132,18 +248,57 @@ struct MacRemuxHelperApp: App {
     @StateObject private var workflow = Workflow.shared
 
     var body: some Scene {
-        Window("Meedya Remux Helper", id: "main") {
+        Window(appTitle, id: "main") {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Meedya Remux Helper").font(.title2.bold())
-                Text(workflow.status).lineLimit(2)
                 HStack {
-                    Button("Choose Media…", action: workflow.chooseFile)
-                        .keyboardShortcut("o")
-                        .disabled(workflow.running)
-                    Button("Open Logs Folder", action: workflow.openLogs)
-                    if workflow.running {
-                        ProgressView().controlSize(.small).accessibilityLabel("Workflow in progress")
+                    Button("Add Files…", action: workflow.addFiles).keyboardShortcut("o")
+                    Button("Clear", action: workflow.clear).disabled(workflow.sources.isEmpty)
+                    Spacer()
+                    Button("Advanced…", action: workflow.advanced)
+                    Button("Open Logs", action: workflow.openLogs)
+                }
+                .disabled(workflow.running || workflow.inspecting)
+
+                if !workflow.sources.isEmpty {
+                    List(workflow.sources, id: \.self) { Text($0.lastPathComponent) }
+                        .frame(minHeight: 70, maxHeight: 150)
+
+                    Form {
+                        Picker("Container", selection: $workflow.format) {
+                            Text("MP4").tag("MP4")
+                            Text("MKV").tag("MKV")
+                        }.pickerStyle(.segmented)
+                        Toggle("Rename Video Tracks", isOn: $workflow.renameVideo)
+                            .disabled(!workflow.mediaTypes.contains("video"))
+                        Toggle("Rename Audio Tracks", isOn: $workflow.renameAudio)
+                            .disabled(!workflow.mediaTypes.contains("audio"))
+                        Toggle("Rename Subtitle and Caption Tracks", isOn: $workflow.renameSubtitles)
+                            .disabled(!workflow.includeSubtitles || !workflow.mediaTypes.contains("subtitle"))
+                        Toggle("Keep Subtitles and Captions", isOn: $workflow.includeSubtitles)
+                            .disabled(!workflow.mediaTypes.contains("subtitle"))
+                        Toggle("Add CEA-608 and CEA-708", isOn: $workflow.cea)
+                            .disabled(workflow.format != "MP4" || !workflow.includeSubtitles || !workflow.mediaTypes.contains("subtitle"))
+                        Toggle("Add AAC Companions When Needed", isOn: $workflow.aac)
+                            .disabled(!workflow.mediaTypes.contains("audio"))
+                        Toggle("Allow AAC Parameter Changes", isOn: $workflow.audioChanges)
+                            .disabled(!workflow.aac || !workflow.mediaTypes.contains("audio"))
+                        Toggle("Save as a Tagged Library Package", isOn: $workflow.package)
+                            .disabled(workflow.format != "MP4")
                     }
+                    .disabled(workflow.running || workflow.inspecting)
+                }
+
+                HStack {
+                    Text(workflow.inspecting ? "Inspecting files…" : workflow.status)
+                    Spacer()
+                    Button("Open Output Folder", action: workflow.openOutput)
+                        .disabled(workflow.outputFolder == nil || workflow.running)
+                    Button("Remux", action: workflow.start)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(workflow.sources.isEmpty || workflow.running || workflow.inspecting)
+                }
+                if workflow.running || workflow.progressValue > 0 {
+                    ProgressView(value: workflow.progressValue)
                 }
                 if !workflow.transcript.isEmpty {
                     ScrollView {
@@ -152,13 +307,13 @@ struct MacRemuxHelperApp: App {
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(minHeight: 150)
+                    .frame(minHeight: 120)
                 }
             }
             .padding(24)
-            .frame(minWidth: 480, minHeight: 160, alignment: .topLeading)
+            .frame(minWidth: 600, minHeight: 280, alignment: .topLeading)
         }
-        .defaultSize(width: 530, height: 240)
+        .defaultSize(width: 700, height: 620)
         Settings { TrackTitleSettings() }
     }
 }

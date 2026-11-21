@@ -5,6 +5,7 @@ from html.parser import HTMLParser
 import json
 import plistlib
 import re
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -777,7 +778,7 @@ def plex_hint(record, filename):
     return f'title: {show}\nseason: {season}\nep: {episode}: {filename}\n'
 
 
-def package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None):
+def package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None):
     source, output = Path(source), Path(output)
     if output.exists() or output.is_symlink():
         raise ValueError('Choose a new package folder.')
@@ -857,6 +858,8 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
         if preview_info:
             manifest['trickplay'] = preview_info
         (staging / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2)+'\n')
+        if subtitle_sidecars and Path(subtitle_sidecars).is_dir():
+            shutil.copytree(subtitle_sidecars, staging / Path(subtitle_sidecars).name)
         # Reserve the output directory without ever replacing existing files.
         output.mkdir()
         for item in staging.iterdir():

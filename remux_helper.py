@@ -232,7 +232,7 @@ BITMAP_SUBTITLE_CODECS = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}
 
 def check_mux_compatibility(movie, extension, pgs_sidecars=False):
     if extension == '.mp4':
-        unsupported = BITMAP_SUBTITLE_CODECS | {'dvb_teletext', 'ass', 'ssa'}
+        unsupported = BITMAP_SUBTITLE_CODECS | {'dvb_teletext'}
         blockers = [s for s in movie['streams'] if (
             s.get('codec_name') in unsupported and not (
                 pgs_sidecars and s.get('codec_name') in BITMAP_SUBTITLE_CODECS))
@@ -331,7 +331,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
-          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None):
+          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -372,13 +372,16 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     chapter_indices = chapter_index_streams(source, before)
     if chapter_indices:
         report(f'Rebuilding the QuickTime chapter index from {len(before["chapters"])} chapters.')
+    excluded = {stream['index'] for stream in before['streams']
+                if exclude_subtitles and (stream['codec_type'] == 'subtitle'
+                                          or stream.get('codec_tag_string') in {'c608', 'c708'})}
     iamf_tracks = iamf_track_indices(before)
     preserved_captions = [stream for stream in before['streams']
-                          if extension == '.mp4' and same_container(before, '.mp4')
+                          if not exclude_subtitles and extension == '.mp4' and same_container(before, '.mp4')
                           and stream.get('codec_tag_string') in {'c608', 'c708'}]
     caption_indices = {stream['index'] for stream in preserved_captions}
     pgs_tracks = [stream for stream in before['streams'] if
-                  extension == '.mp4' and pgs_sidecars and stream.get('codec_name') in BITMAP_SUBTITLE_CODECS]
+                  not exclude_subtitles and extension == '.mp4' and pgs_sidecars and stream.get('codec_name') in BITMAP_SUBTITLE_CODECS]
     if pgs_tracks and replace_revision is not None:
         raise RuntimeError('An export with bitmap subtitle sidecars requires a new destination.')
     if pgs_tracks and os.path.lexists(destination.with_name(destination.name + '.subtitles')):
@@ -390,7 +393,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         raise RuntimeError('Position data must be paired with a reviewed SRT.')
     if reviewed_subtitles.keys() - pgs_indices:
         raise RuntimeError('Reviewed subtitles must be matched to a bitmap track being exported.')
-    check_mux_compatibility(before, extension, pgs_sidecars)
+    check_mux_compatibility(dict(before, streams=[stream for stream in before['streams']
+                                                  if stream['index'] not in excluded]), extension, pgs_sidecars)
     source_streams = {stream['index']: stream for stream in before['streams']}
     alac_replacements = alac_replacements or {}
     valid_replacements = alac_replacement_pairs(before)
@@ -417,7 +421,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     targets = {}
     for stream in (source_streams[index] for index in track_order or source_streams):
         stream_index = stream['index']
-        if stream_index in chapter_indices or stream_index in pgs_indices or stream_index in caption_indices:
+        if stream_index in chapter_indices | pgs_indices | caption_indices | excluded:
             continue
         action = aac_actions.get(stream_index)
         add_alac = stream_index in alac_tracks
@@ -486,7 +490,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                    for (index, codec), target in approved_audio_changes.items()},
         'Track order': [index + 1 for index in track_order] if track_order else 'source order',
         'MP4 timed text conversion': sorted(stream['index'] + 1 for stream in before['streams']
-                                           if extension == '.mp4' and stream.get('codec_name') == 'subrip'),
+                                           if not exclude_subtitles and extension == '.mp4'
+                                           and stream.get('codec_name') in {'subrip', 'ass', 'ssa'}),
+        'Exclude subtitles and captions': exclude_subtitles,
         'CEA-608 and CEA-708': bool(cea_companions),
         'Bitmap sidecars and OCR': {'sidecars': bool(pgs_sidecars), 'OCR drafts': bool(pgs_ocr)},
         'Reviewed SRT': {index + 1: str(path) for index, path in reviewed_subtitles.items()},
@@ -580,7 +586,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             command.extend((f'-map_metadata:s:{index}', f'0:s:{stream["index"]}'))
             predicted = deepcopy(stream)
             predicted['index'] = index
-            if extension == '.mp4' and stream.get('codec_name') == 'subrip':
+            if extension == '.mp4' and stream.get('codec_name') in {'subrip', 'ass', 'ssa'}:
                 predicted['codec_name'] = 'mov_text'
                 command.extend((f'-c:{index}', 'mov_text'))
             source_tags = user_tags(stream)
@@ -665,6 +671,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             source_input = 1 + len(apple_inputs) + position
             language = user_tags(original).get('language', 'und')
             title = auto_track_title(original, original, None, title_languages.get(original['index']))
+            if bitmap_ocr_results and original['index'] in bitmap_ocr_results[1]:
+                title += ' · OCR Draft'
             disposition = {flag: value if flag in {'default', 'forced', 'hearing_impaired'} else 0
                            for flag, value in original['disposition'].items()}
             flags = '+'.join(k for k, v in disposition.items() if v)
@@ -746,7 +754,21 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             command.extend(('-movflags', '+use_metadata_tags' if rewrite_index else '+faststart+use_metadata_tags'))
             if any(stream.get('codec_name') == 'truehd' for stream in before['streams']):
                 command.extend(('-strict', 'experimental'))
-        run(*command, '-f', muxer, '-n', str(partial))
+        if update_progress:
+            duration = float(before['format'].get('duration') or 0)
+            with tempfile.TemporaryFile(mode='w+t') as errors:
+                with subprocess.Popen((*command, '-progress', 'pipe:1', '-nostats', '-f', muxer, '-n', str(partial)),
+                                      stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+                    for line in process.stdout:
+                        key, _, value = line.strip().partition('=')
+                        if key == 'out_time_us' and duration > 0 and value.lstrip('-').isdigit():
+                            update_progress(min(0.75, max(0, int(value) / 1_000_000 / duration * 0.75)))
+                    if process.wait():
+                        errors.seek(0)
+                        raise RuntimeError(errors.read().strip() or 'FFmpeg muxing failed.')
+            update_progress(0.75)
+        else:
+            run(*command, '-f', muxer, '-n', str(partial))
         subtitles = [stream for stream in expected['streams'] if stream['codec_type'] == 'subtitle']
         # The MP4 muxer enables the first subtitle when none is explicitly enabled.
         if extension == '.mp4' and subtitles and not any(s['disposition']['default'] for s in subtitles):
@@ -782,7 +804,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks)
         source_hash, output_hash = packet_hashes(source), packet_hashes(partial)
         for index, ((original, codec, _), written) in enumerate(zip(planned, tracks)):
-            if original.get('codec_name') == 'subrip' and written.get('codec_name') == 'mov_text':
+            if original.get('codec_name') in {'subrip', 'ass', 'ssa'} and written.get('codec_name') == 'mov_text':
                 if subtitle_cues(source, original['index']) != subtitle_cues(partial, written['index']):
                     raise RuntimeError(f'Track {original["index"] + 1} changed subtitle text or cue timing.')
                 continue
@@ -854,7 +876,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                    title_languages if 'subtitle' in auto_titles else None)
         if cea_companions:
             report('Encoding CEA-708 and CEA-608 from the timed-text tracks…')
-            inputs, languages = [], {}
+            inputs, languages, caption_sources = [], {}, {}
             for stream in tracks:
                 if stream.get('codec_name') != 'mov_text' or (lyrics and stream['index'] == lyric_index):
                     continue
@@ -865,10 +887,15 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     srt.write_text(cues, encoding='utf-8')
                     inputs.append(srt)
                     languages[str(srt)] = user_tags(stream).get('language', 'und')
+                    caption_sources[str(srt)] = stream
+                    if index < len(planned):
+                        caption_sources[str(srt)] = planned[index][0]
+                    elif index - len(planned) < len(reviewed_inputs):
+                        caption_sources[str(srt)] = reviewed_inputs[index - len(planned)][1]
             if not inputs:
                 raise RuntimeError('No nonempty timed-text track was available for CEA encoding.')
             captioned = Path(stage) / 'with-captions.mp4'
-            attach_caption_files(partial, captioned, inputs, languages)
+            attach_caption_files(partial, captioned, inputs, languages, caption_sources)
             finish_caption_faststart(captioned, partial)
         if pgs_tracks:
             report('Extracting and verifying original bitmap subtitle sidecars…')
@@ -883,12 +910,24 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     prepare_cropped_pgs(sidecars, entry, bitmap_crop, video, report)
             for entry in manifest:
                 source_index = entry['source_stream_index']
-                if source_index in subtitle_positions:
+                if source_index in subtitle_positions and not bitmap_ocr_results:
                     positioned_ttml_from_review(entry, sidecars, reviewed_subtitles[source_index],
                                                 subtitle_positions[source_index], subtitle_crop)
             if pgs_ocr:
                 report('Generating PGS OCR drafts for review…')
                 draft_pgs_subtitles(sidecars, manifest, Path(stage))
+            if bitmap_ocr_results:
+                ocr_folder, entries = bitmap_ocr_results
+                for entry in manifest:
+                    result = entries.get(entry['source_stream_index'], {})
+                    for key in ('ocr_review', 'ocr_draft', 'positioned_draft'):
+                        if result.get(key):
+                            name = result[key]
+                            (sidecars / name).write_bytes((ocr_folder / name).read_bytes())
+                            entry[key] = name
+                    for key in ('ocr_unresolved', 'positioned_cues'):
+                        if key in result:
+                            entry[key] = result[key]
             (sidecars / 'manifest.json').write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
             publish_pgs_export(partial, destination, sidecars)
@@ -2842,7 +2881,7 @@ def restore_caption_tracks(source, partial, planned, tracks, captions, source_ha
     finish_caption_faststart(partial, partial)
 
 
-def attach_caption_files(source, destination, inputs, languages=None):
+def attach_caption_files(source, destination, inputs, languages=None, caption_sources=None):
     source, destination = Path(source), Path(destination)
     if destination.suffix.lower() != '.mp4':
         raise RuntimeError('Choose a new .mp4 destination for the caption export.')
@@ -2860,6 +2899,7 @@ def attach_caption_files(source, destination, inputs, languages=None):
         output = stage / 'captioned.mp4'
         run('/bin/cp', '-cp', str(source), str(output))
         donors = []
+        caption_roles = {}
         for index, path in enumerate(map(Path, inputs)):
             language = languages.get(str(path))
             if language and not re.fullmatch(r'[a-z]{3}', language):
@@ -2887,6 +2927,9 @@ def attach_caption_files(source, destination, inputs, languages=None):
                             if stream.get('codec_tag_string') in {'c608', 'c708'}]
                 if len(captions) != 1:
                     raise RuntimeError(f'{donor.name} must contain one CEA-608 or CEA-708 track.')
+                original = (caption_sources or {}).get(str(path))
+                if original:
+                    caption_roles[donor] = original
                 donors.append((donor, captions[0], language))
         if not donors:
             raise RuntimeError('Select at least one caption file.')
@@ -2899,8 +2942,11 @@ def attach_caption_files(source, destination, inputs, languages=None):
         captions = [dict(stream, tags={**stream.get('tags', {}), 'language': language}) if language else stream
                     for _, stream, language in donors]
         library.write_mp4_track_names(output, {
-            track_id: auto_track_title(stream, stream, None)
-            for track_id, stream in zip(new_ids, captions)
+            track_id: auto_track_title(
+                dict(stream, disposition=caption_roles[path]['disposition'],
+                     tags={**user_tags(caption_roles[path]), 'language': user_tags(stream).get('language', 'und')})
+                if path in caption_roles else stream, stream, None)
+            for track_id, stream, (path, _, _) in zip(new_ids, captions, donors)
         })
         after = probe(output)
         written = {int(stream['id'], 0): stream for stream in after['streams']}
@@ -3402,7 +3448,7 @@ def main(source_path=None):
                 preset = None
         choice = preset['container'] if preset else dialog(
             'return button returned of (display dialog (item 1 of argv) '
-            'with title "Meedya Remux Helper" buttons {"Close", "MKV", "MP4"} '
+            'with title "Meedya Remux Helper for Mac" buttons {"Close", "MKV", "MP4"} '
             'default button (item 2 of argv) cancel button "Close")', '\n'.join(visible),
             source.suffix[1:].upper())
         if choice is None:
@@ -3686,12 +3732,11 @@ def main(source_path=None):
                 except OSError as error:
                     progress(f'The export was saved. Could not save the preset: {error}')
         output = Path(destination).resolve()
-        confirm_completion('Verified remux', message, output.parent, log_path,
-                           package_source=output if extension == '.mp4' else None)
+        confirm_completion('Verified remux', message, output.parent, log_path)
     except Exception as exc:
         LOG.exception('Operation failed')
         print(str(exc), file=sys.stderr, flush=True)
-        dialog('display dialog (item 1 of argv) with title "Meedya Remux Helper" '
+        dialog('display dialog (item 1 of argv) with title "Meedya Remux Helper for Mac" '
                'buttons {"OK"} with icon caution', f'{str(exc)[:1500]}\n\nLog: {log_path}')
         raise SystemExit(1)
     finally:
@@ -3701,5 +3746,105 @@ def main(source_path=None):
         log_handler.close()
 
 
+def run_native_job(job):
+    source = Path(job['source']).resolve()
+    destination = Path(job['destination']).resolve()
+    extension = destination.suffix.lower()
+    log_path, handler = start_run_log()
+    progress(f'Run log: {log_path}')
+    try:
+        if not check_dependencies():
+            raise RuntimeError('FFmpeg installation was cancelled.')
+        movie = probe(source)
+        subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']
+        include = job['subtitles']
+        bitmap = [s for s in subtitles if s.get('codec_name') in BITMAP_SUBTITLE_CODECS]
+        mp4 = extension == '.mp4'
+        cea_requested = mp4 and include and job['cea']
+        audio, approved = {}, {}
+        if job['aac']:
+            layouts = encoder_layouts('aac_at')
+            for stream in movie['streams']:
+                if (stream['codec_type'] != 'audio' or stream.get('codec_name') == 'aac'
+                        or possible_audio_matches(stream, movie['streams'], 'aac') or needs_spatial_render(stream, iamf_track_indices(movie))):
+                    continue
+                target, reason = companion_parameters(stream, 'aac', layouts)
+                if reason or (target['changes'] and not job['audio_changes']):
+                    progress(f'Skipping AAC for track {stream["index"] + 1}. {reason or "Parameter changes are disabled."}')
+                    continue
+                audio[stream['index']] = 'add'
+                if target['changes']:
+                    approved[(stream['index'], 'aac')] = target
+        def fraction(value):
+            print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)
+        with tempfile.TemporaryDirectory(prefix='.meedya-job-', dir=destination.parent) as folder:
+            stage = Path(folder)
+            drafts, positions = {}, {}
+            bitmap_results = None
+            if mp4 and include and bitmap:
+                ocr = stage / 'bitmap'
+                ocr.mkdir()
+                manifest = extract_pgs_sidecars(source, movie, bitmap, ocr)
+                bitmap_results = (ocr, {entry['source_stream_index']: entry for entry in manifest})
+                try:
+                    draft_pgs_subtitles(ocr, manifest, stage)
+                except (OSError, RuntimeError) as error:
+                    progress(f'Bitmap OCR could not finish. The original bitmap sidecars will be kept. {error}')
+                for entry in manifest:
+                    if entry.get('ocr_draft'):
+                        index = entry['source_stream_index']
+                        drafts[index] = ocr / entry['ocr_draft']
+                        if entry.get('positioned_cues') and entry.get('ocr_review'):
+                            review = ocr / entry['ocr_review']
+                            cues = json.loads(review.read_text(encoding='utf-8'))
+                            if sum(bool(cue['included_in_draft']) for cue in cues) == entry['positioned_cues']:
+                                positions[index] = review
+                    if not entry.get('ocr_draft') or entry.get('ocr_unresolved'):
+                        progress(f'Bitmap track {entry["source_stream_index"] + 1} needs OCR review. Its original is kept.')
+            has_text = bool(drafts) or any(s.get('codec_name') in {'subrip', 'ass', 'ssa', 'mov_text'} for s in subtitles)
+            cea = cea_requested and has_text
+            if cea and not ensure_cea_gstreamer():
+                progress('GStreamer installation skipped. Continuing with timed text.')
+                cea = False
+            package = mp4 and job['package']
+            target = stage / destination.name if package else destination
+            progress(f'Job options: {json.dumps(job, ensure_ascii=False)}')
+            message = remux(source, target, progress, aac_actions=audio, approved_audio_changes=approved,
+                            auto_titles=job['titles'], pgs_sidecars=bool(mp4 and include and bitmap),
+                            reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
+                            exclude_subtitles=not include,
+                            update_progress=fraction, bitmap_ocr_results=bitmap_results)
+            fraction(0.9)
+            if package:
+                record = library.from_embedded(target)
+                episode = library.episode_from_filename(source)
+                if record['type'] == 'movie' and episode:
+                    record.update(episode)
+                output = destination.with_suffix('').with_name(destination.stem + ' - library package')
+                progress('Writing and verifying the library package…')
+                library.package(target, output, record, probe, library.local_artwork(source),
+                                faststart=tool('qt-faststart'),
+                                subtitle_sidecars=target.with_name(target.name + '.subtitles'))
+                progress(f'Library package saved: {output}')
+            else:
+                progress(message)
+        fraction(1)
+    except Exception as error:
+        LOG.exception('Operation failed')
+        print(str(error), file=sys.stderr, flush=True)
+        raise SystemExit(1)
+    finally:
+        LOG.removeHandler(handler)
+        handler.stream.close()
+        handler.close()
+
+
 if __name__ == '__main__':
-    main(sys.argv[1] if len(sys.argv) > 1 else None)
+    if len(sys.argv) == 3 and sys.argv[1] == '--job':
+        run_native_job(json.loads(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == '--inspect':
+        movie = probe(sys.argv[2])
+        print(json.dumps(sorted({'subtitle' if stream.get('codec_tag_string') in {'c608', 'c708'}
+                                 else stream['codec_type'] for stream in movie['streams']})))
+    else:
+        main(sys.argv[1] if len(sys.argv) > 1 else None)
