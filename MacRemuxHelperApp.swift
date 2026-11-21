@@ -1,6 +1,38 @@
 import AppKit
 import SwiftUI
 
+private enum TrackTitleDefaults {
+    static let video = "renameVideoTitles"
+    static let audio = "renameAudioTitles"
+    static let subtitle = "renameSubtitleTitles"
+
+    static var selected: String {
+        [(video, "video"), (audio, "audio"), (subtitle, "subtitle")]
+            .filter { UserDefaults.standard.bool(forKey: $0.0) }
+            .map { $0.1 }
+            .joined(separator: ",")
+    }
+}
+
+private struct TrackTitleSettings: View {
+    @AppStorage(TrackTitleDefaults.video) private var video = false
+    @AppStorage(TrackTitleDefaults.audio) private var audio = false
+    @AppStorage(TrackTitleDefaults.subtitle) private var subtitle = false
+
+    var body: some View {
+        Form {
+            Toggle("Rename video tracks", isOn: $video)
+            Toggle("Rename audio tracks", isOn: $audio)
+            Toggle("Rename subtitle and caption tracks", isOn: $subtitle)
+            Text("These defaults preselect track types when customizing a remux. Saved presets use their own choices.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+}
+
 @MainActor
 final class Workflow: ObservableObject {
     static let shared = Workflow()
@@ -46,6 +78,9 @@ final class Workflow: ObservableObject {
         let pipe = Pipe()
         worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         worker.arguments = ["-B", "-u", script.path, source.path]
+        var environment = ProcessInfo.processInfo.environment
+        environment["MEEDYA_TITLE_DEFAULTS"] = TrackTitleDefaults.selected
+        worker.environment = environment
         worker.currentDirectoryURL = script.deletingLastPathComponent()
         worker.standardInput = FileHandle.nullDevice
         worker.standardOutput = pipe
@@ -124,5 +159,6 @@ struct MacRemuxHelperApp: App {
             .frame(minWidth: 480, minHeight: 160, alignment: .topLeading)
         }
         .defaultSize(width: 530, height: 240)
+        Settings { TrackTitleSettings() }
     }
 }

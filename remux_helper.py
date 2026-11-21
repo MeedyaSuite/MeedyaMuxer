@@ -295,6 +295,38 @@ def verify_container(movie, extension, label='Output'):
         raise RuntimeError(f'{label} container does not match {extension}. FFprobe reported {reported}.')
 
 
+TRACK_TITLE_TYPES = {'video': 'Video', 'audio': 'Audio', 'subtitle': 'Subtitles and Captions'}
+
+
+def title_types(value):
+    if isinstance(value, bool):
+        return set(TRACK_TITLE_TYPES) if value else set()
+    return {kind for kind in value if kind in TRACK_TITLE_TYPES}
+
+
+def choose_title_types(movie):
+    available = {track['codec_type'] for track in movie['streams'] if
+                 is_motion_video(track) or track['codec_type'] in {'audio', 'subtitle'}}
+    labels = {kind: label for kind, label in TRACK_TITLE_TYPES.items() if kind in available}
+    if not labels:
+        return set()
+    defaults = title_types(os.getenv('MEEDYA_TITLE_DEFAULTS', '').split(','))
+    answer = dialog(
+        'set AppleScript\'s text item delimiters to ","\n'
+        'set choices to text items of (item 1 of argv)\n'
+        'set defaults to {}\n'
+        'if item 2 of argv is not "" then set defaults to text items of (item 2 of argv)\n'
+        'set picked to choose from list choices '
+        'with prompt "Choose which track types to rename. Clear the selection to keep all titles." '
+        'default items defaults with multiple selections allowed and empty selection allowed\n'
+        'if picked is false then return "CANCEL"\n'
+        'return picked as text',
+        ','.join(labels.values()), ','.join(label for kind, label in labels.items() if kind in defaults))
+    if answer is None or answer == 'CANCEL':
+        return None
+    return {kind for kind, label in labels.items() if label in answer.split(',')}
+
+
 def remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
@@ -323,8 +355,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         raise RuntimeError('Adding CEA captions requires a new MP4.')
     if mkv_subtitle_codec and (extension != '.mkv' or mkv_subtitle_codec not in {'subrip', 'ass'}):
         raise RuntimeError('Choose MKV for SRT or ASS subtitle companions.')
-    title_languages = source_title_languages(source, before) if auto_titles or reviewed_subtitles else {}
-    video_titles = video_track_titles(source, before) if auto_titles else {}
+    auto_titles = title_types(auto_titles)
+    title_languages = source_title_languages(source, before) if auto_titles & {'audio', 'subtitle'} or reviewed_subtitles else {}
+    video_titles = video_track_titles(source, before) if 'video' in auto_titles else {}
     aac_actions = aac_actions or {}
     approved_audio_changes = approved_audio_changes or {}
     alac_tracks = set(alac_tracks or ())
@@ -584,7 +617,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 # FFmpeg's Matroska muxer drops per-track creation_time; keep the original value as a tag.
                 command.extend((f'-metadata:s:{index}', f'source_creation_time={source_tags["creation_time"]}'))
             renamed = video_titles.get(stream['index'])
-            if auto_titles and stream['codec_type'] in {'audio', 'subtitle'} and not (
+            if stream['codec_type'] in (auto_titles & {'audio', 'subtitle'}) and not (
                     stream['codec_type'] == 'audio' and replace and audio_language_and_role(stream)[1]):
                 renamed = auto_track_title(stream, predicted, codec, title_languages.get(stream['index']))
                 if codec and targets[index].get('matrix'):
@@ -789,7 +822,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     raise RuntimeError('Crop-adjusted PGS packets or timestamps changed during muxing.')
         if preserved_captions:
             report('Preserving the existing closed-caption tracks and their video references…')
-            restore_caption_tracks(source, partial, planned, tracks, preserved_captions, source_hash)
+            restore_caption_tracks(source, partial, planned, tracks, preserved_captions, source_hash,
+                                   title_languages if 'subtitle' in auto_titles else None)
         if cea_companions:
             report('Encoding CEA-708 and CEA-608 from the timed-text tracks…')
             inputs, languages = [], {}
@@ -1766,11 +1800,12 @@ def replace_verified_source(staged, source, revision):
     os.replace(staged, source)
 
 
-def edit_mp4_titles(source, before, revision):
+def edit_mp4_titles(source, before, revision, auto_titles=True):
     if file_revision(source) != revision:
         raise RuntimeError('The source changed after it was opened.')
     languages = source_title_languages(source, before)
-    video_titles = video_track_titles(source, before)
+    auto_titles = title_types(auto_titles)
+    video_titles = video_track_titles(source, before) if 'video' in auto_titles else {}
     chapters = chapter_index_streams(source, before)
     expected = deepcopy(before)
     names = {}
@@ -1778,7 +1813,7 @@ def edit_mp4_titles(source, before, revision):
         if stream['index'] in chapters:
             continue
         title = video_titles.get(stream['index'])
-        if stream['codec_type'] in {'audio', 'subtitle'}:
+        if stream['codec_type'] in (auto_titles & {'audio', 'subtitle'}):
             title = auto_track_title(stream, stream, None, languages.get(stream['index']))
         if not title:
             continue
@@ -1806,7 +1841,7 @@ def edit_mp4_titles(source, before, revision):
     return f'Updated track titles in {source.name}.'
 
 
-def edit_mkv_titles(source, before, revision, merge_tool, edit_tool):
+def edit_mkv_titles(source, before, revision, merge_tool, edit_tool, auto_titles=True):
     """Verify a staged metadata edit before putting it at the original path."""
     def identify(path):
         result = json.loads(run(merge_tool, '-J', str(path)))
@@ -1829,14 +1864,15 @@ def edit_mkv_titles(source, before, revision, merge_tool, edit_tool):
     edits = []
     renamed_indices = set()
     renamed_uids = set()
-    video_titles = video_track_titles(source, before)
+    auto_titles = title_types(auto_titles)
+    video_titles = video_track_titles(source, before) if 'video' in auto_titles else {}
     uids = [track['properties'].get('uid') for track in tracks]
     if not all(uids) or len(set(uids)) != len(uids):
         raise RuntimeError('The MKV track identifiers are missing or ambiguous.')
     for stream, track, uid in zip(streams, tracks, uids):
         props = track['properties']
         title = video_titles.get(stream['index'])
-        if stream['codec_type'] in {'audio', 'subtitle'}:
+        if stream['codec_type'] in (auto_titles & {'audio', 'subtitle'}):
             title = auto_track_title(stream, stream, None, props.get('language_ietf'))
         if not title:
             continue
@@ -2644,7 +2680,7 @@ def finish_caption_faststart(captioned, destination):
         optimized.replace(destination)
 
 
-def restore_caption_tracks(source, partial, planned, tracks, captions, source_hash):
+def restore_caption_tracks(source, partial, planned, tracks, captions, source_hash, title_languages=None):
     before = packet_hashes(partial)
     with source.open('rb') as media:
         _, index, _ = caption_tracks.movie_index(media)
@@ -2678,6 +2714,14 @@ def restore_caption_tracks(source, partial, planned, tracks, captions, source_ha
                 or any(abs(Fraction(original.get(key, '0')) - Fraction(track.get(key, '0'))) > tolerance
                        for key in ('start_time', 'duration'))):
             raise RuntimeError('An original caption changed during preservation.')
+    if title_languages is not None:
+        names = {new_id: auto_track_title(stream, stream, None, title_languages.get(stream['index']))
+                 for stream, new_id in zip(captions, new_ids)}
+        library.write_mp4_track_names(partial, names)
+        renamed = {int(stream['id'], 0): user_tags(stream) for stream in probe(partial)['streams']}
+        if any(renamed[track_id].get('handler_name') != title or renamed[track_id].get('name') != title
+               for track_id, title in names.items()):
+            raise RuntimeError('Could not verify the renamed caption tracks.')
     finish_caption_faststart(partial, partial)
 
 
@@ -3164,9 +3208,13 @@ def read_remux_preset():
         data = json.loads(remux_preset_path().read_text(encoding='utf-8'))
         if (isinstance(data, dict) and data.get('container') in ('MKV', 'MP4')
                 and all(type(data.get(key)) is bool for key in
-                        ('auto_titles', 'copy_audio', 'timed_text', 'cea_companions'))
+                        ('copy_audio', 'timed_text', 'cea_companions'))
                 and data.get('mkv_subtitle_codec') in (None, 'subrip', 'ass')):
-            return data
+            selected = data.get('auto_titles')
+            if type(selected) is bool or (isinstance(selected, list)
+                    and all(isinstance(kind, str) and kind in TRACK_TITLE_TYPES for kind in selected)):
+                data['auto_titles'] = sorted(title_types(selected))
+                return data
     except (OSError, ValueError):
         pass
     return None
@@ -3299,17 +3347,9 @@ def main(source_path=None):
                  for track in matrix_candidates])
             if selection is not None:
                 matrix_tracks.add(matrix_candidates[selection]['index'])
-        auto_titles = bool(preset and preset['auto_titles'])
-        if not preset and any(is_motion_video(stream) or stream['codec_type'] in {'audio', 'subtitle'}
-               for stream in movie['streams']):
-            naming = dialog('return button returned of (display dialog (item 1 of argv) '
-                            'buttons {"Cancel", "Keep Current Titles", "Auto-Title Tracks"} '
-                            'default button "Keep Current Titles" cancel button "Cancel")',
-                            'Name video tracks by resolution and HDR formats, and audio, subtitle and caption '
-                            'tracks by language, format, layout and role?')
-            if naming is None:
-                return
-            auto_titles = naming == 'Auto-Title Tracks'
+        auto_titles = title_types(preset['auto_titles']) if preset else choose_title_types(movie)
+        if auto_titles is None:
+            return
         same_format = extension == source.suffix.lower() and same_container(movie, extension)
         mkv_subtitle_codec = None
         if extension == '.mkv' and any(s.get('codec_name') in {'subrip', 'ass', 'ssa', 'mov_text'} for s in movie['streams']):
@@ -3377,9 +3417,9 @@ def main(source_path=None):
             if extension == '.mp4' or edit_tools:
                 try:
                     if extension == '.mp4':
-                        message = edit_mp4_titles(source, movie, revision)
+                        message = edit_mp4_titles(source, movie, revision, auto_titles)
                     else:
-                        message = edit_mkv_titles(source, movie, revision, *edit_tools)
+                        message = edit_mkv_titles(source, movie, revision, *edit_tools, auto_titles=auto_titles)
                 except (ValueError, RuntimeError, OSError) as error:
                     progress(f'Title-only edit unavailable. Trying a verified remux. {error}')
                 else:
@@ -3507,7 +3547,7 @@ def main(source_path=None):
                           'Audio choices will be asked per track if you added or replaced audio.')
             if save == 'Save Preset':
                 try:
-                    save_remux_preset({'container': choice, 'auto_titles': auto_titles,
+                    save_remux_preset({'container': choice, 'auto_titles': sorted(auto_titles),
                                        'copy_audio': not track_changes, 'timed_text': timed_text,
                                        'cea_companions': cea_companions, 'mkv_subtitle_codec': mkv_subtitle_codec})
                 except OSError as error:
