@@ -36,6 +36,11 @@ PLIST
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$repo/MacRemuxHelperApp.swift" -o "$bundle/Contents/MacOS/MeedyaRemuxHelper"
+/usr/bin/xcrun swiftc -swift-version 5 -O \
+    -target "$(/usr/bin/uname -m)-apple-macos13.0" \
+    -module-cache-path "$scratch/cache" \
+    "$repo/TrashOriginal.swift" -o "$bundle/Contents/MacOS/TrashOriginal"
+/usr/bin/codesign --sign - "$bundle/Contents/MacOS/TrashOriginal"
 /usr/bin/codesign --sign - "$bundle"
 /bin/mv -n "$bundle" "$destination"
 if [[ -d "$bundle" ]]; then

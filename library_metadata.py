@@ -3,6 +3,7 @@ import csv
 import gzip
 from html.parser import HTMLParser
 import json
+import os
 import plistlib
 import re
 import shutil
@@ -514,10 +515,10 @@ def from_embedded(path):
 
 def episode_from_filename(path):
     match = re.fullmatch(r'(?P<show>.+?)\s+[sS](?P<season>\d{1,3})[eE](?P<episode>\d{1,4})'
-                         r'\s+\((?P<title>.+?)\)(?:\s+-\s+.*)?', path.stem)
+                         r'(?:\s+\((?P<title>.+?)\))?(?:\s+-\s+.*)?', path.stem)
     if not match:
         return None
-    return dict(type='episode', show=match['show'], title=match['title'],
+    return dict(type='episode', show=match['show'], title=match['title'] or f'S{int(match["season"]):02}E{int(match["episode"]):02}',
                 season=int(match['season']), episode=int(match['episode']))
 
 
@@ -550,6 +551,34 @@ def search_apple(phrase, episode=False):
         values = catalog_json(root, '/search', params)['results']
     return [entry for entry in values if entry.get('kind') == ('tv-episode' if episode else 'feature-movie')
             and entry.get('trackName') and entry.get('trackId')]
+
+
+def search_apple_episode(show, season, episode):
+    if show.startswith('https://') or (show.isascii() and show.isdecimal()):
+        return search_apple(show, episode=True)
+    root = 'https://itunes.apple.com'
+    def identity(value):
+        return re.sub(r'[\W_]+', '', value.casefold().replace('&', 'and'))
+    seasons = catalog_json(root, '/search', {
+        'term': show, 'country': 'us', 'media': 'tvShow', 'entity': 'tvSeason', 'limit': 50,
+    }).get('results', [])
+    found = {}
+    for item in seasons:
+        match = re.fullmatch(r'(.+?)[ ,:–-]+(?:Season|Series)\s+(\d+)', item.get('collectionName', ''), re.I)
+        if not match or identity(match[1]) != identity(show) or int(match[2]) != season:
+            continue
+        collection = item.get('collectionId')
+        if not collection:
+            continue
+        episodes = catalog_json(root, '/lookup', {
+            'id': collection, 'country': 'us', 'entity': 'tvEpisode', 'limit': 200,
+        }).get('results', [])
+        for entry in episodes:
+            if (entry.get('kind') == 'tv-episode' and entry.get('collectionId') == collection
+                    and entry.get('trackNumber') == episode and entry.get('trackName') and entry.get('trackId')):
+                found[entry['trackId']] = dict(entry, season=season, episode=episode,
+                                               seasonArtwork=item.get('artworkUrl100'))
+    return list(found.values())
 
 
 class ApplePageMetadata(HTMLParser):
@@ -865,6 +894,71 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
         for item in staging.iterdir():
             item.rename(output / item.name)
     return resolution
+
+
+def publish_flat_package(staging, output, media_name, publish_media=None):
+    """Publish staged files without overwriting another title's media or artwork."""
+    stem = Path(media_name).stem
+    published = []
+    manifest_path = staging / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    names = {}
+    plex_update = None
+    for item in staging.iterdir():
+        if item.name == media_name or (item.name == 'movie.nfo' and stem != 'movie'):
+            continue
+        name = f'{stem}.manifest.json' if item == manifest_path else item.name
+        if item.name in manifest['artwork'] and not item.name.startswith((stem + '.', stem + '-')):
+            name = f'{stem}-{item.name}'
+        if item.name == '.plexmatch' and os.path.lexists(output / name):
+            target = output / name
+            if target.is_file() and not target.is_symlink():
+                previous = target.read_bytes()
+                incoming = item.read_bytes()
+                old_lines, new_lines = previous.splitlines(), incoming.splitlines()
+                if old_lines[:2] == new_lines[:2] and all(line.startswith(b'ep: ') for line in old_lines[2:]):
+                    if new_lines[2] not in old_lines[2:]:
+                        plex_update = target, previous, previous.rstrip(b'\r\n') + b'\n' + new_lines[2] + b'\n'
+                    continue
+            name = f'{stem}.plexmatch'
+        names[item.name] = name
+    manifest['artwork'] = [names[name] for name in manifest['artwork']]
+    manifest['nfo_aliases'] = [names[name] for name in manifest['nfo_aliases'] if name in names]
+    if '.plexmatch' in names:
+        manifest['plexmatch'] = names['.plexmatch']
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    try:
+        for old, name in names.items():
+            item, target = staging / old, output / name
+            if item.is_dir():
+                target.mkdir()
+                published.append(target)
+                shutil.copytree(item, target, dirs_exist_ok=True)
+            else:
+                os.link(item, target)
+                published.append(target)
+        if plex_update:
+            target, previous, merged = plex_update
+            if target.is_symlink() or target.read_bytes() != previous:
+                raise ValueError('The shared Plex match file changed during publication.')
+            pending = staging / '.plexmatch-pending'
+            pending.write_bytes(merged)
+            backup = staging / '.plexmatch-backup'
+            os.link(target, backup)
+            os.replace(pending, target)
+        media = staging / media_name
+        if publish_media:
+            publish_media(media)
+        else:
+            os.link(media, output / media_name)
+    except BaseException:
+        if plex_update and (staging / '.plexmatch-backup').is_file():
+            target, _, merged = plex_update
+            if target.is_file() and not target.is_symlink() and target.read_bytes() == merged:
+                os.replace(staging / '.plexmatch-backup', target)
+        for path in reversed(published):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+        raise
 
 
 def verify_media_boxes(source, target):

@@ -186,3 +186,11 @@ The reported episode reproduced the overflow on all four CEA tracks. Its 6 MHz M
 ### Batch remux and single package output
 
 The SwiftUI queue exposes subtitle, CEA, title, AAC and package choices before export and shows mux and batch progress. Advanced keeps the detailed single-file workflow. The reported episode passed the native worker with AAC, two timed-text tracks and four CEA tracks. Both CEA formats distinguished SDH. The package published one MP4 with no loose duplicate. A PGS and SRT fixture verified automatic timed text, bitmap sidecar retention when OCR failed, and explicit subtitle exclusion. A live GUI fixture passed the file picker, input-aware option states, subtitle exclusion, output selection and completion at 100%. Multi-file GUI execution and successful automatic bitmap OCR remain open. Native Mac Live Activities require macOS 27.3 and a compatible SDK. The available 27.2 SDK marks ActivityKit unavailable on macOS. The current build shows progress in the app and Dock. [Apple WidgetKit guidance](https://developer.apple.com/documentation/WidgetKit/Developing-a-WidgetKit-strategy)
+
+### Flat output, recoverable replacement and episode matching
+
+The batch worker writes tagged media and sidecars directly into the output folder. Media-specific names keep shared folders usable. Same-show and same-season Plex hints are merged. Local artwork aliases and optional Jellyfin trickplay are available in the queue, as are catalog lookup and available Apple season artwork. The archived output contains NFO XML, JSON manifest, artwork aliases and trickplay tiles. Synology .vsmeta remains open pending a tested format. Public Apple lookup returned the correct reported episode by show and S03E07. TheTVDB live lookup still requires credentials. Two flat package fixtures and the native Trash and recovery fixture passed.
+
+### Wishlist
+
+Native macOS Live Activities and Dynamic Island progress presentation on supported hardware. [Issue #15](https://github.com/MeedyaSuite/MacRemuxHelper/issues/15)

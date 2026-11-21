@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shlex
+import shutil
 from pathlib import Path
 import stat
 import subprocess
@@ -3055,7 +3056,7 @@ def lookup_library_metadata(record):
         clean = re.match(r'^(.+?\s*\((?:19|20)\d{2}\))(?:\s+-\s+.*)?$', full_title)
         if clean:
             full_title = clean[1]
-    defaults = {'Apple': record['title'] if episode else re.sub(r'\s*\(\d{4}\)$', '', full_title),
+    defaults = {'Apple': record.get('show', '') if episode else re.sub(r'\s*\(\d{4}\)$', '', full_title),
                 other: record.get('show', '') if episode else full_title}
     if not episode:
         defaults['TMDB'] = full_title
@@ -3076,7 +3077,8 @@ def lookup_library_metadata(record):
         phrase = dialog('return text returned of (display dialog (item 1 of argv) '
                         'default answer (item 2 of argv) buttons {"Skip", "Search"} '
                         'default button "Search" cancel button "Skip")',
-                        f'Search {provider} by title' + (' or enter a catalog ID or Apple TV URL'
+                        (f'Search {provider} for the show in S{record['season']:02}E{record['episode']:02}'
+                         if episode else f'Search {provider} by title') + (' or enter a catalog ID or Apple TV URL'
                                                        if provider == 'Apple' else ''),
                         defaults[provider])
         if not phrase or not phrase.strip():
@@ -3085,7 +3087,8 @@ def lookup_library_metadata(record):
         phrase = defaults[provider] = phrase.strip()
         try:
             if provider == 'Apple':
-                entries = library.search_apple(phrase, episode)
+                entries = (library.search_apple_episode(phrase, record['season'], record['episode'])
+                           if episode else library.search_apple(phrase))
                 if not entries:
                     dialog('display dialog (item 1 of argv) buttons {"OK"}',
                            'Apple returned no results. Try another title or paste a public Apple TV link. '
@@ -3121,6 +3124,9 @@ def lookup_library_metadata(record):
                         record.update(apple_classification='mpaa|PG-13|300|', certification='PG-13')
                     if entry.get('primaryGenreName') and not record.get('genres'):
                         record['genres'] = [entry['primaryGenreName']]
+                    if episode and entry.get('seasonArtwork'):
+                        role = f'season{record["season"]:02d}-poster' if record['season'] else 'season-specials-poster'
+                        record.setdefault('catalog_artwork', {})[role] = entry['seasonArtwork']
                     if entry.get('artworkUrl100'):
                         record.setdefault('catalog_artwork', {}).setdefault('poster', entry['artworkUrl100'])
                     used.add(provider)
@@ -3197,10 +3203,7 @@ def lookup_library_metadata(record):
                     pin = dialog('return text returned of (display dialog "TheTVDB subscriber PIN (optional)" '
                                  'default answer "" with hidden answer buttons {"Skip", "Continue"} '
                                  'default button "Continue" cancel button "Skip")')
-                    if pin is None:
-                        used.add(provider)
-                        continue
-                token = library.tvdb_login(key.strip(), pin.strip())
+                token = library.tvdb_login(key.strip(), (pin or '').strip())
                 series = library.tvdb_series(token, phrase)
                 selection = choose_catalog_result('Choose the show in TheTVDB.',
                                                   [f'{row["name"]} · {row.get("year", "")} · {row["tvdb_id"]}'
@@ -3746,8 +3749,26 @@ def main(source_path=None):
         log_handler.close()
 
 
+def trash_original_and_publish(staged, source, revision):
+    if not can_replace_source(source) or file_revision(source) != revision:
+        raise RuntimeError('The source changed or is no longer eligible for replacement.')
+    helper = Path(__file__).resolve().parent.parent / 'MacOS' / 'TrashOriginal'
+    if not helper.is_file():
+        raise RuntimeError('The app bundle is missing its Trash helper.')
+    trashed = Path(run(str(helper), str(source)).rstrip('\n'))
+    try:
+        os.link(staged, source)
+    except OSError:
+        if not os.path.lexists(source):
+            try:
+                os.link(trashed, source)
+            except OSError:
+                pass
+        raise RuntimeError(f'Could not publish the replacement. The original is in Trash at {trashed}.')
+
+
 def run_native_job(job):
-    source = Path(job['source']).resolve()
+    source = Path(job['source']).absolute()
     destination = Path(job['destination']).resolve()
     extension = destination.suffix.lower()
     log_path, handler = start_run_log()
@@ -3756,6 +3777,13 @@ def run_native_job(job):
         if not check_dependencies():
             raise RuntimeError('FFmpeg installation was cancelled.')
         movie = probe(source)
+        overwrite = bool(job.get('overwrite') and source.suffix.lower() == extension
+                         and same_container(movie, extension))
+        if overwrite and not can_replace_source(source):
+            raise RuntimeError('The original is not eligible for replacement.')
+        revision = file_revision(source) if overwrite else None
+        if overwrite:
+            destination = source
         subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']
         include = job['subtitles']
         bitmap = [s for s in subtitles if s.get('codec_name') in BITMAP_SUBTITLE_CODECS]
@@ -3807,7 +3835,10 @@ def run_native_job(job):
                 progress('GStreamer installation skipped. Continuing with timed text.')
                 cea = False
             package = mp4 and job['package']
-            target = stage / destination.name if package else destination
+            work = stage / 'remux'
+            work.mkdir()
+            target = (work / f'{destination.stem} - remux{extension}' if overwrite
+                      else work / destination.name if package else destination)
             progress(f'Job options: {json.dumps(job, ensure_ascii=False)}')
             message = remux(source, target, progress, aac_actions=audio, approved_audio_changes=approved,
                             auto_titles=job['titles'], pgs_sidecars=bool(mp4 and include and bitmap),
@@ -3818,14 +3849,61 @@ def run_native_job(job):
             if package:
                 record = library.from_embedded(target)
                 episode = library.episode_from_filename(source)
-                if record['type'] == 'movie' and episode:
-                    record.update(episode)
-                output = destination.with_suffix('').with_name(destination.stem + ' - library package')
+                if episode:
+                    if record['type'] == 'movie':
+                        record.update(episode)
+                    else:
+                        for key, value in episode.items():
+                            if record.get(key) in (None, ''):
+                                record[key] = value
+                if job.get('lookup'):
+                    lookup_library_metadata(record)
+                if overwrite:
+                    final_name = work / destination.name
+                    sidecars = target.with_name(target.name + '.subtitles')
+                    if sidecars.is_dir():
+                        sidecars.rename(final_name.with_name(final_name.name + '.subtitles'))
+                    target.rename(final_name)
+                    target = final_name
+                artwork = library.local_artwork(source)
+                catalog = record.pop('catalog_artwork', {})
+                if job.get('catalog_artwork'):
+                    for role, url in catalog.items():
+                        try:
+                            extension_art, image = library.catalog_artwork(url)
+                            if role == 'fanart' and extension_art != '.jpg':
+                                continue
+                            for suffix in ('.jpg', '.png'):
+                                artwork.pop(role + suffix, None)
+                            artwork[role + extension_art] = image
+                        except (OSError, ValueError) as error:
+                            progress(f'Could not download {role} artwork. {error}')
+                output = stage / 'package'
                 progress('Writing and verifying the library package…')
-                library.package(target, output, record, probe, library.local_artwork(source),
+                library.package(target, output, record, probe, artwork,
+                                preview=generate_preview if job.get('trickplay') else None,
                                 faststart=tool('qt-faststart'),
                                 subtitle_sidecars=target.with_name(target.name + '.subtitles'))
-                progress(f'Library package saved: {output}')
+                publish = (lambda media: trash_original_and_publish(media, source, revision)) if overwrite else None
+                library.publish_flat_package(output, destination.parent, destination.name, publish)
+                progress(f'Tagged media and sidecars saved beside each other: {destination}')
+            elif overwrite:
+                sidecars = target.with_name(target.name + '.subtitles')
+                final_sidecars = destination.with_name(destination.name + '.subtitles')
+                if sidecars.is_dir():
+                    final_sidecars.mkdir()
+                    try:
+                        shutil.copytree(sidecars, final_sidecars, dirs_exist_ok=True)
+                    except BaseException:
+                        shutil.rmtree(final_sidecars)
+                        raise
+                try:
+                    trash_original_and_publish(target, source, revision)
+                except BaseException:
+                    if sidecars.is_dir():
+                        shutil.rmtree(final_sidecars)
+                    raise
+                progress(f'Replaced {source.name}. The original is in Trash.')
             else:
                 progress(message)
         fraction(1)

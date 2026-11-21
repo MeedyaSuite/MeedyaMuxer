@@ -44,6 +44,10 @@ private struct RemuxJob: Encodable {
     let audio_changes: Bool
     let titles: [String]
     let package: Bool
+    let overwrite: Bool
+    let lookup: Bool
+    let trickplay: Bool
+    let catalog_artwork: Bool
 }
 
 @MainActor
@@ -64,6 +68,11 @@ final class Workflow: ObservableObject {
     @Published var aac = false
     @Published var audioChanges = false
     @Published var package = false
+    @Published var overwrite = false
+    @Published var lookup = false
+    @Published var trickplay = false
+    @Published var catalogArtwork = false
+    var hasSameFormat: Bool { sources.contains { $0.pathExtension.lowercased() == format.lowercased() } }
     @Published var renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
     @Published var renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
     @Published var renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
@@ -158,15 +167,17 @@ final class Workflow: ObservableObject {
             let stem = source.deletingPathExtension().lastPathComponent
             let ext = format.lowercased()
             var sequence = 1
-            var filename = "\(stem) - remux.\(ext)"
+            let base = source.pathExtension.lowercased() == ext ? "\(stem) - remux" : stem
+            var filename = "\(base).\(ext)"
             while used.contains(filename.lowercased()) {
                 sequence += 1
-                filename = "\(stem) - remux \(sequence).\(ext)"
+                filename = "\(base) \(sequence).\(ext)"
             }
             used.insert(filename.lowercased())
             let job = RemuxJob(source: source.path, destination: folder.appendingPathComponent(filename).path,
                                subtitles: includeSubtitles, cea: cea, aac: aac && mediaTypes.contains("audio"),
-                               audio_changes: audioChanges, titles: titles, package: package)
+                               audio_changes: audioChanges, titles: titles, package: package,
+                               overwrite: overwrite, lookup: lookup, trickplay: trickplay, catalog_artwork: catalogArtwork)
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 return nil
             }
@@ -282,8 +293,16 @@ struct MacRemuxHelperApp: App {
                             .disabled(!workflow.mediaTypes.contains("audio"))
                         Toggle("Allow AAC Parameter Changes", isOn: $workflow.audioChanges)
                             .disabled(!workflow.aac || !workflow.mediaTypes.contains("audio"))
-                        Toggle("Save as a Tagged Library Package", isOn: $workflow.package)
+                        Toggle("Replace Same-Format Sources (Move Originals to Trash)", isOn: $workflow.overwrite)
+                            .disabled(!workflow.hasSameFormat)
+                        Toggle("Save Tagged Media and Sidecars", isOn: $workflow.package)
                             .disabled(workflow.format != "MP4")
+                        Toggle("Look Up Catalog Metadata", isOn: $workflow.lookup)
+                            .disabled(workflow.format != "MP4" || !workflow.package)
+                        Toggle("Download Catalog Artwork", isOn: $workflow.catalogArtwork)
+                            .disabled(workflow.format != "MP4" || !workflow.package || !workflow.lookup)
+                        Toggle("Generate Jellyfin Trickplay", isOn: $workflow.trickplay)
+                            .disabled(workflow.format != "MP4" || !workflow.package)
                     }
                     .disabled(workflow.running || workflow.inspecting)
                 }
