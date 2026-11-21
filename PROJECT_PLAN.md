@@ -174,3 +174,11 @@ The workstation rerun preserved positioned VobSub and DVB-SUB text and lyric cue
 ### Independent track title settings
 
 Video, audio, and subtitle/caption selections are independent in SwiftUI Settings and in the customized remux prompt. Saved presets retain the selected categories. Older all-or-none presets retain their behavior. MKV and MP4 remux and title-only fixture checks renamed audio and subtitles while keeping the original video and commentary names. An existing CEA-608 track passed the captions-only rename during remux. Native dialog and Settings interaction remain unverified in this session.
+
+### CEA dependency preflight
+
+Before CEA encoding, find a working GStreamer launcher and check each required pipeline element. Offer Homebrew installation in an interactive Terminal if needed, then offer GStreamer installation or repair, with a post-install check and an optional timed-text-only remux. Mocked process and dialog tests covered installed, missing, reinstall, consent, declined installation and failed post-install checks. Live installer and Finder prompt checks remain open. [Issue #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11)
+
+### Long CEA durations at high MP4 timescales
+
+The reported episode reproduced the overflow on all four CEA tracks. Its 6 MHz MP4 movie clock multiplied the 48 kHz caption duration by 125. Promote track headers and edit lists to version 1 when necessary. The episode remux passed with all title categories, the AAC companion, an explicit fallback reference, four CEA tracks and Fast Start. A synthetic check also verified edit-list promotion and preservation of unknown durations. The app transcript and saved log now include the selected remux options.

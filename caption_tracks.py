@@ -259,16 +259,19 @@ def rescale_edits(payload, ratio):
     for index, (key, data) in enumerate(parts):
         if key != b'elst':
             continue
-        width = 8 if data[0] == 1 else 4
-        length = 2 * width + 4
+        if len(data) < 8 or data[0] not in (0, 1):
+            raise ValueError('Invalid caption edit list header.')
+        wide = data[0] == 1
+        layout = '>Qq4s' if wide else '>Ii4s'
         count, = struct.unpack_from('>I', data, 4)
-        if len(data) != 8 + count * length:
+        if len(data) != 8 + count * struct.calcsize(layout):
             raise ValueError('Invalid caption edit list.')
-        updated = bytearray(data)
-        for offset in range(8, len(data), length):
-            value = int.from_bytes(data[offset:offset + width], 'big')
-            updated[offset:offset + width] = round(value * ratio).to_bytes(width, 'big')
-        parts[index] = key, bytes(updated)
+        edits = [(round(duration * ratio), media_time, rate)
+                 for duration, media_time, rate in struct.iter_unpack(layout, data[8:])]
+        wide = wide or any(duration > 0xffffffff for duration, _, _ in edits)
+        layout = '>Qq4s' if wide else '>Ii4s'
+        parts[index] = key, bytes([int(wide)]) + data[1:8] + b''.join(
+            struct.pack(layout, *edit) for edit in edits)
     return encode_boxes(parts)
 
 
@@ -304,12 +307,22 @@ def author_track(track, new_id, ratio, positions, language, group, preserve=Fals
             # Track enabled only on user selection, rather than at movie startup.
             if not preserve:
                 header[3] &= ~1
+            if header[0] not in (0, 1):
+                raise ValueError('Unsupported caption track header version.')
             wide = header[0] == 1
-            struct.pack_into('>I', header, 20 if wide else 12, new_id)
-            struct.pack_into('>H', header, 46 if wide else 34, group)
             offset, fmt = (28, '>Q') if wide else (20, '>I')
             duration, = struct.unpack_from(fmt, header, offset)
-            struct.pack_into(fmt, header, offset, round(duration * ratio))
+            unknown = duration == ((1 << (64 if wide else 32)) - 1)
+            if not unknown:
+                duration = round(duration * ratio)
+            if not wide and duration >= 0xffffffff and not unknown:
+                created, modified = struct.unpack_from('>II', header, 4)
+                header = bytearray(b'\x01' + header[1:4] + struct.pack('>QQ', created, modified)
+                                   + header[12:20] + struct.pack('>Q', duration) + header[24:])
+                wide, offset, fmt = True, 28, '>Q'
+            struct.pack_into('>I', header, 20 if wide else 12, new_id)
+            struct.pack_into('>H', header, 46 if wide else 34, group)
+            struct.pack_into(fmt, header, offset, duration)
             data = bytes(header)
         elif key == b'edts':
             data = rescale_edits(data, ratio)

@@ -113,6 +113,8 @@ Auto-title keeps existing contextual names for secondary audio identified by rol
 
 During a new MP4 remux, **Also Add CEA** creates CEA-708 and CEA-608 companions for timed-text tracks alongside the timed text. Every motion-video track references the captions. The captions have language-based names and a shared alternate group. The video streams are copied, without captions injected into their compressed bitstreams.
 
+The app transcript and saved run log list the selected remux options before encoding. Before encoding from SRT or timed text, the app checks that GStreamer and the required elements load. If needed, it offers to install or reinstall GStreamer with Homebrew, and offers the official Terminal installer if Homebrew is missing. The app checks the elements again after installation. During a remux, you can continue with timed text only if CEA is unavailable. Attaching existing authored CEA tracks does not require GStreamer.
+
 An MP4-to-MP4 remux also preserves existing CEA-608 and CEA-708 tracks and their original video reference pattern. Caption packet data, timing, track flags and labels are checked before saving.
 
 Open an MP4 and choose **Edit or Remux**, then **Attach Captions**. Select a reviewed SRT to encode separate CEA-708 and CEA-608 tracks, an SCC for CEA-608, or a MOV/MP4 containing one authored caption track. SRT encoding requires GStreamer with the `closedcaption` and `rsclosedcaption` plugins. The app puts newly added CEA-708 tracks first and links every motion-video track to the new captions. Encoded 708 carries 608 compatibility data. The new MP4 uses a tail movie index and preserves the original MP4. Playback selection and fallback depend on the player.

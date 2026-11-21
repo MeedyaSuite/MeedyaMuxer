@@ -473,6 +473,32 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                          'filter': 'aresample=out_chlayout=stereo:matrix_encoding=dplii',
                                          'matrix': True}
                 planned.append((stream, codec, False))
+    selections = {
+        'Destination': str(destination),
+        'Output': f'{extension[1:].upper()} · {"update existing" if replace_revision else "new copy"}',
+        'Rename track types': [TRACK_TITLE_TYPES[kind] for kind in sorted(auto_titles)],
+        'AAC choices': {index + 1: action for index, action in aac_actions.items()},
+        'ALAC tracks': sorted(index + 1 for index in alac_tracks),
+        'FLAC tracks': sorted(index + 1 for index in flac_tracks),
+        'ALAC replacements': {index + 1: donor + 1 for index, donor in alac_replacements.items()},
+        'Stereo matrix tracks': sorted(index + 1 for index in matrix_tracks),
+        'Approved audio changes': {f'{index + 1} {codec.upper()}': target.get('changes')
+                                   for (index, codec), target in approved_audio_changes.items()},
+        'Track order': [index + 1 for index in track_order] if track_order else 'source order',
+        'MP4 timed text conversion': sorted(stream['index'] + 1 for stream in before['streams']
+                                           if extension == '.mp4' and stream.get('codec_name') == 'subrip'),
+        'CEA-608 and CEA-708': bool(cea_companions),
+        'Bitmap sidecars and OCR': {'sidecars': bool(pgs_sidecars), 'OCR drafts': bool(pgs_ocr)},
+        'Reviewed SRT': {index + 1: str(path) for index, path in reviewed_subtitles.items()},
+        'Cue position files': {index + 1: str(path) for index, path in subtitle_positions.items()},
+        'Text crop margins': subtitle_crop,
+        'PGS crop margins': bitmap_crop,
+        'MKV text companion': mkv_subtitle_codec,
+        'Positioned ASS': {index + 1: str(path) for index, path in (positioned_ass or {}).items()},
+        'LRC lyrics': [str(lyrics[0]), lyrics[1]] if lyrics else None,
+    }
+    report('Selected remux options\n' + '\n'.join(
+        f'  {label}: {json.dumps(value, ensure_ascii=False)}' for label, value in selections.items()))
     with tempfile.TemporaryDirectory(prefix='.meedya-remux-', dir=destination.parent) as stage:
         partial = Path(stage, f'media{extension}')
         report('Copying tracks and encoding selected audio companions…')
@@ -708,6 +734,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         described_indices = set()
         if extension == '.mp4':
             links, rewrite_fallbacks = plan_mp4_fallbacks(source, before, planned, expected['streams'], confirm_fallbacks)
+            if links:
+                report(f'MP4 fallback links by output track number: {[(owner + 1, target + 1) for owner, target in links.items()]}')
             for stream in expected['streams']:
                 flags = stream['disposition']
                 if stream['codec_type'] == 'audio' and (flags.get('visual_impaired') or flags.get('descriptions')):
@@ -2565,6 +2593,95 @@ def optional_encoder_layouts(encoder, label):
     return None if choice is None else set()
 
 
+GST_ELEMENTS = ('qtmux', 'jpegenc', 'videotestsrc', 'subparse', 'tttocea608', 'tttocea708', 'ccconverter')
+GST_DIRECTORIES = ('/opt/homebrew/bin', '/usr/local/bin',
+                   '/opt/homebrew/opt/gstreamer/bin', '/usr/local/opt/gstreamer/bin',
+                   '/Library/Frameworks/GStreamer.framework/Versions/1.0/bin')
+
+
+def find_cea_gstreamer():
+    directories = dict.fromkeys((*GST_DIRECTORIES, *os.get_exec_path()))
+    for directory in directories:
+        launcher = find_tool('gst-launch-1.0', (directory,))
+        inspector = find_tool('gst-inspect-1.0', (directory,))
+        if launcher and inspector:
+            try:
+                if subprocess.run((launcher, '--version'), capture_output=True, timeout=15).returncode:
+                    continue
+                for element in GST_ELEMENTS:
+                    result = subprocess.run((inspector, element), capture_output=True, text=True, timeout=15)
+                    if result.returncode:
+                        LOG.info('GStreamer at %s could not load %s: %s', directory, element, result.stderr.strip())
+                        break
+                else:
+                    return launcher
+            except (OSError, subprocess.TimeoutExpired) as error:
+                LOG.info('GStreamer plugin check failed at %s: %s', directory, error)
+    return None
+
+
+def install_homebrew_in_terminal():
+    # Homebrew's installer needs an interactive terminal for administrator authentication.
+    with tempfile.TemporaryDirectory(prefix='meedya-homebrew-') as folder:
+        script = Path(folder, 'install.sh')
+        status = Path(folder, 'status')
+        script.write_text(
+            'installer="$1"\n'
+            '/usr/bin/curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh '
+            '-o "$installer" && /bin/bash "$installer"\n'
+            'result=$?\nprintf "%s\\n" "$result" > "$2"\nexit "$result"\n',
+            encoding='utf-8')
+        command = shlex.join(('/bin/bash', str(script), str(Path(folder, 'homebrew.sh')), str(status)))
+        dialog(
+            'tell application "Terminal"\n'
+            'activate\n'
+            'set installerTab to do script (item 1 of argv)\n'
+            'with timeout of 7200 seconds\n'
+            'delay 1\n'
+            'repeat while busy of installerTab\n'
+            'delay 1\n'
+            'end repeat\n'
+            'end timeout\n'
+            'end tell', command)
+        if not status.is_file() or status.read_text().strip() != '0':
+            raise RuntimeError('Homebrew installation did not complete. Check the installer Terminal window.')
+
+
+def ensure_cea_gstreamer():
+    if find_cea_gstreamer():
+        return True
+    brew_dirs = tuple(dict.fromkeys(('/opt/homebrew/bin', '/usr/local/bin', *os.get_exec_path())))
+    brew = find_tool('brew', brew_dirs)
+    if not brew:
+        choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                        'buttons {"Cancel", "Install Homebrew"} cancel button "Cancel")',
+                        'CEA caption creation needs GStreamer and its caption plugins. Install Homebrew first? '
+                        'The official installer opens in Terminal and may ask for your administrator password.')
+        if choice != 'Install Homebrew':
+            return False
+        install_homebrew_in_terminal()
+        brew = find_tool('brew', brew_dirs)
+        if not brew:
+            raise RuntimeError('Homebrew was not found after its installer ran.')
+    installed = subprocess.run((brew, 'list', '--versions', 'gstreamer'),
+                               capture_output=True, text=True)
+    action = 'reinstall' if installed.returncode == 0 and installed.stdout.strip() else 'install'
+    button = f'{action.capitalize()} GStreamer'
+    choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                    'buttons {"Cancel", (item 2 of argv)} cancel button "Cancel")',
+                    f'GStreamer or its CEA plugins are unavailable. {button} with Homebrew?', button)
+    if choice != button:
+        return False
+    progress(f'{button} with Homebrew…')
+    environment = dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP='1')
+    result = subprocess.run((brew, action, 'gstreamer'), env=environment, stdin=subprocess.DEVNULL)
+    if result.returncode:
+        raise RuntimeError('Homebrew could not install a working GStreamer. Check the run log or Terminal output.')
+    if not find_cea_gstreamer():
+        raise RuntimeError('GStreamer is installed, but its required CEA encoding elements could not be loaded.')
+    return True
+
+
 def check_dependencies(offer_install=True):
     found = {}
     for name in ('ffmpeg', 'ffprobe'):
@@ -2749,9 +2866,7 @@ def attach_caption_files(source, destination, inputs, languages=None):
                 raise ValueError('Use a three-letter ISO 639-2 language code for captions.')
             suffix = path.suffix.lower()
             if suffix == '.srt':
-                launcher = find_tool('gst-launch-1.0', (
-                    '/opt/homebrew/bin', '/usr/local/bin',
-                    '/Library/Frameworks/GStreamer.framework/Versions/1.0/bin'))
+                launcher = find_cea_gstreamer()
                 if not launcher:
                     raise RuntimeError('SRT-to-CEA needs GStreamer with the closedcaption and rsclosedcaption plugins.')
                 rate = Fraction(video_streams[0]['r_frame_rate'])
@@ -2845,6 +2960,8 @@ def caption_attachment_ui(source, log_path):
                 'buttons {"Cancel", "Encode Captions"} default button "Encode Captions" cancel button "Cancel")',
                 'Create CEA-708 and CEA-608 from this reviewed SRT? Text may wrap, and unsupported '
                 'characters, formatting and cue timing may change in the caption formats.') is None:
+            return
+        if Path(path).suffix.lower() == '.srt' and not ensure_cea_gstreamer():
             return
         if Path(path).suffix.lower() in {'.srt', '.scc'}:
             language = dialog('return text returned of (display dialog (item 1 of argv) '
@@ -3499,6 +3616,22 @@ def main(source_path=None):
                 if captions is None:
                     return
                 cea_companions = captions == 'Also Add CEA'
+        if cea_companions:
+            try:
+                ready = ensure_cea_gstreamer()
+                reason = 'CEA caption creation is unavailable.'
+            except (RuntimeError, OSError) as error:
+                ready = False
+                reason = str(error)
+                progress(reason)
+            if not ready:
+                fallback = dialog('return button returned of (display dialog (item 1 of argv) '
+                                  'buttons {"Cancel", "Timed Text Only"} default button "Timed Text Only" '
+                                  'cancel button "Cancel")',
+                                  f'{reason} Continue this remux with timed text only?')
+                if fallback != 'Timed Text Only':
+                    return
+                cea_companions = False
         destination = source if replacing else dialog('return POSIX path of (choose file name with prompt "Save a new copy" '
                              'default name (item 1 of argv))', f'{source.stem} - remux{extension}')
         if destination is None:
