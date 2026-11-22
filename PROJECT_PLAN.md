@@ -216,3 +216,13 @@ Shared settings apply the requested defaults when eligible. CEA-608 and CEA-708 
 ### Multitrack and stereoscopic video preservation
 
 Verified the full reported Avengers MKV in a temporary output at 30 tracks. Its video was MV-HEVC with views 0 and 1 and Matroska StereoMode 13. Observed one frame per block in the source excerpt. The complete run preserved track metadata and packet hashes and verified unchanged stereoscopic packet grouping. The queue rejects MP4 for this source before encoding. Synthetic packed stereo exports verified two video tracks, container mappings in both directions, and native MP4 descriptor retention. A synthetic Xiph-laced fixture verified block grouping detection. A real H.264 MVC fixture and playback on a 3D device are still needed. [Issue #10](https://github.com/MeedyaSuite/MacRemuxHelper/issues/10)
+
+### Finder drag and drop
+
+The queue accepts MKV and MP4 file drops, filters directories and duplicates, and updates the last input folder. The app rebuilt and passed signature verification. Live drag and drop remains unverified.
+
+### Independent run log and strict Apple TV lookup
+
+The queue and Run Log are separate scrolling panes with a movable divider and an optional follow toggle. The live app exposed both scroll areas and the follow toggle worked. Apple TV lookup validates season and episode for show search, direct URLs and numeric IDs. The live catalog matched the reported filename as S03E07 and rejected the S03E05 ID for that job. Manual scrolling through a long live run was not exercised.
+
+Selecting AAC companions now defaults parameter changes on in shared and per-file options. Users can turn the dependent option off after selecting AAC.

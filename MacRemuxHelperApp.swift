@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum TrackTitleDefaults {
     static let video = "renameVideoTitles"
@@ -59,9 +60,13 @@ private struct QueueOptions {
     var includeSubtitles = true
     var cea608 = false
     var cea708 = false
-    var aac = true
+    var aac = true {
+        didSet {
+            if aac && !oldValue { audioChanges = true }
+        }
+    }
     var lossless = false
-    var audioChanges = false
+    var audioChanges = true
     var package = true
     var overwrite = true
     var lookup = true
@@ -160,9 +165,12 @@ final class Workflow: ObservableObject {
 
     @Published private(set) var running = false
     @Published private(set) var inspecting = false
+    @Published var dropTargeted = false
+    private var loadingDrop = false
     @Published private(set) var inspectionFailures: [URL] = []
     @Published private(set) var status = "Add MKV or MP4 files to begin."
     @Published private(set) var transcript = ""
+    @Published var followLog = true
     @Published private(set) var sources: [URL] = []
     @Published private(set) fileprivate var inspections: [URL: QueueInspection] = [:]
     @Published private(set) var progressValue = 0.0
@@ -232,7 +240,49 @@ final class Workflow: ObservableObject {
     }
 
     func addFiles() {
-        let added = selectMedia(multiple: true).filter { !sources.contains($0) }
+        guard !loadingDrop else { return }
+        enqueue(selectMedia(multiple: true))
+    }
+
+    func dropFiles(_ providers: [NSItemProvider]) -> Bool {
+        guard !running, !inspecting, !loadingDrop else { return false }
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !fileProviders.isEmpty else { return false }
+        loadingDrop = true
+        let group = DispatchGroup()
+        var files: [Int: URL] = [:]
+        for (index, provider) in fileProviders.enumerated() {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url = (item as? URL)
+                    ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                DispatchQueue.main.async {
+                    if let url { files[index] = url }
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            self.loadingDrop = false
+            self.enqueue(files.keys.sorted().compactMap { files[$0] }, fromDrop: true)
+        }
+        return true
+    }
+
+    private func enqueue(_ files: [URL], fromDrop: Bool = false) {
+        guard !running, !inspecting else { return }
+        let supported = files.filter {
+            $0.isFileURL && ["mkv", "mp4"].contains($0.pathExtension.lowercased()) &&
+                (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true
+        }
+        var queued = Set(sources.map { $0.standardizedFileURL })
+        let added = supported.filter { queued.insert($0.standardizedFileURL).inserted }
+        if fromDrop, let last = added.last {
+            UserDefaults.standard.set(last.deletingLastPathComponent().path, forKey: "lastMediaDirectory")
+        }
+        if fromDrop && supported.isEmpty {
+            status = "Drop MKV or MP4 files to add them."
+        }
         guard !added.isEmpty else { return }
         if sources.isEmpty {
             options.renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
@@ -475,13 +525,67 @@ private struct QueueEditorSelection: Identifiable {
     var id: URL { source }
 }
 
+private struct RemuxLogPane: View {
+    let transcript: String
+    @Binding var follow: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Run Log").font(.headline)
+                Spacer()
+                Toggle("Follow Output", isOn: $follow).toggleStyle(.checkbox)
+            }
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(transcript.isEmpty ? "Output will appear here when a remux starts." : transcript)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Color.clear.frame(height: 1).id("log-end")
+                    }
+                }
+                .onChange(of: transcript) { _ in
+                    if follow { reader.scrollTo("log-end", anchor: .bottom) }
+                }
+                .onChange(of: follow) { enabled in
+                    if enabled { reader.scrollTo("log-end", anchor: .bottom) }
+                }
+                .accessibilityLabel("Run log output")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
 @main
 struct MacRemuxHelperApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var workflow = Workflow.shared
 
+    private var queueStatus: some View {
+        Text(workflow.inspecting ? "Inspecting files…" : workflow.status)
+    }
+
+    private var queueActions: some View {
+        HStack {
+            if !workflow.inspectionFailures.isEmpty {
+                Button("Retry Inspection", action: workflow.retryInspection)
+                    .disabled(workflow.inspecting || workflow.running)
+            }
+            Button("Open Output Folder", action: workflow.openOutput)
+                .disabled(workflow.outputFolder == nil || workflow.running)
+            Button("Remux", action: workflow.start)
+                .keyboardShortcut(.defaultAction)
+                .disabled(workflow.runnable.isEmpty || workflow.running || workflow.inspecting)
+        }
+    }
+
     var body: some Scene {
         Window(appTitle, id: "main") {
+          VSplitView {
           ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
@@ -492,6 +596,19 @@ struct MacRemuxHelperApp: App {
                     Button("Open Logs", action: workflow.openLogs)
                 }
                 .disabled(workflow.running || workflow.inspecting)
+
+                Label("Drop MKV or MP4 files here", systemImage: "arrow.down.to.line")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(10)
+                    .background(workflow.dropTargeted ? Color.accentColor.opacity(0.15) : Color.clear)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(workflow.dropTargeted ? Color.accentColor : Color.secondary.opacity(0.4),
+                                          style: StrokeStyle(lineWidth: 1, dash: [4]))
+                    }
+                    .accessibilityHidden(workflow.running || workflow.inspecting)
 
                 if !workflow.sources.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
@@ -518,36 +635,30 @@ struct MacRemuxHelperApp: App {
                     .disabled(workflow.running || workflow.inspecting)
                 }
 
-                HStack {
-                    Text(workflow.inspecting ? "Inspecting files…" : workflow.status)
-                    if !workflow.inspectionFailures.isEmpty {
-                        Button("Retry Inspection", action: workflow.retryInspection)
-                            .disabled(workflow.inspecting || workflow.running)
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        queueStatus.fixedSize(horizontal: true, vertical: false)
+                        Spacer()
+                        queueActions
                     }
-                    Spacer()
-                    Button("Open Output Folder", action: workflow.openOutput)
-                        .disabled(workflow.outputFolder == nil || workflow.running)
-                    Button("Remux", action: workflow.start)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(workflow.runnable.isEmpty || workflow.running || workflow.inspecting)
+                    VStack(alignment: .leading, spacing: 8) {
+                        queueStatus
+                        queueActions
+                    }
                 }
                 if workflow.running || workflow.progressValue > 0 {
                     ProgressView(value: workflow.progressValue)
-                }
-                if !workflow.transcript.isEmpty {
-                    ScrollView {
-                        Text(workflow.transcript)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(minHeight: 120)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .padding(24)
           }
-          .frame(minWidth: 600, minHeight: 280, maxHeight: .infinity, alignment: .topLeading)
+          .frame(minHeight: 180, maxHeight: .infinity, alignment: .topLeading)
+          RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
+              .frame(minHeight: 120, idealHeight: 200)
+          }
+          .frame(minWidth: 460, minHeight: 340, alignment: .topLeading)
+          .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: workflow.dropFiles)
           .sheet(item: $workflow.editor) { selection in
               if let inspection = workflow.inspections[selection.source] {
                   QueueFileEditor(source: selection.source, inspection: inspection,

@@ -556,9 +556,26 @@ def search_apple(phrase, episode=False):
             and entry.get('trackName') and entry.get('trackId')]
 
 
+def apple_episode_numbers(entry):
+    if type(entry.get('season')) is int and type(entry.get('episode')) is int:
+        return entry['season'], entry['episode']
+    season = re.search(r'(?:Season|Series)\s+(\d+)\s*$', entry.get('collectionName') or '', re.I)
+    number = entry.get('trackNumber')
+    if season and type(number) is int:
+        return int(season[1]), number
+    return None
+
+
 def search_apple_episode(show, season, episode):
     if show.startswith('https://') or (show.isascii() and show.isdecimal()):
-        return search_apple(show, episode=True)
+        matched = []
+        for entry in search_apple(show, episode=True):
+            numbers = apple_episode_numbers(entry)
+            if numbers == (season, episode):
+                matched.append(dict(entry, season=season, episode=episode))
+        if not matched:
+            raise ValueError(f'The Apple entry could not be verified as S{season:02}E{episode:02}.')
+        return matched
     root = 'https://itunes.apple.com'
     def identity(value):
         return re.sub(r'[\W_]+', '', value.casefold().replace('&', 'and'))
@@ -578,7 +595,8 @@ def search_apple_episode(show, season, episode):
         }).get('results', [])
         for entry in episodes:
             if (entry.get('kind') == 'tv-episode' and entry.get('collectionId') == collection
-                    and entry.get('trackNumber') == episode and entry.get('trackName') and entry.get('trackId')):
+                    and apple_episode_numbers(entry) == (season, episode)
+                    and entry.get('trackName') and entry.get('trackId')):
                 found[entry['trackId']] = dict(entry, season=season, episode=episode,
                                                seasonArtwork=item.get('artworkUrl100'))
     return list(found.values())

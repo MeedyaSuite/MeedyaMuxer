@@ -3228,6 +3228,21 @@ def choose_catalog_result(prompt, rows):
     return labels.index(selected) if selected in labels else None
 
 
+def apply_filename_episode(record, episode):
+    if not episode:
+        return
+    if record['type'] != 'episode':
+        record.update(episode)
+    else:
+        if (record.get('season'), record.get('episode')) != (episode['season'], episode['episode']):
+            progress(f'Using the filename episode number S{episode["season"]:02}E{episode["episode"]:02}.')
+            record.update(episode)
+        else:
+            record['show'] = episode['show']
+            if not record.get('title'):
+                record['title'] = episode['title']
+
+
 def lookup_library_metadata(record):
     episode = record['type'] == 'episode'
     other = 'TheTVDB' if episode else 'IMDb'
@@ -3268,6 +3283,8 @@ def lookup_library_metadata(record):
         phrase = defaults[provider] = phrase.strip()
         try:
             if provider == 'Apple':
+                if episode:
+                    progress(f'Checking Apple TV for {record["show"]} S{record["season"]:02}E{record["episode"]:02}…')
                 entries = (library.search_apple_episode(phrase, record['season'], record['episode'])
                            if episode else library.search_apple(phrase))
                 if not entries:
@@ -3275,8 +3292,9 @@ def lookup_library_metadata(record):
                            'Apple returned no results. Try another title or paste a public Apple TV link. '
                            'You can also enter a numeric Apple catalog ID.')
                     continue
-                labels = [f'{entry["trackName"]} · {entry.get("collectionName") or entry.get("artistName", "")} '
-                          f'· {entry.get("releaseDate", "")[:10]} · {entry.get("trackId") or entry["appleTVId"]}'
+                labels = [f'{entry["trackName"]} · {entry.get("collectionName") or entry.get("artistName", "")}'
+                          + (f' · S{entry["season"]:02}E{entry["episode"]:02} ' if episode else ' ')
+                          + f'· {entry.get("releaseDate", "")[:10]} · {entry.get("trackId") or entry["appleTVId"]}'
                           for entry in entries]
                 heading = (f'Check the title and show against {record.get("show", "")} '
                            f'S{record.get("season") or 0:02}E{record.get("episode") or 0:02}.'
@@ -3284,7 +3302,7 @@ def lookup_library_metadata(record):
                 selection = choose_catalog_result(heading, labels)
                 if selection is not None:
                     entry = entries[selection]
-                    if episode and 'season' in entry and (entry['season'], entry['episode']) != (
+                    if episode and library.apple_episode_numbers(entry) != (
                             record.get('season'), record.get('episode')):
                         raise ValueError('The Apple TV episode number differs from the file.')
                     record['title'] = entry['trackName']
@@ -3411,6 +3429,7 @@ def lookup_library_metadata(record):
         except (OSError, ValueError, TypeError, KeyError) as error:
             LOG.info('%s catalog lookup failed (%s).', provider, type(error).__name__)
             dialog('display dialog (item 1 of argv) buttons {"OK"}',
+                   (f'{error} ' if isinstance(error, ValueError) and str(error).startswith('The Apple entry ') else '') +
                    f'{provider} lookup could not be completed. Check the connection, dataset or credentials. '
                    'You can retry or continue using the existing metadata.')
 
@@ -3429,6 +3448,8 @@ def library_ui(source, log_path):
                 return
             if match == 'Use Episode':
                 record.update(episode)
+    elif record['type'] == 'episode':
+        apply_filename_episode(record, library.episode_from_filename(source))
     lookup_library_metadata(record)
     for provider, pattern in (('tmdb', r'[0-9]+'), ('imdb', r'tt[0-9]+'), ('tvdb', r'[0-9]+')):
         if provider == 'tvdb' and record['type'] != 'episode':
@@ -4122,14 +4143,7 @@ def run_native_job(job):
             fraction(0.9)
             if package:
                 record = library.from_embedded(target)
-                episode = library.episode_from_filename(source)
-                if episode:
-                    if record['type'] == 'movie':
-                        record.update(episode)
-                    else:
-                        for key, value in episode.items():
-                            if record.get(key) in (None, ''):
-                                record[key] = value
+                apply_filename_episode(record, library.episode_from_filename(source))
                 if job.get('lookup'):
                     lookup_library_metadata(record)
                 if overwrite:
