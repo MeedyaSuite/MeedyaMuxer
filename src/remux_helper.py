@@ -102,6 +102,20 @@ def tool(name):
     return path
 
 
+def fdk_ffmpeg():
+    script = Path(__file__).resolve()
+    bundled = script.parent.parent / 'MacOS' / 'ffmpeg-fdk'
+    if bundled.is_file():
+        return str(bundled)
+    local_build = script.parent.parent / 'build' / 'Meedya Remux Helper.app' / 'Contents' / 'MacOS' / 'ffmpeg-fdk'
+    return str(local_build) if local_build.is_file() else tool('ffmpeg')
+
+
+def fdk_vbr_mode():
+    mode = os.environ.get('MEEDYA_FDK_VBR', '3')
+    return mode if mode in ('1', '2', '3', '4', '5') else '3'
+
+
 def run(*args):
     result = subprocess.run(args, capture_output=True, text=True)
     if result.returncode:
@@ -627,7 +641,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     if flac_tracks:
         layouts['flac'] = encoder_layouts('flac')
     if any(aac_actions.values()):
-        layouts['aac'] = encoder_layouts('aac_at')
+        layouts['aac'] = selected_aac_encoder()[2]
     planned = []
     targets = {}
     for stream in (source_streams[index] for index in track_order or source_streams):
@@ -680,8 +694,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             if action or not matrix_source(stream, iamf_tracks):
                 raise ValueError('Matrix companions need a supported multichannel source without another AAC conversion.')
             rate = int(stream['sample_rate'])
-            if highest_aac_rate(rate, 'stereo', 's16') != rate:
-                raise ValueError('AudioToolbox AAC cannot encode this stereo matrix at the source sample rate.')
+            if aac_rate(rate, 'stereo', 's16') != rate:
+                raise ValueError('The selected AAC encoder cannot encode this stereo matrix at the source sample rate.')
             for codec, sample_format in (('ac3', 'fltp'), ('aac', 's16')):
                 targets[len(planned)] = {'layout': 'stereo', 'channels': 2, 'rate': rate,
                                          'sample_format': sample_format,
@@ -719,7 +733,16 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     with tempfile.TemporaryDirectory(prefix='.meedya-remux-', dir=destination.parent) as stage:
         partial = Path(stage, f'media{extension}')
         report('Copying tracks and encoding selected audio companions…')
-        command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-copyts', '-i', str(source)]
+        encode_aac = any(codec == 'aac' for _, codec, _ in planned)
+        ffmpeg = tool('ffmpeg')
+        if encode_aac:
+            ffmpeg, aac_encoder, _ = selected_aac_encoder()
+            preference = preferred_aac_encoder()
+            if aac_encoder != preference:
+                report(f'{AAC_ENCODER_NAMES[preference]} is unavailable. Using {AAC_ENCODER_NAMES[aac_encoder]}.')
+            mode = f' mode {fdk_vbr_mode()} of 5' if aac_encoder == 'libfdk_aac' else ''
+            report(f'Encoding AAC-LC with {AAC_ENCODER_NAMES[aac_encoder]} VBR{mode}.')
+        command = [ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-i', str(source)]
         apple_inputs = {}
         for index, (stream, codec, _) in enumerate(planned):
             if codec != 'alac' or not targets[index]['apple_encoder']:
@@ -845,7 +868,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     tags.pop('name', None)
                 if index not in apple_inputs:
                     if codec == 'aac':
-                        command.extend((f'-c:{index}', 'aac_at', f'-aac_at_mode:{index}', 'vbr', f'-q:{index}', '9'))
+                        command.extend(aac_encoder_args(aac_encoder, str(index), fdk_vbr_mode()))
                     else:
                         command.extend((f'-c:{index}', codec))
                         if codec == 'ac3' and target.get('matrix'):
@@ -2557,8 +2580,43 @@ def possible_audio_matches(track, streams, codec):
             and audio_language_and_role(stream) == language_role]
 
 
-def encoder_layouts(encoder):
-    help_text = run(tool('ffmpeg'), '-hide_banner', '-h', f'encoder={encoder}')
+AAC_ENCODER_NAMES = {'libfdk_aac': 'Fraunhofer FDK AAC', 'aac_at': 'Apple AudioToolbox AAC'}
+
+
+def preferred_aac_encoder():
+    return 'aac_at' if os.environ.get('MEEDYA_AAC_ENCODER') == 'aac_at' else 'libfdk_aac'
+
+
+def selected_aac_encoder():
+    return available_aac_encoder(preferred_aac_encoder(), fdk_vbr_mode())
+
+
+@lru_cache(maxsize=10)
+def available_aac_encoder(preferred, mode):
+    failures = []
+    for encoder in (preferred, *(name for name in AAC_ENCODER_NAMES if name != preferred)):
+        try:
+            ffmpeg = fdk_ffmpeg() if encoder == 'libfdk_aac' else tool('ffmpeg')
+            layouts = encoder_layouts(encoder, ffmpeg)
+            if 'stereo' in layouts and highest_aac_rate(ffmpeg, encoder, 48000, 'stereo', 's16', mode):
+                return ffmpeg, encoder, layouts
+            reason = 'The stereo AAC-LC encoding check failed.'
+        except (OSError, RuntimeError) as error:
+            reason = str(error)
+        failures.append(f'{AAC_ENCODER_NAMES[encoder]}: {reason}')
+        LOG.info('%s', failures[-1])
+    raise RuntimeError('No usable AAC encoder. ' + ' '.join(failures))
+
+
+def aac_encoder_args(encoder, stream, mode):
+    args = (f'-c:{stream}', encoder)
+    if encoder == 'libfdk_aac':
+        return args + (f'-profile:{stream}', 'aac_low', f'-vbr:{stream}', mode)
+    return args + (f'-aac_at_mode:{stream}', 'vbr', f'-q:{stream}', '9')
+
+
+def encoder_layouts(encoder, ffmpeg=None):
+    help_text = run(ffmpeg or tool('ffmpeg'), '-hide_banner', '-h', f'encoder={encoder}')
     if f'Encoder {encoder} [' not in help_text:
         raise RuntimeError(f'The current FFmpeg build does not provide the {encoder} encoder.')
     match = re.search(r'^\s*Supported channel layouts:[ \t]*(.+)$', help_text, re.M)
@@ -2566,15 +2624,15 @@ def encoder_layouts(encoder):
 
 
 @lru_cache(maxsize=32)
-def highest_aac_rate(maximum, layout, sample_format):
+def highest_aac_rate(ffmpeg, encoder, maximum, layout, sample_format, mode):
     rates = (96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050,
              16000, 12000, 11025, 8000, 7350)
     for rate in rates:
         if rate > maximum:
             continue
-        result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-f', 'lavfi',
+        result = subprocess.run((ffmpeg, '-v', 'error', '-nostdin', '-f', 'lavfi',
                                  '-i', f'anullsrc=r={rate}:cl={layout}', '-t', '0.08',
-                                 '-c:a', 'aac_at', '-aac_at_mode', 'vbr', '-q:a', '9',
+                                 *aac_encoder_args(encoder, 'a', mode),
                                  '-sample_fmt', sample_format, '-ar', str(rate), '-f', 'null', '-'),
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if not result.returncode:
@@ -2586,6 +2644,11 @@ def highest_aac_rate(maximum, layout, sample_format):
 def has_ffmpeg_decoder(codec):
     decoders = run(tool('ffmpeg'), '-hide_banner', '-decoders')
     return bool(re.search(rf'^\s*A[.A-Z]+\s+{re.escape(codec)}(?:\s|$)', decoders, re.M))
+
+
+def aac_rate(maximum, layout, sample_format):
+    ffmpeg, encoder, _ = selected_aac_encoder()
+    return highest_aac_rate(ffmpeg, encoder, maximum, layout, sample_format, fdk_vbr_mode())
 
 
 def companion_parameters(track, codec, layouts):
@@ -2605,9 +2668,9 @@ def companion_parameters(track, codec, layouts):
     filters = []
     apple_encoder = None
     original_layout, original_channels = layout, channels
-    if codec == 'aac':
-        # AudioToolbox emits 7.1 for 7.1(wide), moving the two front-centre channels.
-        # Prefer a confirmed downmix over silently writing those channels as rear audio.
+    audio_toolbox = codec == 'aac' and selected_aac_encoder()[1] == 'aac_at'
+    if audio_toolbox:
+        # AudioToolbox can label the wide front pair as rear speakers.
         layouts = layouts - {'7.1(wide)'}
     if layouts and layout not in layouts:
         # These pairs differ only in where the two surround channels are labelled.
@@ -2633,19 +2696,20 @@ def companion_parameters(track, codec, layouts):
             filters.append(f'aresample=out_chlayout={target_layout}:osf=s32p')
             layout, channels = target_layout, target_channels
     if codec == 'aac':
-        depth = 8 if 0 < source_depth < 16 else 16
+        depth = 8 if audio_toolbox and 0 < source_depth < 16 else 16
         sample_format = 'u8' if depth == 8 else 's16'
-        supported_rate = highest_aac_rate(rate, layout, sample_format)
+        supported_rate = aac_rate(rate, layout, sample_format)
+        encoder_name = AAC_ENCODER_NAMES[selected_aac_encoder()[1]]
         if supported_rate is None:
-            return None, f'AudioToolbox could not encode {layout} at a supported rate at or below {rate} Hz.'
-        # AAC-LC declares these output layouts for the AudioToolbox input layouts.
-        layout = {'5.0(side)': '5.0', '5.1(side)': '5.1', '6.0': 'hexagonal',
-                  '6.1': '6.1(back)'}.get(layout, layout)
+            return None, f'{encoder_name} could not encode {layout} at a supported rate at or below {rate} Hz.'
+        if audio_toolbox:
+            layout = {'5.0(side)': '5.0', '5.1(side)': '5.1', '6.0': 'hexagonal',
+                      '6.1': '6.1(back)'}.get(layout, layout)
         if supported_rate != rate:
             changes.append(f'Sample rate: {rate} → {supported_rate} Hz.')
             rate = supported_rate
         if source_depth > depth:
-            changes.append(f'AudioToolbox input precision: {source_depth} → {depth} bits before lossy AAC encoding.')
+            changes.append(f'{encoder_name} input precision: {source_depth} → {depth} bits before lossy AAC encoding.')
     elif codec == 'flac':
         if source_depth not in (16, 24):
             return None, 'FLAC companions currently require a known 16- or 24-bit source.'
@@ -2750,7 +2814,7 @@ def choose_aac(source, output_extension='.mp4', approved_audio_changes=None):
         spatial = is_spatial_audio(track)
         lossless = is_lossless_source(track)
         if layouts is None:
-            layouts = optional_encoder_layouts('aac_at', 'AudioToolbox AAC')
+            layouts = optional_encoder_layouts('aac', 'AAC')
             if layouts is None:
                 return None
             if not layouts:
@@ -2885,7 +2949,7 @@ def confirm_completion(title, message, folder, log_path, package_source=None):
 
 def optional_encoder_layouts(encoder, label):
     try:
-        layouts = encoder_layouts(encoder)
+        layouts = selected_aac_encoder()[2] if encoder == 'aac' else encoder_layouts(encoder)
         if encoder == 'flac' and not layouts:
             layouts = {'mono', 'stereo', '3.0', 'quad', '4.0', '5.0', '5.0(side)',
                        '5.1', '5.1(side)', '6.1', '7.1'}
@@ -3507,13 +3571,18 @@ def unique_batch_match(provider, entries, id_field):
     return None
 
 
+def batch_metadata_warning(source, reason):
+    progress(f'Metadata warning: {source.name!r}: {reason} '
+             'Continuing with existing and filename metadata.')
+
+
 def lookup_batch_metadata(record, source, episode_hint):
     errors = (OSError, ValueError, TypeError, KeyError)
     matched = False
     if record['type'] == 'episode':
         show, season, number = (record.get(key) for key in ('show', 'season', 'episode'))
         if not catalog_identity(show) or type(season) is not int or type(number) is not int:
-            progress('Automatic metadata skipped: no verified show, season and episode to search.')
+            batch_metadata_warning(source, 'Lookup needs a verified show, season and episode.')
             return
         title = episode_hint['title'] if episode_hint else None
         if title == f'S{season:02}E{number:02}':
@@ -3561,7 +3630,7 @@ def lookup_batch_metadata(record, source, episode_hint):
         else:
             title, year = record.get('title'), str(record.get('date') or '')[:4]
         if not catalog_identity(title) or not re.fullmatch(r'[0-9]{4}', year):
-            progress('Automatic metadata skipped: movie lookup needs a title and release year.')
+            batch_metadata_warning(source, 'Movie lookup needs a title and release year.')
             return
         try:
             apple = unique_batch_match('Apple', (
@@ -3575,7 +3644,7 @@ def lookup_batch_metadata(record, source, episode_hint):
         except errors as error:
             catalog_lookup_failed('Apple', error, interactive=False)
     if not matched:
-        progress('No automatic catalog match applied. Packaging with existing and filename metadata.')
+        batch_metadata_warning(source, 'No automatic catalog match was applied.')
 
 
 def lookup_library_metadata(record, allow_manual_id=False):
@@ -4478,6 +4547,7 @@ def run_native_job(job, batch=False):
         revision = file_revision(source) if overwrite or trash_after_export else None
         if overwrite:
             destination = source
+            progress('Replacing the source after verification. Selected track and sidecar options still apply.')
         subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']
         include = job['subtitles']
         bitmap = [s for s in subtitles if s.get('codec_name') in BITMAP_SUBTITLE_CODECS]
@@ -4490,12 +4560,18 @@ def run_native_job(job, batch=False):
         selected_cea = job.get('cea_formats', (708, 608) if job.get('cea') else ())
         cea_requested = selected_cea if include else ()
         audio, approved = {}, {}
-        lossless_codec = 'alac' if quicktime else 'flac'
-        lossless = queued_lossless_companions(movie, lossless_codec, progress) if job.get('lossless') else set()
+        legacy_codecs = ['alac' if quicktime else 'flac'] if job.get('lossless') else []
+        lossless_codecs = job.get('lossless_codecs', legacy_codecs)
+        allowed_codecs = {'alac'} if quicktime else {'alac', 'flac'}
+        if not isinstance(lossless_codecs, list) or any(
+                not isinstance(codec, str) or codec not in allowed_codecs for codec in lossless_codecs):
+            raise ValueError('The requested lossless companion codec is unsupported for this container.')
+        lossless = {codec: queued_lossless_companions(movie, codec, progress)
+                    for codec in dict.fromkeys(lossless_codecs)}
         aac_layouts = None
         if job['aac']:
             try:
-                aac_layouts = encoder_layouts('aac_at')
+                aac_layouts = selected_aac_encoder()[2]
             except RuntimeError as error:
                 progress(f'Skipping AAC companions. {error}')
         if aac_layouts is not None:
@@ -4541,6 +4617,8 @@ def run_native_job(job, batch=False):
             cea = cea_requested if has_text else ()
             if selected_cea and include and not quicktime and not cea:
                 raise ValueError('Embedded MKV CEA needs a text subtitle track.')
+            if cea_requested and not cea:
+                progress('Skipping CEA generation because no eligible text subtitles are available.')
             if cea and quicktime:
                 try:
                     available = find_cea_gstreamer(cea) if batch else ensure_cea_gstreamer(cea)
@@ -4565,7 +4643,7 @@ def run_native_job(job, batch=False):
                       else work / destination.name if package else destination)
             stage_name = 'Remuxing and verifying tracks'
             message = remux(source, target, progress, aac_actions=audio, approved_audio_changes=approved,
-                            alac_tracks=lossless if quicktime else None, flac_tracks=lossless if not quicktime else None,
+                            alac_tracks=lossless.get('alac'), flac_tracks=lossless.get('flac'),
                             auto_titles=job['titles'], pgs_sidecars=bool(quicktime and include and bitmap),
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
                             exclude_subtitles=not include,

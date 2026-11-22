@@ -15,6 +15,35 @@ private enum TrackTitleDefaults {
     }
 }
 
+private struct AudioSettings: View {
+    static let encoderKey = "preferredAACEncoder"
+    static let vbrKey = "fdkAACVBRMode"
+    @AppStorage(Self.encoderKey) private var encoder = "libfdk_aac"
+    @AppStorage(Self.vbrKey) private var vbrMode = 3
+
+    var body: some View {
+        Form {
+            Picker("Preferred AAC encoder", selection: $encoder) {
+                Text("Fraunhofer FDK AAC (Default)").tag("libfdk_aac")
+                Text("Apple AudioToolbox AAC").tag("aac_at")
+            }
+            Text("The app uses the other encoder if your preferred encoder is unavailable.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Picker("FDK AAC VBR mode", selection: $vbrMode) {
+                ForEach(1...5, id: \.self) { mode in
+                    Text(mode == 3 ? "3 (Default)" : "\(mode)").tag(mode)
+                }
+            }
+            Text("Applies when FDK AAC is used. Higher modes generally use more data.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+}
+
 private struct TrackTitleSettings: View {
     @AppStorage(TrackTitleDefaults.video) private var video = false
     @AppStorage(TrackTitleDefaults.audio) private var audio = false
@@ -52,7 +81,7 @@ private struct RemuxJob: Encodable {
     let subtitles: Bool
     let cea_formats: [Int]
     let aac: Bool
-    let lossless: Bool
+    let lossless_codecs: [String]
     let audio_changes: Bool
     let titles: [String]
     let package: Bool
@@ -73,20 +102,10 @@ private struct QueueOptions {
             if aac && !oldValue { audioChanges = true }
         }
     }
-    var lossless = false
+    var addALAC = false
+    var addFLAC = false
     var audioChanges = true
-    private var packageQuickTime = true
-    private var packageMatroska = false
-    var package: Bool {
-        get { format == "MKV" ? packageMatroska : packageQuickTime }
-        set {
-            if format == "MKV" {
-                packageMatroska = newValue
-            } else {
-                packageQuickTime = newValue
-            }
-        }
-    }
+    var package = true
     var overwrite = true
     var trashSourceAfterExport = false
     var lookup = true
@@ -96,7 +115,12 @@ private struct QueueOptions {
     var renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
     var renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
 
-    var losslessCodec: String { format == "MKV" ? "FLAC" : "ALAC" }
+    func losslessCodecs(for capabilities: Set<String>) -> [String] {
+        [(addALAC, "alac"), (format == "MKV" && addFLAC, "flac")]
+            .compactMap { enabled, codec in
+                enabled && capabilities.contains("companion-" + codec) ? codec : nil
+            }
+    }
 }
 
 private struct QueueInspection: Decodable {
@@ -181,9 +205,14 @@ private struct QueueOptionControls: View {
                     .help("Allow lower sample rate, reduced encoder input precision, speaker relabelling or downmixing. The original audio is kept.")
                     .disabled(!options.aac || !mediaTypes.contains("audio"))
                     .padding(.leading, 16)
-                Toggle("Add Lossless Companions (\(options.losslessCodec))", isOn: $options.lossless)
-                    .help("Add ALAC for MP4 or MOV, or FLAC for MKV, without changing source sample rate, depth or speaker layout.")
-                    .disabled(!mediaTypes.contains("companion-" + options.losslessCodec.lowercased()))
+                Toggle("Add ALAC Companions", isOn: $options.addALAC)
+                    .help("Add ALAC from eligible lossless audio and keep the original track.")
+                    .disabled(!mediaTypes.contains("companion-alac"))
+                if options.format == "MKV" {
+                    Toggle("Add FLAC Companions", isOn: $options.addFLAC)
+                        .help("Add FLAC from eligible lossless audio and keep the original track.")
+                        .disabled(!mediaTypes.contains("companion-flac"))
+                }
                 Toggle("Replace Same-Format Sources (Move Originals to Trash)", isOn: $options.overwrite)
                     .help("Verify same-container output before moving the original to Trash and saving under the original name.")
                     .disabled(!sameFormat)
@@ -335,8 +364,8 @@ final class Workflow: ObservableObject {
             }
         }
         if selected.aac && info.capabilities.contains("audio") { choices.append("AAC if needed") }
-        if selected.lossless && info.capabilities.contains("companion-" + selected.losslessCodec.lowercased()) {
-            choices.append(selected.losslessCodec + " if needed")
+        for codec in selected.losslessCodecs(for: info.capabilities) {
+            choices.append(codec.uppercased() + " if needed")
         }
         if selected.overwrite && info.container == selected.format {
             choices.append("Replace original via Trash")
@@ -601,7 +630,7 @@ final class Workflow: ObservableObject {
             let job = RemuxJob(source: source.path, destination: folder.appendingPathComponent(filename).path,
                                subtitles: selected.includeSubtitles, cea_formats: cea,
                                aac: selected.aac && types.contains("audio"),
-                               lossless: selected.lossless && types.contains("companion-" + selected.losslessCodec.lowercased()),
+                               lossless_codecs: selected.losslessCodecs(for: types),
                                audio_changes: selected.audioChanges, titles: titles, package: selected.package,
                                overwrite: replacesOriginal, trash_source_after_export: trashesSource,
                                lookup: selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork)
@@ -730,6 +759,10 @@ final class Workflow: ObservableObject {
             credentials = TVDBCredentials()
         }
         var environment = ProcessInfo.processInfo.environment
+        environment["MEEDYA_AAC_ENCODER"] = UserDefaults.standard.string(forKey: AudioSettings.encoderKey)
+            ?? "libfdk_aac"
+        let vbrMode = UserDefaults.standard.integer(forKey: AudioSettings.vbrKey)
+        environment["MEEDYA_FDK_VBR"] = String((1...5).contains(vbrMode) ? vbrMode : 3)
         environment["MEEDYA_TITLE_DEFAULTS"] = TrackTitleDefaults.selected
         environment["MEEDYA_APP_VERSION"] = appVersion
         worker.environment = environment
@@ -758,6 +791,9 @@ final class Workflow: ObservableObject {
                     if workerOutput.count > 40_000 { workerOutput = String(workerOutput.suffix(32_000)) }
                     transcript.append(line + "\n")
                     if transcript.count > 40_000 { transcript = String(transcript.suffix(32_000)) }
+                    if line.hasPrefix("Metadata warning: "), !NSApplication.shared.isActive {
+                        NSApplication.shared.requestUserAttention(.informationalRequest)
+                    }
                 }
             }
             worker.waitUntilExit()
@@ -1059,6 +1095,7 @@ struct MacRemuxHelperApp: App {
         Settings {
             TabView {
                 TrackTitleSettings().tabItem { Label("Track Titles", systemImage: "tag") }
+                AudioSettings().tabItem { Label("Audio", systemImage: "waveform") }
                 CatalogSettings().tabItem { Label("Catalogs", systemImage: "tv") }
             }
         }

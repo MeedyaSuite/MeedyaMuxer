@@ -277,7 +277,7 @@ Implemented locally. Landing awaits independent review.
 
 ## Native MKV tagging and MOV output
 
-Add native Matroska tag writing through MKVToolNix and share catalog lookup and library sidecars across MKV, MP4 and MOV. Keep MKV packaging opt-in. Use the QuickTime muxer for MOV and reuse the verified timed-text, CEA, AAC fallback and ALAC paths where supported. Preserve packet, track and chapter checks. The strict colour-range guard also applies to MOV. [#17](https://github.com/MeedyaSuite/MacRemuxHelper/issues/17)
+Add native Matroska tag writing through MKVToolNix and share catalog lookup and library sidecars across MKV, MP4 and MOV. Use one packaging switch across formats, including same-format copies and replacements. Use the QuickTime muxer for MOV and reuse the verified timed-text, CEA, AAC fallback and ALAC paths where supported. Preserve packet, track and chapter checks. The strict colour-range guard also applies to MOV. [#17](https://github.com/MeedyaSuite/MacRemuxHelper/issues/17)
 
 Implemented locally. Landing awaits independent review.
 
@@ -313,4 +313,19 @@ Use the language and specific role or format labels for generated titles. Omit g
 
 ## Unattended batch lookup and QuickTime packaging
 
-Run Queue performs exact per-file catalog matching without provider or match dialogs. Keep existing metadata when filename and embedded episode identifiers conflict, and record lookups that could not safely match. Verify and carry original QuickTime cover art through packaging. Allow regenerated empty timed-text samples only when all nonempty samples, including timing and style bytes, match. Top-aligned SubRip conversion remains protected by the verification guard and is tracked in [#19](https://github.com/MeedyaSuite/MacRemuxHelper/issues/19).
+Run Queue performs exact per-file catalog matching without provider or match dialogs. Keep existing metadata when filename and embedded episode identifiers conflict, and record lookups that could not safely match. Warn with the filename in the Run Log when lookup applies no match and request a brief Dock bounce while the app is in the background. Continue packaging with available metadata. Verify and carry original QuickTime cover art through packaging. Allow regenerated empty timed-text samples only when all nonempty samples, including timing and style bytes, match. Top-aligned SubRip conversion remains protected by the verification guard and is tracked in [#19](https://github.com/MeedyaSuite/MacRemuxHelper/issues/19).
+
+Same-format export checks passed for MKV, MP4 and MOV, both as copies and as replacements with simulated Trash. Readback confirmed both CEA formats and the expected library sidecars in each case. The packaging switch now defaults on for all three formats.
+
+
+## FDK AAC encoding
+
+Build a dedicated FFmpeg executable from source with FDK AAC linked into it. Bundle it with its notices and target the same macOS version as the app. Apply AAC-LC VBR mode 3 by default, expose modes 1–5 in Audio settings, and record the mode used by each encode. Keep the original verification checks for copied media, companion channel layouts and start times.
+
+Implemented locally in v0.4.5. The seven signed-worker exports passed. An MKV-to-MP4 fixture with a delayed E-AC3 track still fails the existing start-offset guard. The graphical Settings check and independent review remain open.
+
+Prefer FDK AAC by default and use AudioToolbox AAC if the FDK encoder fails availability checks. Audio settings can reverse the preference. Check encoder availability with both the FFmpeg encoder description and a short stereo encode. Log the encoder and fallback. The FDK quality control applies only to FDK. Nero AAC stays outside the native hierarchy because the standalone release has no verified macOS encoder and its personal-use license does not grant redistribution.
+
+## Lossless companions in the queue
+
+Offer independent ALAC and FLAC selections for MKV. Keep ALAC for MP4 and MOV. Keep the existing FFmpeg ALAC and FLAC encoders, Apple ALAC support for eligible 20- and 32-bit sources, and decoded PCM verification. Accept older queue requests with the previous boolean lossless field. Five signed-worker MKV exports passed with 24-bit stereo source audio, including ALAC, FLAC, both, the legacy option and both options off.

@@ -23,6 +23,25 @@ scratch=$(mktemp -d "${destination:h}/.mac-remux-build.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 bundle="$scratch/${destination:t}"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+fdk_build=${MEEDYA_FDK_BUILD:-}
+if [[ -n "$fdk_build" ]]; then
+    fdk_binary="$fdk_build/ffmpeg-fdk"
+    fdk_licenses="$fdk_build/FDK Licenses"
+else
+    fdk_binary="$default_destination/Contents/MacOS/ffmpeg-fdk"
+    fdk_licenses="$default_destination/Contents/Resources/FDK Licenses"
+fi
+if [[ ! -x "$fdk_binary" || ! -d "$fdk_licenses" ]]; then
+    print -u2 'Build the FDK encoder first and set MEEDYA_FDK_BUILD. See README.md.'
+    exit 1
+fi
+encoder_help=$("$fdk_binary" -hide_banner -h encoder=libfdk_aac)
+if [[ "$encoder_help" != *'Encoder libfdk_aac ['* ]]; then
+    print -u2 'The supplied FFmpeg executable does not support libfdk_aac.'
+    exit 1
+fi
+cp "$fdk_binary" "$bundle/Contents/MacOS/ffmpeg-fdk"
+cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
 cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,trickplay.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
     "$bundle/Contents/Resources/"
 build_id=$(/bin/date -u +%Y%m%d-%H%M%S)
@@ -36,8 +55,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key><string>org.meedyasuite.MacRemuxHelper</string>
     <key>CFBundleExecutable</key><string>MeedyaRemuxHelper</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>9</string>
-    <key>CFBundleShortVersionString</key><string>0.4.4</string>
+    <key>CFBundleVersion</key><string>12</string>
+    <key>CFBundleShortVersionString</key><string>0.4.7</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -53,6 +72,7 @@ PLIST
     -module-cache-path "$scratch/cache" \
     "$sources/TrashOriginal.swift" -o "$bundle/Contents/MacOS/TrashOriginal"
 /usr/bin/codesign --sign - "$bundle/Contents/MacOS/TrashOriginal"
+/usr/bin/codesign --force --sign - "$bundle/Contents/MacOS/ffmpeg-fdk"
 /usr/bin/codesign --sign - "$bundle"
 /usr/bin/codesign --verify --deep --strict "$bundle"
 /usr/bin/xcrun swiftc -swift-version 5 -module-cache-path "$scratch/cache" \
