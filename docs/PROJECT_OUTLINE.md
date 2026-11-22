@@ -6,14 +6,14 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 
 ## Supported workflows
 
-- Offer optional Apple movie and episode lookup, IMDb local movie search and TheTVDB episode lookup during MP4 tagging and packaging. Apply metadata only after the user chooses a match.
+- Offer optional Apple movie and episode lookup, IMDb local movie search and TheTVDB episode lookup during MKV, MP4 and MOV tagging and packaging. Apply metadata only after the user chooses a match.
 - Offer TMDB movie lookup with optional sourced regional ratings and catalogue artwork, and optional audio order, exact ALAC replacement, FLAC companions and Pro Logic II stereo companions.
 
 - Replace timestamp-only chapter labels with sequential chapter names during remuxing. Match the timestamp to the chapter start and verify the output chapter timing.
 
 - Launch from a local macOS app bundle with a SwiftUI file picker, progress display and access to run logs. Keep the existing workflow prompts and verification engine available through both launchers.
 
-- Remux an MKV into MKV or MP4. Copy the original tracks by default and offer an optional AAC-LC companion for non-AAC audio.
+- Remux MKV, MP4 or MOV into any of those containers when tracks are compatible. Copy the original tracks by default and offer an optional AAC-LC companion for non-AAC audio.
 - Offer a separate nondefault ALAC companion for recognized lossless sources. Verify decoded PCM and preserve the original, including its object audio and playback metadata.
 - Preserve companion audio parameters wherever supported. Show the best supported alternative without increasing source rate, bit depth or channel count. Add a labelled downmix only after confirmation.
 - Keep the original default language and role, then choose spatial audio first and more channels second.
@@ -21,14 +21,14 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 - Offer Title Case names for audio and separate subtitle or caption tracks. Keep current titles by default. Use editable native language labels and conventional regional names where available, and preserve established spellings such as AAC, DTS-HD and TrueHD.
 - Treat stereo as implicit in generated audio titles. Keep Mono and other channel layouts visible.
 - Name video tracks by resolution and detected HDR variants, such as `4K UHD (Dolby Vision / HDR10+)`.
-- Offer a verified update at the existing path for same-container MKV and MP4 edits. Prefer a title-only metadata edit when possible, and stage a remux when needed. Require the user to choose replacement explicitly.
+- Offer a verified update at the existing path for same-container MKV, MP4 and MOV edits. Prefer a title-only metadata edit when possible, and stage a remux when needed. Require the user to choose replacement explicitly.
 - Offer SubRip conversion to MP4 timed text and verify subtitle text and cue timing.
 - Preserve PGS, VobSub and DVB-SUB images and timing in verified sidecars. Offer a crop-adjusted PGS companion when the images and windows fit the new canvas, as a sidecar for MP4 or an extra track for MKV. Offer OCR drafts for review and accept proofread SRT as verified MP4 timed text with positioning, plus positioned TTML and ASS exports.
 - Offer positioned TTML drafts and encode or attach separate CEA-708 and CEA-608 tracks to MP4.
 - Offer SRT and ASS companions in MKV and let users reuse remux settings while keeping per-file and replacement choices explicit.
 - In MP4, highlight tracks without a likely AAC equivalent. Use language, speaker layout, channel count and role as hints. Leave the decision about whether two tracks contain the same mix to the user.
 - Keep matrixed, spatial or uncertain audio in the output. If the available tools can produce a verified AAC companion, include both. Offer replacement only for plain stereo with an explicit declaration and no conflicting playback information detected. Keep Original is the default.
-- Tag and package an existing MP4 with reviewed catalog metadata, artwork, NFO, a manifest and optional Jellyfin previews. This is a separate workflow from MKV remuxing.
+- Tag and package an existing MKV, MP4 or MOV with reviewed catalog metadata, artwork, NFO, a manifest and optional Jellyfin previews. Tag and Package is available directly or as part of a queued remux.
 
 ## What counts as done
 

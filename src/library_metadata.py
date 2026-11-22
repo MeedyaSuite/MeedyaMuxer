@@ -1,4 +1,4 @@
-"""Build a local library package without remuxing MP4 media samples."""
+"""Write verified media metadata and library sidecars."""
 import base64
 import csv
 import hashlib
@@ -464,11 +464,143 @@ def write_mp4(path, record, resolution, cover=None):
         file.write(struct.pack('>I', write_at + len(updated) - start))
 
 
-def from_embedded(path):
+MATROSKA_RECORD = 'MEEDYASUITE_LIBRARY_METADATA'
+MATROSKA_FIELDS = {
+    'title': 'TITLE', 'date': 'DATE_RELEASED', 'plot': 'SUMMARY', 'director': 'DIRECTOR',
+    'studio': 'PRODUCTION_STUDIO', 'genres': 'GENRE', 'cast': 'ACTOR',
+    'screenwriters': 'WRITTEN_BY', 'producers': 'PRODUCER', 'certification': 'LAW_RATING',
+}
+
+
+def from_matroska(path, probe, extract=None):
+    tags = {key.upper(): value for key, value in probe(path)['format'].get('tags', {}).items()}
+    # FFprobe prefixes tags with the Matroska target type when one is present.
+    for key, value in list(tags.items()):
+        target, _, name = key.partition('/')
+        if target in {'MOVIE', 'EPISODE'} and name:
+            tags[name] = value
+    record = {'type': 'movie', 'title': tags.get('TITLE') or path.stem, 'date': '', 'ids': {}}
+    for field, name in MATROSKA_FIELDS.items():
+        if field == 'title':
+            continue
+        value = tags.get(name)
+        if field == 'plot':
+            value = value or tags.get('DESCRIPTION')
+        if value:
+            record[field] = value.split(';') if field in {'genres', 'cast', 'screenwriters', 'producers'} else value
+    if tags.get(MATROSKA_RECORD):
+        record.update(json.loads(tags[MATROSKA_RECORD]))
+    elif extract:
+        targets = {}
+        for tag in matroska_tags(path, extract).findall('Tag'):
+            scoped = targets.setdefault(matroska_tag_level(tag), {})
+            for simple in tag.findall('Simple'):
+                name, value = simple.findtext('Name'), simple.findtext('String')
+                if name and value:
+                    scoped.setdefault(name, value)
+        item, season, series = (targets.get(level, {}) for level in ('50', '60', '70'))
+        if item.get('IMDB'):
+            record['ids']['imdb'] = item['IMDB']
+        if re.fullmatch(r'movie/[0-9]+', item.get('TMDB', '')):
+            record['ids']['tmdb'] = item['TMDB'].split('/')[1]
+        if re.fullmatch(r'[0-9]+', item.get('PART_NUMBER', '')) and re.fullmatch(
+                r'[0-9]+', season.get('PART_NUMBER', '')) and series.get('TITLE'):
+            record.update(type='episode', show=series['TITLE'], season=int(season['PART_NUMBER']),
+                          episode=int(item['PART_NUMBER']))
+            if re.fullmatch(r'episodes/[0-9]+', item.get('TVDB2', '')):
+                record['ids']['tvdb'] = item['TVDB2'].split('/')[1]
+            if re.fullmatch(r'series/[0-9]+', series.get('TVDB2', '')):
+                record['ids']['tvdb_series'] = series['TVDB2'].split('/')[1]
+    return record
+
+
+def matroska_tag_level(tag):
+    targets = tag.find('Targets')
+    if targets is None:
+        return '50'
+    if any(field.tag.endswith('UID') for field in targets):
+        return None
+    return targets.findtext('TargetTypeValue', '50')
+
+
+def matroska_tags(path, extract):
+    result = subprocess.run([extract, str(path), 'tags'], check=True, capture_output=True)
+    return ET.fromstring(result.stdout) if result.stdout.strip() else ET.Element('Tags')
+
+
+def write_matroska(path, record, workspace, tools):
+    edit, extract, _ = tools
+    existing = matroska_tags(path, extract)
+    fields = [(name, str(value)) for field, name in MATROSKA_FIELDS.items()
+              for value in (record[field] if isinstance(record.get(field), list) else [record.get(field)]) if value]
+    fields.append((MATROSKA_RECORD, json.dumps(record, ensure_ascii=False, separators=(',', ':'))))
+    episode = record['type'] == 'episode'
+    groups = {'50': ('EPISODE' if episode else 'MOVIE', fields)}
+    ids = record.get('ids', {})
+    if ids.get('imdb'):
+        fields.append(('IMDB', str(ids['imdb'])))
+    if not episode and ids.get('tmdb'):
+        fields.append(('TMDB', f'movie/{ids["tmdb"]}'))
+    if episode:
+        fields.append(('PART_NUMBER', str(record['episode'])))
+        if ids.get('tvdb'):
+            fields.append(('TVDB2', f'episodes/{ids["tvdb"]}'))
+        groups['60'] = ('SEASON', [('PART_NUMBER', str(record['season']))])
+        show_fields = [('TITLE', record['show'])]
+        if ids.get('tvdb_series'):
+            show_fields.append(('TVDB2', f'series/{ids["tvdb_series"]}'))
+        groups['70'] = ('COLLECTION', show_fields)
+
+    flattened = {f'{target}/{name}' for target, fields in groups.values() for name, _ in fields}
+    for tag in list(existing.findall('Tag')):
+        value = matroska_tag_level(tag)
+        group = groups.get(value)
+        if group is None:
+            continue
+        managed = {name for name, _ in group[1]}
+        if value == '50':
+            managed.update(flattened)
+        for simple in tag.findall('Simple'):
+            if (simple.findtext('Name', '').upper() in managed
+                    and simple.findtext('TagLanguage', 'und') == 'und'
+                    and simple.findtext('TagLanguageIETF', 'und') == 'und'
+                    and not simple.findall('Simple')):
+                tag.remove(simple)
+        if not tag.findall('Simple'):
+            existing.remove(tag)
+    for value, (target, fields) in groups.items():
+        tag = ET.SubElement(existing, 'Tag')
+        targets = ET.SubElement(tag, 'Targets')
+        ET.SubElement(targets, 'TargetTypeValue').text = value
+        ET.SubElement(targets, 'TargetType').text = target
+        for name, text in fields:
+            simple = ET.SubElement(tag, 'Simple')
+            ET.SubElement(simple, 'Name').text = name
+            ET.SubElement(simple, 'String').text = text
+    tags_file = workspace / 'metadata.xml'
+    ET.ElementTree(existing).write(tags_file, encoding='utf-8', xml_declaration=True)
+    result = subprocess.run([edit, str(path), '--edit', 'info', '--set', f'title={record["title"]}',
+                             '--tags', f'all:{tags_file}'], capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(f'Matroska tagging failed (mkvpropedit {result.returncode}): '
+                           f'{result.stderr.strip() or result.stdout.strip()}')
+    verified = matroska_tags(path, extract)
+    expected = {(value, name, text) for value, (_, fields) in groups.items() for name, text in fields}
+    actual = {(matroska_tag_level(tag), simple.findtext('Name'), simple.findtext('String'))
+              for tag in verified.findall('Tag') for simple in tag.findall('Simple')}
+    if not expected <= actual:
+        raise ValueError('Matroska tag readback failed.')
+
+
+def from_embedded(path, probe=None, matroska_extract=None):
+    path = Path(path)
+    if path.suffix.lower() == '.mkv':
+        return from_matroska(path, probe, matroska_extract)
     tags = read_apple_tags(path)
     embedded = tags.get('org.meedyasuite.metadata:Library Metadata')
     existing = json.loads(embedded) if embedded else {}
-    title = tags.get(b'\xa9nam') or path.stem
+    native = {key.casefold(): value for key, value in probe(path)['format'].get('tags', {}).items()} if probe else {}
+    title = tags.get(b'\xa9nam') or native.get('title') or path.stem
     cast = []
     crew = tags.get('com.apple.iTunes:iTunMOVI')
     if crew:
@@ -479,8 +611,9 @@ def from_embedded(path):
         credits, director = {}, tags.get(b'\xa9dir', '')
     rating = tags.get('com.apple.iTunes:iTunEXTC', '').split('|')
     record = {'type': 'episode' if tags.get(b'stik') == 10 else 'movie',
-              'title': title, 'date': tags.get(b'\xa9day', '')[:10],
-              'plot': tags.get(b'ldes', tags.get(b'desc', '')), 'director': director,
+              'title': title, 'date': (tags.get(b'\xa9day') or native.get('date') or '')[:10],
+              'plot': tags.get(b'ldes') or tags.get(b'desc') or native.get('description', ''),
+              'director': director or native.get('director', ''),
               'studio': credits.get('studio', ''), 'cast': cast,
               'genres': tags.get(b'\xa9gen', '').split(', ') if tags.get(b'\xa9gen') else [],
               'certification': rating[1] if len(rating) > 1 else '', 'ids': {}}
@@ -899,18 +1032,22 @@ def plex_hint(record, filename):
     return '\n'.join(fields) + '\n'
 
 
-def package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None):
+def package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None):
     source, output = Path(source), Path(output)
     if output.exists() or output.is_symlink():
         raise ValueError('Choose a new package folder.')
     before = probe(source)
-    source_fallbacks, source_groups = mp4_fallbacks(source)
+    matroska = source.suffix.lower() == '.mkv'
+    if matroska and not matroska_tools:
+        raise ValueError('MKV tagging requires MKVToolNix.')
+    if not matroska:
+        source_fallbacks, source_groups = mp4_fallbacks(source)
     resolution = dimensions(before)
     if record['type'] == 'episode' and any(record.get(k) in (None, '') for k in ('show', 'season', 'episode')):
         raise ValueError('TV episodes need a show name, season and episode number.')
     art = dict(artwork or {})
     chosen_cover = art.get('poster.jpg') or art.get('poster.png')
-    if 'poster.jpg' not in art and 'poster.png' not in art:
+    if not matroska and 'poster.jpg' not in art and 'poster.png' not in art:
         poster = read_apple_tags(source).get(b'covr')
         if poster:
             art['poster.jpg' if poster.startswith(b'\xff\xd8') else 'poster.png'] = poster
@@ -926,16 +1063,22 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
         staging.mkdir()
         target = staging / source.name
         subprocess.run(['/bin/cp', '-c', str(source), str(target)], check=True)
-        write_mp4(target, record, resolution, chosen_cover)
-        if faststart and not movie_layout(target)['fast_start']:
-            optimized = Path(scratch) / 'optimized.mp4'
-            subprocess.run([faststart, str(target), str(optimized)], check=True)
-            if not movie_layout(optimized)['fast_start']:
-                raise ValueError('Fast-start verification failed.')
-            optimized.replace(target)
-        verify_media_boxes(source, target)
-        if transform:
-            transform(target)
+        if matroska:
+            write_matroska(target, record, Path(scratch), matroska_tools)
+            packet_hashes = matroska_tools[2]
+            if packet_hashes(source) != packet_hashes(target):
+                raise ValueError('Media packet verification failed after Matroska tagging.')
+        else:
+            write_mp4(target, record, resolution, chosen_cover)
+            if faststart and not movie_layout(target)['fast_start']:
+                optimized = Path(scratch) / 'optimized.mp4'
+                subprocess.run([faststart, str(target), str(optimized)], check=True)
+                if not movie_layout(optimized)['fast_start']:
+                    raise ValueError('Fast-start verification failed.')
+                optimized.replace(target)
+            verify_media_boxes(source, target)
+            if transform:
+                transform(target)
         after = probe(target)
         def media(p):
             return [{k: v for k, v in s.items() if k != 'index'} for s in p['streams']
@@ -945,16 +1088,17 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
             expected = [s for s in expected if s.get('codec_name') != 'flac']
         if expected != media(after) or before.get('chapters') != after.get('chapters'):
             raise ValueError('Track or chapter verification failed.')
-        output_fallbacks, output_groups = mp4_fallbacks(target)
-        expected_fallbacks = {owner: fallback for owner, fallback in source_fallbacks.items()
-                              if not transform or owner in output_groups}
-        linked_tracks = set(expected_fallbacks) | set(expected_fallbacks.values())
-        if output_fallbacks != expected_fallbacks or any(output_groups.get(track) != source_groups.get(track)
-                                                        for track in linked_tracks):
-            raise ValueError('The audio fallback links or alternate groups changed during packaging.')
-        tags = read_apple_tags(target)
-        if tags[b'hdvd'] != int(resolution['quality'] != 'SD') or (cover and tags[b'covr'] != cover):
-            raise ValueError('Apple tag or cover readback failed.')
+        if not matroska:
+            output_fallbacks, output_groups = mp4_fallbacks(target)
+            expected_fallbacks = {owner: fallback for owner, fallback in source_fallbacks.items()
+                                  if not transform or owner in output_groups}
+            linked_tracks = set(expected_fallbacks) | set(expected_fallbacks.values())
+            if output_fallbacks != expected_fallbacks or any(output_groups.get(track) != source_groups.get(track)
+                                                            for track in linked_tracks):
+                raise ValueError('The audio fallback links or alternate groups changed during packaging.')
+            tags = read_apple_tags(target)
+            if tags[b'hdvd'] != int(resolution['quality'] != 'SD') or (cover and tags[b'covr'] != cover):
+                raise ValueError('Apple tag or cover readback failed.')
         filename_nfo = target.stem + '.nfo'
         (staging / filename_nfo).write_bytes(nfo(record))
         nfo_names = [filename_nfo]
@@ -974,8 +1118,9 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
             (staging / '.plexmatch').write_text(matching, encoding='utf-8')
         preview_info = preview(target, staging / (target.stem + '.trickplay'), after) if preview else None
         manifest = {'schema_version': 1, 'media': target.name, 'metadata': record,
-                    'video': resolution, 'artwork': sorted(art), 'nfo_aliases': nfo_names, 'vsmeta': synology,
-                    'mp4_layout': movie_layout(target)}
+                    'video': resolution, 'artwork': sorted(art), 'nfo_aliases': nfo_names, 'vsmeta': synology}
+        if not matroska:
+            manifest['mp4_layout'] = movie_layout(target)
         if matching:
             manifest['plexmatch'] = '.plexmatch'
         if preview_info:

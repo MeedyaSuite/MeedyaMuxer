@@ -217,7 +217,7 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
     for key, value in user_tags(before['format']).items():
         written = output_tags.get(key)
         # MP4 may report the same creation time from both the movie header and mdta.
-        if key == 'creation_time' and written and all(part == value for part in written.split(';')):
+        if key == 'creation_time' and written and set(value.split(';')) == set(written.split(';')):
             continue
         if written != value:
             raise RuntimeError(f'File metadata field {key} did not survive.')
@@ -262,11 +262,15 @@ def verify_track_offset(source, output):
         raise RuntimeError(f'Track {source["index"] + 1} start offset changed from {start} to {written} seconds.')
 
 
+QUICKTIME_EXTENSIONS = {'.mp4', '.mov'}
+MEDIA_MUXERS = {'.mkv': 'matroska', '.mp4': 'mp4', '.mov': 'mov'}
+
+
 BITMAP_SUBTITLE_CODECS = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}
 
 
 def stereo_export_blockers(movie, extension):
-    if extension != '.mp4' or same_container(movie, '.mp4'):
+    if extension not in QUICKTIME_EXTENSIONS or any(same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS):
         return []
     blockers = []
     for stream in movie['streams']:
@@ -282,11 +286,11 @@ def stereo_export_blockers(movie, extension):
 
 
 def check_native_video_compatibility(path, movie, extension):
-    if extension == '.mp4' and same_container(movie, '.mkv'):
+    if extension in QUICKTIME_EXTENSIONS and same_container(movie, '.mkv'):
         if any(relationships or 0x7670 in fields or 0x53b9 in fields
                for fields, relationships in stereo_video.mkv_video_signals(path)):
             raise RuntimeError('The source has Matroska video relationships or projection metadata. Use MKV to retain them.')
-    elif extension == '.mkv' and same_container(movie, '.mp4'):
+    elif extension == '.mkv' and any(same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS):
         if any((any(entries) or refs) and not stereo_video.plain_mp4_stereo_mode((entries, refs))
                for entries, refs in stereo_video.mp4_video_signals(path).values()):
             raise RuntimeError('This MP4 has native stereoscopic metadata that cannot be mapped losslessly to MKV.')
@@ -366,7 +370,8 @@ def verify_video_signals(source, destination, before, after, planned, expected):
             new = laced_packet_groups(destination, [b for _, b in laced])
             if any(old[a] != new[b] for a, b in laced):
                 raise RuntimeError('The muxer changed the grouping of laced stereoscopic video blocks.')
-    source_mp4, dest_mp4 = same_container(before, '.mp4'), same_container(after, '.mp4')
+    source_mp4, dest_mp4 = (any(same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS)
+                            for movie in (before, after))
     if source_mp4 or dest_mp4:
         old = stereo_video.mp4_video_signals(source) if source_mp4 else {}
         new = stereo_video.mp4_video_signals(destination) if dest_mp4 else {}
@@ -408,10 +413,14 @@ def verify_video_signals(source, destination, before, after, planned, expected):
 
 
 def check_mux_compatibility(movie, extension, pgs_sidecars=False):
-    if extension == '.mp4':
+    if extension == '.mkv' and any(stream.get('codec_tag_string') in {'c608', 'c708'}
+                                  for stream in movie['streams']):
+        raise RuntimeError('Separate CEA tracks require MP4 or MOV. To make an MKV without those tracks, turn off separate subtitles and captions in the queue.')
+    if extension in QUICKTIME_EXTENSIONS:
+        container = extension[1:].upper()
         stereo = stereo_export_blockers(movie, extension)
         if stereo:
-            raise RuntimeError(f'MP4 cannot preserve the verified stereoscopic layout for video track(s) {", ".join(stereo)}. Use MKV.')
+            raise RuntimeError(f'{container} cannot preserve the verified stereoscopic layout for video track(s) {", ".join(stereo)}. Use MKV.')
         unsupported = BITMAP_SUBTITLE_CODECS | {'dvb_teletext'}
         blockers = [s for s in movie['streams'] if (
             s.get('codec_name') in unsupported and not (
@@ -419,7 +428,7 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False):
             or s['codec_type'] == 'attachment']
         if blockers:
             names = ', '.join(f'{s["index"]+1} ({s.get("codec_name", s["codec_type"])})' for s in blockers)
-            raise RuntimeError(f'These tracks cannot be kept in MP4: {names}. Use MKV to retain them.')
+            raise RuntimeError(f'These tracks cannot be kept in {container}: {names}. Use MKV to retain them.')
         if any(s.get('codec_name') == 'mlp' for s in movie['streams']):
             raise RuntimeError('This file contains MLP. Use MKV to retain it.')
 
@@ -467,10 +476,8 @@ def stage_apple_alac(source, stream, target, stage):
 
 
 def verify_container(movie, extension, label='Output'):
-    reported = movie['format']['format_name']
-    expected = {'.mkv': 'matroska', '.mp4': 'mp4'}[extension]
-    if expected not in reported.split(',') or (extension == '.mp4' and
-                                                 movie['format'].get('tags', {}).get('major_brand') == 'qt  '):
+    if not same_container(movie, extension):
+        reported = movie['format']['format_name']
         raise RuntimeError(f'{label} container does not match {extension}. FFprobe reported {reported}.')
 
 
@@ -519,12 +526,12 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             raise RuntimeError('Replacement requires the original path.')
         destination = source.resolve()
     source, destination = Path(source).resolve(), Path(destination)
-    if not source.is_file() or source.suffix.lower() not in {'.mkv', '.mp4'}:
-        raise RuntimeError('Choose an MKV or MP4 source file.')
+    if not source.is_file() or source.suffix.lower() not in MEDIA_MUXERS:
+        raise RuntimeError('Choose an MKV, MP4 or MOV source file.')
     extension = destination.suffix.lower()
-    muxer = {'.mkv': 'matroska', '.mp4': 'mp4'}.get(extension)
+    muxer = MEDIA_MUXERS.get(extension)
     if not muxer:
-        raise RuntimeError('Choose an .mkv or .mp4 destination.')
+        raise RuntimeError('Choose an .mkv, .mp4 or .mov destination.')
     if replace_revision is None and (destination.exists() or destination.is_symlink()):
         raise RuntimeError('That output already exists. Choose a new name.')
     before = probe(source)
@@ -533,8 +540,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     cea_formats = (708, 608) if cea_companions is True else tuple(cea_companions or ())
     if any(kind not in (608, 708) for kind in cea_formats) or len(set(cea_formats)) != len(cea_formats):
         raise ValueError('Select CEA-608, CEA-708, or both.')
-    if cea_companions and (extension != '.mp4' or replace_revision is not None):
-        raise RuntimeError('Adding separate CEA caption tracks requires a new MP4.')
+    if cea_companions and (extension not in QUICKTIME_EXTENSIONS or replace_revision is not None):
+        raise RuntimeError('Adding separate CEA caption tracks requires a new MP4 or MOV.')
     if mkv_subtitle_codec and (extension != '.mkv' or mkv_subtitle_codec not in {'subrip', 'ass'}):
         raise RuntimeError('Choose MKV for SRT or ASS subtitle companions.')
     auto_titles = title_types(auto_titles)
@@ -552,8 +559,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
              [(s['index'], s['codec_type'], s.get('codec_name')) for s in before['streams']],
              len(before.get('chapters', [])))
     check_native_video_compatibility(source, before, extension)
-    native_stereo = stereo_video.mp4_video_signals(source) if same_container(before, '.mp4') else {}
-    restore_stereo = extension == '.mp4' and any(any(entries) or refs for entries, refs in native_stereo.values())
+    native_stereo = stereo_video.mp4_video_signals(source) if any(same_container(before, ext) for ext in QUICKTIME_EXTENSIONS) else {}
+    restore_stereo = extension in QUICKTIME_EXTENSIONS and any(any(entries) or refs for entries, refs in native_stereo.values())
     mkv_modes = {}
     if extension == '.mkv':
         for track_id, signal in native_stereo.items():
@@ -571,11 +578,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                           or stream.get('codec_tag_string') in {'c608', 'c708'})}
     iamf_tracks = iamf_track_indices(before)
     preserved_captions = [stream for stream in before['streams']
-                          if not exclude_subtitles and extension == '.mp4' and same_container(before, '.mp4')
+                          if not exclude_subtitles and extension in QUICKTIME_EXTENSIONS and any(same_container(before, ext) for ext in QUICKTIME_EXTENSIONS)
                           and stream.get('codec_tag_string') in {'c608', 'c708'}]
     caption_indices = {stream['index'] for stream in preserved_captions}
     pgs_tracks = [stream for stream in before['streams'] if
-                  not exclude_subtitles and extension == '.mp4' and pgs_sidecars and stream.get('codec_name') in BITMAP_SUBTITLE_CODECS]
+                  not exclude_subtitles and extension in QUICKTIME_EXTENSIONS and pgs_sidecars and stream.get('codec_name') in BITMAP_SUBTITLE_CODECS]
     if pgs_tracks and replace_revision is not None:
         raise RuntimeError('An export with bitmap subtitle sidecars requires a new destination.')
     if pgs_tracks and os.path.lexists(destination.with_name(destination.name + '.subtitles')):
@@ -683,8 +690,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         'Approved audio changes': {f'{index + 1} {codec.upper()}': target.get('changes')
                                    for (index, codec), target in approved_audio_changes.items()},
         'Track order': [index + 1 for index in track_order] if track_order else 'source order',
-        'MP4 timed text conversion': sorted(stream['index'] + 1 for stream in before['streams']
-                                           if not exclude_subtitles and extension == '.mp4'
+        'Timed text conversion': sorted(stream['index'] + 1 for stream in before['streams']
+                                           if not exclude_subtitles and extension in QUICKTIME_EXTENSIONS
                                            and stream.get('codec_name') in {'subrip', 'ass', 'ssa'}),
         'Exclude subtitles and captions': exclude_subtitles,
         'CEA captions': list(cea_formats),
@@ -760,6 +767,13 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                  encoding='utf-8')
             command.extend(('-i', str(lyric_srt)))
         command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', '0', '-map_metadata', '0', '-c', 'copy'))
+        if extension in QUICKTIME_EXTENSIONS:
+            # The selected muxer writes ftyp. Do not duplicate the source brand in mdta.
+            for key in ('major_brand', 'minor_version', 'compatible_brands'):
+                command.extend(('-metadata', f'{key}='))
+            dates = set(user_tags(before['format']).get('creation_time', '').split(';'))
+            if len(dates) == 1 and (creation_time := next(iter(dates))):
+                command.extend(('-metadata', f'creation_time={creation_time}'))
         expected = deepcopy(before)
         expected['streams'] = []
         chapter_titles = timestamp_chapter_titles(before)
@@ -784,7 +798,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if mode:
                     command.extend((f'-metadata:s:{index}', f'stereo_mode={mode}'))
             predicted['index'] = index
-            if extension == '.mp4' and stream.get('codec_name') in {'subrip', 'ass', 'ssa'}:
+            if extension in QUICKTIME_EXTENSIONS and stream.get('codec_name') in {'subrip', 'ass', 'ssa'}:
                 predicted['codec_name'] = 'mov_text'
                 command.extend((f'-c:{index}', 'mov_text'))
             source_tags = user_tags(stream)
@@ -833,7 +847,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                         command.extend((f'-filter:{index}', target['filter']))
             flags = '+'.join(k for k, v in predicted.get('disposition', {}).items() if v)
             command.extend((f'-disposition:{index}', flags or '0'))
-            if destination.suffix.lower() == '.mp4':
+            if extension in QUICKTIME_EXTENSIONS:
                 if handler_name or title:
                     command.extend((f'-metadata:s:{index}', f'handler_name={handler_name or title}'))
                 mp4_title = title if codec and not replace else (source_tags.get('name') or title)
@@ -858,7 +872,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 tags = predicted['tags'] = user_tags(predicted)
                 tags['title'] = renamed
                 command.extend((f'-metadata:s:{index}', f'title={renamed}'))
-                if extension == '.mp4':
+                if extension in QUICKTIME_EXTENSIONS:
                     tags['handler_name'] = renamed
                     if 'name' in tags:
                         tags['name'] = renamed
@@ -924,7 +938,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         if lyrics:
             lyric_index = len(expected['streams'])
             lyric_input = 1 + len(apple_inputs) + len(reviewed_inputs) + len(cropped_inputs) + len(ass_inputs)
-            subtitle_codec = 'mov_text' if extension == '.mp4' else 'subrip'
+            subtitle_codec = 'mov_text' if extension in QUICKTIME_EXTENSIONS else 'subrip'
             predicted, = probe(lyric_srt)['streams']
             title = f'{title_case_track_label(language_display_name(language))} · Lyrics'
             predicted.update(index=lyric_index, codec_name=subtitle_codec,
@@ -932,16 +946,23 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             command.extend(('-map', f'{lyric_input}:s:0', f'-c:{lyric_index}', subtitle_codec,
                             f'-metadata:s:{lyric_index}', f'language={language}',
                             f'-metadata:s:{lyric_index}', f'title={title}', f'-disposition:{lyric_index}', '0'))
-            if extension == '.mp4':
+            if extension in QUICKTIME_EXTENSIONS:
                 command.extend((f'-metadata:s:{lyric_index}', f'handler_name={title}'))
             expected['streams'].append(predicted)
         links = {}
         rewrite_fallbacks = False
         described_indices = set()
-        if extension == '.mp4':
+        if extension in QUICKTIME_EXTENSIONS:
+            if extension == '.mov':
+                for stream in expected['streams']:
+                    if stream['codec_name'] == 'mov_text':
+                        # Keep native QuickTime text as-is. New timed text uses tx3g
+                        # so the positioning and style writer can verify it.
+                        tag = 'text' if stream.get('codec_tag_string') == 'text' else 'tx3g'
+                        command.extend((f'-tag:{stream["index"]}', tag))
             links, rewrite_fallbacks = plan_mp4_fallbacks(source, before, planned, expected['streams'], confirm_fallbacks)
             if links:
-                report(f'MP4 fallback links by output track number: {[(owner + 1, target + 1) for owner, target in links.items()]}')
+                report(f'{extension[1:].upper()} fallback links by output track number: {[(owner + 1, target + 1) for owner, target in links.items()]}')
             for stream in expected['streams']:
                 flags = stream['disposition']
                 if stream['codec_type'] == 'audio' and (flags.get('visual_impaired') or flags.get('descriptions')):
@@ -972,7 +993,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             run(*command, '-f', muxer, '-n', str(partial))
         subtitles = [stream for stream in expected['streams'] if stream['codec_type'] == 'subtitle']
         # The MP4 muxer enables the first subtitle when none is explicitly enabled.
-        if extension == '.mp4' and subtitles and not any(s['disposition']['default'] for s in subtitles):
+        if extension in QUICKTIME_EXTENSIONS and subtitles and not any(s['disposition']['default'] for s in subtitles):
             subtitles[0]['disposition']['default'] = 1
         if restore_stereo:
             staged = probe(partial)['streams']
@@ -981,11 +1002,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                    if is_motion_video(original) and original.get('id')}
             stereo_video.restore_mp4_video_signals(partial, native_stereo, ids)
         if rewrite_fallbacks or described_indices or restore_stereo:
-            report(f'Writing {len(links)} MP4 fallback links and {len(described_indices)} audio-description tags…')
+            report(f'Writing {len(links)} {extension[1:].upper()} fallback links and {len(described_indices)} audio-description tags…')
             finish_mp4_fallbacks(partial, links, faststart, described_indices)
         colors = {len(planned) + i: ranges for i, (srt, _) in enumerate(reviewed_inputs)
                   if (ranges := reviewed_text_colors(srt))}
-        if extension == '.mp4':
+        if extension in QUICKTIME_EXTENSIONS:
             colors.update({i: ranges for i, (stream, _, _) in enumerate(planned)
                            if stream.get('codec_name') == 'subrip'
                            and (ranges := reviewed_text_colors(source, stream['index']))})
@@ -1103,7 +1124,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                         caption_sources[str(srt)] = reviewed_inputs[index - len(planned)][1]
             if not inputs:
                 raise RuntimeError('No nonempty timed-text track was available for CEA encoding.')
-            captioned = Path(stage) / 'with-captions.mp4'
+            captioned = Path(stage) / f'with-captions{extension}'
             attach_caption_files(partial, captioned, inputs, languages, caption_sources, cea_formats)
             finish_caption_faststart(captioned, partial)
         if pgs_tracks:
@@ -1148,7 +1169,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     added_aac = sum(codec == 'aac' for _, codec, _ in planned)
     added_flac = sum(codec == 'flac' for _, codec, _ in planned)
     default_summary = f'\nDefault audio track: {default_index + 1}.' if default_index is not None else ''
-    fallback_summary = f'\nMP4 fallback links verified: {len(links)}.' if links else ''
+    fallback_summary = f'\n{extension[1:].upper()} fallback links verified: {len(links)}.' if links else ''
     subtitle_summary = f'\nVerified bitmap subtitle sidecars: {len(pgs_tracks)}.' if pgs_tracks else ''
     if cropped_outputs:
         subtitle_summary += f'\nVerified crop-adjusted PGS tracks: {len(cropped_outputs)}.'
@@ -2066,8 +2087,10 @@ def same_container(movie, extension):
     formats = movie['format']['format_name'].split(',')
     if extension == '.mkv':
         return 'matroska' in formats
-    return (extension == '.mp4' and 'mp4' in formats
-            and movie['format'].get('tags', {}).get('major_brand') != 'qt  ')
+    if 'mp4' not in formats:
+        return False
+    quicktime = movie['format'].get('tags', {}).get('major_brand') == 'qt  '
+    return extension == ('.mov' if quicktime else '.mp4')
 
 
 def replace_verified_source(staged, source, revision):
@@ -3098,20 +3121,21 @@ def restore_caption_tracks(source, partial, planned, tracks, captions, source_ha
 def attach_caption_files(source, destination, inputs, languages=None, caption_sources=None,
                          cea_formats=(708, 608)):
     source, destination = Path(source), Path(destination)
-    if destination.suffix.lower() != '.mp4':
-        raise RuntimeError('Choose a new .mp4 destination for the caption export.')
+    extension = destination.suffix.lower()
+    if extension not in QUICKTIME_EXTENSIONS:
+        raise RuntimeError('Choose a new .mp4 or .mov destination for the caption export.')
     if os.path.lexists(destination):
         raise RuntimeError('That caption output already exists. Choose a new name.')
     languages = languages or {}
     before = probe(source)
-    verify_container(before, '.mp4', 'Source')
+    verify_container(before, extension, 'Source')
     video_streams = [stream for stream in before['streams'] if is_motion_video(stream)]
     videos = {int(stream['id'], 0) for stream in video_streams}
     if not videos:
         raise RuntimeError('The MP4 has no video track to link to the captions.')
     with tempfile.TemporaryDirectory(prefix='.remux-captions-', dir=destination.parent) as folder:
         stage = Path(folder)
-        output = stage / 'captioned.mp4'
+        output = stage / f'captioned{extension}'
         run('/bin/cp', '-cp', str(source), str(output))
         donors = []
         caption_roles = {}
@@ -3241,8 +3265,8 @@ def caption_attachment_ui(source, log_path):
             return
         if choice == 'Save Captions':
             break
-    path = dialog('return POSIX path of (choose file name with prompt "Save MP4 with captions" '
-                  'default name (item 1 of argv))', f'{source.stem} - captions.mp4')
+    path = dialog('return POSIX path of (choose file name with prompt "Save video with captions" '
+                  'default name (item 1 of argv))', f'{source.stem} - captions{source.suffix.lower()}')
     if path is not None:
         message = attach_caption_files(source, path, inputs, languages)
         confirm_completion('Verified captions', message, Path(path).parent, log_path)
@@ -3557,8 +3581,16 @@ def enter_catalog_id(record, provider, pattern):
     return True
 
 
+def matroska_package_tools():
+    try:
+        return tool('mkvpropedit'), tool('mkvextract'), packet_hashes
+    except RuntimeError as error:
+        raise RuntimeError('Install MKVToolNix to write and verify native MKV tags.') from error
+
+
 def library_ui(source, log_path):
-    record = library.from_embedded(source)
+    matroska_tools = matroska_package_tools() if source.suffix.lower() == '.mkv' else None
+    record = library.from_embedded(source, probe, matroska_tools[1] if matroska_tools else None)
     if record['type'] == 'movie':
         episode = library.episode_from_filename(source)
         if episode:
@@ -3628,7 +3660,7 @@ def library_ui(source, log_path):
     iamf_tracks = iamf_track_indices(info)
     flacs = [track for track in info['streams'] if track.get('codec_name') == 'flac']
     transform = None
-    if len(flacs) == 1:
+    if source.suffix.lower() == '.mp4' and len(flacs) == 1:
         flac = flacs[0]
         alac = [track for track in info['streams'] if track.get('codec_name') == 'alac'
                 and track.get('channels') == flac.get('channels')
@@ -3647,22 +3679,23 @@ def library_ui(source, log_path):
                 return
             if choice == 'Remove FLAC':
                 transform = lambda target: remove_verified_flac(target, flac['id'])
-    optimize = dialog('return button returned of (display dialog "Make this MP4 web optimised?" '
-                      'buttons {"Cancel", "Keep Layout", "Fast Start"} default button "Fast Start" '
-                      'cancel button "Cancel")')
-    if optimize is None:
-        return
     faststart = None
-    if optimize == 'Fast Start' or transform or library.movie_layout(source)['fast_start']:
-        try:
-            faststart = tool('qt-faststart')
-        except RuntimeError:
-            if dialog('return button returned of (display dialog (item 1 of argv) '
-                      'buttons {"Cancel", "Keep Layout"} default button "Keep Layout" cancel button "Cancel")',
-                      'qt-faststart is unavailable. Continue with all audio tracks? '
-                      'The movie index may move to the end to fit the new tags.') is None:
-                return
-            transform = None
+    if matroska_tools is None:
+        optimize = dialog('return button returned of (display dialog "Make this file web optimised?" '
+                          'buttons {"Cancel", "Keep Layout", "Fast Start"} default button "Fast Start" '
+                          'cancel button "Cancel")')
+        if optimize is None:
+            return
+        if optimize == 'Fast Start' or transform or library.movie_layout(source)['fast_start']:
+            try:
+                faststart = tool('qt-faststart')
+            except RuntimeError:
+                if dialog('return button returned of (display dialog (item 1 of argv) '
+                          'buttons {"Cancel", "Keep Layout"} default button "Keep Layout" cancel button "Cancel")',
+                          'qt-faststart is unavailable. Continue with all audio tracks? '
+                          'The movie index may move to the end to fit the new tags.') is None:
+                    return
+                transform = None
     previews = dialog('return button returned of (display dialog "Generate Jellyfin seek previews? '
                       'This can take several minutes." buttons {"Cancel", "Skip", "Generate"} '
                       'default button "Skip" cancel button "Cancel")')
@@ -3674,7 +3707,8 @@ def library_ui(source, log_path):
     output = Path(destination) / (source.stem + ' - library package')
     print('Writing media tags and library files…', flush=True)
     res = library.package(source, output, record, probe, assets,
-                          generate_preview if previews == 'Generate' else None, faststart, transform)
+                          generate_preview if previews == 'Generate' else None, faststart, transform,
+                          matroska_tools=matroska_tools)
     confirm_completion('Library package saved', f'{res["quality"]} · {res["width"]} × {res["height"]}\n{output}',
                        output, log_path)
 
@@ -3686,7 +3720,7 @@ def remux_preset_path():
 def read_remux_preset():
     try:
         data = json.loads(remux_preset_path().read_text(encoding='utf-8'))
-        if (isinstance(data, dict) and data.get('container') in ('MKV', 'MP4')
+        if (isinstance(data, dict) and data.get('container') in ('MKV', 'MP4', 'MOV')
                 and all(type(data.get(key)) is bool for key in
                         ('copy_audio', 'timed_text', 'cea_companions'))
                 and data.get('mkv_subtitle_codec') in (None, 'subrip', 'ass')):
@@ -3713,20 +3747,19 @@ def main(source_path=None):
     log_path, log_handler = start_run_log()
     progress(f'Run log: {log_path}')
     try:
-        source = source_path or dialog('return POSIX path of (choose file with prompt "Choose an MKV or MP4")')
+        source = source_path or dialog('return POSIX path of (choose file with prompt "Choose an MKV, MP4 or MOV")')
         if source is None:
             return
         LOG.info('Selected source: %s', source)
         if not check_dependencies():
             return
         source = Path(source)
-        if source.suffix.lower() not in {'.mkv', '.mp4'}:
-            raise RuntimeError('Choose an MKV or MP4 source file.')
+        if source.suffix.lower() not in MEDIA_MUXERS:
+            raise RuntimeError('Choose an MKV, MP4 or MOV source file.')
         revision = file_revision(source)
         movie = probe(source)
-        if source.suffix.lower() == '.mp4':
-            verify_container(movie, '.mp4', 'Source')
-            workflow = dialog('return button returned of (display dialog "What would you like to do with this MP4?" '
+        if same_container(movie, source.suffix.lower()):
+            workflow = dialog('return button returned of (display dialog "What would you like to do with this file?" '
                               'buttons {"Cancel", "Tag and Package", "Edit or Remux"} '
                               'default button "Edit or Remux" cancel button "Cancel")')
             if workflow is None:
@@ -3734,14 +3767,15 @@ def main(source_path=None):
             if workflow == 'Tag and Package':
                 library_ui(source, log_path)
                 return
-            edit = dialog('return button returned of (display dialog "Edit tracks or attach authored captions?" '
-                          'buttons {"Cancel", "Attach Captions", "Remux"} '
-                          'default button "Remux" cancel button "Cancel")')
-            if edit is None:
-                return
-            if edit == 'Attach Captions':
-                caption_attachment_ui(source, log_path)
-                return
+            if source.suffix.lower() in QUICKTIME_EXTENSIONS:
+                edit = dialog('return button returned of (display dialog "Edit tracks or attach authored captions?" '
+                              'buttons {"Cancel", "Attach Captions", "Remux"} '
+                              'default button "Remux" cancel button "Cancel")')
+                if edit is None:
+                    return
+                if edit == 'Attach Captions':
+                    caption_attachment_ui(source, log_path)
+                    return
         summary = describe(movie)
         chapter_changes = timestamp_chapter_titles(movie)
         if chapter_changes:
@@ -3763,14 +3797,13 @@ def main(source_path=None):
                 return
             if selection != 'Use Preset':
                 preset = None
-        choice = preset['container'] if preset else dialog(
-            'return button returned of (display dialog (item 1 of argv) '
-            'with title "Meedya Remux Helper for Mac" buttons {"Close", "MKV", "MP4"} '
-            'default button (item 2 of argv) cancel button "Close")', '\n'.join(visible),
-            source.suffix[1:].upper())
-        if choice is None:
+        formats = ['MKV', 'MP4', 'MOV']
+        selected = None if preset else choose_catalog_result(
+            'Choose the output container.\n\n' + '\n'.join(visible), formats, confirm='Continue')
+        if not preset and selected is None:
             return
-        extension = '.mkv' if choice == 'MKV' else '.mp4'
+        choice = preset['container'] if preset else formats[selected]
+        extension = '.' + choice.lower()
         approved_audio_changes = {}
         options = {} if preset and preset['copy_audio'] else choose_aac(source, extension, approved_audio_changes)
         if options is None:
@@ -3894,9 +3927,9 @@ def main(source_path=None):
             replacing = save == 'Update Existing File'
         if replacing and auto_titles and not (track_changes or chapter_changes or mkv_subtitle_codec):
             edit_tools = mkv_title_edit_tools(source, movie, extension, options, alac_tracks)
-            if extension == '.mp4' or edit_tools:
+            if extension in QUICKTIME_EXTENSIONS or edit_tools:
                 try:
-                    if extension == '.mp4':
+                    if extension in QUICKTIME_EXTENSIONS:
                         message = edit_mp4_titles(source, movie, revision, auto_titles)
                     else:
                         message = edit_mkv_titles(source, movie, revision, *edit_tools, auto_titles=auto_titles)
@@ -3905,7 +3938,7 @@ def main(source_path=None):
                 else:
                     confirm_completion('Verified track titles', message, source.parent, log_path)
                     return
-        pgs_sidecars = extension == '.mp4' and any(
+        pgs_sidecars = extension in QUICKTIME_EXTENSIONS and any(
             s.get('codec_name') in BITMAP_SUBTITLE_CODECS for s in movie['streams'])
         pgs_ocr = False
         reviewed_subtitles = {}
@@ -3926,7 +3959,7 @@ def main(source_path=None):
                 review = dialog('return button returned of (display dialog (item 1 of argv) '
                                 'buttons {"Cancel", "Sidecars Only", "Add Reviewed SRT"} '
                                 'default button "Sidecars Only" cancel button "Cancel")',
-                                'If you have proofread SRT subtitles, you can add them to the MP4 as timed text '
+                                'If you have proofread SRT subtitles, you can add them to the output as timed text '
                                 'alongside the separate bitmap originals.')
                 if review is None:
                     return
@@ -3955,17 +3988,17 @@ def main(source_path=None):
                                 if geometry is None:
                                     return
                                 subtitle_positions[stream['index']] = geometry
-        timed_text = extension == '.mp4' and any(s.get('codec_name') == 'subrip' for s in movie['streams'])
+        timed_text = extension in QUICKTIME_EXTENSIONS and any(s.get('codec_name') == 'subrip' for s in movie['streams'])
         cea_companions = False
         if timed_text and not (preset and preset['timed_text']):
             subtitles = dialog('return button returned of (display dialog (item 1 of argv) '
                                'buttons {"Cancel", "Convert Subtitles"} '
                                'default button "Convert Subtitles" cancel button "Cancel")',
                                'Convert the SubRip tracks to MP4 timed text? The app verifies text and cue timing. '
-                               'MP4 may enable the first subtitle when the source has no default.')
+                               'MP4 or MOV may enable the first subtitle when the source has no default.')
             if subtitles is None:
                 return
-        if extension == '.mp4' and not replacing and (timed_text or reviewed_subtitles):
+        if extension in QUICKTIME_EXTENSIONS and not replacing and (timed_text or reviewed_subtitles):
             if preset:
                 cea_companions = preset['cea_companions']
             else:
@@ -4088,10 +4121,37 @@ def queued_preview(media, folder, info):
         return None
 
 
+def embedded_caption_capability(path, movie):
+    if not any(is_motion_video(stream) for stream in movie['streams']):
+        return None
+    # Check short windows so preparing a full-length file does not require
+    # decoding it from start to finish. Captions can be intermittent.
+    duration = movie['format'].get('duration')
+    intervals = '%+6'
+    if duration and re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', duration) and float(duration) >= 30:
+        intervals += f',{float(duration) / 2:.3f}%+6'
+    command = (tool('ffprobe'), '-v', 'error', '-select_streams', 'V', '-analyze_frames',
+               '-read_intervals', intervals, '-show_entries', 'stream=closed_captions', '-of', 'json', str(path))
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        if result.returncode:
+            return 'cea-scan-unavailable'
+        streams = json.loads(result.stdout)['streams']
+        if any(stream.get('closed_captions') == 1 for stream in streams):
+            return 'embedded-cea'
+        if any('closed_captions' in stream for stream in streams):
+            return None
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError):
+        pass
+    return 'cea-scan-unavailable'
+
+
 def queue_inspection(movie, path=None):
     streams = movie['streams']
     capabilities = {'subtitle' if stream.get('codec_tag_string') in {'c608', 'c708'}
                     else stream['codec_type'] for stream in streams}
+    if path is not None and (caption_status := embedded_caption_capability(path, movie)):
+        capabilities.add(caption_status)
     spatial = iamf_track_indices(movie)
     if any(stream.get('codec_name') in BITMAP_SUBTITLE_CODECS | {'subrip', 'ass', 'ssa', 'mov_text'}
            for stream in streams):
@@ -4101,24 +4161,20 @@ def queue_inspection(movie, path=None):
                and not needs_spatial_render(track, spatial) for track in streams):
             capabilities.add(f'companion-{codec}')
     errors = {}
-    for keep in (True, False):
-        relevant = [stream for stream in streams if keep or stream['codec_type'] != 'subtitle']
-        try:
-            check_mux_compatibility(dict(movie, streams=relevant), '.mp4', pgs_sidecars=True)
-        except RuntimeError as error:
-            errors['keep' if keep else 'omit'] = str(error)
-    native_mkv_error = None
-    if path is not None:
-        for extension in ('.mp4', '.mkv'):
+    for extension in MEDIA_MUXERS:
+        container = extension[1:].upper()
+        blockers = errors[container] = {}
+        for keep in (True, False):
+            relevant = [stream for stream in streams if keep or (
+                stream['codec_type'] != 'subtitle' and stream.get('codec_tag_string') not in {'c608', 'c708'})]
             try:
-                check_native_video_compatibility(path, movie, extension)
+                check_mux_compatibility(dict(movie, streams=relevant), extension, pgs_sidecars=True)
+                if path is not None:
+                    check_native_video_compatibility(path, movie, extension)
             except RuntimeError as error:
-                if extension == '.mp4':
-                    errors = {key: errors.get(key, str(error)) for key in ('keep', 'omit')}
-                else:
-                    native_mkv_error = str(error)
-    return {'capabilities': sorted(capabilities), 'mp4Errors': errors, 'mkvError': native_mkv_error,
-            'container': 'MP4' if same_container(movie, '.mp4') else 'MKV' if same_container(movie, '.mkv') else '',
+                blockers['keep' if keep else 'omit'] = str(error)
+    return {'capabilities': sorted(capabilities), 'formatErrors': errors,
+            'container': next((ext[1:].upper() for ext in MEDIA_MUXERS if same_container(movie, ext)), ''),
             'tracks': describe(movie).splitlines()}
 
 
@@ -4175,15 +4231,16 @@ def run_native_job(job):
         subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']
         include = job['subtitles']
         bitmap = [s for s in subtitles if s.get('codec_name') in BITMAP_SUBTITLE_CODECS]
-        mp4 = extension == '.mp4'
+        quicktime = extension in QUICKTIME_EXTENSIONS
+        matroska_tools = matroska_package_tools() if job.get('package', False) and not quicktime else None
         progress(describe(movie))
-        compatible_streams = [stream for stream in movie['streams']
-                              if include or stream['codec_type'] != 'subtitle']
+        compatible_streams = [stream for stream in movie['streams'] if include or (
+            stream['codec_type'] != 'subtitle' and stream.get('codec_tag_string') not in {'c608', 'c708'})]
         check_mux_compatibility(dict(movie, streams=compatible_streams), extension, bool(include and bitmap))
         selected_cea = job.get('cea_formats', (708, 608) if job.get('cea') else ())
-        cea_requested = selected_cea if mp4 and include else ()
+        cea_requested = selected_cea if quicktime and include else ()
         audio, approved = {}, {}
-        lossless_codec = 'alac' if mp4 else 'flac'
+        lossless_codec = 'alac' if quicktime else 'flac'
         lossless = queued_lossless_companions(movie, lossless_codec, progress) if job.get('lossless') else set()
         aac_layouts = None
         if job['aac']:
@@ -4210,7 +4267,7 @@ def run_native_job(job):
             stage = Path(folder)
             drafts, positions = {}, {}
             bitmap_results = None
-            if mp4 and include and bitmap:
+            if quicktime and include and bitmap:
                 ocr = stage / 'bitmap'
                 ocr.mkdir()
                 manifest = extract_pgs_sidecars(source, movie, bitmap, ocr)
@@ -4241,22 +4298,24 @@ def run_native_job(job):
                     cea = ()
                 if not cea:
                     progress('Continuing with timed text because CEA encoding is unavailable.')
-            package = mp4 and job['package']
+            package = job.get('package', False)
             work = stage / 'remux'
             work.mkdir()
             target = (work / f'{destination.stem} - remux{extension}' if overwrite
                       else work / destination.name if package else destination)
             stage_name = 'Remuxing and verifying tracks'
             message = remux(source, target, progress, aac_actions=audio, approved_audio_changes=approved,
-                            alac_tracks=lossless if mp4 else None, flac_tracks=lossless if not mp4 else None,
-                            auto_titles=job['titles'], pgs_sidecars=bool(mp4 and include and bitmap),
+                            alac_tracks=lossless if quicktime else None, flac_tracks=lossless if not quicktime else None,
+                            auto_titles=job['titles'], pgs_sidecars=bool(quicktime and include and bitmap),
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
                             exclude_subtitles=not include,
                             update_progress=fraction, bitmap_ocr_results=bitmap_results)
             fraction(0.9)
             if package:
                 stage_name = 'Preparing library metadata and artwork'
-                record = library.from_embedded(target)
+                record_source = source if same_container(movie, source.suffix.lower()) else target
+                mkv_extract = find_tool('mkvextract', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
+                record = library.from_embedded(record_source, probe, mkv_extract)
                 apply_filename_episode(record, library.episode_from_filename(source))
                 if job.get('lookup'):
                     lookup_library_metadata(record)
@@ -4285,7 +4344,8 @@ def run_native_job(job):
                 stage_name = 'Writing and verifying the library package'
                 library.package(target, output, record, probe, artwork,
                                 preview=queued_preview if job.get('trickplay') else None,
-                                faststart=tool('qt-faststart'),
+                                faststart=tool('qt-faststart') if quicktime else None,
+                                matroska_tools=matroska_tools,
                                 subtitle_sidecars=target.with_name(target.name + '.subtitles'))
                 publish = (lambda media: trash_original_and_publish(media, source, revision)) if overwrite else None
                 stage_name = 'Publishing the verified library package'

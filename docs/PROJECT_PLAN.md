@@ -274,3 +274,17 @@ Implemented locally. Landing awaits independent review.
 Group the shared and per-file options in two columns. Keep the destination and job controls above a short, fixed Run Log. Let longer queues and the Run Log scroll independently.
 
 Implemented locally. Landing awaits independent review.
+
+## Native MKV tagging and MOV output
+
+Add native Matroska tag writing through MKVToolNix and share catalog lookup and library sidecars across MKV, MP4 and MOV. Keep MKV packaging opt-in. Use the QuickTime muxer for MOV and reuse the verified timed-text, CEA, AAC fallback and ALAC paths where supported. Preserve packet, track and chapter checks. The strict colour-range guard also applies to MOV. [#17](https://github.com/MeedyaSuite/MacRemuxHelper/issues/17)
+
+Implemented locally. Landing awaits independent review.
+
+## Live queue and embedded caption detection
+
+Save each queued job’s options and destination when it is added. Run queued jobs in order and accept additional jobs during the run. Calculate shared app and Dock progress from completed jobs, the running job’s fractional progress and all waiting jobs. Inspect short video samples for embedded CEA and distinguish positive, negative and unavailable scan results.
+
+Native Mac Live Activities remain tracked in [#15](https://github.com/MeedyaSuite/MacRemuxHelper/issues/15). The workstation runs macOS 27.2.1 with SDK 27.2, which marks ActivityKit unavailable for macOS. Apple documents macOS 27.3 as the minimum. [Apple WidgetKit guidance](https://developer.apple.com/documentation/widgetkit/developing-a-widgetkit-strategy/)
+
+Implemented locally. Landing awaits independent review.
