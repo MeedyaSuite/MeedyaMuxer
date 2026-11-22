@@ -123,7 +123,7 @@ ALAC verifies decoded PCM against the original or the explicitly approved mix an
 
 The app recognizes MPEG-H/360 Reality Audio, Apple APAC/ASAF, Eclipsa Audio/IAMF, ambisonic layouts and spatial Dolby and DTS profiles. It can retain originals only where the output container can carry them and verification passes. Native MPEG-H, IAMF and ambisonic presentations need a renderer, and this FFmpeg build has no MPEG-H, Apple APAC or AC-4 decoder. The app stops if detected IAMF groups, spatial codec configuration or copied packets change.
 
-MP4 outputs place the movie index at the front. TrueHD is retained through FFmpeg's experimental MP4 muxing support and verified as a copied track. Player support varies. With confirmation, SubRip tracks are converted to MP4 timed text and checked for cue text and timing. MP4 may mark the first subtitle as default if the source had no default. MLP, other bitmap subtitles, ASS/SSA subtitles and attachments still require MKV in this tool.
+MP4 outputs place the movie index at the front. TrueHD is retained through FFmpeg's experimental MP4 muxing support and verified as a copied track. Player support varies. With confirmation, SubRip tracks are converted to MP4 timed text and checked for cue text and timing. For MP4 and MOV, standard top-centre SubRip cues marked `{\an8}` are written as per-cue QuickTime timed-text boxes. Ordinary cues in those tracks use a bottom box. The app verifies cue text, timing and placement data before saving. MP4 may mark the first subtitle as default if the source had no default. MLP, other bitmap subtitles, ASS/SSA subtitles and attachments still require MKV in this tool.
 
 ### Bitmap subtitles
 

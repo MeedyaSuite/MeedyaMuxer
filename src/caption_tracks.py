@@ -486,7 +486,7 @@ def apply_text_colors(text, boxes, colors, default_style):
         (b'styl', len(runs).to_bytes(2, 'big') + b''.join(runs))]
 
 
-def position_samples(file, table, positions, destination_offset, positioned):
+def position_samples(file, table, positions, destination_offset, positioned, default_box):
     entries = list(atoms(table))
     fields = dict(entries)
     descriptions = list(atoms(fields[b'stsd'][8:]))
@@ -542,6 +542,8 @@ def position_samples(file, table, positions, destination_offset, positioned):
         if kind == b'stsd' and positioned:
             flags = int.from_bytes(description[8:12], 'big') | 0x20000000
             description = description[:8] + flags.to_bytes(4, 'big') + description[12:]
+            if default_box:
+                description = description[:18] + struct.pack('>hhhh', *default_box) + description[26:]
             data = data[:8] + box(b'tx3g', description)
         elif kind == b'stsz':
             data = data[:4] + struct.pack('>II', 0, count)
@@ -567,14 +569,16 @@ def position_timed_text(path, tracks):
                 track_id, _ = mp4_track_header(track)
                 if track_id in tracks:
                     found.add(track_id)
-                    width, height, positions = tracks[track_id]
+                    width, height, positions, default_box = tracks[track_id]
                     if width:
-                        track = [(key, value[:-8] + struct.pack('>II', width << 16, height << 16)
+                        matrix = struct.pack('>9i', 1 << 16, 0, 0, 0, 1 << 16, 0, 0, 0, 1 << 30)
+                        track = [(key, (value[:-44] + matrix if default_box else value[:-8])
+                                  + struct.pack('>II', width << 16, height << 16)
                                   if key == b'tkhd' else value) for key, value in track]
                     media = list(atoms(dict(track)[b'mdia']))
                     info = list(atoms(dict(media)[b'minf']))
                     table, payload = position_samples(file, dict(info)[b'stbl'], positions,
-                                                      end + 8 + sum(map(len, payloads)), bool(width))
+                                                      end + 8 + sum(map(len, payloads)), bool(width), default_box)
                     payloads.append(payload)
                     info = [(key, table if key == b'stbl' else value) for key, value in info]
                     media = [(key, encode_boxes(info) if key == b'minf' else value) for key, value in media]

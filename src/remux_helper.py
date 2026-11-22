@@ -1055,19 +1055,26 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             finish_mp4_fallbacks(partial, links, faststart, described_indices,
                                  (lambda value: update_progress(0.75 + 0.05 * value)) if update_progress else None)
         colors = {len(planned) + i: ranges for i, (srt, _) in enumerate(reviewed_inputs)
-                  if (ranges := reviewed_text_colors(srt))}
+                  if (ranges := reviewed_text_colors(subtitle_cues(srt, 0)))}
+        converted_subrip = {}
+        top_positions = {}
         if extension in QUICKTIME_EXTENSIONS:
-            colors.update({i: ranges for i, (stream, _, _) in enumerate(planned)
-                           if stream.get('codec_name') == 'subrip'
-                           and (ranges := reviewed_text_colors(source, stream['index']))})
-        if subtitle_positions or colors:
+            for index, (stream, _, _) in enumerate(planned):
+                if stream.get('codec_name') == 'subrip' and expected['streams'][index].get('codec_name') == 'mov_text':
+                    cues = subtitle_cues(source, stream['index'])
+                    converted_subrip[index] = cues
+                    if ranges := reviewed_text_colors(cues):
+                        colors[index] = ranges
+                    if positions := top_subtitle_timings(cues):
+                        top_positions[index] = positions
+        if subtitle_positions or colors or top_positions:
             report('Writing and verifying positioned timed text…')
             positioned = {len(planned) + i: subtitle_positions[stream['index']]
                           for i, (_, stream) in enumerate(reviewed_inputs)
                           if stream['index'] in subtitle_positions}
             width, height = position_reviewed_subtitles(partial, positioned, tool('qt-faststart'),
-                                                        subtitle_crop, colors)
-            for index in positioned:
+                                                        subtitle_crop, colors, top_positions)
+            for index in positioned.keys() | top_positions.keys():
                 expected['streams'][index].update(width=width, height=height)
         report('Checking track offsets, chapters and compressed packets…')
         after = probe(partial)
@@ -1090,13 +1097,17 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         text_packets = None
         for index, ((original, codec, _), written) in enumerate(zip(planned, tracks)):
             if original.get('codec_name') in {'subrip', 'ass', 'ssa'} and written.get('codec_name') == 'mov_text':
-                source_cues = subtitle_cues(source, original['index'])
+                source_cues = converted_subrip.get(index)
+                if source_cues is None:
+                    source_cues = subtitle_cues(source, original['index'])
                 written_cues = subtitle_cues(partial, written['index'])
+                if index in top_positions:
+                    # FFmpeg's SRT decoder does not expose the tx3g boxes. Those
+                    # were read back and verified separately against the cue times.
+                    source_cues = TOP_SUBTITLE_CUE.sub(r'\1', source_cues)
+                    written_cues = TOP_SUBTITLE_CUE.sub(r'\1', written_cues)
                 if source_cues != written_cues:
-                    number = original['index'] + 1
-                    if source_cues.replace(r'{\an8}', '') == written_cues:
-                        raise RuntimeError(f'Track {number} lost top-positioned subtitle cues during timed-text conversion.')
-                    raise RuntimeError(f'Track {number} changed subtitle text or cue timing.')
+                    raise RuntimeError(f'Track {original["index"] + 1} changed subtitle text or cue timing.')
                 continue
             verify_track_offset(original, written)
             if codec and targets[index].get('matrix'):
@@ -1296,17 +1307,28 @@ def subtitle_rectangle(canvas, box, video_size, crop=None):
             round((y + box_height) * height / h), round((x + box_width) * width / w))
 
 
-def reviewed_text_colors(path, index=0):
+TOP_SUBTITLE_CUE = re.compile(
+    r'(?m)^(\d+:\d{2}:\d{2},\d{3} --> \d+:\d{2}:\d{2},\d{3}\n)\{\\an8\}')
+
+
+def subtitle_millis(value):
+    hours, minutes, rest = value.split(':')
+    seconds, fraction = rest.split(',')
+    return ((int(hours) * 60 + int(minutes)) * 60 + int(seconds)) * 1000 + int(fraction)
+
+
+def top_subtitle_timings(cues):
+    return {tuple(map(subtitle_millis, match[1].strip().split(' --> ')))
+            for match in TOP_SUBTITLE_CUE.finditer(cues)}
+
+
+def reviewed_text_colors(cues):
     results = {}
-    for block in subtitle_cues(path, index).strip().split('\n\n'):
+    for block in TOP_SUBTITLE_CUE.sub(r'\1', cues).strip().split('\n\n'):
         lines = block.splitlines()
         if len(lines) < 3 or '<font color=' not in block:
             continue
         start, end = lines[1].split(' --> ')
-        def millis(value):
-            hours, minutes, rest = value.split(':')
-            seconds, fraction = rest.split(',')
-            return ((int(hours) * 60 + int(minutes)) * 60 + int(seconds)) * 1000 + int(fraction)
         chunks, colors, active = [], [], []
         tags = re.compile(r'(<font color="#([0-9a-fA-F]{6})">|</font>|</?[ibu]>)')
         text = '\n'.join(lines[2:])
@@ -1323,11 +1345,11 @@ def reviewed_text_colors(path, index=0):
         chunk = text[offset:]
         chunks.append(chunk)
         colors.extend([active[-1] if active else None] * len(chunk))
-        results[(millis(start), millis(end))] = ''.join(chunks), colors
+        results[(subtitle_millis(start), subtitle_millis(end))] = ''.join(chunks), colors
     return results
 
 
-def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=None):
+def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=None, top_positions=None):
     movie = probe(path)
     video = next((stream for stream in movie['streams'] if is_motion_video(stream)), None)
     if video is None:
@@ -1337,7 +1359,10 @@ def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=No
         raise RuntimeError('The video dimensions are outside the timed-text coordinate range.')
     tracks, expected = {}, {}
     colors = colors or {}
-    for index in positions.keys() | colors.keys():
+    top_positions = top_positions or {}
+    for index in positions.keys() | colors.keys() | top_positions.keys():
+        top_cues = set(top_positions.get(index, ()))
+        top_box = (0, 0, max(1, height * 15 // 100), width)
         geometry = {}
         review = json.loads(Path(positions[index]).read_text(encoding='utf-8')) if index in positions else []
         for cue in review:
@@ -1353,6 +1378,9 @@ def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=No
         remaining_colors = dict(colors.get(index, {}))
         for offset, start, end, text, boxes in timed_text_packets(path, index):
             rectangle = geometry.get((start, end))
+            if (start, end) in top_cues:
+                rectangle = top_box
+                top_cues.remove((start, end))
             if index in positions and (
                     rectangle is None or rectangle[0] >= rectangle[2] or rectangle[1] >= rectangle[3]):
                 raise ValueError(f'No usable reviewed position for subtitle cue {start}–{end} ms.')
@@ -1363,10 +1391,11 @@ def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=No
                 samples[offset] = rectangle, rgb
             untouched = [(key, data) for key, data in boxes if key != b'tbox' and (not rgb or key != b'styl')]
             expected[index].append((start, end, text, untouched, rectangle))
-        if not samples or remaining_colors:
+        if not samples or remaining_colors or top_cues:
             raise ValueError('Some reviewed subtitle positions or colours could not be matched to the output.')
-        dimensions = (width, height) if index in positions else (None, None)
-        tracks[int(movie['streams'][index]['id'], 0)] = *dimensions, samples
+        dimensions = (width, height) if index in positions or index in top_positions else (None, None)
+        default_box = (height - top_box[2], 0, height, width) if index in top_positions else None
+        tracks[int(movie['streams'][index]['id'], 0)] = *dimensions, samples, default_box
     caption_tracks.position_timed_text(path, tracks)
     optimized = path.with_name('positioned-faststart.mp4')
     run(faststart, str(path), str(optimized))

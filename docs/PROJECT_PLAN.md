@@ -335,3 +335,9 @@ Offer independent ALAC and FLAC selections for MKV. Keep ALAC for MP4 and MOV. K
 Compare HDR mastering chromaticities and luminance as exact rational values. Matroska and QuickTime can report the same values with different denominators. Keep the existing checks on changed values, other side data and compressed video packets. Include expected and observed side data in verification errors.
 
 Implemented locally. Equivalent values passed and altered values failed. The full reported episode passed with subtitles disabled. With subtitles enabled it stops on genuine placement loss tracked in [#19](https://github.com/MeedyaSuite/MacRemuxHelper/issues/19), with a specific diagnostic when top positioning is the only difference.
+
+## Preserve top-centre SubRip cues in timed text
+
+Write per-cue tx3g text boxes for SubRip top-centre cues in MP4 and MOV. Set each affected track's default box at the bottom and use the identity track transform. Verify every positioned sample and keep strict checks on the full cue text and timeline. See [#19](https://github.com/MeedyaSuite/MacRemuxHelper/issues/19).
+
+Implemented locally in v0.4.9. Full MP4 and English MOV checks read back the placement metadata. The multilingual MOV fixture still fails its language tag check. Target-player playback and independent review remain open.
