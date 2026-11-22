@@ -198,3 +198,7 @@ Native macOS Live Activities and Dynamic Island progress presentation on support
 ### Plex and Video Station sidecars
 
 Packaging writes Video Station movie and episode sidecars alongside the media. The reference decoder read back title, summary, season and episode. Plex hints use the series ID when available and retain episode mappings when merging a compatible season. Imports into Plex Media Server and Synology Video Station remain open. [Issue #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12)
+
+### Queue inspection and window resizing
+
+The shipped worker uses macOS system Python. A catalog prompt f-string failed to parse under that interpreter and caused silent queue inspection failures. System Python compilation and the reported episode probe now pass. The native window showed enabled track controls for that episode and a top-aligned layout. Inspection errors are shown in the transcript with an explicit retry action.

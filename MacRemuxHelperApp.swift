@@ -56,6 +56,7 @@ final class Workflow: ObservableObject {
 
     @Published private(set) var running = false
     @Published private(set) var inspecting = false
+    @Published private(set) var inspectionFailures: [URL] = []
     @Published private(set) var status = "Add MKV or MP4 files to begin."
     @Published private(set) var transcript = ""
     @Published private(set) var sources: [URL] = []
@@ -88,43 +89,73 @@ final class Workflow: ObservableObject {
 
     func addFiles() {
         let added = selectMedia(multiple: true).filter { !sources.contains($0) }
-        guard !added.isEmpty, let script = engine else { return }
+        guard !added.isEmpty else { return }
         if sources.isEmpty {
             renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
             renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
             renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
         }
         sources.append(contentsOf: added)
+        inspect(added)
+    }
+
+    func retryInspection() {
+        inspect(inspectionFailures)
+    }
+
+    private func inspect(_ files: [URL]) {
+        guard let script = engine else {
+            inspectionFailures.append(contentsOf: files.filter { !inspectionFailures.contains($0) })
+            status = "The app bundle is missing its remux engine."
+            return
+        }
         inspecting = true
+        inspectionFailures.removeAll { files.contains($0) }
         Task {
-            let types = await Task.detached {
+            let (types, failures) = await Task.detached {
                 var found: Set<String> = []
-                for url in added {
+                var failures: [(URL, String)] = []
+                for url in files {
                     let worker = Process()
                     let pipe = Pipe()
                     worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
                     worker.arguments = ["-B", script.path, "--inspect", url.path]
                     worker.standardOutput = pipe
-                    worker.standardError = FileHandle.nullDevice
-                    guard (try? worker.run()) != nil else { continue }
-                    try? pipe.fileHandleForWriting.close()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    worker.waitUntilExit()
-                    if let result = try? JSONDecoder().decode([String].self, from: data) {
-                        found.formUnion(result)
+                    worker.standardError = pipe
+                    do {
+                        try worker.run()
+                        try? pipe.fileHandleForWriting.close()
+                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                        worker.waitUntilExit()
+                        if worker.terminationStatus == 0,
+                           let result = try? JSONDecoder().decode([String].self, from: data), !result.isEmpty {
+                            found.formUnion(result)
+                        } else {
+                            let detail = String(decoding: data, as: UTF8.self)
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            failures.append((url, detail.isEmpty ? "No track information returned." : detail))
+                        }
+                    } catch {
+                        failures.append((url, error.localizedDescription))
                     }
                 }
-                return found
+                return (found, failures)
             }.value
             mediaTypes.formUnion(types)
+            for (url, detail) in failures {
+                inspectionFailures.append(url)
+                transcript.append("Could not inspect \(url.lastPathComponent):\n\(detail)\n")
+            }
             inspecting = false
-            status = "Ready to remux."
+            status = inspectionFailures.isEmpty ? "Ready to remux." : "Could not inspect \(inspectionFailures.count) file(s)."
         }
     }
 
     func clear() {
         sources.removeAll()
         mediaTypes.removeAll()
+        inspectionFailures.removeAll()
+        transcript = ""
         status = "Add MKV or MP4 files to begin."
     }
 
@@ -260,6 +291,7 @@ struct MacRemuxHelperApp: App {
 
     var body: some Scene {
         Window(appTitle, id: "main") {
+          ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
                     Button("Add Files…", action: workflow.addFiles).keyboardShortcut("o")
@@ -309,12 +341,16 @@ struct MacRemuxHelperApp: App {
 
                 HStack {
                     Text(workflow.inspecting ? "Inspecting files…" : workflow.status)
+                    if !workflow.inspectionFailures.isEmpty {
+                        Button("Retry Inspection", action: workflow.retryInspection)
+                            .disabled(workflow.inspecting || workflow.running)
+                    }
                     Spacer()
                     Button("Open Output Folder", action: workflow.openOutput)
                         .disabled(workflow.outputFolder == nil || workflow.running)
                     Button("Remux", action: workflow.start)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(workflow.sources.isEmpty || workflow.running || workflow.inspecting)
+                        .disabled(workflow.sources.isEmpty || workflow.running || workflow.inspecting || !workflow.inspectionFailures.isEmpty)
                 }
                 if workflow.running || workflow.progressValue > 0 {
                     ProgressView(value: workflow.progressValue)
@@ -329,8 +365,10 @@ struct MacRemuxHelperApp: App {
                     .frame(minHeight: 120)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
             .padding(24)
-            .frame(minWidth: 600, minHeight: 280, alignment: .topLeading)
+          }
+          .frame(minWidth: 600, minHeight: 280, maxHeight: .infinity, alignment: .topLeading)
         }
         .defaultSize(width: 700, height: 620)
         Settings { TrackTitleSettings() }

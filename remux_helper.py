@@ -3077,7 +3077,7 @@ def lookup_library_metadata(record):
         phrase = dialog('return text returned of (display dialog (item 1 of argv) '
                         'default answer (item 2 of argv) buttons {"Skip", "Search"} '
                         'default button "Search" cancel button "Skip")',
-                        (f'Search {provider} for the show in S{record['season']:02}E{record['episode']:02}'
+                        (f"Search {provider} for the show in S{record['season']:02}E{record['episode']:02}"
                          if episode else f'Search {provider} by title') + (' or enter a catalog ID or Apple TV URL'
                                                        if provider == 'Apple' else ''),
                         defaults[provider])
