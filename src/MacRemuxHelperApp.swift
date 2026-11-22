@@ -686,7 +686,8 @@ final class Workflow: ObservableObject {
                 next = nil
                 activeJob = job
                 updateQueueProgress()
-                let success = await run(script, arguments: job.arguments, name: job.name) { fraction in
+                let arguments = includesWaiting ? ["--batch"] + job.arguments : job.arguments
+                let success = await run(script, arguments: arguments, name: job.name) { fraction in
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
                     self.queueProgress?.currentFraction = min(1, max(progress.currentFraction, fraction))
                     self.updateQueueProgress()

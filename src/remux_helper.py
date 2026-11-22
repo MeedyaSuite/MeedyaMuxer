@@ -518,7 +518,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
-          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None):
+          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, package_cover=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -577,6 +577,15 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     excluded = {stream['index'] for stream in before['streams']
                 if exclude_subtitles and (stream['codec_type'] == 'subtitle'
                                           or stream.get('codec_tag_string') in {'c608', 'c708'})}
+    packaged_cover_index = None
+    if package_cover is not None:
+        pictures = [stream['index'] for stream in before['streams']
+                    if stream.get('disposition', {}).get('attached_pic')]
+        if len(pictures) != 1 or extension not in QUICKTIME_EXTENSIONS:
+            raise ValueError('Could not safely transfer the existing cover to the package.')
+        packaged_cover_index = pictures[0]
+        excluded.add(packaged_cover_index)
+        report('Staging the existing cover artwork for verified packaging.')
     iamf_tracks = iamf_track_indices(before)
     preserved_captions = [stream for stream in before['streams']
                           if not exclude_subtitles and extension in QUICKTIME_EXTENSIONS and any(same_container(before, ext) for ext in QUICKTIME_EXTENSIONS)
@@ -1035,6 +1044,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             verify_video_signals(source, partial, before, actual, planned, expected)
         tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks)
         source_hash, output_hash = packet_hashes(source), packet_hashes(partial)
+        if packaged_cover_index is not None:
+            cover_hash = hashlib.sha256(hashlib.sha256(package_cover).digest()).hexdigest()
+            if source_hash.get(packaged_cover_index) != cover_hash:
+                raise ValueError('The package cover does not match the original attached picture.')
+        text_packets = None
         for index, ((original, codec, _), written) in enumerate(zip(planned, tracks)):
             if original.get('codec_name') in {'subrip', 'ass', 'ssa'} and written.get('codec_name') == 'mov_text':
                 if subtitle_cues(source, original['index']) != subtitle_cues(partial, written['index']):
@@ -1065,7 +1079,15 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                          decoder='alac_at' if index in apple_inputs else None)):
                     raise ValueError(f'{codec.upper()} PCM differs from source track {original["index"] + 1}.')
             elif source_hash.get(original['index']) != output_hash.get(written['index']):
-                raise RuntimeError(f'Track {original["index"] + 1} packet payload changed.')
+                if original.get('codec_name') != 'mov_text' or written.get('codec_name') != 'mov_text':
+                    raise RuntimeError(f'Track {original["index"] + 1} packet payload changed.')
+                if text_packets is None:
+                    text_packets = pgs_packet_info(source), pgs_packet_info(partial)
+                old = text_packets[0].get(original['index'], [])
+                new = text_packets[1].get(written['index'], [])
+                if not old or not new or timed_text_samples(old) != timed_text_samples(new):
+                    raise RuntimeError(f'Track {original["index"] + 1} changed its timed text samples or timing.')
+                report(f'Verified track {original["index"] + 1} after the muxer rebuilt empty timed-text samples.')
             elif original['codec_type'] == 'audio' and (is_spatial_audio(original) or original['index'] in iamf_tracks):
                 if any(original.get(field) != written.get(field) for field in ('profile', 'extradata_hash')):
                     raise RuntimeError(f'Track {original["index"] + 1} changed its spatial codec configuration.')
@@ -1321,6 +1343,14 @@ def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=No
             raise RuntimeError('Positioned subtitle text, timing, style or coordinates changed.')
     optimized.replace(path)
     return width, height
+
+
+def timed_text_samples(packets):
+    # A two-byte zero-length sample has no text, position or style payload.
+    # QuickTime muxers may regenerate these samples between nonempty cues.
+    empty = 'SHA256:' + hashlib.sha256(bytes(2)).hexdigest()
+    return [tuple(packet.get(key) for key in ('pts_time', 'duration_time', 'size', 'data_hash'))
+            for packet in packets if packet.get('data_hash') != empty]
 
 
 def pgs_packet_info(path):
@@ -3308,7 +3338,7 @@ def catalog_search_phrase(prompt, default):
     return (answer or '').strip()
 
 
-def catalog_lookup_failed(provider, error, retry=False):
+def catalog_lookup_failed(provider, error, retry=False, interactive=True):
     # Catalog errors may include request or response data. Record the failure
     # class, safe status information and call sites without logging that data.
     reason = type(error).__name__
@@ -3326,6 +3356,8 @@ def catalog_lookup_failed(provider, error, retry=False):
                            for frame in traceback.extract_tb(error.__traceback__))
     LOG.warning('%s catalog lookup failed: %s. %s', provider, reason, locations)
     print(f'{provider} catalog lookup failed: {reason}. See the saved run log.', file=sys.stderr, flush=True)
+    if not interactive:
+        return
     detail = f'{error} ' if isinstance(error, ValueError) and str(error).startswith('The Apple entry ') else ''
     dialog('display dialog (item 1 of argv) buttons {"OK"}',
            f'{detail}{provider} lookup could not be completed. Check the connection, dataset or credentials. '
@@ -3408,7 +3440,10 @@ def lookup_tvdb_episode(record, phrase, season, number):
         for row in entries])
     if selection is None:
         return
-    entry = entries[selection]
+    apply_tvdb_match(record, show, entries[selection])
+
+
+def apply_tvdb_match(record, show, entry):
     record.setdefault('ids', {}).update(tvdb=str(entry['id']), tvdb_series=str(show['tvdb_id']))
     record.setdefault('sources', {})['tvdb'] = f'https://thetvdb.com/dereferrer/episode/{entry["id"]}'
     record.update(show=show['name'], title=entry['name'])
@@ -3455,6 +3490,92 @@ def lookup_episode_metadata(record, allow_manual_id):
                 catalog_lookup_failed('TheTVDB', error)
     if apple:
         apply_apple_match(record, apple)
+
+
+def catalog_identity(value):
+    if not isinstance(value, str):
+        return ''
+    return re.sub(r'[\W_]+', '', value.casefold().replace('&', 'and'))
+
+
+def unique_batch_match(provider, entries, id_field):
+    matches = {str(entry[id_field]): entry for entry in entries if entry.get(id_field)}
+    if len(matches) == 1:
+        return next(iter(matches.values()))
+    reason = 'no exact match' if not matches else f'{len(matches)} exact matches'
+    progress(f'{provider}: skipped automatic lookup ({reason}).')
+    return None
+
+
+def lookup_batch_metadata(record, source, episode_hint):
+    errors = (OSError, ValueError, TypeError, KeyError)
+    matched = False
+    if record['type'] == 'episode':
+        show, season, number = (record.get(key) for key in ('show', 'season', 'episode'))
+        if not catalog_identity(show) or type(season) is not int or type(number) is not int:
+            progress('Automatic metadata skipped: no verified show, season and episode to search.')
+            return
+        title = episode_hint['title'] if episode_hint else None
+        if title == f'S{season:02}E{number:02}':
+            title = None
+        def title_matches(candidate):
+            return not title or catalog_identity(title) == catalog_identity(candidate)
+        apple = None
+        progress(f'Automatic metadata: checking {show} S{season:02}E{number:02}.')
+        try:
+            apple = unique_batch_match('Apple TV', (
+                entry for entry in library.search_apple_episode(show, season, number)
+                if catalog_identity(entry.get('showName')) == catalog_identity(show)
+                and library.apple_episode_numbers(entry) == (season, number)
+                and title_matches(entry.get('trackName'))), 'trackId')
+        except errors as error:
+            catalog_lookup_failed('Apple TV', error, interactive=False)
+        key, pin = tvdb_credentials
+        if key:
+            try:
+                token = library.tvdb_login(key, pin)
+                series = unique_batch_match('TheTVDB series', (
+                    row for row in library.tvdb_series(token, show)
+                    if catalog_identity(row.get('name')) == catalog_identity(show)), 'tvdb_id')
+                if series:
+                    tvdb = unique_batch_match('TheTVDB episode', (
+                        row for row in library.tvdb_episodes(token, series['tvdb_id'], season, number)
+                        if row.get('seasonNumber') == season and row.get('number') == number
+                        and title_matches(row.get('name'))
+                        and (not apple or catalog_identity(row.get('name')) ==
+                             catalog_identity(apple.get('trackName')))), 'id')
+                    if tvdb:
+                        apply_tvdb_match(record, series, tvdb)
+                        progress(f'TheTVDB: applied exact episode match {tvdb["id"]}.')
+                        matched = True
+            except errors as error:
+                catalog_lookup_failed('TheTVDB', error, interactive=False)
+        if apple:
+            apply_apple_match(record, apple)
+            progress(f'Apple TV: applied exact episode match {apple["trackId"]}.')
+            matched = True
+    else:
+        movie = re.fullmatch(r'(.+?)\s+\((\d{4})\)(?:\s+-\s+.*)?', source.stem)
+        if movie:
+            title, year = movie.groups()
+        else:
+            title, year = record.get('title'), str(record.get('date') or '')[:4]
+        if not catalog_identity(title) or not re.fullmatch(r'[0-9]{4}', year):
+            progress('Automatic metadata skipped: movie lookup needs a title and release year.')
+            return
+        try:
+            apple = unique_batch_match('Apple', (
+                entry for entry in library.search_apple(title)
+                if catalog_identity(entry.get('trackName')) == catalog_identity(title)
+                and (entry.get('releaseDate') or '')[:4] == year), 'trackId')
+            if apple:
+                apply_apple_match(record, apple)
+                progress(f'Apple: applied exact movie match {apple["trackId"]}.')
+                matched = True
+        except errors as error:
+            catalog_lookup_failed('Apple', error, interactive=False)
+    if not matched:
+        progress('No automatic catalog match applied. Packaging with existing and filename metadata.')
 
 
 def lookup_library_metadata(record, allow_manual_id=False):
@@ -4333,7 +4454,7 @@ def queued_lossless_companions(movie, codec, report):
     return tracks
 
 
-def run_native_job(job):
+def run_native_job(job, batch=False):
     log_path, handler = start_run_log()
     progress(f'Run log: {log_path}')
     stage_name = 'Preparing the remux job'
@@ -4341,10 +4462,12 @@ def run_native_job(job):
         source = Path(job['source']).absolute()
         destination = Path(job['destination']).resolve()
         extension = destination.suffix.lower()
+        if batch:
+            progress('Run Queue mode: each file checks metadata independently without prompts.')
         progress(f'Job options: {json.dumps(job, ensure_ascii=False)}')
         stage_name = 'Checking dependencies'
-        if not check_dependencies():
-            raise RuntimeError('FFmpeg installation was cancelled.')
+        if not check_dependencies(offer_install=not batch):
+            raise RuntimeError('FFmpeg and FFprobe are required to run this job.')
         stage_name = 'Inspecting the input and checking compatibility'
         movie = probe(source)
         overwrite = bool(job.get('overwrite') and source.suffix.lower() == extension
@@ -4420,7 +4543,8 @@ def run_native_job(job):
                 raise ValueError('Embedded MKV CEA needs a text subtitle track.')
             if cea and quicktime:
                 try:
-                    if not ensure_cea_gstreamer(cea):
+                    available = find_cea_gstreamer(cea) if batch else ensure_cea_gstreamer(cea)
+                    if not available:
                         cea = ()
                 except (OSError, RuntimeError) as error:
                     progress(f'CEA setup failed. {error}')
@@ -4428,6 +4552,13 @@ def run_native_job(job):
                 if not cea:
                     progress('Continuing with timed text because CEA encoding is unavailable.')
             package = job.get('package', False)
+            package_cover = None
+            pictures = [stream for stream in movie['streams'] if stream.get('disposition', {}).get('attached_pic')]
+            if package and quicktime and len(pictures) == 1 and any(
+                    same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS):
+                candidate = library.read_apple_tags(source).get(b'covr', b'')
+                if candidate.startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')):
+                    package_cover = candidate
             work = stage / 'remux'
             work.mkdir()
             target = (work / f'{destination.stem} - remux{extension}' if overwrite
@@ -4438,16 +4569,30 @@ def run_native_job(job):
                             auto_titles=job['titles'], pgs_sidecars=bool(quicktime and include and bitmap),
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
                             exclude_subtitles=not include,
-                            update_progress=fraction, bitmap_ocr_results=bitmap_results)
+                            update_progress=fraction, bitmap_ocr_results=bitmap_results, package_cover=package_cover)
             fraction(0.9)
             if package:
                 stage_name = 'Preparing library metadata and artwork'
                 record_source = source if same_container(movie, source.suffix.lower()) else target
                 mkv_extract = find_tool('mkvextract', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
                 record = library.from_embedded(record_source, probe, mkv_extract)
-                apply_filename_episode(record, library.episode_from_filename(source))
-                if job.get('lookup'):
-                    lookup_library_metadata(record)
+                episode_hint = library.episode_from_filename(source)
+                identity_conflict = batch and episode_hint and record.get('type') == 'episode' and (
+                    any(record.get(key) is not None and record[key] != episode_hint[key]
+                        for key in ('season', 'episode'))
+                    or (catalog_identity(record.get('show')) and
+                        catalog_identity(record['show']) != catalog_identity(episode_hint['show'])))
+                if identity_conflict:
+                    progress('Filename and embedded episode identities disagree. Keeping embedded metadata for review.')
+                else:
+                    apply_filename_episode(record, episode_hint)
+                    if job.get('lookup'):
+                        if batch:
+                            lookup_batch_metadata(record, source, episode_hint)
+                        else:
+                            lookup_library_metadata(record)
+                    else:
+                        progress('Catalog lookup is off for this job. Packaging with existing and filename metadata.')
                 if overwrite:
                     final_name = work / destination.name
                     sidecars = target.with_name(target.name + '.subtitles')
@@ -4456,6 +4601,9 @@ def run_native_job(job):
                     target.rename(final_name)
                     target = final_name
                 artwork = library.local_artwork(source)
+                if package_cover is not None and not ({'poster.jpg', 'poster.png'} & artwork.keys()):
+                    suffix = '.jpg' if package_cover.startswith(b'\xff\xd8') else '.png'
+                    artwork['poster' + suffix] = package_cover
                 catalog = record.pop('catalog_artwork', {})
                 if job.get('catalog_artwork'):
                     for role, url in catalog.items():
@@ -4524,8 +4672,11 @@ def dispatch():
         del sys.argv[1]
         settings = json.load(sys.stdin)
         tvdb_credentials = (settings['key'].strip(), settings['pin'].strip())
+    batch = sys.argv[1:2] == ['--batch']
+    if batch:
+        del sys.argv[1]
     if len(sys.argv) == 3 and sys.argv[1] == '--job':
-        run_native_job(json.loads(sys.argv[2]))
+        run_native_job(json.loads(sys.argv[2]), batch=batch)
     elif len(sys.argv) == 3 and sys.argv[1] in ('--inspect', '--queue-inspect'):
         info = queue_inspection(probe(sys.argv[2]), sys.argv[2])
         print(json.dumps(info if sys.argv[1] == '--queue-inspect' else info['capabilities']))

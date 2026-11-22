@@ -310,3 +310,7 @@ Implemented locally. Landing awaits independent review.
 ## Subtitle and caption track labels
 
 Use the language and specific role or format labels for generated titles. Omit generic subtitle and caption suffixes. Keep original track names when renaming is off.
+
+## Unattended batch lookup and QuickTime packaging
+
+Run Queue performs exact per-file catalog matching without provider or match dialogs. Keep existing metadata when filename and embedded episode identifiers conflict, and record lookups that could not safely match. Verify and carry original QuickTime cover art through packaging. Allow regenerated empty timed-text samples only when all nonempty samples, including timing and style bytes, match. Top-aligned SubRip conversion remains protected by the verification guard and is tracked in [#19](https://github.com/MeedyaSuite/MacRemuxHelper/issues/19).
