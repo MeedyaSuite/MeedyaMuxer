@@ -306,3 +306,7 @@ Implemented locally. Landing awaits independent review.
 Add an opt-in setting for Remux Now and queued jobs. Publish and verify the new media and sidecars before calling the existing macOS Trash helper. Keep the output and report a warning if the source changed or Trash refused the move. Reject queue additions that would trash a source still needed by another job.
 
 Implemented locally. Landing awaits independent review.
+
+## Subtitle and caption track labels
+
+Use the language and specific role or format labels for generated titles. Omit generic subtitle and caption suffixes. Keep original track names when renaming is off.

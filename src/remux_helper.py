@@ -2360,14 +2360,8 @@ def auto_track_title(source, stream, encoded_codec, extended_language=None):
         caption_format = caption_format or {'eia_608': 'CEA-608', 'eia_708': 'CEA-708'}.get(codec)
         if caption_format:
             parts.append(caption_format)
-            if flags.get('hearing_impaired') or re.search(r'\bSDH\b', label, re.I):
-                parts.append('SDH')
-        elif flags.get('hearing_impaired') or re.search(r'\bSDH\b', label, re.I):
-            parts.append('SDH Subtitles')
-        elif flags.get('captions') or re.search(r'\bCC\b', label, re.I):
-            parts.append('Closed Captions')
-        else:
-            parts.append('Subtitles')
+        if flags.get('hearing_impaired') or re.search(r'\bSDH\b', label, re.I):
+            parts.append('SDH')
         if flags.get('forced') or re.search(r'\bforced\b', label, re.I):
             parts.append('Forced')
         if re.search(r'\bsing[\s-]*along\b|\bchant\b', label, re.I):

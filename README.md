@@ -40,6 +40,8 @@ After a verified remux or library package, choose **Open Output Folder** to open
 
 ## Edit or remux a file
 
+Automatic subtitle and caption track titles use the language with specific qualifiers where applicable, such as `English`, `English · Forced`, `English · SDH`, or `English · CEA-708 · SDH`. Existing titles are kept when automatic renaming is off.
+
 After a verified remux, choose **Save Preset** to save the output format, title and subtitle choices. On subsequent jobs, choose **Use Preset** or **Customize**. A preset can remember copy-only audio. It does not authorize replacement, audio conversions that need track-by-track choices, or reuse of subtitle and crop files from another job.
 
 When customizing, you can enter the original track numbers in a new order. Companions follow their source. You can also add PCM-verified FLAC from supported 16- or 24-bit lossless tracks, or select a matching lossless track to re-encode an existing ALAC slot. The replacement must keep the layout, rate and timing and must pass decoded PCM verification against the selected source. Confirm that the two tracks contain the same mix before replacing the slot.
