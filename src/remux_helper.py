@@ -175,6 +175,20 @@ def significant_side_data(stream):
             if item != {'side_data_type': 'Audio Service Type', 'service_type': 0}]
 
 
+def comparable_side_data(item):
+    if item.get('side_data_type') != 'Mastering display metadata':
+        return item
+    result = dict(item)
+    for field in ('red_x', 'red_y', 'green_x', 'green_y', 'blue_x', 'blue_y',
+                  'white_point_x', 'white_point_y', 'min_luminance', 'max_luminance'):
+        if field in result:
+            try:
+                result[field] = str(Fraction(result[field]))
+            except (TypeError, ValueError, ZeroDivisionError):
+                pass
+    return result
+
+
 def chapter_index_streams(path, movie):
     if not movie.get('chapters') or 'mov' not in movie['format']['format_name'].split(','):
         return set()
@@ -211,10 +225,12 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
     for source, output in zip(old, new):
         prefix = f'Track {source["index"] + 1}'
         def side_data(stream):
-            return [item for item in significant_side_data(stream) if not (
+            return [comparable_side_data(item) for item in significant_side_data(stream) if not (
                 verify_fallbacks_separately and item.get('side_data_type', '').casefold() == 'fallback track')]
-        if side_data(source) != side_data(output):
-            raise RuntimeError(f'{prefix} changed its side data list.')
+        original_side_data, written_side_data = side_data(source), side_data(output)
+        if original_side_data != written_side_data:
+            raise RuntimeError(f'{prefix} changed its side data list. '
+                               f'Expected {original_side_data!r}, found {written_side_data!r}.')
         for field in properties + ('disposition',):
             if source.get(field) != output.get(field):
                 raise RuntimeError(f'{prefix} changed its {field.replace("_", " ")}.')
@@ -1074,8 +1090,13 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         text_packets = None
         for index, ((original, codec, _), written) in enumerate(zip(planned, tracks)):
             if original.get('codec_name') in {'subrip', 'ass', 'ssa'} and written.get('codec_name') == 'mov_text':
-                if subtitle_cues(source, original['index']) != subtitle_cues(partial, written['index']):
-                    raise RuntimeError(f'Track {original["index"] + 1} changed subtitle text or cue timing.')
+                source_cues = subtitle_cues(source, original['index'])
+                written_cues = subtitle_cues(partial, written['index'])
+                if source_cues != written_cues:
+                    number = original['index'] + 1
+                    if source_cues.replace(r'{\an8}', '') == written_cues:
+                        raise RuntimeError(f'Track {number} lost top-positioned subtitle cues during timed-text conversion.')
+                    raise RuntimeError(f'Track {number} changed subtitle text or cue timing.')
                 continue
             verify_track_offset(original, written)
             if codec and targets[index].get('matrix'):

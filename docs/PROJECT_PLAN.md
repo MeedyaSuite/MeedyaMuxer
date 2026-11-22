@@ -329,3 +329,9 @@ Prefer FDK AAC by default and use AudioToolbox AAC if the FDK encoder fails avai
 ## Lossless companions in the queue
 
 Offer independent ALAC and FLAC selections for MKV. Keep ALAC for MP4 and MOV. Keep the existing FFmpeg ALAC and FLAC encoders, Apple ALAC support for eligible 20- and 32-bit sources, and decoded PCM verification. Accept older queue requests with the previous boolean lossless field. Five signed-worker MKV exports passed with 24-bit stereo source audio, including ALAC, FLAC, both, the legacy option and both options off.
+
+## HDR mastering metadata in QuickTime remuxes
+
+Compare HDR mastering chromaticities and luminance as exact rational values. Matroska and QuickTime can report the same values with different denominators. Keep the existing checks on changed values, other side data and compressed video packets. Include expected and observed side data in verification errors.
+
+Implemented locally. Equivalent values passed and altered values failed. The full reported episode passed with subtitles disabled. With subtitles enabled it stops on genuine placement loss tracked in [#19](https://github.com/MeedyaSuite/MacRemuxHelper/issues/19), with a specific diagnostic when top positioning is the only difference.
