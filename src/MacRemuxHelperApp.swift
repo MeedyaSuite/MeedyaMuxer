@@ -39,6 +39,13 @@ private struct TrackTitleSettings: View {
 
 private let appTitle = "Meedya Remux Helper for Mac"
 
+private let appVersion: String = {
+    let info = Bundle.main.infoDictionary ?? [:]
+    let version = info["CFBundleShortVersionString"] as? String ?? "unknown"
+    let build = info["MacRemuxBuildID"] as? String ?? info["CFBundleVersion"] as? String
+    return build.map { "v\(version) · build \($0)" } ?? "v\(version)"
+}()
+
 private struct RemuxJob: Encodable {
     let source: String
     let destination: String
@@ -96,66 +103,128 @@ private struct QueueOptionControls: View {
     let mediaTypes: Set<String>
     let sameFormat: Bool
 
+    private var ceaUnavailableReason: String? {
+        if options.format != "MP4" { return "MKV keeps captions embedded in copied video. Adding separate CEA tracks requires MP4." }
+        if !options.includeSubtitles { return "Turn on Keep Subtitles and Captions to add separate CEA tracks." }
+        if !mediaTypes.contains("cea-source") { return "Adding separate CEA tracks needs an eligible subtitle track." }
+        return nil
+    }
+
     var body: some View {
-        Form {
-            Picker("Container", selection: $options.format) {
-                Text("MP4").tag("MP4")
-                Text("MKV").tag("MKV")
-            }.pickerStyle(.segmented)
-                .help("Choose the output container.")
-            Toggle("Rename Video Tracks", isOn: $options.renameVideo)
-                .help("Use resolution and detected HDR formats for video titles.")
-                .disabled(!mediaTypes.contains("video"))
-            Toggle("Rename Audio Tracks", isOn: $options.renameAudio)
-                .help("Name main audio tracks by language, codec and layout. Keep contextual secondary titles.")
-                .disabled(!mediaTypes.contains("audio"))
-            Toggle("Rename Subtitle and Caption Tracks", isOn: $options.renameSubtitles)
-                .help("Name subtitles and captions by language and role, including SDH.")
-                .disabled(!options.includeSubtitles || !mediaTypes.contains("subtitle"))
-            Toggle("Keep Subtitles and Captions", isOn: $options.includeSubtitles)
-                .help("Copy supported tracks, convert text for MP4 and retain bitmap sidecars.")
-                .disabled(!mediaTypes.contains("subtitle"))
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle("Add CEA-608", isOn: $options.cea608)
-                Toggle("Add CEA-708", isOn: $options.cea708)
+        HStack(alignment: .top, spacing: 24) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("Container")
+                    Picker("Container", selection: $options.format) {
+                        Text("MP4").tag("MP4")
+                        Text("MKV").tag("MKV")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .help("Choose the output container.")
+                }
+                Toggle("Rename Video Tracks", isOn: $options.renameVideo)
+                    .help("Use resolution and detected HDR formats for video titles.")
+                    .disabled(!mediaTypes.contains("video"))
+                Toggle("Rename Audio Tracks", isOn: $options.renameAudio)
+                    .help("Name main audio tracks by language, codec and layout. Keep contextual secondary titles.")
+                    .disabled(!mediaTypes.contains("audio"))
+                Toggle("Rename Subtitle and Caption Tracks", isOn: $options.renameSubtitles)
+                    .help("Name subtitles and captions by language, codec and role.")
+                    .disabled(!options.includeSubtitles || !mediaTypes.contains("subtitle"))
+                Toggle("Keep Subtitles and Captions", isOn: $options.includeSubtitles)
+                    .help("Copy supported subtitle and caption tracks, convert text for MP4 and retain bitmap sidecars. Captions embedded in copied video stay with the video.")
+                    .disabled(!mediaTypes.contains("subtitle"))
+                HStack(spacing: 12) {
+                    Toggle("Add CEA-608 Track", isOn: $options.cea608)
+                    Toggle("Add CEA-708 Track", isOn: $options.cea708)
+                }
+                .padding(.leading, 16)
+                .disabled(ceaUnavailableReason != nil)
+                .help("Create separate MP4 caption tracks from eligible subtitles. Requires GStreamer.")
+                if let reason = ceaUnavailableReason {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 16)
+                }
             }
-            .padding(.leading, 20)
-            .help("Encode the selected closed-caption formats from available MP4 timed text. Requires GStreamer.")
-            .disabled(options.format != "MP4" || !options.includeSubtitles || !mediaTypes.contains("cea-source"))
-            Toggle("Add AAC Companions When Needed", isOn: $options.aac)
-                .help("Add playback-compatible AAC when no likely equivalent exists. Keeps original audio.")
-                .disabled(!mediaTypes.contains("audio"))
-            VStack(alignment: .leading, spacing: 4) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Toggle("Add AAC Companions When Needed", isOn: $options.aac)
+                    .help("Add playback-compatible AAC when no likely equivalent exists. Keeps original audio.")
+                    .disabled(!mediaTypes.contains("audio"))
                 Toggle("Allow AAC Parameter Changes", isOn: $options.audioChanges)
-                    .help("Allow lower sample rate, reduced encoder input precision, speaker relabelling or a downmix.")
+                    .help("Allow lower sample rate, reduced encoder input precision, speaker relabelling or downmixing. The original audio is kept.")
                     .disabled(!options.aac || !mediaTypes.contains("audio"))
-                Text("If AAC needs a lower sample rate, lower input precision, or different speaker channels, allow the companion anyway. If off, skip that companion. The original audio is kept either way.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 16)
+                Toggle("Add Lossless Companions (\(options.losslessCodec))", isOn: $options.lossless)
+                    .help("Add ALAC for MP4 or FLAC for MKV without changing source sample rate, depth or speaker layout.")
+                    .disabled(!mediaTypes.contains("companion-" + options.losslessCodec.lowercased()))
+                Toggle("Replace Same-Format Sources (Move Originals to Trash)", isOn: $options.overwrite)
+                    .help("Verify same-container output before moving the original to Trash and saving under the original name.")
+                    .disabled(!sameFormat)
+                Toggle("Save Tagged Media and Sidecars", isOn: $options.package)
+                    .help("Embed metadata and save library files beside the MP4.")
+                    .disabled(options.format != "MP4")
+                VStack(alignment: .leading, spacing: 5) {
+                    Toggle("Look Up Catalog Metadata", isOn: $options.lookup)
+                        .help("Search a provider and review its matches before applying one.")
+                    Toggle("Download Catalog Artwork", isOn: $options.catalogArtwork)
+                        .help("Download available artwork from the selected catalog match.")
+                        .disabled(!options.lookup)
+                    Toggle("Generate Jellyfin Trickplay", isOn: $options.trickplay)
+                        .help("Create image previews for seeking in Jellyfin when the source supports it.")
+                }
+                .padding(.leading, 16)
+                .disabled(options.format != "MP4" || !options.package)
             }
-            .padding(.leading, 20)
-            Toggle("Add Lossless Companions (\(options.losslessCodec))", isOn: $options.lossless)
-                .help("Add ALAC for MP4 or FLAC for MKV without changing source sample rate, depth or speaker layout.")
-                .disabled(!mediaTypes.contains("companion-" + options.losslessCodec.lowercased()))
-            Toggle("Replace Same-Format Sources (Move Originals to Trash)", isOn: $options.overwrite)
-                .help("Verify same-container output before moving the original to Trash and saving under the original name.")
-                .disabled(!sameFormat)
-            Toggle("Save Tagged Media and Sidecars", isOn: $options.package)
-                .help("Embed metadata and save library files beside the MP4.")
-                .disabled(options.format != "MP4")
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle("Look Up Catalog Metadata", isOn: $options.lookup)
-                    .help("Search a provider and review its matches before applying one.")
-                Toggle("Download Catalog Artwork", isOn: $options.catalogArtwork)
-                    .help("Download available artwork from the selected catalog match.")
-                    .disabled(!options.lookup)
-                Toggle("Generate Jellyfin Trickplay", isOn: $options.trickplay)
-                    .help("Create image previews for seeking in Jellyfin when the source supports it.")
-            }
-            .padding(.leading, 20)
-            .disabled(options.format != "MP4" || !options.package)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .toggleStyle(.checkbox)
+    }
+}
+
+private enum WorkerDiagnostics {
+    static let folder = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/MacRemuxHelper", isDirectory: true)
+
+    static func termination(_ worker: Process) -> String {
+        if worker.terminationReason == .uncaughtSignal {
+            let number = worker.terminationStatus
+            let name = strsignal(number).map { String(cString: $0) } ?? "Unknown signal"
+            return "Worker terminated by signal \(number) (\(name))."
+        }
+        return "Worker exited with status \(worker.terminationStatus)."
+    }
+
+    static func reason(_ error: Error) -> String {
+        let error = error as NSError
+        return "\(error.domain) code \(error.code): \(error.localizedDescription)"
+    }
+
+    static func record(_ operation: String, reason: String, output: String = "") -> String {
+        let detail = "\(operation) failed. \(reason)"
+        let captured = output.isEmpty ? "" : "\n\nRecent worker output:\n\(output.suffix(32_000))"
+        let content = Data("\(Date()) \(appVersion) \(detail)\n\(captured)\n".utf8)
+        let manager = FileManager.default
+        let name = "worker-\(UUID().uuidString).log"
+        for directory in [folder, manager.temporaryDirectory] {
+            do {
+                try manager.createDirectory(at: directory, withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+                let file = directory.appendingPathComponent(name)
+                if manager.createFile(atPath: file.path, contents: content,
+                                      attributes: [.posixPermissions: 0o600]) {
+                    return "\(detail)\nDiagnostic log: \(file.path)"
+                }
+            } catch {
+                continue
+            }
+        }
+        return "\(detail)\nCould not save a diagnostic log."
     }
 }
 
@@ -175,6 +244,8 @@ final class Workflow: ObservableObject {
     @Published private(set) fileprivate var inspections: [URL: QueueInspection] = [:]
     @Published private(set) var progressValue = 0.0
     @Published private(set) var outputFolder: URL?
+    @Published var useSourceFolder = false
+    @Published private(set) var lastOutputFolders: [URL] = []
     @Published fileprivate var options = QueueOptions()
     @Published fileprivate var overrides: [URL: QueueOptions] = [:]
 
@@ -301,6 +372,7 @@ final class Workflow: ObservableObject {
         guard let script = engine else {
             inspectionFailures.append(contentsOf: files.filter { !inspectionFailures.contains($0) })
             status = "The app bundle is missing its remux engine."
+            transcript.append(WorkerDiagnostics.record("Inspecting files", reason: status) + "\n")
             return
         }
         inspecting = true
@@ -313,7 +385,10 @@ final class Workflow: ObservableObject {
                     let worker = Process()
                     let pipe = Pipe()
                     worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-                    worker.arguments = ["-B", script.path, "--queue-inspect", url.path]
+                    worker.arguments = ["-B", "-X", "faulthandler", script.path, "--queue-inspect", url.path]
+                    var environment = ProcessInfo.processInfo.environment
+                    environment["MEEDYA_APP_VERSION"] = appVersion
+                    worker.environment = environment
                     worker.standardOutput = pipe
                     worker.standardError = pipe
                     do {
@@ -327,10 +402,17 @@ final class Workflow: ObservableObject {
                         } else {
                             let detail = String(decoding: data, as: UTF8.self)
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
-                            failures.append((url, detail.isEmpty ? "No track information returned." : detail))
+                            let reason = worker.terminationStatus == 0
+                                ? "The worker returned no usable track information."
+                                : WorkerDiagnostics.termination(worker)
+                            let diagnostic = WorkerDiagnostics.record("Inspecting \(url.lastPathComponent)",
+                                                                      reason: reason, output: detail)
+                            failures.append((url, detail.isEmpty ? diagnostic : "\(diagnostic)\n\(detail)"))
                         }
                     } catch {
-                        failures.append((url, error.localizedDescription))
+                        let diagnostic = WorkerDiagnostics.record("Launching inspection for \(url.lastPathComponent)",
+                                                                  reason: WorkerDiagnostics.reason(error))
+                        failures.append((url, diagnostic))
                     }
                 }
                 return (found, failures)
@@ -355,8 +437,7 @@ final class Workflow: ObservableObject {
     }
 
     func openLogs() {
-        let folder = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/MacRemuxHelper", isDirectory: true)
+        let folder = WorkerDiagnostics.folder
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             NSWorkspace.shared.open(folder)
@@ -366,7 +447,9 @@ final class Workflow: ObservableObject {
     }
 
     func openOutput() {
-        if let outputFolder { NSWorkspace.shared.open(outputFolder) }
+        for folder in lastOutputFolders {
+            NSWorkspace.shared.open(folder)
+        }
     }
 
     private var engine: URL? {
@@ -379,19 +462,35 @@ final class Workflow: ObservableObject {
         runJobs([([source.path], source.lastPathComponent)], batch: false)
     }
 
-    func start() {
+    func chooseOutputFolder() {
         let picker = NSOpenPanel()
         picker.title = "Choose an output folder"
         picker.canChooseDirectories = true
         picker.canChooseFiles = false
+        picker.canCreateDirectories = true
+        picker.directoryURL = outputFolder
         guard picker.runModal() == .OK, let folder = picker.url else { return }
         outputFolder = folder
-        let skipped = sources.filter { !runnable.contains($0) }
+    }
+
+    func start() {
+        let ready = runnable
+        guard !ready.isEmpty, !running, !inspecting else { return }
+        if !useSourceFolder && outputFolder == nil {
+            chooseOutputFolder()
+            guard outputFolder != nil else { return }
+        }
+        let skipped = sources.filter { !ready.contains($0) }
         let preflight = skipped.map { "Skipped \($0.lastPathComponent): \(queueSummary(for: $0))" }
         var used: Set<String> = []
-        let jobs: [([String], String)] = runnable.compactMap { source in
+        var folders: [URL] = []
+        let jobs: [([String], String)] = ready.compactMap { source in
             guard let info = inspections[source] else { return nil }
             let selected = overrides[source] ?? options
+            let sourceFolder = source.deletingLastPathComponent()
+            let replacesOriginal = selected.overwrite && info.container == selected.format
+            let folder = useSourceFolder || replacesOriginal ? sourceFolder : outputFolder ?? sourceFolder
+            let folderKey = folder.resolvingSymlinksInPath().standardizedFileURL.path
             let types = info.capabilities
             let titles = [(selected.renameVideo, "video"), (selected.renameAudio, "audio"),
                           (selected.renameSubtitles, "subtitle")]
@@ -403,28 +502,37 @@ final class Workflow: ObservableObject {
             var sequence = 1
             let base = source.pathExtension.lowercased() == ext ? "\(stem) - remux" : stem
             var filename = "\(base).\(ext)"
-            while used.contains(filename.lowercased()) {
+            while used.contains(folderKey + "/" + filename.lowercased()) {
                 sequence += 1
                 filename = "\(base) \(sequence).\(ext)"
             }
-            used.insert(filename.lowercased())
+            if !replacesOriginal {
+                used.insert(folderKey + "/" + filename.lowercased())
+            }
             let job = RemuxJob(source: source.path, destination: folder.appendingPathComponent(filename).path,
                                subtitles: selected.includeSubtitles, cea_formats: cea,
                                aac: selected.aac && types.contains("audio"),
                                lossless: selected.lossless && types.contains("companion-" + selected.losslessCodec.lowercased()),
                                audio_changes: selected.audioChanges, titles: titles, package: selected.package,
-                               overwrite: selected.overwrite && info.container == selected.format,
+                               overwrite: replacesOriginal,
                                lookup: selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork)
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 return nil
             }
+            if !folders.contains(folder) { folders.append(folder) }
             return (["--job", json], source.lastPathComponent)
         }
+        lastOutputFolders = folders
         runJobs(jobs, batch: true, preflight: preflight)
     }
 
     private func runJobs(_ jobs: [([String], String)], batch: Bool, preflight: [String] = []) {
-        guard !running, !jobs.isEmpty, let script = engine else { return }
+        guard !running, !jobs.isEmpty else { return }
+        guard let script = engine else {
+            status = "The app bundle is missing its remux engine."
+            transcript.append(WorkerDiagnostics.record("Starting jobs", reason: status) + "\n")
+            return
+        }
         running = true
         transcript = preflight.isEmpty ? "" : preflight.joined(separator: "\n") + "\n"
         progressValue = 0
@@ -432,7 +540,7 @@ final class Workflow: ObservableObject {
             var failures = 0
             for (index, job) in jobs.enumerated() {
                 status = "\(index + 1) of \(jobs.count) · \(job.1)"
-                let success = await run(script, arguments: job.0) { fraction in
+                let success = await run(script, arguments: job.0, name: job.1) { fraction in
                     self.progressValue = max(self.progressValue, (Double(index) + fraction) / Double(jobs.count))
                     NSApplication.shared.dockTile.badgeLabel = "\(Int(self.progressValue * 100))%"
                 }
@@ -446,33 +554,61 @@ final class Workflow: ObservableObject {
         }
     }
 
-    private func run(_ script: URL, arguments: [String], update: (Double) -> Void) async -> Bool {
+    private func run(_ script: URL, arguments: [String], name: String, update: (Double) -> Void) async -> Bool {
         let worker = Process()
         let pipe = Pipe()
         worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        worker.arguments = ["-B", "-u", script.path] + arguments
+        worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, "--settings-input"] + arguments
+        let settingsPipe = Pipe()
+        let credentials: TVDBCredentials
+        do {
+            credentials = try TVDBCredentials.load()
+        } catch {
+            transcript.append(WorkerDiagnostics.record("Reading TheTVDB settings from Keychain",
+                                                        reason: WorkerDiagnostics.reason(error)) + "\n")
+            credentials = TVDBCredentials()
+        }
         var environment = ProcessInfo.processInfo.environment
         environment["MEEDYA_TITLE_DEFAULTS"] = TrackTitleDefaults.selected
+        environment["MEEDYA_APP_VERSION"] = appVersion
         worker.environment = environment
         worker.currentDirectoryURL = script.deletingLastPathComponent()
-        worker.standardInput = FileHandle.nullDevice
+        worker.standardInput = settingsPipe
         worker.standardOutput = pipe
         worker.standardError = pipe
+        var workerOutput = ""
+        var stage = "Launching the worker"
         do {
+            let settings = try JSONEncoder().encode(credentials)
             try worker.run()
+            stage = "Sending app settings to the worker"
             try? pipe.fileHandleForWriting.close()
+            try? settingsPipe.fileHandleForReading.close()
+            do {
+                defer { try? settingsPipe.fileHandleForWriting.close() }
+                try settingsPipe.fileHandleForWriting.write(contentsOf: settings)
+            }
+            stage = "Reading worker output"
             for try await line in pipe.fileHandleForReading.bytes.lines {
                 if line.hasPrefix("MEEDYA_PROGRESS="), let fraction = Double(line.dropFirst(16)) {
                     update(fraction)
                 } else {
+                    workerOutput.append(line + "\n")
+                    if workerOutput.count > 40_000 { workerOutput = String(workerOutput.suffix(32_000)) }
                     transcript.append(line + "\n")
                     if transcript.count > 40_000 { transcript = String(transcript.suffix(32_000)) }
                 }
             }
             worker.waitUntilExit()
-            return worker.terminationStatus == 0
+            guard worker.terminationStatus != 0 else { return true }
+            transcript.append(WorkerDiagnostics.record("Processing \(name)",
+                                                        reason: WorkerDiagnostics.termination(worker),
+                                                        output: workerOutput) + "\n")
+            return false
         } catch {
-            transcript.append(error.localizedDescription + "\n")
+            transcript.append(WorkerDiagnostics.record("\(stage) for \(name)",
+                                                        reason: WorkerDiagnostics.reason(error),
+                                                        output: workerOutput) + "\n")
             return false
         }
     }
@@ -575,46 +711,47 @@ struct MacRemuxHelperApp: App {
                 Button("Retry Inspection", action: workflow.retryInspection)
                     .disabled(workflow.inspecting || workflow.running)
             }
-            Button("Open Output Folder", action: workflow.openOutput)
-                .disabled(workflow.outputFolder == nil || workflow.running)
+            Button(workflow.lastOutputFolders.count > 1 ? "Open Output Folders" : "Open Output Folder",
+                   action: workflow.openOutput)
+                .disabled(workflow.lastOutputFolders.isEmpty || workflow.running)
             Button("Remux", action: workflow.start)
                 .keyboardShortcut(.defaultAction)
                 .disabled(workflow.runnable.isEmpty || workflow.running || workflow.inspecting)
         }
     }
 
-    var body: some Scene {
-        Window(appTitle, id: "main") {
-          VSplitView {
-          ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Button("Add Files…", action: workflow.addFiles).keyboardShortcut("o")
-                    Button("Clear", action: workflow.clear).disabled(workflow.sources.isEmpty)
-                    Spacer()
-                    Button("Advanced…", action: workflow.advanced)
-                    Button("Open Logs", action: workflow.openLogs)
-                }
-                .disabled(workflow.running || workflow.inspecting)
+    private var queueToolbar: some View {
+        HStack {
+            Button("Add Files…", action: workflow.addFiles).keyboardShortcut("o")
+            Button("Clear", action: workflow.clear).disabled(workflow.sources.isEmpty)
+            Spacer()
+            Button("Advanced…", action: workflow.advanced)
+            Button("Open Logs", action: workflow.openLogs)
+        }
+        .disabled(workflow.running || workflow.inspecting)
+    }
 
+    private var queueContents: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if workflow.sources.isEmpty || workflow.dropTargeted {
                 Label("Drop MKV or MP4 files here", systemImage: "arrow.down.to.line")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
-                    .padding(10)
+                    .padding(8)
                     .background(workflow.dropTargeted ? Color.accentColor.opacity(0.15) : Color.clear)
                     .overlay {
                         RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(workflow.dropTargeted ? Color.accentColor : Color.secondary.opacity(0.4),
+                            .strokeBorder(Color.secondary.opacity(0.4),
                                           style: StrokeStyle(lineWidth: 1, dash: [4]))
                     }
-                    .accessibilityHidden(workflow.running || workflow.inspecting)
-
-                if !workflow.sources.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
+            }
+            if !workflow.sources.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
                         ForEach(workflow.sources, id: \.self) { source in
                             HStack(alignment: .top) {
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(source.lastPathComponent).lineLimit(2)
                                     Text(workflow.queueSummary(for: source))
                                         .font(.caption)
@@ -625,50 +762,100 @@ struct MacRemuxHelperApp: App {
                                     workflow.draft = workflow.overrides[source] ?? workflow.options
                                     workflow.editor = QueueEditorSelection(source: source)
                                 }
-                                    .disabled(workflow.inspections[source] == nil)
+                                .disabled(workflow.inspections[source] == nil)
                             }
                         }
                     }
-                    .disabled(workflow.running || workflow.inspecting)
-                    QueueOptionControls(options: $workflow.options, mediaTypes: workflow.mediaTypes,
-                                        sameFormat: workflow.hasSameFormat)
-                    .disabled(workflow.running || workflow.inspecting)
                 }
+                .accessibilityLabel("Queued files")
+                .frame(height: workflow.sources.count == 1 ? 52 : 102)
 
-                ViewThatFits(in: .horizontal) {
-                    HStack {
-                        queueStatus.fixedSize(horizontal: true, vertical: false)
-                        Spacer()
-                        queueActions
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        queueStatus
-                        queueActions
-                    }
-                }
-                if workflow.running || workflow.progressValue > 0 {
-                    ProgressView(value: workflow.progressValue)
+                QueueOptionControls(options: $workflow.options, mediaTypes: workflow.mediaTypes,
+                                    sameFormat: workflow.hasSameFormat)
+            }
+        }
+        .disabled(workflow.running || workflow.inspecting)
+    }
+
+    private var destinationAndActions: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Toggle("Save in Same Folder as Source", isOn: $workflow.useSourceFolder)
+                Button("Choose Output Folder…", action: workflow.chooseOutputFolder)
+                    .disabled(workflow.useSourceFolder)
+                if let folder = workflow.outputFolder {
+                    Text(folder.path)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.secondary)
+                        .help(folder.path)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .padding(24)
-          }
-          .frame(minHeight: 180, maxHeight: .infinity, alignment: .topLeading)
-          RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
-              .frame(minHeight: 120, idealHeight: 200)
-          }
-          .frame(minWidth: 460, minHeight: 340, alignment: .topLeading)
-          .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: workflow.dropFiles)
-          .sheet(item: $workflow.editor) { selection in
-              if let inspection = workflow.inspections[selection.source] {
-                  QueueFileEditor(source: selection.source, inspection: inspection,
-                                  options: $workflow.draft) {
-                      workflow.overrides[selection.source] = $0
-                  }
-              }
-          }
+            .disabled(workflow.running)
+
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    queueStatus.fixedSize(horizontal: true, vertical: false)
+                    Spacer()
+                    queueActions
+                }
+                VStack(alignment: .leading, spacing: 7) {
+                    queueStatus
+                    queueActions
+                }
+            }
+            if workflow.running || workflow.progressValue > 0 {
+                ProgressView(value: workflow.progressValue)
+            }
         }
-        .defaultSize(width: 700, height: 620)
-        Settings { TrackTitleSettings() }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+    }
+
+    var body: some Scene {
+        Window(appTitle, id: "main") {
+            VStack(spacing: 0) {
+                queueToolbar
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                ScrollView {
+                    queueContents
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
+                }
+                .accessibilityLabel("Queue and shared options")
+                Divider()
+                destinationAndActions
+                Divider()
+                RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
+                    .frame(height: 130)
+                Divider()
+                Text(appVersion)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+            }
+            .frame(minWidth: 580, minHeight: 500, alignment: .topLeading)
+            .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: workflow.dropFiles)
+            .sheet(item: $workflow.editor) { selection in
+                if let inspection = workflow.inspections[selection.source] {
+                    QueueFileEditor(source: selection.source, inspection: inspection,
+                                    options: $workflow.draft) {
+                        workflow.overrides[selection.source] = $0
+                    }
+                }
+            }
+        }
+        .defaultSize(width: 760, height: 620)
+        Settings {
+            TabView {
+                TrackTitleSettings().tabItem { Label("Track Titles", systemImage: "tag") }
+                CatalogSettings().tabItem { Label("Catalogs", systemImage: "tv") }
+            }
+        }
     }
 }

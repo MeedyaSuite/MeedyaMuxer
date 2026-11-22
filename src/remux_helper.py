@@ -4,6 +4,7 @@ from copy import deepcopy
 from fractions import Fraction
 from functools import lru_cache
 import ctypes
+import faulthandler
 import filecmp
 from html import escape
 import hashlib
@@ -13,12 +14,15 @@ import os
 import re
 import shlex
 import shutil
+import signal
 from pathlib import Path
 import stat
 import subprocess
 import sys
 import tempfile
+import traceback
 import unicodedata
+from urllib.error import HTTPError, URLError
 from xml.etree import ElementTree
 
 import caption_tracks
@@ -41,7 +45,36 @@ def start_run_log():
     handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
     LOG.setLevel(logging.INFO)
     LOG.addHandler(handler)
+    faulthandler.enable(file=handler.stream)
+    if version := os.getenv('MEEDYA_APP_VERSION'):
+        LOG.info('App version: %s', version)
     return Path(name), handler
+
+
+def close_run_log(handler):
+    faulthandler.disable()
+    LOG.removeHandler(handler)
+    handler.stream.close()
+    handler.close()
+
+
+def report_failure(stage, error):
+    LOG.error('%s failed', stage, exc_info=(type(error), error, error.__traceback__))
+    print(f'{stage} failed: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
+    traceback.print_exception(type(error), error, error.__traceback__)
+
+
+def command_failure(executable, status, stderr):
+    if status < 0:
+        try:
+            name = signal.Signals(-status).name
+        except ValueError:
+            name = str(-status)
+        result = f'terminated by signal {name} ({-status})' if name != str(-status) else f'terminated by signal {-status}'
+    else:
+        result = f'exited with status {status}'
+    detail = stderr.strip()
+    return RuntimeError(f'{Path(executable).name} {result}.' + (f'\n{detail}' if detail else ''))
 
 
 def progress(message):
@@ -71,7 +104,7 @@ def tool(name):
 def run(*args):
     result = subprocess.run(args, capture_output=True, text=True)
     if result.returncode:
-        raise RuntimeError(result.stderr.strip() or f'{Path(args[0]).name} failed.')
+        raise command_failure(args[0], result.returncode, result.stderr)
     return result.stdout
 
 
@@ -99,9 +132,9 @@ def packet_hashes(path):
                 if 'stream_index' in fields and 'data_hash' in fields:
                     digest = hashes.setdefault(int(fields['stream_index']), hashlib.sha256())
                     digest.update(bytes.fromhex(fields['data_hash'].split(':', 1)[1]))
-            if process.wait():
+            if status := process.wait():
                 errors.seek(0)
-                raise RuntimeError(errors.read().strip() or 'Packet verification failed.')
+                raise command_failure(command[0], status, errors.read())
     return {index: digest.hexdigest() for index, digest in hashes.items()}
 
 
@@ -501,7 +534,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     if any(kind not in (608, 708) for kind in cea_formats) or len(set(cea_formats)) != len(cea_formats):
         raise ValueError('Select CEA-608, CEA-708, or both.')
     if cea_companions and (extension != '.mp4' or replace_revision is not None):
-        raise RuntimeError('Adding CEA captions requires a new MP4.')
+        raise RuntimeError('Adding separate CEA caption tracks requires a new MP4.')
     if mkv_subtitle_codec and (extension != '.mkv' or mkv_subtitle_codec not in {'subrip', 'ass'}):
         raise RuntimeError('Choose MKV for SRT or ASS subtitle companions.')
     auto_titles = title_types(auto_titles)
@@ -931,9 +964,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                         key, _, value = line.strip().partition('=')
                         if key == 'out_time_us' and duration > 0 and value.lstrip('-').isdigit():
                             update_progress(min(0.75, max(0, int(value) / 1_000_000 / duration * 0.75)))
-                    if process.wait():
+                    if status := process.wait():
                         errors.seek(0)
-                        raise RuntimeError(errors.read().strip() or 'FFmpeg muxing failed.')
+                        raise command_failure(command[0], status, errors.read())
             update_progress(0.75)
         else:
             run(*command, '-f', muxer, '-n', str(partial))
@@ -3215,16 +3248,16 @@ def caption_attachment_ui(source, log_path):
         confirm_completion('Verified captions', message, Path(path).parent, log_path)
 
 
-def choose_catalog_result(prompt, rows):
+def choose_catalog_result(prompt, rows, confirm="Use Match"):
     if not rows:
         dialog('display dialog (item 1 of argv) buttons {"OK"}', 'No matching catalog entries were found.')
         return None
     labels = [f'{index + 1}. {" ".join(label.split())}' for index, label in enumerate(rows)]
     selected = dialog(
-        'set picked to choose from list (items 2 thru -1 of argv) with prompt (item 1 of argv) '
-        'OK button name "Use Match" cancel button name "Skip"\n'
+        'set picked to choose from list (items 3 thru -1 of argv) with prompt (item 1 of argv) '
+        'OK button name (item 2 of argv) cancel button name "Skip"\n'
         'if picked is false then return ""\nreturn item 1 of picked',
-        prompt, *labels)
+        prompt, confirm, *labels)
     return labels.index(selected) if selected in labels else None
 
 
@@ -3243,19 +3276,171 @@ def apply_filename_episode(record, episode):
                 record['title'] = episode['title']
 
 
-def lookup_library_metadata(record):
+def catalog_search_phrase(prompt, default):
+    answer = dialog('return text returned of (display dialog (item 1 of argv) '
+                    'default answer (item 2 of argv) buttons {"Skip", "Search"} '
+                    'default button "Search" cancel button "Skip")', prompt, default)
+    return (answer or '').strip()
+
+
+def catalog_lookup_failed(provider, error, retry=False):
+    # Catalog errors may include request or response data. Record the failure
+    # class, safe status information and call sites without logging that data.
+    reason = type(error).__name__
+    if isinstance(error, HTTPError):
+        reason += f' HTTP {error.code}'
+    elif isinstance(error, URLError):
+        reason += f' ({type(error.reason).__name__})'
+        if isinstance(error.reason, OSError) and error.reason.errno is not None:
+            reason += f' errno {error.reason.errno}'
+    elif isinstance(error, OSError) and error.errno is not None:
+        reason += f' errno {error.errno}'
+    elif isinstance(error, json.JSONDecodeError):
+        reason += f' at line {error.lineno}, column {error.colno}'
+    locations = ' → '.join(f'{Path(frame.filename).name}:{frame.lineno} {frame.name}'
+                           for frame in traceback.extract_tb(error.__traceback__))
+    LOG.warning('%s catalog lookup failed: %s. %s', provider, reason, locations)
+    print(f'{provider} catalog lookup failed: {reason}. See the saved run log.', file=sys.stderr, flush=True)
+    detail = f'{error} ' if isinstance(error, ValueError) and str(error).startswith('The Apple entry ') else ''
+    dialog('display dialog (item 1 of argv) buttons {"OK"}',
+           f'{detail}{provider} lookup could not be completed. Check the connection, dataset or credentials. '
+           + ('You can retry or continue using the existing metadata.' if retry else
+              'The package will use the metadata available from other sources.'))
+
+
+def apply_apple_match(record, entry):
     episode = record['type'] == 'episode'
-    other = 'TheTVDB' if episode else 'IMDb'
+    for key, value in (('title', entry.get('trackName')),
+                       ('show', entry.get('showName') if episode else None),
+                       ('date', (entry.get('releaseDate') or '')[:10]),
+                       ('plot', entry.get('longDescription') or entry.get('shortDescription')),
+                       ('director', None if episode else entry.get('artistName'))):
+        if value:
+            record[key] = value
+    if entry.get('trackId'):
+        record.setdefault('ids', {})['apple'] = str(entry['trackId'])
+    if entry.get('appleTVId'):
+        record.setdefault('ids', {})['apple_tv'] = entry['appleTVId']
+    if entry.get('trackViewUrl'):
+        record.setdefault('sources', {})['apple'] = entry['trackViewUrl']
+    if entry.get('trackExplicitness') == 'notExplicit':
+        record['apple_advisory'] = 0
+    if not episode and entry.get('contentAdvisoryRating') == 'PG-13' and not record.get('apple_classification'):
+        record.update(apple_classification='mpaa|PG-13|300|', certification='PG-13')
+    if entry.get('primaryGenreName') and (episode or not record.get('genres')):
+        record['genres'] = [entry['primaryGenreName']]
+    if episode and entry.get('seasonArtwork'):
+        season = record['season']
+        role = f'season{season:02d}-poster' if season else 'season-specials-poster'
+        record.setdefault('catalog_artwork', {})[role] = entry['seasonArtwork']
+    if entry.get('artworkUrl100'):
+        artwork = record.setdefault('catalog_artwork', {})
+        if episode:
+            artwork['poster'] = entry['artworkUrl100']
+        else:
+            artwork.setdefault('poster', entry['artworkUrl100'])
+
+
+def find_apple_episode(phrase, show, season, number):
+    progress(f'Checking Apple TV for {show} S{season:02}E{number:02}…')
+    entries = library.search_apple_episode(phrase, season, number)
+    if not entries:
+        dialog('display dialog (item 1 of argv) buttons {"OK"}',
+               'Apple TV returned no matching episodes. You can use a public Apple TV episode link '
+               'or numeric catalog ID on another lookup.')
+        return None
+    selection = choose_catalog_result(f'Check the title and show against {show} S{season:02}E{number:02}.', [
+        f'{entry["trackName"]} · {entry.get("showName") or entry.get("collectionName") or ""} '
+        f'· S{entry["season"]:02}E{entry["episode"]:02} · {(entry.get("releaseDate") or "")[:10]} '
+        f'· {entry.get("trackId") or entry["appleTVId"]}' for entry in entries])
+    if selection is None:
+        return None
+    entry = entries[selection]
+    if library.apple_episode_numbers(entry) != (season, number):
+        raise ValueError('The Apple entry episode number differs from the file.')
+    return entry
+
+
+# The app sends the saved credentials on a private pipe at worker startup.
+# The standalone Terminal launcher has no app settings.
+tvdb_credentials = ('', '')
+
+
+def lookup_tvdb_episode(record, phrase, season, number):
+    key, pin = tvdb_credentials
+    if not key:
+        return
+    token = library.tvdb_login(key, pin)
+    series = library.tvdb_series(token, phrase)
+    selection = choose_catalog_result('Choose the show in TheTVDB.', [
+        f'{row["name"]} · {row.get("year", "")} · {row["tvdb_id"]}' for row in series])
+    if selection is None:
+        return
+    show = series[selection]
+    entries = library.tvdb_episodes(token, show['tvdb_id'], season, number)
+    selection = choose_catalog_result('Confirm the episode in TheTVDB aired order.', [
+        f'{show["name"]} S{season:02}E{number:02} · {row["name"]} · {row.get("aired", "")}'
+        for row in entries])
+    if selection is None:
+        return
+    entry = entries[selection]
+    record.setdefault('ids', {}).update(tvdb=str(entry['id']), tvdb_series=str(show['tvdb_id']))
+    record.setdefault('sources', {})['tvdb'] = f'https://thetvdb.com/dereferrer/episode/{entry["id"]}'
+    record.update(show=show['name'], title=entry['name'])
+    for key, value in (('date', entry.get('aired')), ('plot', entry.get('overview'))):
+        if value:
+            record[key] = value
+
+
+def lookup_episode_metadata(record, allow_manual_id):
+    choices = ['Apple TV']
+    prompt = 'Choose which catalog to search. Add an API key in the app’s Catalogs settings to enable TheTVDB.'
+    if tvdb_credentials[0]:
+        choices.extend(['TheTVDB', 'Apple TV and TheTVDB'])
+        prompt = ('Choose which catalogs to search. When both are selected, Apple TV values take precedence '
+                  'and TheTVDB fills gaps.')
+    manual = 'Enter a TheTVDB ID Manually'
+    if allow_manual_id:
+        choices.append(manual)
+    selection = choose_catalog_result(f'{prompt} Skip keeps the current metadata.', choices, confirm='Continue')
+    if selection is None:
+        return
+    selected = choices[selection]
+    if selected == manual:
+        return enter_catalog_id(record, 'tvdb', r'[0-9]+')
+
+    show = record.get('show', '')
+    season, number = record['season'], record['episode']
+    apple = None
+    if selected in ('Apple TV', 'Apple TV and TheTVDB'):
+        phrase = catalog_search_phrase(
+            f'Search Apple TV for the show in S{season:02}E{number:02}, or enter a catalog ID or Apple TV URL.', show)
+        if phrase:
+            try:
+                apple = find_apple_episode(phrase, show, season, number)
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                catalog_lookup_failed('Apple TV', error)
+    if selected in ('TheTVDB', 'Apple TV and TheTVDB'):
+        phrase = catalog_search_phrase(f'Search TheTVDB for the show in S{season:02}E{number:02}.',
+                                       (apple or {}).get('showName') or show)
+        if phrase:
+            try:
+                lookup_tvdb_episode(record, phrase, season, number)
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                catalog_lookup_failed('TheTVDB', error)
+    if apple:
+        apply_apple_match(record, apple)
+
+
+def lookup_library_metadata(record, allow_manual_id=False):
+    if record['type'] == 'episode':
+        return lookup_episode_metadata(record, allow_manual_id)
     used = set()
     full_title = record['title']
-    if not episode:
-        clean = re.match(r'^(.+?\s*\((?:19|20)\d{2}\))(?:\s+-\s+.*)?$', full_title)
-        if clean:
-            full_title = clean[1]
-    defaults = {'Apple': record.get('show', '') if episode else re.sub(r'\s*\(\d{4}\)$', '', full_title),
-                other: record.get('show', '') if episode else full_title}
-    if not episode:
-        defaults['TMDB'] = full_title
+    clean = re.match(r'^(.+?\s*\((?:19|20)\d{2}\))(?:\s+-\s+.*)?$', full_title)
+    if clean:
+        full_title = clean[1]
+    defaults = {'Apple': re.sub(r'\s*\(\d{4}\)$', '', full_title), 'IMDb': full_title, 'TMDB': full_title}
     while len(used) < len(defaults):
         providers = [provider for provider in defaults if provider not in used]
         if len(providers) == 3:
@@ -3270,64 +3455,27 @@ def lookup_library_metadata(record):
         if not choice or choice == 'Done':
             return
         provider = choice.removeprefix('Search ')
-        phrase = dialog('return text returned of (display dialog (item 1 of argv) '
-                        'default answer (item 2 of argv) buttons {"Skip", "Search"} '
-                        'default button "Search" cancel button "Skip")',
-                        (f"Search {provider} for the show in S{record['season']:02}E{record['episode']:02}"
-                         if episode else f'Search {provider} by title') + (' or enter a catalog ID or Apple TV URL'
-                                                       if provider == 'Apple' else ''),
-                        defaults[provider])
-        if not phrase or not phrase.strip():
+        phrase = catalog_search_phrase(
+            f'Search {provider} by title' + (' or enter a catalog ID or Apple TV URL' if provider == 'Apple' else ''),
+            defaults[provider])
+        if not phrase:
             used.add(provider)
             continue
-        phrase = defaults[provider] = phrase.strip()
+        defaults[provider] = phrase
         try:
             if provider == 'Apple':
-                if episode:
-                    progress(f'Checking Apple TV for {record["show"]} S{record["season"]:02}E{record["episode"]:02}…')
-                entries = (library.search_apple_episode(phrase, record['season'], record['episode'])
-                           if episode else library.search_apple(phrase))
+                entries = library.search_apple(phrase)
                 if not entries:
                     dialog('display dialog (item 1 of argv) buttons {"OK"}',
                            'Apple returned no results. Try another title or paste a public Apple TV link. '
                            'You can also enter a numeric Apple catalog ID.')
                     continue
-                labels = [f'{entry["trackName"]} · {entry.get("collectionName") or entry.get("artistName", "")}'
-                          + (f' · S{entry["season"]:02}E{entry["episode"]:02} ' if episode else ' ')
-                          + f'· {entry.get("releaseDate", "")[:10]} · {entry.get("trackId") or entry["appleTVId"]}'
-                          for entry in entries]
-                heading = (f'Check the title and show against {record.get("show", "")} '
-                           f'S{record.get("season") or 0:02}E{record.get("episode") or 0:02}.'
-                           if episode else 'Choose the matching Apple movie.')
-                selection = choose_catalog_result(heading, labels)
+                selection = choose_catalog_result('Choose the matching Apple movie.', [
+                    f'{entry["trackName"]} · {entry.get("collectionName") or entry.get("artistName", "")} '
+                    f'· {(entry.get("releaseDate") or "")[:10]} · {entry.get("trackId") or entry["appleTVId"]}'
+                    for entry in entries])
                 if selection is not None:
-                    entry = entries[selection]
-                    if episode and library.apple_episode_numbers(entry) != (
-                            record.get('season'), record.get('episode')):
-                        raise ValueError('The Apple TV episode number differs from the file.')
-                    record['title'] = entry['trackName']
-                    for key, value in (('date', entry.get('releaseDate', '')[:10]),
-                                       ('plot', entry.get('longDescription') or entry.get('shortDescription')),
-                                       ('director', None if episode else entry.get('artistName'))):
-                        if value:
-                            record[key] = value
-                    if entry.get('trackId'):
-                        record.setdefault('ids', {})['apple'] = str(entry['trackId'])
-                    if entry.get('appleTVId'):
-                        record.setdefault('ids', {})['apple_tv'] = entry['appleTVId']
-                    if entry.get('trackViewUrl'):
-                        record.setdefault('sources', {})['apple'] = entry['trackViewUrl']
-                    if entry.get('trackExplicitness') == 'notExplicit':
-                        record['apple_advisory'] = 0
-                    if not episode and entry.get('contentAdvisoryRating') == 'PG-13' and not record.get('apple_classification'):
-                        record.update(apple_classification='mpaa|PG-13|300|', certification='PG-13')
-                    if entry.get('primaryGenreName') and not record.get('genres'):
-                        record['genres'] = [entry['primaryGenreName']]
-                    if episode and entry.get('seasonArtwork'):
-                        role = f'season{record["season"]:02d}-poster' if record['season'] else 'season-specials-poster'
-                        record.setdefault('catalog_artwork', {})[role] = entry['seasonArtwork']
-                    if entry.get('artworkUrl100'):
-                        record.setdefault('catalog_artwork', {}).setdefault('poster', entry['artworkUrl100'])
+                    apply_apple_match(record, entries[selection])
                     used.add(provider)
             elif provider == 'IMDb':
                 dataset = Path.home() / 'Library/Application Support/MacRemuxHelper/title.basics.tsv.gz'
@@ -3389,49 +3537,24 @@ def lookup_library_metadata(record):
                     current = record.setdefault('parental_age_rating', {'schema_version': 1, 'ratings': []})['ratings']
                     current.extend(item for item in ratings if item not in current)
                 used.add(provider)
-            else:
-                key = os.getenv('TVDB_API_KEY') or dialog(
-                    'return text returned of (display dialog "Enter your TheTVDB API key" '
-                    'default answer "" with hidden answer buttons {"Skip", "Continue"} '
-                    'default button "Continue" cancel button "Skip")')
-                if not key or not key.strip():
-                    used.add(provider)
-                    continue
-                pin = os.getenv('TVDB_PIN')
-                if pin is None:
-                    pin = dialog('return text returned of (display dialog "TheTVDB subscriber PIN (optional)" '
-                                 'default answer "" with hidden answer buttons {"Skip", "Continue"} '
-                                 'default button "Continue" cancel button "Skip")')
-                token = library.tvdb_login(key.strip(), (pin or '').strip())
-                series = library.tvdb_series(token, phrase)
-                selection = choose_catalog_result('Choose the show in TheTVDB.',
-                                                  [f'{row["name"]} · {row.get("year", "")} · {row["tvdb_id"]}'
-                                                   for row in series])
-                if selection is None:
-                    continue
-                show = series[selection]
-                season, number = int(record['season']), int(record['episode'])
-                entries = library.tvdb_episodes(token, show['tvdb_id'], season, number)
-                selection = choose_catalog_result('Confirm the episode in TheTVDB aired order.',
-                                                  [f'{show["name"]} S{season:02}E{number:02} · {row["name"]} '
-                                                   f'· {row.get("aired", "")}' for row in entries])
-                if selection is not None:
-                    entry = entries[selection]
-                    record.setdefault('ids', {})['tvdb'] = str(entry['id'])
-                    record['ids']['tvdb_series'] = str(show['tvdb_id'])
-                    record.setdefault('sources', {})['tvdb'] = f'https://thetvdb.com/dereferrer/episode/{entry["id"]}'
-                    record['show'] = show['name']
-                    record['title'] = entry['name']
-                    for key, value in (('date', entry.get('aired')), ('plot', entry.get('overview'))):
-                        if value:
-                            record[key] = value
-                    used.add(provider)
         except (OSError, ValueError, TypeError, KeyError) as error:
-            LOG.info('%s catalog lookup failed (%s).', provider, type(error).__name__)
-            dialog('display dialog (item 1 of argv) buttons {"OK"}',
-                   (f'{error} ' if isinstance(error, ValueError) and str(error).startswith('The Apple entry ') else '') +
-                   f'{provider} lookup could not be completed. Check the connection, dataset or credentials. '
-                   'You can retry or continue using the existing metadata.')
+            catalog_lookup_failed(provider, error, retry=True)
+
+
+def enter_catalog_id(record, provider, pattern):
+    previous = str(record.get('ids', {}).get(provider, ''))
+    value = dialog('return text returned of (display dialog (item 1 of argv) '
+                   'default answer (item 2 of argv) buttons {"Cancel", "Continue"} '
+                   'default button "Continue" cancel button "Cancel")',
+                   f'{provider.upper()} ID (optional)', previous)
+    if value is None:
+        return False
+    value = value.strip()
+    if value and not re.fullmatch(pattern, value):
+        raise ValueError(f'Unexpected {provider.upper()} ID.')
+    if value:
+        record.setdefault('ids', {})[provider] = value
+    return True
 
 
 def library_ui(source, log_path):
@@ -3450,24 +3573,12 @@ def library_ui(source, log_path):
                 record.update(episode)
     elif record['type'] == 'episode':
         apply_filename_episode(record, library.episode_from_filename(source))
-    lookup_library_metadata(record)
-    for provider, pattern in (('tmdb', r'[0-9]+'), ('imdb', r'tt[0-9]+'), ('tvdb', r'[0-9]+')):
-        if provider == 'tvdb' and record['type'] != 'episode':
-            continue
-        if provider in ('tmdb', 'imdb') and record['type'] == 'episode':
-            continue
-        previous = str(record.get('ids', {}).get(provider, ''))
-        value = dialog('return text returned of (display dialog (item 1 of argv) '
-                       'default answer (item 2 of argv) buttons {"Cancel", "Continue"} '
-                       'default button "Continue" cancel button "Cancel")',
-                       f'{provider.upper()} ID (optional)', previous)
-        if value is None:
-            return
-        value = value.strip()
-        if value and not re.fullmatch(pattern, value):
-            raise ValueError(f'Unexpected {provider.upper()} ID.')
-        if value:
-            record.setdefault('ids', {})[provider] = value
+    if lookup_library_metadata(record, allow_manual_id=True) is False:
+        return
+    if record['type'] == 'movie':
+        for provider, pattern in (('tmdb', r'[0-9]+'), ('imdb', r'tt[0-9]+')):
+            if not enter_catalog_id(record, provider, pattern):
+                return
 
     assets = library.local_artwork(source)
     catalog_images = record.pop('catalog_artwork', {})
@@ -3861,7 +3972,7 @@ def main(source_path=None):
                 captions = dialog('return button returned of (display dialog (item 1 of argv) '
                                   'buttons {"Cancel", "Timed Text Only", "Also Add CEA"} '
                                   'default button "Timed Text Only" cancel button "Cancel")',
-                                  'Also encode CEA-708 and CEA-608 for the timed-text tracks? '
+                                  'Also create separate CEA-708 and CEA-608 tracks from the timed text? '
                                   'This requires GStreamer. CEA uses standard placement and does not carry the '
                                   'bitmap cue positions or sampled colours. The timed-text track still keeps its '
                                   'reviewed placement and styles.')
@@ -3940,16 +4051,13 @@ def main(source_path=None):
         output = Path(destination).resolve()
         confirm_completion('Verified remux', message, output.parent, log_path)
     except Exception as exc:
-        LOG.exception('Operation failed')
-        print(str(exc), file=sys.stderr, flush=True)
+        report_failure('Advanced workflow', exc)
         dialog('display dialog (item 1 of argv) with title "Meedya Remux Helper for Mac" '
                'buttons {"OK"} with icon caution', f'{str(exc)[:1500]}\n\nLog: {log_path}')
         raise SystemExit(1)
     finally:
         LOG.info('Session ended.')
-        LOG.removeHandler(log_handler)
-        log_handler.stream.close()
-        log_handler.close()
+        close_run_log(log_handler)
 
 
 def trash_original_and_publish(staged, source, revision):
@@ -4044,14 +4152,18 @@ def queued_lossless_companions(movie, codec, report):
 
 
 def run_native_job(job):
-    source = Path(job['source']).absolute()
-    destination = Path(job['destination']).resolve()
-    extension = destination.suffix.lower()
     log_path, handler = start_run_log()
     progress(f'Run log: {log_path}')
+    stage_name = 'Preparing the remux job'
     try:
+        source = Path(job['source']).absolute()
+        destination = Path(job['destination']).resolve()
+        extension = destination.suffix.lower()
+        progress(f'Job options: {json.dumps(job, ensure_ascii=False)}')
+        stage_name = 'Checking dependencies'
         if not check_dependencies():
             raise RuntimeError('FFmpeg installation was cancelled.')
+        stage_name = 'Inspecting the input and checking compatibility'
         movie = probe(source)
         overwrite = bool(job.get('overwrite') and source.suffix.lower() == extension
                          and same_container(movie, extension))
@@ -4064,7 +4176,6 @@ def run_native_job(job):
         include = job['subtitles']
         bitmap = [s for s in subtitles if s.get('codec_name') in BITMAP_SUBTITLE_CODECS]
         mp4 = extension == '.mp4'
-        progress(f'Job options: {json.dumps(job, ensure_ascii=False)}')
         progress(describe(movie))
         compatible_streams = [stream for stream in movie['streams']
                               if include or stream['codec_type'] != 'subtitle']
@@ -4094,6 +4205,7 @@ def run_native_job(job):
                     approved[(stream['index'], 'aac')] = target
         def fraction(value):
             print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)
+        stage_name = 'Preparing tracks and staging files'
         with tempfile.TemporaryDirectory(prefix='.meedya-job-', dir=destination.parent) as folder:
             stage = Path(folder)
             drafts, positions = {}, {}
@@ -4134,6 +4246,7 @@ def run_native_job(job):
             work.mkdir()
             target = (work / f'{destination.stem} - remux{extension}' if overwrite
                       else work / destination.name if package else destination)
+            stage_name = 'Remuxing and verifying tracks'
             message = remux(source, target, progress, aac_actions=audio, approved_audio_changes=approved,
                             alac_tracks=lossless if mp4 else None, flac_tracks=lossless if not mp4 else None,
                             auto_titles=job['titles'], pgs_sidecars=bool(mp4 and include and bitmap),
@@ -4142,6 +4255,7 @@ def run_native_job(job):
                             update_progress=fraction, bitmap_ocr_results=bitmap_results)
             fraction(0.9)
             if package:
+                stage_name = 'Preparing library metadata and artwork'
                 record = library.from_embedded(target)
                 apply_filename_episode(record, library.episode_from_filename(source))
                 if job.get('lookup'):
@@ -4168,14 +4282,17 @@ def run_native_job(job):
                             progress(f'Could not download {role} artwork. {error}')
                 output = stage / 'package'
                 progress('Writing and verifying the library package…')
+                stage_name = 'Writing and verifying the library package'
                 library.package(target, output, record, probe, artwork,
                                 preview=queued_preview if job.get('trickplay') else None,
                                 faststart=tool('qt-faststart'),
                                 subtitle_sidecars=target.with_name(target.name + '.subtitles'))
                 publish = (lambda media: trash_original_and_publish(media, source, revision)) if overwrite else None
+                stage_name = 'Publishing the verified library package'
                 library.publish_flat_package(output, destination.parent, destination.name, publish)
                 progress(f'Tagged media and sidecars saved beside each other: {destination}')
             elif overwrite:
+                stage_name = 'Replacing the original with the verified remux'
                 sidecars = target.with_name(target.name + '.subtitles')
                 final_sidecars = destination.with_name(destination.name + '.subtitles')
                 if sidecars.is_dir():
@@ -4196,16 +4313,18 @@ def run_native_job(job):
                 progress(message)
         fraction(1)
     except Exception as error:
-        LOG.exception('Operation failed')
-        print(str(error), file=sys.stderr, flush=True)
+        report_failure(stage_name, error)
         raise SystemExit(1)
     finally:
-        LOG.removeHandler(handler)
-        handler.stream.close()
-        handler.close()
+        close_run_log(handler)
 
 
-if __name__ == '__main__':
+def dispatch():
+    global tvdb_credentials
+    if sys.argv[1:2] == ['--settings-input']:
+        del sys.argv[1]
+        settings = json.load(sys.stdin)
+        tvdb_credentials = (settings['key'].strip(), settings['pin'].strip())
     if len(sys.argv) == 3 and sys.argv[1] == '--job':
         run_native_job(json.loads(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] in ('--inspect', '--queue-inspect'):
@@ -4213,3 +4332,22 @@ if __name__ == '__main__':
         print(json.dumps(info if sys.argv[1] == '--queue-inspect' else info['capabilities']))
     else:
         main(sys.argv[1] if len(sys.argv) > 1 else None)
+
+
+
+if __name__ == '__main__':
+    try:
+        dispatch()
+    except Exception as error:
+        operation = 'Inspecting the input file' if sys.argv[1:2] in (['--inspect'], ['--queue-inspect']) else 'Starting the worker'
+        try:
+            log_path, handler = start_run_log()
+        except OSError:
+            report_failure(operation, error)
+        else:
+            try:
+                print(f'Run log: {log_path}', file=sys.stderr, flush=True)
+                report_failure(operation, error)
+            finally:
+                close_run_log(handler)
+        raise SystemExit(1)

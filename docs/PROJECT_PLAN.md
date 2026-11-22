@@ -1,6 +1,6 @@
 # MacRemuxHelper project plan
 
-The [project outline](PROJECT_OUTLINE.md) defines the scope and acceptance criteria. The [README](README.md) lists prerequisites. The [handoff](HANDOFF.md) records the current branch, review boundary and next action. GitHub issues track open work and decisions.
+The [project outline](PROJECT_OUTLINE.md) defines the scope and acceptance criteria. The [README](../README.md) lists prerequisites. The [handoff](HANDOFF.md) records the current branch, review boundary and next action. GitHub issues track open work and decisions.
 
 For each package, use a capable lower-cost model at medium effort to gather facts and implement. Use the strongest tier at high effort for design and independent review. Keep one active planning agent at a time. Run the checks for real before reporting that a workflow passed.
 
@@ -226,3 +226,51 @@ The queue accepts MKV and MP4 file drops, filters directories and duplicates, an
 The queue and Run Log are separate scrolling panes with a movable divider and an optional follow toggle. The live app exposed both scroll areas and the follow toggle worked. Apple TV lookup validates season and episode for show search, direct URLs and numeric IDs. The live catalog matched the reported filename as S03E07 and rejected the S03E05 ID for that job. Manual scrolling through a long live run was not exercised.
 
 Selecting AAC companions now defaults parameter changes on in shared and per-file options. Users can turn the dependent option off after selecting AAC.
+
+## Repository layout and local build
+
+The implementation lives in `src/`, project documents live in `docs/`, and `BuildApp.command` creates the ignored `build/` directory. Both launchers are available at the repository root. Each standard build replaces the same local app after signing and verification. GitHub tracks app verification and the MKV-to-MP4 fixture failures. [#13](https://github.com/MeedyaSuite/MacRemuxHelper/issues/13) · [#17](https://github.com/MeedyaSuite/MacRemuxHelper/issues/17)
+
+Local build and layout checks passed on 22 November 2026. Landing awaits independent review.
+
+## Queue output destination
+
+The queue can choose a shared output folder before files are added. The source-folder checkbox overrides that folder for every input and preserves the shared choice for later use. Same-format replacement still writes at the original path.
+
+Implemented locally. Landing awaits independent review.
+
+## Episode catalog selection
+
+Choose Apple TV, TheTVDB, or both in one prompt. Confirm the episode matches from the selected catalogs. Apple TV fields take precedence, and TheTVDB adds missing fields and its episode and series IDs. Advanced packaging offers manual TheTVDB episode ID entry in the same chooser.
+
+Implemented locally. Landing awaits independent review.
+
+## Large Apple catalog IDs
+
+Preserve the exact catalog ID in embedded library metadata and the package manifest. Write the native MP4 catalog tag for IDs in range and remove any stale native tag when the reviewed ID is too large for it.
+
+Fixed locally. Landing awaits independent review.
+
+## TheTVDB credentials
+
+Save the API key and optional subscriber PIN in the Mac app’s Catalogs settings. The app reads them from Keychain for lookups and only offers TheTVDB when a key is saved. Clearing the key disables API lookup. Manual episode IDs remain available in Advanced packaging.
+
+Implemented locally. Landing awaits independent review.
+
+## Failure diagnostics
+
+Record the failed worker step, Python traceback, tool exit status or signal, and recent tool output. Keep provider credentials and request bodies out of diagnostics. Use macOS crash reports for crashes of the app itself.
+
+Local failure, crash and successful-export checks passed. Landing awaits independent review.
+
+## Version and CEA controls
+
+Show the app version and UTC build ID below both scroll areas and record the same label in app-created logs. Explain unavailable CEA controls beside the toggles. Creating separate CEA tracks requires MP4 output, retained subtitles and an eligible track. In-band CEA data stays with the copied video in MKV.
+
+Implemented locally. Landing awaits independent review.
+
+## Compact queue layout
+
+Group the shared and per-file options in two columns. Keep the destination and job controls above a short, fixed Run Log. Let longer queues and the Run Log scroll independently.
+
+Implemented locally. Landing awaits independent review.

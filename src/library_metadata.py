@@ -327,8 +327,12 @@ def write_mp4(path, record, resolution, cover=None):
                            ('show', b'tvsh'), ('network', b'tvnn')]:
             if record.get(field):
                 changes[key] = data(record[field])
-        if record.get('ids', {}).get('apple'):
-            changes[b'cnID'] = data(struct.pack('>I', int(record['ids']['apple'])), 21)
+        apple_id = record.get('ids', {}).get('apple')
+        if apple_id:
+            number = int(apple_id)
+            # Keep the full ID in the embedded library metadata. The native
+            # cnID is a four-byte field, so remove a stale cnID when it cannot represent this match.
+            changes[b'cnID'] = data(struct.pack('>I', number), 21) if 0 < number <= 0xffffffff else None
         if cover is not None:
             if cover.startswith(b'\xff\xd8'):
                 changes[b'covr'] = data(cover, 13)
@@ -400,7 +404,8 @@ def write_mp4(path, record, resolution, cover=None):
                 if identity(payload) in managed:
                     continue
             keep.append((key, payload))
-        ilst = encode_boxes(keep + list(changes.items()) + additions)
+        written = [(key, payload) for key, payload in changes.items() if payload is not None]
+        ilst = encode_boxes(keep + written + additions)
         updated_meta = bytes(4) + encode_boxes((k, ilst if k == b'ilst' else v) for k, v in meta)
         replaced = [(k, updated_meta if index == apple_index else v)
                     for index, (k, v) in enumerate(body)]
@@ -572,7 +577,10 @@ def search_apple_episode(show, season, episode):
         for entry in search_apple(show, episode=True):
             numbers = apple_episode_numbers(entry)
             if numbers == (season, episode):
-                matched.append(dict(entry, season=season, episode=episode))
+                collection = re.fullmatch(r'(.+?)[ ,:–-]+(?:Season|Series)\s+\d+',
+                                          entry.get('collectionName') or '', re.I)
+                matched.append(dict(entry, season=season, episode=episode,
+                                    showName=entry.get('showName') or (collection[1] if collection else None)))
         if not matched:
             raise ValueError(f'The Apple entry could not be verified as S{season:02}E{episode:02}.')
         return matched
@@ -598,7 +606,7 @@ def search_apple_episode(show, season, episode):
                     and apple_episode_numbers(entry) == (season, episode)
                     and entry.get('trackName') and entry.get('trackId')):
                 found[entry['trackId']] = dict(entry, season=season, episode=episode,
-                                               seasonArtwork=item.get('artworkUrl100'))
+                                               showName=match[1], seasonArtwork=item.get('artworkUrl100'))
     return list(found.values())
 
 
@@ -641,7 +649,7 @@ def apple_tv_page(url, episode):
         if not label:
             raise ValueError('The Apple TV page does not specify show, season and episode.')
         title, show, season, number = label.groups()
-        entry.update(trackName=title, collectionName=f'{show} S{int(season):02}E{int(number):02}',
+        entry.update(trackName=title, showName=show, collectionName=f'{show} S{int(season):02}E{int(number):02}',
                      season=int(season), episode=int(number))
     elif values.get('og:video:director'):
         entry['artistName'] = values['og:video:director']
