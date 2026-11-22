@@ -13,7 +13,7 @@ scratch=$(mktemp -d "${destination:h}/.mac-remux-build.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 bundle="$scratch/${destination:t}"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-cp "$repo"/{remux_helper.py,caption_tracks.py,flac_removal.py,library_metadata.py,trickplay.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
+cp "$repo"/{remux_helper.py,caption_tracks.py,flac_removal.py,library_metadata.py,video_preservation.py,trickplay.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
     "$bundle/Contents/Resources/"
 cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

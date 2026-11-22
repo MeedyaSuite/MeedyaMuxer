@@ -202,3 +202,17 @@ Packaging writes Video Station movie and episode sidecars alongside the media. T
 ### Queue inspection and window resizing
 
 The shipped worker uses macOS system Python. A catalog prompt f-string failed to parse under that interpreter and caused silent queue inspection failures. System Python compilation and the reported episode probe now pass. The native window showed enabled track controls for that episode and a top-aligned layout. Inspection errors are shown in the transcript with an explicit retry action.
+
+### Queue controls and lossless companions
+
+Added control tooltips, last-input-folder memory, and input-aware ALAC/FLAC options. A queue never applies a layout, channel-count or precision change to a lossless companion automatically. Logs explain skipped conversions. AAC encoder discovery and optional CEA setup failures no longer stop otherwise eligible queue work. System Python fixtures verified MP4 ALAC and MKV FLAC output, original packet retention, decoded PCM identity and suppression of likely duplicate companions.
+
+The worker now logs the job options and track inventory and checks container compatibility before conversion or OCR. Next queue improvements are per-file option overrides and showing preflight summaries before the user starts a batch. [Issue #16](https://github.com/MeedyaSuite/MacRemuxHelper/issues/16) tracks both. Existing target-player, bitmap and metadata verification tasks remain tracked above.
+
+### Queue preflight and per-file overrides
+
+Shared settings apply the requested defaults when eligible. CEA-608 and CEA-708 are independent, and both dependency groups are nested. The queue shows per-file track information, effective options and container blockers. A live mixed MP4/MKV GUI test applied MKV to a single MP4 input, kept the other job blocked for its attachment, and completed with one job verified and one skipped. Independent GStreamer tests verified one caption track per selected format. [Issue #16](https://github.com/MeedyaSuite/MacRemuxHelper/issues/16)
+
+### Multitrack and stereoscopic video preservation
+
+Verified the full reported Avengers MKV in a temporary output at 30 tracks. Its video was MV-HEVC with views 0 and 1 and Matroska StereoMode 13. Observed one frame per block in the source excerpt. The complete run preserved track metadata and packet hashes and verified unchanged stereoscopic packet grouping. The queue rejects MP4 for this source before encoding. Synthetic packed stereo exports verified two video tracks, container mappings in both directions, and native MP4 descriptor retention. A synthetic Xiph-laced fixture verified block grouping detection. A real H.264 MVC fixture and playback on a 3D device are still needed. [Issue #10](https://github.com/MeedyaSuite/MacRemuxHelper/issues/10)

@@ -25,6 +25,7 @@ import caption_tracks
 import flac_removal
 import library_metadata as library
 import trickplay
+import video_preservation as stereo_video
 
 LOG = logging.getLogger('MacRemuxHelper')
 
@@ -231,8 +232,153 @@ def verify_track_offset(source, output):
 BITMAP_SUBTITLE_CODECS = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}
 
 
+def stereo_export_blockers(movie, extension):
+    if extension != '.mp4' or same_container(movie, '.mp4'):
+        return []
+    blockers = []
+    for stream in movie['streams']:
+        if not is_motion_video(stream):
+            continue
+        mode = stereo_video.stereo_mode(stream)
+        stereo = stereo_video.stereo_data(stream)
+        if (stereo_video.is_multiview(stream) or stream.get('disposition', {}).get('dependent')
+                or (mode and mode not in (*stereo_video.PACKED_MP4_MODES, 'mono'))
+                or (stereo and (mode not in stereo_video.PACKED_MP4_MODES or stereo.get('inverted')))):
+            blockers.append(str(stream['index'] + 1))
+    return blockers
+
+
+def check_native_video_compatibility(path, movie, extension):
+    if extension == '.mp4' and same_container(movie, '.mkv'):
+        if any(relationships or 0x7670 in fields or 0x53b9 in fields
+               for fields, relationships in stereo_video.mkv_video_signals(path)):
+            raise RuntimeError('The source has Matroska video relationships or projection metadata. Use MKV to retain them.')
+    elif extension == '.mkv' and same_container(movie, '.mp4'):
+        if any((any(entries) or refs) and not stereo_video.plain_mp4_stereo_mode((entries, refs))
+               for entries, refs in stereo_video.mp4_video_signals(path).values()):
+            raise RuntimeError('This MP4 has native stereoscopic metadata that cannot be mapped losslessly to MKV.')
+
+
+def video_extradata(path, index):
+    value = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index),
+                           '-show_data', '-show_entries', 'stream=extradata', '-of', 'json', str(path)))
+    dump = value['streams'][0].get('extradata', '')
+    return bytes.fromhex(' '.join(line.split(':', 1)[1].split('  ', 1)[0]
+                                  for line in dump.splitlines() if ':' in line))
+
+
+def laced_packet_groups(path, indices):
+    groups = {index: [] for index in indices}
+    previous = {}
+    counts = dict.fromkeys(indices, 0)
+    with tempfile.TemporaryFile(mode='w+t') as errors:
+        with subprocess.Popen((tool('ffprobe'), '-v', 'error', '-select_streams', 'v',
+                               '-show_packets', '-show_entries', 'packet=stream_index,pos', '-of', 'compact=p=0',
+                               str(path)), stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+            for line in process.stdout:
+                fields = dict(token.split('=', 1) for token in line.strip().split('|') if '=' in token)
+                if 'stream_index' not in fields:
+                    continue
+                index = int(fields['stream_index'])
+                if index not in groups:
+                    continue
+                location = fields.get('pos', 'N/A')
+                if location == 'N/A':
+                    raise RuntimeError('Could not verify the original stereoscopic block structure.')
+                counts[index] += 1
+                if previous.get(index) == location:
+                    groups[index].append(counts[index])
+                previous[index] = location
+            if process.wait():
+                errors.seek(0)
+                raise RuntimeError(errors.read().strip() or 'Stereoscopic block verification failed.')
+    if not all(counts.values()):
+        raise RuntimeError('No packets were available to verify stereoscopic block structure.')
+    return groups
+
+
+def verify_video_signals(source, destination, before, after, planned, expected):
+    pairs = [(original, written) for (original, _, _), written in zip(planned, after['streams'])
+             if is_motion_video(original)]
+    for original, written in pairs:
+        for key in ('view_ids_available', 'view_pos_available', 'profile', 'level'):
+            if original.get(key) != written.get(key):
+                raise RuntimeError(f'Video track {original["index"] + 1} changed its {key}.')
+        if (stereo_video.is_multiview(original) or stereo_video.stereo_data(original) or stereo_video.stereo_mode(original)):
+            if original.get('extradata_hash') != written.get('extradata_hash'):
+                old, new = (video_extradata(path, track['index'])
+                            for path, track in ((source, original), (destination, written)))
+                if (original.get('codec_name') != 'hevc' or
+                        stereo_video.normalized_hevc_configuration(old) != stereo_video.normalized_hevc_configuration(new)):
+                    raise RuntimeError(f'Video track {original["index"] + 1} changed its stereoscopic codec configuration.')
+    source_mkv, dest_mkv = same_container(before, '.mkv'), same_container(after, '.mkv')
+    if source_mkv and dest_mkv:
+        old_signals = stereo_video.mkv_video_signals(source)
+        new_signals = stereo_video.mkv_video_signals(destination)
+        source_video = [stream for stream in before['streams'] if stream['codec_type'] == 'video']
+        dest_video = [stream for stream in after['streams'] if stream['codec_type'] == 'video']
+        old_by_index = {stream['index']: signal for stream, signal in zip(source_video, old_signals)}
+        new_by_index = {stream['index']: signal for stream, signal in zip(dest_video, new_signals)}
+        if len(old_signals) != len(source_video) or len(new_signals) != len(dest_video):
+            raise RuntimeError('Could not match the Matroska video metadata to all video tracks.')
+        for original, written in pairs:
+            old_signal = old_by_index[original['index']]
+            new_signal = new_by_index[written['index']]
+            if old_signal != new_signal:
+                raise RuntimeError(f'Video track {original["index"] + 1} changed its Matroska stereo or projection metadata.')
+        laced = [(a['index'], b['index']) for a, b in pairs
+                 if old_by_index[a['index']][0].get(0x53b8) in (13, 14)]
+        if laced:
+            old = laced_packet_groups(source, [a for a, _ in laced])
+            new = laced_packet_groups(destination, [b for _, b in laced])
+            if any(old[a] != new[b] for a, b in laced):
+                raise RuntimeError('The muxer changed the grouping of laced stereoscopic video blocks.')
+    source_mp4, dest_mp4 = same_container(before, '.mp4'), same_container(after, '.mp4')
+    if source_mp4 or dest_mp4:
+        old = stereo_video.mp4_video_signals(source) if source_mp4 else {}
+        new = stereo_video.mp4_video_signals(destination) if dest_mp4 else {}
+        # MP4 track references contain IDs. Match their targets by the actual output mapping.
+        mapped_ids = {int(a['id'], 0): int(b['id'], 0) for a, b in pairs} if source_mp4 and dest_mp4 else {}
+        for original, written in pairs:
+            source_signal = old.get(int(original.get('id', '0'), 0), ([], ()))
+            dest_signal = new.get(int(written.get('id', '0'), 0), ([], ()))
+            original_boxes, original_refs = source_signal
+            written_boxes, written_refs = dest_signal
+            if source_mp4 and dest_mp4:
+                refs = stereo_video.mapped_references(original_refs, mapped_ids)
+                if (original_boxes, refs) != dest_signal:
+                    raise RuntimeError(f'Video track {original["index"] + 1} changed its MP4 stereoscopic boxes or references.')
+            elif source_mp4 and (any(original_boxes) or original_refs):
+                mode = stereo_video.plain_mp4_stereo_mode(source_signal)
+                if not mode or stereo_video.stereo_mode(written) != mode:
+                    raise RuntimeError('This MP4 has native stereoscopic metadata that cannot be mapped losslessly to MKV.')
+                predicted = expected['streams'][written['index']]
+                predicted.setdefault('tags', {})['stereo_mode'] = mode
+                side = stereo_video.stereo_data(predicted)
+                actual_side = stereo_video.stereo_data(written)
+                if side and actual_side and side.get('type') == 'unspecified':
+                    side['type'] = actual_side['type']
+            elif dest_mp4 and stereo_video.stereo_mode(original) in stereo_video.PACKED_MP4_MODES:
+                mode = stereo_video.PACKED_MP4_MODES[stereo_video.stereo_mode(original)]
+                if not written_boxes or any((b'st3d', bytes([0, 0, 0, 0, mode])) not in entry
+                                            for entry in written_boxes):
+                    raise RuntimeError(f'Video track {original["index"] + 1} lost its MP4 stereo layout box.')
+                predicted = expected['streams'][written['index']]
+                predicted['tags'] = {key: value for key, value in predicted.get('tags', {}).items()
+                                     if key.casefold() != 'stereo_mode'}
+                # FFprobe can report the st3d layout as unspecified when it also sees vexu.
+                # The exact edition of st3d was checked above; compare the remaining attributes.
+                side = stereo_video.stereo_data(written)
+                old_side = stereo_video.stereo_data(predicted)
+                if side and old_side and side.get('type') == 'unspecified':
+                    side['type'] = old_side['type']
+
+
 def check_mux_compatibility(movie, extension, pgs_sidecars=False):
     if extension == '.mp4':
+        stereo = stereo_export_blockers(movie, extension)
+        if stereo:
+            raise RuntimeError(f'MP4 cannot preserve the verified stereoscopic layout for video track(s) {", ".join(stereo)}. Use MKV.')
         unsupported = BITMAP_SUBTITLE_CODECS | {'dvb_teletext'}
         blockers = [s for s in movie['streams'] if (
             s.get('codec_name') in unsupported and not (
@@ -240,8 +386,7 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False):
             or s['codec_type'] == 'attachment']
         if blockers:
             names = ', '.join(f'{s["index"]+1} ({s.get("codec_name", s["codec_type"])})' for s in blockers)
-            raise RuntimeError(f'MP4 needs subtitle conversion or a sidecar for these tracks: {names}. '
-                               'Use MKV to keep them here.')
+            raise RuntimeError(f'These tracks cannot be kept in MP4: {names}. Use MKV to retain them.')
         if any(s.get('codec_name') == 'mlp' for s in movie['streams']):
             raise RuntimeError('This file contains MLP. Use MKV to retain it.')
 
@@ -352,6 +497,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     before = probe(source)
     if replace_revision is not None and not same_container(before, extension):
         raise RuntimeError('Replacement requires the same input and output container.')
+    cea_formats = (708, 608) if cea_companions is True else tuple(cea_companions or ())
+    if any(kind not in (608, 708) for kind in cea_formats) or len(set(cea_formats)) != len(cea_formats):
+        raise ValueError('Select CEA-608, CEA-708, or both.')
     if cea_companions and (extension != '.mp4' or replace_revision is not None):
         raise RuntimeError('Adding CEA captions requires a new MP4.')
     if mkv_subtitle_codec and (extension != '.mkv' or mkv_subtitle_codec not in {'subrip', 'ass'}):
@@ -370,6 +518,18 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
              before['format']['format_name'],
              [(s['index'], s['codec_type'], s.get('codec_name')) for s in before['streams']],
              len(before.get('chapters', [])))
+    check_native_video_compatibility(source, before, extension)
+    native_stereo = stereo_video.mp4_video_signals(source) if same_container(before, '.mp4') else {}
+    restore_stereo = extension == '.mp4' and any(any(entries) or refs for entries, refs in native_stereo.values())
+    mkv_modes = {}
+    if extension == '.mkv':
+        for track_id, signal in native_stereo.items():
+            if not (any(signal[0]) or signal[1]):
+                continue
+            mode = stereo_video.plain_mp4_stereo_mode(signal)
+            if not mode:
+                raise RuntimeError('This MP4 has native stereoscopic metadata that cannot be mapped losslessly to MKV.')
+            mkv_modes[track_id] = mode
     chapter_indices = chapter_index_streams(source, before)
     if chapter_indices:
         report(f'Rebuilding the QuickTime chapter index from {len(before["chapters"])} chapters.')
@@ -494,7 +654,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                            if not exclude_subtitles and extension == '.mp4'
                                            and stream.get('codec_name') in {'subrip', 'ass', 'ssa'}),
         'Exclude subtitles and captions': exclude_subtitles,
-        'CEA-608 and CEA-708': bool(cea_companions),
+        'CEA captions': list(cea_formats),
         'Bitmap sidecars and OCR': {'sidecars': bool(pgs_sidecars), 'OCR drafts': bool(pgs_ocr)},
         'Reviewed SRT': {index + 1: str(path) for index, path in reviewed_subtitles.items()},
         'Cue position files': {index + 1: str(path) for index, path in subtitle_positions.items()},
@@ -586,6 +746,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 command.extend(('-map', f'0:{alac_replacements.get(stream["index"], stream["index"])}'))
             command.extend((f'-map_metadata:s:{index}', f'0:s:{stream["index"]}'))
             predicted = deepcopy(stream)
+            if is_motion_video(stream) and stream.get('id'):
+                mode = mkv_modes.get(int(stream['id'], 0))
+                if mode:
+                    command.extend((f'-metadata:s:{index}', f'stereo_mode={mode}'))
             predicted['index'] = index
             if extension == '.mp4' and stream.get('codec_name') in {'subrip', 'ass', 'ssa'}:
                 predicted['codec_name'] = 'mov_text'
@@ -750,11 +914,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if stream['codec_type'] == 'audio' and (flags.get('visual_impaired') or flags.get('descriptions')):
                     described_indices.add(stream['index'])
                     flags.update(visual_impaired=1, descriptions=0)
-            rewrite_index = rewrite_fallbacks or described_indices
+            rewrite_index = rewrite_fallbacks or described_indices or restore_stereo
             faststart = tool('qt-faststart') if rewrite_index else None
             command.extend(('-movflags', '+use_metadata_tags' if rewrite_index else '+faststart+use_metadata_tags'))
             if any(stream.get('codec_name') == 'truehd' for stream in before['streams']):
                 command.extend(('-strict', 'experimental'))
+            elif any(is_motion_video(stream) and (stereo_video.stereo_data(stream) or stereo_video.stereo_mode(stream))
+                     for stream in before['streams']):
+                command.extend(('-strict', 'unofficial'))
         if update_progress:
             duration = float(before['format'].get('duration') or 0)
             with tempfile.TemporaryFile(mode='w+t') as errors:
@@ -774,7 +941,13 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         # The MP4 muxer enables the first subtitle when none is explicitly enabled.
         if extension == '.mp4' and subtitles and not any(s['disposition']['default'] for s in subtitles):
             subtitles[0]['disposition']['default'] = 1
-        if rewrite_fallbacks or described_indices:
+        if restore_stereo:
+            staged = probe(partial)['streams']
+            ids = {int(original['id'], 0): int(staged[index]['id'], 0)
+                   for index, (original, _, _) in enumerate(planned)
+                   if is_motion_video(original) and original.get('id')}
+            stereo_video.restore_mp4_video_signals(partial, native_stereo, ids)
+        if rewrite_fallbacks or described_indices or restore_stereo:
             report(f'Writing {len(links)} MP4 fallback links and {len(described_indices)} audio-description tags…')
             finish_mp4_fallbacks(partial, links, faststart, described_indices)
         colors = {len(planned) + i: ranges for i, (srt, _) in enumerate(reviewed_inputs)
@@ -802,6 +975,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         actual = dict(after, streams=[stream for stream in after['streams'] if stream['index'] not in output_chapters])
         LOG.info('Staged tracks (index, type, codec): %s. Chapter index tracks: %s.',
                  [(s['index'], s['codec_type'], s.get('codec_name')) for s in after['streams']], sorted(output_chapters))
+        if len(expected['streams']) == len(actual['streams']):
+            verify_video_signals(source, partial, before, actual, planned, expected)
         tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks)
         source_hash, output_hash = packet_hashes(source), packet_hashes(partial)
         for index, ((original, codec, _), written) in enumerate(zip(planned, tracks)):
@@ -876,7 +1051,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             restore_caption_tracks(source, partial, planned, tracks, preserved_captions, source_hash,
                                    title_languages if 'subtitle' in auto_titles else None)
         if cea_companions:
-            report('Encoding CEA-708 and CEA-608 from the timed-text tracks…')
+            report('Encoding ' + ' and '.join(f'CEA-{kind}' for kind in cea_formats) + ' from timed text…')
             inputs, languages, caption_sources = [], {}, {}
             for stream in tracks:
                 if stream.get('codec_name') != 'mov_text' or (lyrics and stream['index'] == lyric_index):
@@ -896,7 +1071,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             if not inputs:
                 raise RuntimeError('No nonempty timed-text track was available for CEA encoding.')
             captioned = Path(stage) / 'with-captions.mp4'
-            attach_caption_files(partial, captioned, inputs, languages, caption_sources)
+            attach_caption_files(partial, captioned, inputs, languages, caption_sources, cea_formats)
             finish_caption_faststart(captioned, partial)
         if pgs_tracks:
             report('Extracting and verifying original bitmap subtitle sidecars…')
@@ -946,7 +1121,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         subtitle_summary += f'\nVerified crop-adjusted PGS tracks: {len(cropped_outputs)}.'
     if ass_outputs:
         subtitle_summary += f'\nVerified positioned ASS companions: {len(ass_outputs)}.'
-    caption_count = len(preserved_captions) + (2 * len(inputs) if cea_companions else 0)
+    caption_count = len(preserved_captions) + (len(cea_formats) * len(inputs) if cea_companions else 0)
     flac_summary = f'\nVerified FLAC companions: {added_flac}.' if added_flac else ''
     if caption_count:
         subtitle_summary += f'\nVerified CEA caption tracks: {caption_count}.'
@@ -2027,6 +2202,11 @@ def video_track_title(stream, frames):
         variants.append('HDR')
     if hlg:
         variants.append('HLG')
+    stereo = stereo_video.stereo_data(stream)
+    mode = stereo_video.stereo_mode(stream)
+    if (stereo_video.is_multiview(stream) or (mode and mode != 'mono')
+            or (stereo and stereo.get('type') not in ('2D', '2d') and mode != 'mono')):
+        variants.append('3D')
     resolution = video_resolution_label(width, height)
     return f'{resolution} ({" / ".join(variants)})' if variants else resolution
 
@@ -2633,13 +2813,13 @@ def optional_encoder_layouts(encoder, label):
     return None if choice is None else set()
 
 
-GST_ELEMENTS = ('qtmux', 'jpegenc', 'videotestsrc', 'subparse', 'tttocea608', 'tttocea708', 'ccconverter')
+GST_ELEMENTS = ('qtmux', 'jpegenc', 'videotestsrc', 'subparse', 'ccconverter')
 GST_DIRECTORIES = ('/opt/homebrew/bin', '/usr/local/bin',
                    '/opt/homebrew/opt/gstreamer/bin', '/usr/local/opt/gstreamer/bin',
                    '/Library/Frameworks/GStreamer.framework/Versions/1.0/bin')
 
 
-def find_cea_gstreamer():
+def find_cea_gstreamer(formats=(708, 608)):
     directories = dict.fromkeys((*GST_DIRECTORIES, *os.get_exec_path()))
     for directory in directories:
         launcher = find_tool('gst-launch-1.0', (directory,))
@@ -2648,7 +2828,7 @@ def find_cea_gstreamer():
             try:
                 if subprocess.run((launcher, '--version'), capture_output=True, timeout=15).returncode:
                     continue
-                for element in GST_ELEMENTS:
+                for element in (*GST_ELEMENTS, *(f'tttocea{kind}' for kind in formats)):
                     result = subprocess.run((inspector, element), capture_output=True, text=True, timeout=15)
                     if result.returncode:
                         LOG.info('GStreamer at %s could not load %s: %s', directory, element, result.stderr.strip())
@@ -2687,8 +2867,8 @@ def install_homebrew_in_terminal():
             raise RuntimeError('Homebrew installation did not complete. Check the installer Terminal window.')
 
 
-def ensure_cea_gstreamer():
-    if find_cea_gstreamer():
+def ensure_cea_gstreamer(formats=(708, 608)):
+    if find_cea_gstreamer(formats):
         return True
     brew_dirs = tuple(dict.fromkeys(('/opt/homebrew/bin', '/usr/local/bin', *os.get_exec_path())))
     brew = find_tool('brew', brew_dirs)
@@ -2717,7 +2897,7 @@ def ensure_cea_gstreamer():
     result = subprocess.run((brew, action, 'gstreamer'), env=environment, stdin=subprocess.DEVNULL)
     if result.returncode:
         raise RuntimeError('Homebrew could not install a working GStreamer. Check the run log or Terminal output.')
-    if not find_cea_gstreamer():
+    if not find_cea_gstreamer(formats):
         raise RuntimeError('GStreamer is installed, but its required CEA encoding elements could not be loaded.')
     return True
 
@@ -2882,7 +3062,8 @@ def restore_caption_tracks(source, partial, planned, tracks, captions, source_ha
     finish_caption_faststart(partial, partial)
 
 
-def attach_caption_files(source, destination, inputs, languages=None, caption_sources=None):
+def attach_caption_files(source, destination, inputs, languages=None, caption_sources=None,
+                         cea_formats=(708, 608)):
     source, destination = Path(source), Path(destination)
     if destination.suffix.lower() != '.mp4':
         raise RuntimeError('Choose a new .mp4 destination for the caption export.')
@@ -2907,13 +3088,13 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
                 raise ValueError('Use a three-letter ISO 639-2 language code for captions.')
             suffix = path.suffix.lower()
             if suffix == '.srt':
-                launcher = find_cea_gstreamer()
+                launcher = find_cea_gstreamer(cea_formats)
                 if not launcher:
                     raise RuntimeError('SRT-to-CEA needs GStreamer with the closedcaption and rsclosedcaption plugins.')
                 rate = Fraction(video_streams[0]['r_frame_rate'])
                 encodes = stage / f'cea-{index}'
                 encodes.mkdir()
-                paths = caption_tracks.encode_srt(launcher, path, encodes, rate)
+                paths = caption_tracks.encode_srt(launcher, path, encodes, rate, cea_formats)
             elif suffix == '.scc':
                 converted = stage / f'caption-{index}.mov'
                 run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path),
@@ -3768,6 +3949,79 @@ def trash_original_and_publish(staged, source, revision):
         raise RuntimeError(f'Could not publish the replacement. The original is in Trash at {trashed}.')
 
 
+def queued_preview(media, folder, info):
+    try:
+        return generate_preview(media, folder, info)
+    except (ValueError, RuntimeError, OSError) as error:
+        if folder.is_dir():
+            shutil.rmtree(folder)
+        progress(f'Skipping Jellyfin trickplay. {error}')
+        return None
+
+
+def queue_inspection(movie, path=None):
+    streams = movie['streams']
+    capabilities = {'subtitle' if stream.get('codec_tag_string') in {'c608', 'c708'}
+                    else stream['codec_type'] for stream in streams}
+    spatial = iamf_track_indices(movie)
+    if any(stream.get('codec_name') in BITMAP_SUBTITLE_CODECS | {'subrip', 'ass', 'ssa', 'mov_text'}
+           for stream in streams):
+        capabilities.add('cea-source')
+    for codec in ('alac', 'flac'):
+        if any(is_lossless_source(track) and track.get('codec_name') != codec
+               and not needs_spatial_render(track, spatial) for track in streams):
+            capabilities.add(f'companion-{codec}')
+    errors = {}
+    for keep in (True, False):
+        relevant = [stream for stream in streams if keep or stream['codec_type'] != 'subtitle']
+        try:
+            check_mux_compatibility(dict(movie, streams=relevant), '.mp4', pgs_sidecars=True)
+        except RuntimeError as error:
+            errors['keep' if keep else 'omit'] = str(error)
+    native_mkv_error = None
+    if path is not None:
+        for extension in ('.mp4', '.mkv'):
+            try:
+                check_native_video_compatibility(path, movie, extension)
+            except RuntimeError as error:
+                if extension == '.mp4':
+                    errors = {key: errors.get(key, str(error)) for key in ('keep', 'omit')}
+                else:
+                    native_mkv_error = str(error)
+    return {'capabilities': sorted(capabilities), 'mp4Errors': errors, 'mkvError': native_mkv_error,
+            'container': 'MP4' if same_container(movie, '.mp4') else 'MKV' if same_container(movie, '.mkv') else '',
+            'tracks': describe(movie).splitlines()}
+
+
+def queued_lossless_companions(movie, codec, report):
+    streams = movie['streams']
+    spatial = iamf_track_indices(movie)
+    candidates = [track for track in streams if is_lossless_source(track)
+                  and track.get('codec_name') != codec and not needs_spatial_render(track, spatial)]
+    if not candidates:
+        return set()
+    try:
+        layouts = encoder_layouts(codec)
+    except RuntimeError as error:
+        report(f'Skipping {codec.upper()} companions. {error}')
+        return set()
+    tracks = set()
+    for track in candidates:
+        target, reason = companion_parameters(track, codec, layouts)
+        if reason or target['changes']:
+            detail = reason or ' '.join(target['changes']) + ' Use Advanced to approve these changes.'
+            report(f'Skipping {codec.upper()} for track {track["index"] + 1}. {detail}')
+            continue
+        matches = set(possible_audio_matches(track, streams, codec))
+        if any(str(existing['index'] + 1) in matches
+               and int(existing.get('sample_rate') or 0) == target['rate']
+               and int(existing.get('bits_per_raw_sample') or existing.get('bits_per_sample') or 0) == target['depth']
+               for existing in streams):
+            continue
+        tracks.add(track['index'])
+    return tracks
+
+
 def run_native_job(job):
     source = Path(job['source']).absolute()
     destination = Path(job['destination']).resolve()
@@ -3789,15 +4043,28 @@ def run_native_job(job):
         include = job['subtitles']
         bitmap = [s for s in subtitles if s.get('codec_name') in BITMAP_SUBTITLE_CODECS]
         mp4 = extension == '.mp4'
-        cea_requested = mp4 and include and job['cea']
+        progress(f'Job options: {json.dumps(job, ensure_ascii=False)}')
+        progress(describe(movie))
+        compatible_streams = [stream for stream in movie['streams']
+                              if include or stream['codec_type'] != 'subtitle']
+        check_mux_compatibility(dict(movie, streams=compatible_streams), extension, bool(include and bitmap))
+        selected_cea = job.get('cea_formats', (708, 608) if job.get('cea') else ())
+        cea_requested = selected_cea if mp4 and include else ()
         audio, approved = {}, {}
+        lossless_codec = 'alac' if mp4 else 'flac'
+        lossless = queued_lossless_companions(movie, lossless_codec, progress) if job.get('lossless') else set()
+        aac_layouts = None
         if job['aac']:
-            layouts = encoder_layouts('aac_at')
+            try:
+                aac_layouts = encoder_layouts('aac_at')
+            except RuntimeError as error:
+                progress(f'Skipping AAC companions. {error}')
+        if aac_layouts is not None:
             for stream in movie['streams']:
                 if (stream['codec_type'] != 'audio' or stream.get('codec_name') == 'aac'
                         or possible_audio_matches(stream, movie['streams'], 'aac') or needs_spatial_render(stream, iamf_track_indices(movie))):
                     continue
-                target, reason = companion_parameters(stream, 'aac', layouts)
+                target, reason = companion_parameters(stream, 'aac', aac_layouts)
                 if reason or (target['changes'] and not job['audio_changes']):
                     progress(f'Skipping AAC for track {stream["index"] + 1}. {reason or "Parameter changes are disabled."}')
                     continue
@@ -3831,17 +4098,23 @@ def run_native_job(job):
                     if not entry.get('ocr_draft') or entry.get('ocr_unresolved'):
                         progress(f'Bitmap track {entry["source_stream_index"] + 1} needs OCR review. Its original is kept.')
             has_text = bool(drafts) or any(s.get('codec_name') in {'subrip', 'ass', 'ssa', 'mov_text'} for s in subtitles)
-            cea = cea_requested and has_text
-            if cea and not ensure_cea_gstreamer():
-                progress('GStreamer installation skipped. Continuing with timed text.')
-                cea = False
+            cea = cea_requested if has_text else ()
+            if cea:
+                try:
+                    if not ensure_cea_gstreamer(cea):
+                        cea = ()
+                except (OSError, RuntimeError) as error:
+                    progress(f'CEA setup failed. {error}')
+                    cea = ()
+                if not cea:
+                    progress('Continuing with timed text because CEA encoding is unavailable.')
             package = mp4 and job['package']
             work = stage / 'remux'
             work.mkdir()
             target = (work / f'{destination.stem} - remux{extension}' if overwrite
                       else work / destination.name if package else destination)
-            progress(f'Job options: {json.dumps(job, ensure_ascii=False)}')
             message = remux(source, target, progress, aac_actions=audio, approved_audio_changes=approved,
+                            alac_tracks=lossless if mp4 else None, flac_tracks=lossless if not mp4 else None,
                             auto_titles=job['titles'], pgs_sidecars=bool(mp4 and include and bitmap),
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
                             exclude_subtitles=not include,
@@ -3882,7 +4155,7 @@ def run_native_job(job):
                 output = stage / 'package'
                 progress('Writing and verifying the library package…')
                 library.package(target, output, record, probe, artwork,
-                                preview=generate_preview if job.get('trickplay') else None,
+                                preview=queued_preview if job.get('trickplay') else None,
                                 faststart=tool('qt-faststart'),
                                 subtitle_sidecars=target.with_name(target.name + '.subtitles'))
                 publish = (lambda media: trash_original_and_publish(media, source, revision)) if overwrite else None
@@ -3921,9 +4194,8 @@ def run_native_job(job):
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--job':
         run_native_job(json.loads(sys.argv[2]))
-    elif len(sys.argv) == 3 and sys.argv[1] == '--inspect':
-        movie = probe(sys.argv[2])
-        print(json.dumps(sorted({'subtitle' if stream.get('codec_tag_string') in {'c608', 'c708'}
-                                 else stream['codec_type'] for stream in movie['streams']})))
+    elif len(sys.argv) == 3 and sys.argv[1] in ('--inspect', '--queue-inspect'):
+        info = queue_inspection(probe(sys.argv[2]), sys.argv[2])
+        print(json.dumps(info if sys.argv[1] == '--queue-inspect' else info['capabilities']))
     else:
         main(sys.argv[1] if len(sys.argv) > 1 else None)

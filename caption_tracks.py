@@ -194,7 +194,7 @@ def reframe_pgs(source, crop):
             raise ValueError('A PGS display set is missing its end segment.')
 
 
-def encode_srt(launcher, source, folder, frame_rate):
+def encode_srt(launcher, source, folder, frame_rate, formats=(708, 608)):
     supported = {Fraction(rate) for rate in ('24000/1001', '24', '25', '30000/1001', '30',
                                               '50', '60000/1001', '60')}
     if frame_rate not in supported:
@@ -202,6 +202,8 @@ def encode_srt(launcher, source, folder, frame_rate):
     rate = f'(fraction){frame_rate.numerator}/{frame_rate.denominator}'
     outputs = []
     for kind, raw, encoded in ((708, 'cc_data', 'cdp'), (608, 'raw', 's334-1a')):
+        if kind not in formats:
+            continue
         output = folder / f'cea-{kind}.mov'
         # qtmux needs a reference video track. Only the caption track is attached.
         command = [str(launcher), '-q', 'qtmux', 'name=m', 'movie-timescale=48000',
