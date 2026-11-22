@@ -288,3 +288,21 @@ Save each queued job’s options and destination when it is added. Run queued jo
 Native Mac Live Activities remain tracked in [#15](https://github.com/MeedyaSuite/MacRemuxHelper/issues/15). The workstation runs macOS 27.2.1 with SDK 27.2, which marks ActivityKit unavailable for macOS. Apple documents macOS 27.3 as the minimum. [Apple WidgetKit guidance](https://developer.apple.com/documentation/widgetkit/developing-a-widgetkit-strategy/)
 
 Implemented locally. Landing awaits independent review.
+
+## Generate embedded CEA for MKV
+
+Implemented in the queue and Advanced workflow. Use text subtitles in output order and support up to six 708 services with up to two 608 channels. Check the full video for embedded captions, verify service data against the encoder, bound insertion timing, and compare video packets, decoder configuration, other tracks and chapters before publishing.
+
+Synthetic H.264 and HEVC tests covered 608-only, 708-only and both formats, with two subtitle sources. A separate fixture verified six 708 services and two 608 fields, and led to safe rejection of pre-existing embedded CEA and excess 608-only tracks. The full-length HEVC fixture passed with both caption formats and two subtitles, with a maximum insertion shift of 209 ms. Target-player and independent review checks remain open. [Issue #18](https://github.com/MeedyaSuite/MacRemuxHelper/issues/18)
+
+## Immediate remux and copy progress
+
+Let one selected source start immediately without running waiting jobs. Keep file preparation and queue additions available while it processes. Use measured bytes for the progress range of package copies and fast-start rewrites. Workflow checks covered waiting-job preservation, mid-run additions and full-queue recalculation. Copy checks covered intermediate updates, failure and real fast-start packaging.
+
+Implemented locally. Landing awaits independent review.
+
+## Trash the source after a verified copy
+
+Add an opt-in setting for Remux Now and queued jobs. Publish and verify the new media and sidecars before calling the existing macOS Trash helper. Keep the output and report a warning if the source changed or Trash refused the move. Reject queue additions that would trash a source still needed by another job.
+
+Implemented locally. Landing awaits independent review.

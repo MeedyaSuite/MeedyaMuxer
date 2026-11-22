@@ -57,6 +57,7 @@ private struct RemuxJob: Encodable {
     let titles: [String]
     let package: Bool
     let overwrite: Bool
+    let trash_source_after_export: Bool
     let lookup: Bool
     let trickplay: Bool
     let catalog_artwork: Bool
@@ -87,6 +88,7 @@ private struct QueueOptions {
         }
     }
     var overwrite = true
+    var trashSourceAfterExport = false
     var lookup = true
     var trickplay = true
     var catalogArtwork = true
@@ -114,20 +116,15 @@ private struct QueueOptionControls: View {
     let sameFormat: Bool
 
     private var ceaUnavailableReason: String? {
+        if !options.includeSubtitles { return "Turn on Keep Subtitles and Captions to add CEA." }
         if options.format == "MKV" {
-            let detection: String
+            if mediaTypes.contains("mkv-cea-source") { return nil }
             if mediaTypes.contains("embedded-cea") {
-                detection = "Embedded CEA detected in the selection. It stays with the copied video."
-            } else if mediaTypes.contains("cea-scan-unavailable") {
-                detection = "Embedded CEA could not be checked."
-            } else {
-                detection = "No embedded CEA detected in the sampled video."
+                return "Embedded CEA was detected and stays with the copied video."
             }
-            return "\(detection) Use MP4 or MOV to add separate CEA tracks."
+            return "Embedded CEA needs one compatible H.264 or HEVC video track and text subtitles."
         }
-        if !options.includeSubtitles { return "Turn on Keep Subtitles and Captions to add separate CEA tracks." }
-        if !mediaTypes.contains("cea-source") { return "Adding separate CEA tracks needs an eligible subtitle track." }
-        return nil
+        return mediaTypes.contains("cea-source") ? nil : "Adding separate CEA tracks needs an eligible subtitle track."
     }
 
     var body: some View {
@@ -158,14 +155,17 @@ private struct QueueOptionControls: View {
                     .help("Copy supported subtitle and caption tracks, convert text for MP4 or MOV and retain bitmap sidecars. Captions embedded in copied video stay with the video.")
                     .disabled(!mediaTypes.contains("subtitle"))
                 HStack(spacing: 12) {
-                    Toggle("Add CEA-608 Track", isOn: $options.cea608)
-                    Toggle("Add CEA-708 Track", isOn: $options.cea708)
+                    Toggle(options.format == "MKV" ? "Embed CEA-608" : "Add CEA-608 Track", isOn: $options.cea608)
+                    Toggle(options.format == "MKV" ? "Embed CEA-708" : "Add CEA-708 Track", isOn: $options.cea708)
                 }
                 .padding(.leading, 16)
                 .disabled(ceaUnavailableReason != nil)
-                .help("Create separate MP4 or MOV caption tracks from eligible subtitles. Requires GStreamer.")
-                if let reason = ceaUnavailableReason {
-                    Text(reason)
+                .help(options.format == "MKV"
+                      ? "Generate captions from text subtitles and write them into the copied video. Existing captions are protected."
+                      : "Create separate MP4 or MOV caption tracks from eligible subtitles. Requires GStreamer.")
+                if let note = ceaUnavailableReason ?? (options.format == "MKV"
+                    ? "Up to 6 CEA-708 services and 2 CEA-608 channels. The full scan protects existing CEA." : nil) {
+                    Text(note)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.leading, 16)
@@ -187,6 +187,8 @@ private struct QueueOptionControls: View {
                 Toggle("Replace Same-Format Sources (Move Originals to Trash)", isOn: $options.overwrite)
                     .help("Verify same-container output before moving the original to Trash and saving under the original name.")
                     .disabled(!sameFormat)
+                Toggle("Move Source to Trash After Export", isOn: $options.trashSourceAfterExport)
+                    .help("For new copies, move the original to Trash only after the output and any sidecars are verified and saved.")
                 Toggle("Save Tagged Media and Sidecars", isOn: $options.package)
                     .help("Embed native tags and save library files beside the output. MKV tagging requires MKVToolNix.")
                 VStack(alignment: .leading, spacing: 5) {
@@ -254,11 +256,13 @@ private struct QueuedRemux: Identifiable {
     let format: String
     let folder: URL
     let destinationKey: String
+    let trashesSourceAfterExport: Bool
     let arguments: [String]
     var name: String { source.lastPathComponent }
 }
 
 private struct QueueRunProgress {
+    let includesWaitingJobs: Bool
     var completed = 0
     var currentFraction = 0.0
 
@@ -307,6 +311,12 @@ final class Workflow: ObservableObject {
         }
     }
 
+    @Published private(set) var progressLabel = "Queue Progress"
+
+    var canRemuxNow: Bool {
+        !running && !inspecting && sources.count == 1 && runnable.count == 1
+    }
+
     func queueSummary(for source: URL) -> String {
         guard let info = inspections[source] else {
             return inspectionFailures.contains(source) ? "Inspection failed" : "Inspecting…"
@@ -318,7 +328,8 @@ final class Workflow: ObservableObject {
         if info.capabilities.contains("embedded-cea") { choices.append("Embedded CEA detected") }
         if selected.includeSubtitles && info.capabilities.contains("subtitle") {
             choices.append("Keep subtitles")
-            if selected.format != "MKV" && info.capabilities.contains("cea-source") {
+            let captionCapability = selected.format == "MKV" ? "mkv-cea-source" : "cea-source"
+            if info.capabilities.contains(captionCapability) {
                 if selected.cea608 { choices.append("CEA-608") }
                 if selected.cea708 { choices.append("CEA-708") }
             }
@@ -327,7 +338,11 @@ final class Workflow: ObservableObject {
         if selected.lossless && info.capabilities.contains("companion-" + selected.losslessCodec.lowercased()) {
             choices.append(selected.losslessCodec + " if needed")
         }
-        if selected.overwrite && info.container == selected.format { choices.append("Original to Trash") }
+        if selected.overwrite && info.container == selected.format {
+            choices.append("Replace original via Trash")
+        } else if selected.trashSourceAfterExport {
+            choices.append("Trash source after export")
+        }
         if selected.package {
             choices.append("Tags and sidecars")
             if selected.lookup { choices.append("Catalog lookup") }
@@ -537,25 +552,33 @@ final class Workflow: ObservableObject {
         outputFolder = folder
     }
 
-    func addToQueue() {
-        let ready = runnable
-        guard !ready.isEmpty, !inspecting else { return }
+    private func prepareJobs(_ ready: [URL]) -> [QueuedRemux] {
+        guard !ready.isEmpty, !inspecting else { return [] }
         if !useSourceFolder && outputFolder == nil {
             chooseOutputFolder()
-            guard outputFolder != nil else { return }
+            guard outputFolder != nil else { return [] }
         }
         let jobs: [QueuedRemux] = ready.compactMap { source in
             guard let info = inspections[source] else { return nil }
             let selected = overrides[source] ?? options
             let sourceFolder = source.deletingLastPathComponent()
             let replacesOriginal = selected.overwrite && info.container == selected.format
+            let trashesSource = selected.trashSourceAfterExport && !replacesOriginal
+            let sourceKey = source.standardizedFileURL
+            let overlaps = pendingJobs + (activeJob.map { [$0] } ?? [])
+            if overlaps.contains(where: { $0.source.standardizedFileURL == sourceKey &&
+                                         ($0.trashesSourceAfterExport || trashesSource) }) {
+                transcript.append("Could not add \(source.lastPathComponent): another job still needs this source.\n")
+                return nil
+            }
             let folder = useSourceFolder || replacesOriginal ? sourceFolder : outputFolder ?? sourceFolder
             let folderKey = folder.resolvingSymlinksInPath().standardizedFileURL.path
             let types = info.capabilities
             let titles = [(selected.renameVideo, "video"), (selected.renameAudio, "audio"),
                           (selected.renameSubtitles, "subtitle")]
                 .compactMap { $0.0 && types.contains($0.1) ? $0.1 : nil }
-            let cea = selected.format != "MKV" && selected.includeSubtitles && types.contains("cea-source")
+            let captionCapability = selected.format == "MKV" ? "mkv-cea-source" : "cea-source"
+            let cea = selected.includeSubtitles && types.contains(captionCapability)
                 ? [(selected.cea608, 608), (selected.cea708, 708)].compactMap { $0.0 ? $0.1 : nil } : []
             let stem = source.deletingPathExtension().lastPathComponent
             let ext = selected.format.lowercased()
@@ -580,7 +603,7 @@ final class Workflow: ObservableObject {
                                aac: selected.aac && types.contains("audio"),
                                lossless: selected.lossless && types.contains("companion-" + selected.losslessCodec.lowercased()),
                                audio_changes: selected.audioChanges, titles: titles, package: selected.package,
-                               overwrite: replacesOriginal,
+                               overwrite: replacesOriginal, trash_source_after_export: trashesSource,
                                lookup: selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork)
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 return nil
@@ -589,16 +612,22 @@ final class Workflow: ObservableObject {
             let destinationKey = folderKey + "/" + name.lowercased()
             reservedDestinations.insert(destinationKey)
             return QueuedRemux(source: source, format: selected.format, folder: folder,
-                               destinationKey: destinationKey, arguments: ["--job", json])
+                               destinationKey: destinationKey, trashesSourceAfterExport: trashesSource,
+                               arguments: ["--job", json])
         }
-        guard !jobs.isEmpty else { return }
-        pendingJobs.append(contentsOf: jobs)
         let added = Set(jobs.map(\.source))
         sources.removeAll { added.contains($0) }
         for source in added {
             inspections.removeValue(forKey: source)
             overrides.removeValue(forKey: source)
         }
+        return jobs
+    }
+
+    func addToQueue() {
+        let jobs = prepareJobs(runnable)
+        guard !jobs.isEmpty else { return }
+        pendingJobs.append(contentsOf: jobs)
         if running {
             transcript.append("Added \(jobs.count) job(s) to the queue.\n")
             updateQueueProgress()
@@ -610,29 +639,51 @@ final class Workflow: ObservableObject {
 
     private func updateQueueProgress() {
         guard let progress = queueProgress else { return }
-        progressValue = progress.fraction(unfinished: pendingJobs.count + (activeJob == nil ? 0 : 1))
+        let waiting = progress.includesWaitingJobs ? pendingJobs.count : 0
+        progressValue = progress.fraction(unfinished: waiting + (activeJob == nil ? 0 : 1))
         NSApplication.shared.dockTile.badgeLabel = progressValue.formatted(.percent.precision(.fractionLength(0)))
         if let job = activeJob {
-            status = "\(progress.completed + 1) of \(progress.completed + 1 + pendingJobs.count) · \(job.name)"
+            status = progress.includesWaitingJobs
+                ? "\(progress.completed + 1) of \(progress.completed + 1 + waiting) · \(job.name)"
+                : "Remuxing \(job.name)"
         }
     }
 
-    func runQueue() {
-        guard !running, !pendingJobs.isEmpty else { return }
+    private func jobEngine() -> URL? {
         guard let script = engine else {
             status = "The app bundle is missing its remux engine."
             transcript.append(WorkerDiagnostics.record("Starting jobs", reason: status) + "\n")
-            return
+            return nil
         }
+        return script
+    }
+
+    func remuxNow() {
+        guard canRemuxNow, let script = jobEngine(),
+              let job = prepareJobs(runnable).first else { return }
+        startRun(script, first: job)
+    }
+
+    func runQueue() {
+        guard !running, !pendingJobs.isEmpty, let script = jobEngine() else { return }
+        startRun(script)
+    }
+
+    private func startRun(_ script: URL, first: QueuedRemux? = nil) {
+        let includesWaiting = first == nil
         running = true
-        queueProgress = QueueRunProgress()
+        activeJob = first
+        queueProgress = QueueRunProgress(includesWaitingJobs: includesWaiting)
+        progressLabel = includesWaiting ? "Queue Progress" : "Remux Progress"
         lastOutputFolders = []
         transcript = ""
         updateQueueProgress()
         Task {
             var failures = 0
-            while !pendingJobs.isEmpty {
-                let job = pendingJobs.removeFirst()
+            var next = first
+            while next != nil || (includesWaiting && !pendingJobs.isEmpty) {
+                let job = next ?? pendingJobs.removeFirst()
+                next = nil
                 activeJob = job
                 updateQueueProgress()
                 let success = await run(script, arguments: job.arguments, name: job.name) { fraction in
@@ -652,9 +703,13 @@ final class Workflow: ObservableObject {
             }
             let count = queueProgress?.completed ?? 0
             NSApplication.shared.dockTile.badgeLabel = nil
-            status = failures > 0 ? "\(failures) of \(count) jobs failed. See the log." : "Finished \(count) job(s)."
+            if includesWaiting {
+                status = failures > 0 ? "\(failures) of \(count) jobs failed. See the log." : "Finished \(count) job(s)."
+            } else {
+                status = failures > 0 ? "Remux failed. See the log." : "Remux finished."
+            }
             queueProgress = nil
-            reservedDestinations.removeAll()
+            reservedDestinations = Set(pendingJobs.map(\.destinationKey))
             running = false
         }
     }
@@ -819,10 +874,13 @@ struct MacRemuxHelperApp: App {
             Button(workflow.lastOutputFolders.count > 1 ? "Open Output Folders" : "Open Output Folder",
                    action: workflow.openOutput)
                 .disabled(workflow.lastOutputFolders.isEmpty || workflow.running)
+            Button("Remux Now", action: workflow.remuxNow)
+                .keyboardShortcut(workflow.canRemuxNow ? .defaultAction : nil)
+                .disabled(!workflow.canRemuxNow)
             Button("Add to Queue", action: workflow.addToQueue)
                 .disabled(workflow.runnable.isEmpty || workflow.inspecting)
             Button("Run Queue", action: workflow.runQueue)
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(workflow.canRemuxNow ? nil : .defaultAction)
                 .disabled(workflow.pendingJobs.isEmpty || workflow.running)
         }
     }
@@ -913,7 +971,7 @@ struct MacRemuxHelperApp: App {
             }
             if workflow.activeJob != nil || workflow.progressValue > 0 {
                 ProgressView(value: workflow.progressValue) {
-                    Text("Queue Progress")
+                    Text(workflow.progressLabel)
                 } currentValueLabel: {
                     Text(workflow.progressValue, format: .percent.precision(.fractionLength(0)))
                         .monospacedDigit()

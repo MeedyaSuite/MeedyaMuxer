@@ -23,7 +23,7 @@ scratch=$(mktemp -d "${destination:h}/.mac-remux-build.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 bundle="$scratch/${destination:t}"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-cp "$sources"/{remux_helper.py,caption_tracks.py,flac_removal.py,library_metadata.py,video_preservation.py,trickplay.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
+cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,trickplay.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
     "$bundle/Contents/Resources/"
 build_id=$(/bin/date -u +%Y%m%d-%H%M%S)
 cat > "$bundle/Contents/Info.plist" <<PLIST
@@ -36,8 +36,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key><string>org.meedyasuite.MacRemuxHelper</string>
     <key>CFBundleExecutable</key><string>MeedyaRemuxHelper</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>4</string>
-    <key>CFBundleShortVersionString</key><string>0.3.0</string>
+    <key>CFBundleVersion</key><string>7</string>
+    <key>CFBundleShortVersionString</key><string>0.4.2</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>

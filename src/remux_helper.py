@@ -26,6 +26,7 @@ from urllib.error import HTTPError, URLError
 from xml.etree import ElementTree
 
 import caption_tracks
+import embedded_captions
 import flac_removal
 import library_metadata as library
 import trickplay
@@ -540,8 +541,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     cea_formats = (708, 608) if cea_companions is True else tuple(cea_companions or ())
     if any(kind not in (608, 708) for kind in cea_formats) or len(set(cea_formats)) != len(cea_formats):
         raise ValueError('Select CEA-608, CEA-708, or both.')
-    if cea_companions and (extension not in QUICKTIME_EXTENSIONS or replace_revision is not None):
-        raise RuntimeError('Adding separate CEA caption tracks requires a new MP4 or MOV.')
+    if cea_companions and replace_revision is not None:
+        raise RuntimeError('Adding CEA captions requires a staged export.')
     if mkv_subtitle_codec and (extension != '.mkv' or mkv_subtitle_codec not in {'subrip', 'ass'}):
         raise RuntimeError('Choose MKV for SRT or ASS subtitle companions.')
     auto_titles = title_types(auto_titles)
@@ -1003,7 +1004,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             stereo_video.restore_mp4_video_signals(partial, native_stereo, ids)
         if rewrite_fallbacks or described_indices or restore_stereo:
             report(f'Writing {len(links)} {extension[1:].upper()} fallback links and {len(described_indices)} audio-description tags…')
-            finish_mp4_fallbacks(partial, links, faststart, described_indices)
+            finish_mp4_fallbacks(partial, links, faststart, described_indices,
+                                 (lambda value: update_progress(0.75 + 0.05 * value)) if update_progress else None)
         colors = {len(planned) + i: ranges for i, (srt, _) in enumerate(reviewed_inputs)
                   if (ranges := reviewed_text_colors(srt))}
         if extension in QUICKTIME_EXTENSIONS:
@@ -1104,7 +1106,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             report('Preserving the existing closed-caption tracks and their video references…')
             restore_caption_tracks(source, partial, planned, tracks, preserved_captions, source_hash,
                                    title_languages if 'subtitle' in auto_titles else None)
-        if cea_companions:
+        if cea_companions and extension == '.mkv':
+            embed_mkv_captions(partial, tracks, Path(stage), cea_formats, report)
+        elif cea_companions:
             report('Encoding ' + ' and '.join(f'CEA-{kind}' for kind in cea_formats) + ' from timed text…')
             inputs, languages, caption_sources = [], {}, {}
             for stream in tracks:
@@ -1175,7 +1179,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         subtitle_summary += f'\nVerified crop-adjusted PGS tracks: {len(cropped_outputs)}.'
     if ass_outputs:
         subtitle_summary += f'\nVerified positioned ASS companions: {len(ass_outputs)}.'
-    caption_count = len(preserved_captions) + (len(cea_formats) * len(inputs) if cea_companions else 0)
+    caption_count = len(preserved_captions) + (len(cea_formats) * len(inputs) if cea_companions and extension in QUICKTIME_EXTENSIONS else 0)
     flac_summary = f'\nVerified FLAC companions: {added_flac}.' if added_flac else ''
     if caption_count:
         subtitle_summary += f'\nVerified CEA caption tracks: {caption_count}.'
@@ -2460,7 +2464,7 @@ def confirm_existing_fallbacks(links, streams):
                   f'Link these suggested fallback pairs only if they contain the same mix.\n\n{choices}') == 'Link Suggested'
 
 
-def finish_mp4_fallbacks(partial, links, faststart, described_indices=()):
+def finish_mp4_fallbacks(partial, links, faststart, described_indices=(), update_progress=None):
     staged = probe(partial)
     ids = {stream['index']: int(stream['id'], 0) for stream in staged['streams'] if stream.get('id')}
     expected = {ids[owner]: ids[target] for owner, target in links.items()}
@@ -2469,7 +2473,10 @@ def finish_mp4_fallbacks(partial, links, faststart, described_indices=()):
     if described:
         library.write_mp4_audio_description(partial, described)
     optimized = partial.parent / 'fallback-faststart.mp4'
-    run(faststart, str(partial), str(optimized))
+    if update_progress:
+        library.copy_with_progress([faststart, str(partial), str(optimized)], partial, optimized, update_progress)
+    else:
+        run(faststart, str(partial), str(optimized))
     if library.mp4_audio_description_ids(optimized) != described:
         raise RuntimeError('MP4 audio-description tags could not be verified.')
     actual, groups = library.mp4_fallbacks(optimized)
@@ -2875,7 +2882,7 @@ GST_DIRECTORIES = ('/opt/homebrew/bin', '/usr/local/bin',
                    '/Library/Frameworks/GStreamer.framework/Versions/1.0/bin')
 
 
-def find_cea_gstreamer(formats=(708, 608)):
+def find_cea_gstreamer(formats=(708, 608), additional=()):
     directories = dict.fromkeys((*GST_DIRECTORIES, *os.get_exec_path()))
     for directory in directories:
         launcher = find_tool('gst-launch-1.0', (directory,))
@@ -2884,7 +2891,7 @@ def find_cea_gstreamer(formats=(708, 608)):
             try:
                 if subprocess.run((launcher, '--version'), capture_output=True, timeout=15).returncode:
                     continue
-                for element in (*GST_ELEMENTS, *(f'tttocea{kind}' for kind in formats)):
+                for element in (*GST_ELEMENTS, *(f'tttocea{kind}' for kind in formats), *additional):
                     result = subprocess.run((inspector, element), capture_output=True, text=True, timeout=15)
                     if result.returncode:
                         LOG.info('GStreamer at %s could not load %s: %s', directory, element, result.stderr.strip())
@@ -3722,7 +3729,9 @@ def read_remux_preset():
         data = json.loads(remux_preset_path().read_text(encoding='utf-8'))
         if (isinstance(data, dict) and data.get('container') in ('MKV', 'MP4', 'MOV')
                 and all(type(data.get(key)) is bool for key in
-                        ('copy_audio', 'timed_text', 'cea_companions'))
+                        ('copy_audio', 'timed_text'))
+                and (type(data.get('cea_companions')) is bool or data.get('cea_companions') in
+                     ([], [608], [708], [608, 708]))
                 and data.get('mkv_subtitle_codec') in (None, 'subrip', 'ass')):
             selected = data.get('auto_titles')
             if type(selected) is bool or (isinstance(selected, list)
@@ -4012,9 +4021,21 @@ def main(source_path=None):
                 if captions is None:
                     return
                 cea_companions = captions == 'Also Add CEA'
-        if cea_companions:
+        if extension == '.mkv' and not replacing and embedded_cea_video(movie) is not None and any(
+                stream.get('codec_name') in EMBEDDED_CEA_TEXT for stream in movie['streams']):
+            if preset:
+                cea_companions = preset['cea_companions']
+            elif embedded_caption_capability(source, movie) != 'embedded-cea':
+                choices = [(), (608,), (708,), (608, 708)]
+                selected = choose_catalog_result(
+                    'Generate embedded CEA from the text subtitles? Existing embedded CEA is checked across the full video.',
+                    ['Keep Subtitles Only', 'Embed CEA-608', 'Embed CEA-708', 'Embed Both'], confirm='Continue')
+                if selected is None:
+                    return
+                cea_companions = choices[selected]
+        if cea_companions and extension in QUICKTIME_EXTENSIONS:
             try:
-                ready = ensure_cea_gstreamer()
+                ready = ensure_cea_gstreamer((708, 608) if cea_companions is True else cea_companions)
                 reason = 'CEA caption creation is unavailable.'
             except (RuntimeError, OSError) as error:
                 ready = False
@@ -4093,13 +4114,17 @@ def main(source_path=None):
         close_run_log(log_handler)
 
 
-def trash_original_and_publish(staged, source, revision):
+def trash_original(source, revision):
     if not can_replace_source(source) or file_revision(source) != revision:
-        raise RuntimeError('The source changed or is no longer eligible for replacement.')
+        raise RuntimeError('The source changed or is no longer eligible to move to Trash.')
     helper = Path(__file__).resolve().parent.parent / 'MacOS' / 'TrashOriginal'
     if not helper.is_file():
         raise RuntimeError('The app bundle is missing its Trash helper.')
-    trashed = Path(run(str(helper), str(source)).rstrip('\n'))
+    return Path(run(str(helper), str(source)).rstrip('\n'))
+
+
+def trash_original_and_publish(staged, source, revision):
+    trashed = trash_original(source, revision)
     try:
         os.link(staged, source)
     except OSError:
@@ -4119,6 +4144,110 @@ def queued_preview(media, folder, info):
             shutil.rmtree(folder)
         progress(f'Skipping Jellyfin trickplay. {error}')
         return None
+
+
+EMBEDDED_CEA_TEXT = {'subrip', 'ass', 'ssa'}
+
+
+def embedded_cea_video(movie):
+    tracks = [stream for stream in movie['streams'] if is_motion_video(stream)]
+    if len(tracks) != 1 or tracks[0].get('codec_name') not in embedded_captions.VIDEO_TYPES:
+        return None
+    video = tracks[0]
+    try:
+        if Fraction(video.get('avg_frame_rate', '0/1')) not in embedded_captions.RATES:
+            return None
+    except (ValueError, ZeroDivisionError):
+        return None
+    if stereo_video.is_multiview(video) or stereo_video.stereo_data(video) or stereo_video.stereo_mode(video):
+        return None
+    return video
+
+
+def embed_mkv_captions(partial, tracks, stage, formats, report):
+    before = probe(partial)
+    video = embedded_cea_video(before)
+    if video is None:
+        raise ValueError('Embedded CEA requires one compatible H.264 or HEVC video track and a supported frame rate.')
+    index, codec = video['index'], video['codec_name']
+    rate = Fraction(video['avg_frame_rate'])
+    parser = 'h264' if codec == 'h264' else 'h265'
+    needed = ('matroskademux', 'matroskamux', 'cccombiner', 'cea708mux', 'capssetter',
+              f'{parser}parse', f'{parser}ccinserter')
+    launcher = find_cea_gstreamer((708,), needed)
+    if not launcher:
+        raise RuntimeError('Embedded CEA needs GStreamer with the caption encoders, muxer and video caption inserter.')
+    inputs = []
+    for track in tracks:
+        if track.get('codec_name') not in EMBEDDED_CEA_TEXT:
+            continue
+        cues = subtitle_cues(partial, track['index'])
+        if cues.strip():
+            srt = stage / f'embedded-{track["index"]}.srt'
+            srt.write_text(cues, encoding='utf-8')
+            inputs.append((track, srt))
+    if not inputs:
+        raise ValueError('No nonempty text subtitle track is available for embedded CEA.')
+    limit = 6 if 708 in formats else 2
+    if len(inputs) > limit:
+        raise ValueError(f'This MKV has {len(inputs)} text subtitle tracks. Embedded CEA supports up to {limit} '
+                         'for these formats. Choose MP4 or MOV for independent caption tracks.')
+    config = video_extradata(partial, index)
+    inspect = embedded_captions.video_signature
+    ffprobe = tool('ffprobe')
+    report('Scanning all video packets for existing embedded captions…')
+    original_picture, _, existing = inspect(ffprobe, partial, index, codec, config)
+    if existing:
+        raise ValueError('The full video scan found existing embedded CEA. Remux without adding captions to preserve it.')
+    split, captioned, reference, final = (stage / name for name in
+                                          ('plain-video.mkv', 'captioned-video.mkv', 'encoded-cc.bin', 'embedded-final.mkv'))
+    ffmpeg = tool('ffmpeg')
+    run(ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-i', str(partial), '-map', f'0:{index}',
+        '-map_chapters', '-1', '-map_metadata', '-1', '-c', 'copy', '-avoid_negative_ts', 'disabled', str(split))
+    for service, (track, _) in enumerate(inputs, 1):
+        language = user_tags(track).get('language', 'und')
+        labels = [f'CEA-708 service {service}'] if 708 in formats else []
+        if 608 in formats and service <= 2:
+            labels.append(f'CEA-608 CC{(1, 3)[service - 1]}')
+        report(f'Embedded {" and ".join(labels)} ← subtitle track {track["index"] + 1} ({language}).')
+    embedded_captions.encode(launcher, split, [srt for _, srt in inputs], captioned, reference, codec, rate, formats, config)
+    if video_extradata(captioned, 0) != config:
+        raise ValueError('Caption insertion changed the video decoder configuration.')
+    report('Verifying the caption services, timestamps and copied video data…')
+    coded_picture, coded_timing, coded_caption = inspect(ffprobe, captioned, 0, codec, config)
+    if coded_picture != original_picture:
+        raise ValueError('Caption insertion changed original video data or packet timing.')
+    expected = {(708, service) for service in range(1, len(inputs) + 1)} if 708 in formats else set()
+    if 608 in formats:
+        expected.update((608, field) for field in range(min(2, len(inputs))))
+    drift = embedded_captions.verify_captions(reference, coded_caption, rate, expected)
+    report(f'Maximum embedded caption scheduling shift: {float(drift):.3f}s.')
+    command = [ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-i', str(partial), '-i', str(captioned),
+               '-map_metadata', '0', '-map_chapters', '0', '-c', 'copy', '-avoid_negative_ts', 'disabled']
+    for track in before['streams']:
+        number = track['index']
+        command.extend(('-map', '1:v:0' if number == index else f'0:{number}',
+                        f'-map_metadata:s:{number}', f'0:s:{number}'))
+        flags = '+'.join(flag for flag, value in track.get('disposition', {}).items() if value)
+        command.extend((f'-disposition:{number}', flags or '0'))
+    run(*command, str(final))
+    after = probe(final)
+    verify_metadata(before, after)
+    if stereo_video.mkv_video_signals(partial) != stereo_video.mkv_video_signals(final):
+        raise ValueError('Matroska video metadata changed during caption insertion.')
+    if video_extradata(final, index) != config:
+        raise ValueError('The final MKV changed the video decoder configuration.')
+    final_picture, final_timing, _ = inspect(ffprobe, final, index, codec, config)
+    if final_picture != original_picture or final_timing != coded_timing:
+        raise ValueError('The final MKV changed picture data or embedded caption timing.')
+    original_hash, final_hash = packet_hashes(partial), packet_hashes(final)
+    if ({key: val for key, val in original_hash.items() if key != index}
+            != {key: val for key, val in final_hash.items() if key != index}):
+        raise ValueError('The final MKV changed a non-video track’s packets.')
+    for original, written in zip(before['streams'], after['streams']):
+        verify_track_offset(original, written)
+    final.replace(partial)
+    report(f'Verified embedded CEA for {len(inputs)} subtitle track(s), copied video data and packet timing.')
 
 
 def embedded_caption_capability(path, movie):
@@ -4152,6 +4281,9 @@ def queue_inspection(movie, path=None):
                     else stream['codec_type'] for stream in streams}
     if path is not None and (caption_status := embedded_caption_capability(path, movie)):
         capabilities.add(caption_status)
+    if (embedded_cea_video(movie) is not None and 'embedded-cea' not in capabilities
+            and any(stream.get('codec_name') in EMBEDDED_CEA_TEXT for stream in streams)):
+        capabilities.add('mkv-cea-source')
     spatial = iamf_track_indices(movie)
     if any(stream.get('codec_name') in BITMAP_SUBTITLE_CODECS | {'subrip', 'ass', 'ssa', 'mov_text'}
            for stream in streams):
@@ -4225,7 +4357,8 @@ def run_native_job(job):
                          and same_container(movie, extension))
         if overwrite and not can_replace_source(source):
             raise RuntimeError('The original is not eligible for replacement.')
-        revision = file_revision(source) if overwrite else None
+        trash_after_export = job.get('trash_source_after_export') is True and not overwrite
+        revision = file_revision(source) if overwrite or trash_after_export else None
         if overwrite:
             destination = source
         subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']
@@ -4238,7 +4371,7 @@ def run_native_job(job):
             stream['codec_type'] != 'subtitle' and stream.get('codec_tag_string') not in {'c608', 'c708'})]
         check_mux_compatibility(dict(movie, streams=compatible_streams), extension, bool(include and bitmap))
         selected_cea = job.get('cea_formats', (708, 608) if job.get('cea') else ())
-        cea_requested = selected_cea if quicktime and include else ()
+        cea_requested = selected_cea if include else ()
         audio, approved = {}, {}
         lossless_codec = 'alac' if quicktime else 'flac'
         lossless = queued_lossless_companions(movie, lossless_codec, progress) if job.get('lossless') else set()
@@ -4289,7 +4422,9 @@ def run_native_job(job):
                         progress(f'Bitmap track {entry["source_stream_index"] + 1} needs OCR review. Its original is kept.')
             has_text = bool(drafts) or any(s.get('codec_name') in {'subrip', 'ass', 'ssa', 'mov_text'} for s in subtitles)
             cea = cea_requested if has_text else ()
-            if cea:
+            if selected_cea and include and not quicktime and not cea:
+                raise ValueError('Embedded MKV CEA needs a text subtitle track.')
+            if cea and quicktime:
                 try:
                     if not ensure_cea_gstreamer(cea):
                         cea = ()
@@ -4346,7 +4481,8 @@ def run_native_job(job):
                                 preview=queued_preview if job.get('trickplay') else None,
                                 faststart=tool('qt-faststart') if quicktime else None,
                                 matroska_tools=matroska_tools,
-                                subtitle_sidecars=target.with_name(target.name + '.subtitles'))
+                                subtitle_sidecars=target.with_name(target.name + '.subtitles'),
+                                update_progress=fraction)
                 publish = (lambda media: trash_original_and_publish(media, source, revision)) if overwrite else None
                 stage_name = 'Publishing the verified library package'
                 library.publish_flat_package(output, destination.parent, destination.name, publish)
@@ -4371,6 +4507,15 @@ def run_native_job(job):
                 progress(f'Replaced {source.name}. The original is in Trash.')
             else:
                 progress(message)
+            if trash_after_export:
+                try:
+                    if not destination.is_file() or destination.samefile(source):
+                        raise RuntimeError('The verified export is no longer available as a separate file.')
+                    trashed = trash_original(source, revision)
+                    progress(f'Moved the original to Trash: {trashed}')
+                except (OSError, RuntimeError) as error:
+                    LOG.warning('The output was published, but moving the source to Trash failed.', exc_info=True)
+                    progress(f'Output saved. Could not move the source to Trash: {error}')
         fraction(1)
     except Exception as error:
         report_failure(stage_name, error)

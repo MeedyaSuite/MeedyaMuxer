@@ -1032,7 +1032,36 @@ def plex_hint(record, filename):
     return '\n'.join(fields) + '\n'
 
 
-def package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None):
+def copy_with_progress(command, source, destination, update=None):
+    if update is None:
+        subprocess.run(command, check=True)
+        return
+    total = max(1, source.stat().st_size)
+    previous = 0
+    with subprocess.Popen(command) as process:
+        try:
+            while True:
+                try:
+                    status = process.wait(timeout=0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    try:
+                        written = destination.stat().st_size
+                    except FileNotFoundError:
+                        continue
+                    if written > previous:
+                        previous = written
+                        update(min(0.995, written / total))
+            if status:
+                raise subprocess.CalledProcessError(status, command)
+        except BaseException:
+            if process.poll() is None:
+                process.terminate()
+            raise
+    update(1.0)
+
+
+def package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None):
     source, output = Path(source), Path(output)
     if output.exists() or output.is_symlink():
         raise ValueError('Choose a new package folder.')
@@ -1062,7 +1091,8 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
         staging = Path(scratch, 'package')
         staging.mkdir()
         target = staging / source.name
-        subprocess.run(['/bin/cp', '-c', str(source), str(target)], check=True)
+        copy_with_progress(['/bin/cp', '-c', str(source), str(target)], source, target,
+                           (lambda value: update_progress(0.90 + 0.01 * value)) if update_progress else None)
         if matroska:
             write_matroska(target, record, Path(scratch), matroska_tools)
             packet_hashes = matroska_tools[2]
@@ -1072,7 +1102,8 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
             write_mp4(target, record, resolution, chosen_cover)
             if faststart and not movie_layout(target)['fast_start']:
                 optimized = Path(scratch) / 'optimized.mp4'
-                subprocess.run([faststart, str(target), str(optimized)], check=True)
+                copy_with_progress([faststart, str(target), str(optimized)], target, optimized,
+                                   (lambda value: update_progress(0.91 + 0.07 * value)) if update_progress else None)
                 if not movie_layout(optimized)['fast_start']:
                     raise ValueError('Fast-start verification failed.')
                 optimized.replace(target)
