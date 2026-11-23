@@ -597,7 +597,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
-          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, package_cover=None):
+          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, package_cover=None, sort_audio=False):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -767,6 +767,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                          'filter': 'aresample=out_chlayout=stereo:matrix_encoding=dplii',
                                          'matrix': True}
                 planned.append((stream, codec, False))
+    if sort_audio and track_order is None:
+        planned, targets = sort_planned_audio(planned, targets)
     selections = {
         'Destination': str(destination),
         'Output': f'{extension[1:].upper()} · {"update existing" if replace_revision else "new copy"}',
@@ -778,7 +780,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         'Stereo matrix tracks': sorted(index + 1 for index in matrix_tracks),
         'Approved audio changes': {f'{index + 1} {codec.upper()}': target.get('changes')
                                    for (index, codec), target in approved_audio_changes.items()},
-        'Track order': [index + 1 for index in track_order] if track_order else 'source order',
+        'Track order': ([index + 1 for index in track_order] if track_order
+                        else 'audio by losslessness and channel count' if sort_audio else 'source order'),
         'Timed text conversion': sorted(stream['index'] + 1 for stream in before['streams']
                                            if not exclude_subtitles and extension in QUICKTIME_EXTENSIONS
                                            and stream.get('codec_name') in {'subrip', 'ass', 'ssa'}),
@@ -2712,6 +2715,38 @@ def matrix_source(stream, iamf_tracks):
             and not needs_spatial_render(stream, iamf_tracks))
 
 
+def sort_planned_audio(planned, targets):
+    positions = [index for index, (track, _, _) in enumerate(planned) if track['codec_type'] == 'audio']
+    groups = {}
+    for index in positions:
+        role = audio_language_and_role(planned[index][0])
+        groups.setdefault(role, len(groups))
+
+    def priority(index):
+        track, encoded, _ = planned[index]
+        codec = encoded or track['codec_name']
+        lossless = codec in {'alac', 'flac'} if encoded else is_lossless_source(track)
+        channels = targets.get(index, track).get('channels') or 0
+        companion = bool(encoded) or codec == 'alac' or codec == 'aac'
+        return (not lossless, -channels, groups[audio_language_and_role(track)], companion)
+
+    order = list(range(len(planned)))
+    for position, index in zip(positions, sorted(positions, key=priority)):
+        order[position] = index
+    return [planned[index] for index in order], {
+        output: targets[index] for output, index in enumerate(order) if index in targets
+    }
+
+
+def aac_companion_matches(track, streams, target):
+    # Match the layout the encoder actually writes after a label change,
+    # while keeping a lower-channel mix separate from the original.
+    if target['channels'] != track.get('channels'):
+        return []
+    candidate = dict(track, channel_layout=target['layout'])
+    return possible_audio_matches(candidate, streams, 'aac')
+
+
 def possible_audio_matches(track, streams, codec):
     layout = track.get('channel_layout')
     if not layout:
@@ -2968,7 +3003,7 @@ def choose_aac(source, output_extension='.mp4', approved_audio_changes=None):
                       f'Track {number} · AAC unavailable\n\n{reason}\n\nThe original track will be kept.') is None:
                 return None
             continue
-        matches = possible_audio_matches(track, streams, 'aac')
+        matches = possible_audio_matches(track, streams, 'aac') or aac_companion_matches(track, streams, target)
         evidence = ('Possible AAC equivalents: ' + ', '.join(matches) + '. Check that the mix is the same.'
                     if matches else 'No likely AAC equivalent was found.')
         if spatial:
@@ -4825,6 +4860,11 @@ def run_native_job(job, batch=False):
                 if reason or (target['changes'] and not job['audio_changes']):
                     progress(f'Skipping AAC for track {stream["index"] + 1}. {reason or "Parameter changes are disabled."}')
                     continue
+                matches = aac_companion_matches(stream, movie['streams'], target)
+                if matches:
+                    progress(f'Skipping AAC for track {stream["index"] + 1}. Existing AAC track(s) '
+                             f'{", ".join(matches)} match the planned language, role and speaker layout.')
+                    continue
                 audio[stream['index']] = 'add'
                 if target['changes']:
                     approved[(stream['index'], 'aac')] = target
@@ -4893,7 +4933,8 @@ def run_native_job(job, batch=False):
                             auto_titles=job['titles'], pgs_sidecars=bool(quicktime and include and bitmap),
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
                             exclude_subtitles=not include,
-                            update_progress=fraction, bitmap_ocr_results=bitmap_results, package_cover=package_cover)
+                            update_progress=fraction, bitmap_ocr_results=bitmap_results, package_cover=package_cover,
+                            sort_audio=True)
             fraction(0.9)
             if package:
                 stage_name = 'Preparing library metadata and artwork'
