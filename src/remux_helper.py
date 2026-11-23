@@ -28,6 +28,7 @@ from xml.etree import ElementTree
 import caption_tracks
 import embedded_captions
 import flac_removal
+import hdr_metadata
 import library_metadata as library
 import trickplay
 import video_preservation as stereo_video
@@ -2379,24 +2380,73 @@ def video_track_title(stream, frames):
     return f'{resolution} ({" / ".join(variants)})' if variants else resolution
 
 
+VIDEO_FRAME_CODECS = {'hevc', 'av1', 'vp9', 'h264'}
+
+
+def sample_video_frames(path, index, count, timeout=None):
+    """Return ffprobe frame data (transfer and side data) for the first frames of one video stream."""
+    try:
+        output = run_with_timeout(
+            tool('ffprobe'), '-v', 'error', '-select_streams', str(index),
+            '-read_intervals', f'%+#{count}', '-show_frames',
+            '-show_entries', 'frame=color_transfer:frame_side_data',
+            '-of', 'json', str(path), timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f'Sampling video track {index + 1} timed out.') from error
+    return json.loads(output).get('frames', [])
+
+
+def run_with_timeout(*args, timeout=None):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise command_failure(args[0], result.returncode, result.stderr)
+    return result.stdout
+
+
 def video_track_titles(path, movie):
     titles = {}
     for stream in movie['streams']:
         if not is_motion_video(stream):
             continue
         frames = []
-        if stream.get('codec_name') in {'hevc', 'av1', 'vp9', 'h264'}:
+        if stream.get('codec_name') in VIDEO_FRAME_CODECS:
             try:
-                frames = json.loads(run(
-                    tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
-                    '-read_intervals', '%+#120', '-show_frames',
-                    '-show_entries', 'frame=color_transfer:frame_side_data',
-                    '-of', 'json', str(path),
-                )).get('frames', [])
+                frames = sample_video_frames(path, stream['index'], 120)
             except (RuntimeError, ValueError) as error:
                 LOG.info('Using stream metadata for video track %s: %s', stream['index'] + 1, error)
         titles[stream['index']] = video_track_title(stream, frames)
     return titles
+
+
+def analyze_movie_hdr(path, movie):
+    """Analyse the HDR content of every motion video stream: {stream index: analysis dict}."""
+    videos = [stream for stream in movie['streams'] if stream['codec_type'] == 'video']
+    signals = {}
+    if same_container(movie, '.mkv'):
+        try:
+            found = stereo_video.mkv_video_signals(path)
+            if len(found) == len(videos):
+                signals = {stream['index']: signal for stream, signal in zip(videos, found)}
+        except (OSError, ValueError) as error:
+            LOG.info('Could not read Matroska video signals: %s', error)
+    results = {}
+    for stream in movie['streams']:
+        if not is_motion_video(stream):
+            continue
+        frames, complete = [], False
+        if stream.get('codec_name') in VIDEO_FRAME_CODECS:
+            try:
+                frames = sample_video_frames(path, stream['index'], hdr_metadata.HDR_SAMPLE_FRAMES, timeout=60)
+                complete = True
+            except (RuntimeError, ValueError, OSError) as error:
+                LOG.info('HDR scan of video track %s used stream metadata only: %s', stream['index'] + 1, error)
+        analysis = hdr_metadata.analyze_stream(stream, frames, complete)
+        analysis['track'] = stream['index'] + 1
+        blocker = hdr_metadata.stream_blocker(stream, movie, signals.get(stream['index']))
+        analysis['blocker'] = blocker
+        analysis['eligible'], analysis['reasons'] = hdr_metadata.eligibility(analysis, blocker)
+        results[stream['index']] = analysis
+    return results
 
 
 def title_case_track_label(label):
@@ -3044,6 +3094,35 @@ def find_cea_gstreamer(formats=(708, 608), additional=()):
             except (OSError, subprocess.TimeoutExpired) as error:
                 LOG.info('GStreamer plugin check failed at %s: %s', directory, error)
     return None
+
+
+HDR_TOOL_DIRECTORIES = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')
+HDR_TOOL_ENVIRONMENT = {'dovi_tool': 'MEEDYA_DOVI_TOOL', 'hdr10plus_tool': 'MEEDYA_HDR10PLUS_TOOL'}
+
+
+def find_hdr_tools(names=('dovi_tool', 'hdr10plus_tool')):
+    """Return {name: path} for working Dolby Vision / HDR10+ metadata tools."""
+    found = {}
+    for name in names:
+        candidates = []
+        override = os.environ.get(HDR_TOOL_ENVIRONMENT[name])
+        if override:
+            candidates.append(override)
+        for directory in dict.fromkeys((*HDR_TOOL_DIRECTORIES, *os.get_exec_path())):
+            path = find_tool(name, (directory,))
+            if path:
+                candidates.append(path)
+        for path in candidates:
+            if not (Path(path).is_file() and os.access(path, os.X_OK)):
+                continue
+            try:
+                result = subprocess.run((path, '--version'), capture_output=True, text=True, timeout=15)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if result.returncode == 0:
+                found[name] = path
+                break
+    return found
 
 
 def install_homebrew_in_terminal():
@@ -4531,6 +4610,17 @@ def queue_inspection(movie, path=None):
         if any(is_lossless_source(track) and track.get('codec_name') != codec
                and not needs_spatial_render(track, spatial) for track in streams):
             capabilities.add(f'companion-{codec}')
+    hdr_streams = []
+    if path is not None:
+        for index, analysis in analyze_movie_hdr(path, movie).items():
+            for action in analysis['eligible']:
+                capabilities.add('hdr-' + action)
+            hdr_streams.append({
+                'stream': index, 'track': analysis['track'], 'codec': analysis['codec'],
+                'summary': analysis['summary'], 'formats': analysis['formats'],
+                'dolbyVision': analysis['dolby_vision'],
+                'eligible': sorted(analysis['eligible']), 'reasons': analysis['reasons']})
+        capabilities.update(f'tool-{name}' for name in find_hdr_tools())
     errors = {}
     for extension in MEDIA_MUXERS:
         container = extension[1:].upper()
@@ -4546,7 +4636,7 @@ def queue_inspection(movie, path=None):
                 blockers['keep' if keep else 'omit'] = str(error)
     return {'capabilities': sorted(capabilities), 'formatErrors': errors,
             'container': next((ext[1:].upper() for ext in MEDIA_MUXERS if same_container(movie, ext)), ''),
-            'tracks': describe(movie).splitlines()}
+            'tracks': describe(movie).splitlines(), 'videoHdr': hdr_streams}
 
 
 def queued_lossless_companions(movie, codec, report):
