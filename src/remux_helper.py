@@ -215,6 +215,11 @@ def chapter_index_streams(path, movie):
     return {candidates[track_id] for track_id in chapter_ids if track_id in candidates}
 
 
+def side_data_key(items):
+    """Order-independent comparison key: container hops can reorder side data, values must still match."""
+    return sorted(json.dumps(item, sort_keys=True, default=str) for item in items)
+
+
 def verify_metadata(before, after, verify_fallbacks_separately=False):
     old, new = before['streams'], after['streams']
     if len(old) != len(new):
@@ -228,7 +233,7 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
             return [comparable_side_data(item) for item in significant_side_data(stream) if not (
                 verify_fallbacks_separately and item.get('side_data_type', '').casefold() == 'fallback track')]
         original_side_data, written_side_data = side_data(source), side_data(output)
-        if original_side_data != written_side_data:
+        if side_data_key(original_side_data) != side_data_key(written_side_data):
             raise RuntimeError(f'{prefix} changed its side data list. '
                                f'Expected {original_side_data!r}, found {written_side_data!r}.')
         for field in properties + ('disposition',):
