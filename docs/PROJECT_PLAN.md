@@ -341,3 +341,12 @@ Implemented locally. Equivalent values passed and altered values failed. The ful
 Write per-cue tx3g text boxes for SubRip top-centre cues in MP4 and MOV. Set each affected track's default box at the bottom and use the identity track transform. Verify every positioned sample and keep strict checks on the full cue text and timeline. See [#19](https://github.com/MeedyaSuite/MacRemuxHelper/issues/19).
 
 Implemented locally in v0.4.9. Full MP4 and English MOV checks read back the placement metadata. The multilingual MOV fixture still fails its language tag check. Target-player playback and independent review remain open.
+
+## HDR analysis and Dolby Vision conversion
+
+Issue [#20](https://github.com/MeedyaSuite/MacRemuxHelper/issues/20) adds per-video-track HDR analysis and conversion without re-encoding. HLG to Dolby Vision 8.4 stays with [#21](https://github.com/MeedyaSuite/MacRemuxHelper/issues/21); the reserved action `dv84-from-hlg` and the profile and compatibility parameters in `hdr_metadata.py` leave room for it.
+
+Design: `src/hdr_metadata.py` holds the pure logic (classification, eligibility, operations, Dolby Vision records, NAL and SEI editing, MP4 sample rewrite). External tools only make metadata: `hdr10plus_tool extract`, `dovi_tool generate` and `dovi_tool info`. The worker stream-copies each selected track to a video-only MP4, rewrites its samples with the new metadata, then maps that file as an extra input of the normal remux so every existing post-fix and verification still runs. Verification checks the packet digest, presentation times, per-sample NAL content and the final HDR signalling.
+
+Implemented locally in v0.5.0. Verified without the real HDR tools: 62 unit tests, and worker runs with stand-in `dovi_tool` scripts that produced Dolby Vision 8.1 in MKV, MP4 and MOV and removed it again. Still to check on a Mac with the real tools: `hdr10plus_tool extract` stdin use and its `SceneInfo` frame count, `dovi_tool generate --hdr10plus-json` output, the Dolby Vision level table, Homebrew formula names, Matroska Dolby Vision signalling in the bundled FFmpeg, and playback of `hvc1` plus `dvvC` on Apple devices.
+

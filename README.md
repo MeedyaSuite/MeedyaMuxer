@@ -4,6 +4,7 @@ MacRemuxHelper is a local macOS tool for remuxing and preparing MKV, MP4 and MOV
 
 - **Remux to MKV, MP4 or MOV.** Copy tracks or add optional AAC and eligible lossless ALAC or FLAC companions. MP4 and MOV can link a retained original to its AAC fallback.
 - **Keep or generate track titles.** Use resolution and HDR formats for video, such as `4K UHD (Dolby Vision / HDR10+)`, and editable native language names for audio and subtitles, such as `Português Brasileiro · Dolby Digital`.
+- **Analyse and convert HDR without re-encoding.** Each video track is analysed for HDR10, HDR10+, HLG and Dolby Vision. Eligible HEVC tracks can gain generated Dolby Vision Profile 8.1 metadata from HDR10+ or HDR10, or drop Dolby Vision or HDR10+ metadata. Generated Dolby Vision is an approximation labelled in the track title.
 - **Package an existing MKV, MP4 or MOV.** Add reviewed metadata, artwork, and library sidecars, with optional Jellyfin seek previews.
 
 [Project goals and outline](docs/PROJECT_OUTLINE.md) · [Project plan](docs/PROJECT_PLAN.md) · [Current handoff](docs/HANDOFF.md)
@@ -36,6 +37,7 @@ After a verified remux or library package, choose **Open Output Folder** to open
 - FFmpeg and FFprobe with stream-group support. The app accepts a usable FFmpeg or `ffmpeg-full` installation without an installer prompt. When neither is installed and Homebrew is available, it offers to install `ffmpeg-full`.
 - macOS supplies AudioToolbox and VideoToolbox. The app checks both. AAC prefers the bundled Fraunhofer FDK AAC encoder and falls back to Apple AudioToolbox AAC if FDK is unavailable. AAC also requires a decoder for the source audio. VideoToolbox is optional for current workflows because remuxing copies the video. ALAC uses FFmpeg or Apple's `afconvert` and AudioToolbox decoder for supported 20- and 32-bit conversions.
 - `qt-faststart` for MP4 and MOV fallback authoring and relocating the movie index during packaging. Optional FLAC removal requires Apple Command Line Tools. If they are missing, the app offers installation or lets you keep both tracks.
+- Optional `dovi_tool` and `hdr10plus_tool` (Homebrew) for generating Dolby Vision. **Remux Now** offers to install them. **Run Queue** never prompts and skips conversions whose tools are missing. Removing Dolby Vision or HDR10+ needs no extra tools. Converted tracks need staging space of about (converted tracks + 2) × the source size.
 - A writable destination with room for the temporary output. MKV tagging requires MKVToolNix with `mkvpropedit` and `mkvextract`. Title-only MKV track edits also use `mkvmerge`.
 
 ### First build of the bundled FDK encoder
@@ -48,6 +50,10 @@ MEEDYA_FDK_BUILD=/path/to/new-encoder-build ./BuildApp.command
 ```
 
 The app bundles the encoder with FDK AAC statically linked and includes both notices. The helper uses the bundled FFmpeg for remux commands that encode with FDK AAC. AudioToolbox uses the standard FFmpeg. The standard FFmpeg and FFprobe dependencies still handle inspection and other processing. Subsequent builds reuse the encoder in the existing app unless you supply a new encoder build.
+
+## Development checks
+
+Run the unit tests, which need no FFmpeg or HDR tools, with `python3 -I -m unittest discover -s tests`.
 
 ## Edit or remux a file
 
@@ -72,6 +78,8 @@ When opening an MKV, MP4 or MOV, choose **Edit or Remux** to work with tracks or
 When the input and output use the same container, eligible files offer **Update Existing File** alongside **Save New Copy**. For title-only changes, the app first tries a metadata edit in a temporary copy. It uses a filesystem clone where available. If the edit is unavailable or you change the tracks, the app writes and verifies a temporary remux beside the source. It then swaps the verified file into the original path in one operation. A failed check leaves the source intact. **Save New Copy** is the default and an update leaves no separate backup. If you keep all current titles and skip conversion, you can finish without making a copy. The **Tag and Package** workflow creates a separate library package.
 
 All video tracks are mapped and checked individually. The app verifies video packets, start offsets, and view information. MKV preserves supported stereoscopic modes and checks stereoscopic block grouping. MP4 preserves native stereo descriptors and video references on supported same-container remuxes. Basic left-first side-by-side and top-bottom layouts can be mapped between MKV and MP4. The queue flags jobs whose 3D metadata cannot be mapped safely, including the Matroska block stereo layouts and detected multiview encodings without a verified MP4 mapping. Use MKV for these sources.
+
+**HDR analysis and conversion.** Inspection reads the stream metadata and 24 sampled frames of every video track and shows a summary such as `HDR10+ · HDR10` in the queue row and per-file **Options…** sheet. The toggles enable only for eligible HEVC Main 10 tracks: **Add Dolby Vision 8.1 from HDR10+** (needs mastering metadata and keeps HDR10+), **Add Dolby Vision 8.1 from HDR10** (needs MaxCLL and MaxFALL and no HDR10+), **Remove Dolby Vision** (profile 7 or 8 with an HDR10 base; a profile 7 enhancement layer is discarded) and **Remove HDR10+ Metadata**. The worker rewrites the HEVC samples in place, so sample timing is exact, and verifies the result per sample. MP4 and MOV keep the `hvc1` or `hev1` sample entry and add a `dvvC` box. Converted tracks are titled from what they now carry, for example `4K UHD (Generated Dolby Vision / HDR10+)`. HDR conversion cannot yet be combined with embedded MKV CEA. Dolby Vision is licensed technology, so conversions are opt-in.
 
 Video titles use the resolution followed by detected HDR variants in parentheses, separated by ` / `. The app reads stream metadata and samples the first 120 packets for frame-level metadata on H.264, HEVC, VP9 and AV1 tracks. Dynamic metadata that appears later can be missed. With no detected variant, the title is just the resolution, such as `1080p Full HD`. Cover art retains its title.
 
