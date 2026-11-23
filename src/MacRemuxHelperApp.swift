@@ -332,6 +332,9 @@ final class Workflow: ObservableObject {
     private var queueProgress: QueueRunProgress?
     private var reservedDestinations: Set<String> = []
     @Published private(set) fileprivate var inspections: [URL: QueueInspection] = [:]
+    @Published fileprivate var logHeight: CGFloat = 130
+    @Published fileprivate var destinationHeight: CGFloat = 0
+    fileprivate var logHeightAtDragStart: CGFloat?
     @Published private(set) var progressValue = 0.0
     @Published private(set) var outputFolder: URL?
     @Published var useSourceFolder = false
@@ -921,6 +924,14 @@ private struct RemuxLogPane: View {
     }
 }
 
+private struct DestinationHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 @main
 struct MacRemuxHelperApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
@@ -1108,22 +1119,62 @@ struct MacRemuxHelperApp: App {
                 queueToolbar
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                ScrollView {
-                    queueContents
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
+                GeometryReader { geometry in
+                    let limits = CGFloat(90)...max(90, geometry.size.height - workflow.destinationHeight - 135)
+                    let visibleHeight = min(limits.upperBound, max(limits.lowerBound, workflow.logHeight))
+                    VStack(spacing: 0) {
+                        ScrollView {
+                            queueContents
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, 10)
+                        }
+                        .accessibilityLabel("Queue and shared options")
+                        .frame(minHeight: 0, maxHeight: .infinity)
+                        if !workflow.pendingJobs.isEmpty {
+                            Divider()
+                            pendingQueue
+                        }
+                        ZStack {
+                            Divider()
+                            Capsule()
+                                .fill(.secondary)
+                                .frame(width: 28, height: 3)
+                        }
+                        .frame(height: 9)
+                        .contentShape(Rectangle())
+                        .help("Drag to adjust the height of the Run Log.")
+                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                if workflow.logHeightAtDragStart == nil { workflow.logHeightAtDragStart = visibleHeight }
+                                let start = workflow.logHeightAtDragStart ?? visibleHeight
+                                workflow.logHeight = min(limits.upperBound, max(limits.lowerBound, start - value.translation.height))
+                            }
+                            .onEnded { _ in workflow.logHeightAtDragStart = nil })
+                        .accessibilityLabel("Run Log height")
+                        .accessibilityValue("\(Int(visibleHeight)) points")
+                        .accessibilityAdjustableAction { direction in
+                            let change: CGFloat
+                            switch direction {
+                            case .increment: change = 24
+                            case .decrement: change = -24
+                            @unknown default: return
+                            }
+                            workflow.logHeight = min(limits.upperBound, max(limits.lowerBound, visibleHeight + change))
+                        }
+                        destinationAndActions
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background {
+                                GeometryReader { controls in
+                                    Color.clear.preference(key: DestinationHeightKey.self, value: controls.size.height)
+                                }
+                            }
+                        Divider()
+                        RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
+                            .frame(height: visibleHeight)
+                    }
+                    .onPreferenceChange(DestinationHeightKey.self) { workflow.destinationHeight = $0 }
                 }
-                .accessibilityLabel("Queue and shared options")
-                Divider()
-                if !workflow.pendingJobs.isEmpty {
-                    pendingQueue
-                    Divider()
-                }
-                destinationAndActions
-                Divider()
-                RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
-                    .frame(height: 130)
                 Divider()
                 Text(appVersion)
                     .font(.caption.monospacedDigit())
