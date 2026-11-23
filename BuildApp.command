@@ -55,8 +55,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key><string>org.meedyasuite.MacRemuxHelper</string>
     <key>CFBundleExecutable</key><string>MeedyaRemuxHelper</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>19</string>
-    <key>CFBundleShortVersionString</key><string>0.4.14</string>
+    <key>CFBundleVersion</key><string>20</string>
+    <key>CFBundleShortVersionString</key><string>0.4.15</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>

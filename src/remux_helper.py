@@ -597,7 +597,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
-          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, package_cover=None, sort_audio=False):
+          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, package_cover=None, sort_tracks=False):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -625,7 +625,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     if mkv_subtitle_codec and (extension != '.mkv' or mkv_subtitle_codec not in {'subrip', 'ass'}):
         raise RuntimeError('Choose MKV for SRT or ASS subtitle companions.')
     auto_titles = title_types(auto_titles)
-    title_languages = source_title_languages(source, before) if auto_titles & {'audio', 'subtitle'} or reviewed_subtitles else {}
+    title_languages = source_title_languages(source, before) if auto_titles & {'audio', 'subtitle'} or reviewed_subtitles or sort_tracks else {}
     video_titles = video_track_titles(source, before) if 'video' in auto_titles else {}
     aac_actions = aac_actions or {}
     approved_audio_changes = approved_audio_changes or {}
@@ -767,8 +767,16 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                          'filter': 'aresample=out_chlayout=stereo:matrix_encoding=dplii',
                                          'matrix': True}
                 planned.append((stream, codec, False))
-    if sort_audio and track_order is None:
+    subtitle_order = sort_tracks and track_order is None
+    original_language = original_audio_language(before, title_languages) if subtitle_order else 'und'
+    if subtitle_order:
         planned, targets = sort_planned_audio(planned, targets)
+        if extension == '.mkv':
+            indices = [index for index, (track, _, _) in enumerate(planned) if track['codec_type'] == 'subtitle']
+            sorted_subtitles = sorted((planned[index] for index in indices),
+                                      key=lambda item: subtitle_priority(item[0], original_language, title_languages))
+            for index, item in zip(indices, sorted_subtitles):
+                planned[index] = item
     selections = {
         'Destination': str(destination),
         'Output': f'{extension[1:].upper()} · {"update existing" if replace_revision else "new copy"}',
@@ -781,7 +789,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         'Approved audio changes': {f'{index + 1} {codec.upper()}': target.get('changes')
                                    for (index, codec), target in approved_audio_changes.items()},
         'Track order': ([index + 1 for index in track_order] if track_order
-                        else 'audio by losslessness and channel count' if sort_audio else 'source order'),
+                        else 'audio by losslessness and channel count' if sort_tracks else 'source order'),
         'Timed text conversion': sorted(stream['index'] + 1 for stream in before['streams']
                                            if not exclude_subtitles and extension in QUICKTIME_EXTENSIONS
                                            and stream.get('codec_name') in {'subrip', 'ass', 'ssa'}),
@@ -995,8 +1003,6 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             source_input = 1 + len(apple_inputs) + position
             language = user_tags(original).get('language', 'und')
             title = auto_track_title(original, original, None, title_languages.get(original['index']))
-            if bitmap_ocr_results and original['index'] in bitmap_ocr_results[1]:
-                title += ' · OCR Draft'
             disposition = {flag: value if flag in {'default', 'forced', 'hearing_impaired'} else 0
                            for flag, value in original['disposition'].items()}
             flags = '+'.join(k for k, v in disposition.items() if v)
@@ -1256,10 +1262,20 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             for (path, _), entry in zip(cropped_outputs, entries):
                 if not filecmp.cmp(path, written_folder / entry['file'], shallow=False):
                     raise RuntimeError('Crop-adjusted PGS packets or timestamps changed during muxing.')
+        subtitle_origins = None
+        if subtitle_order and extension in QUICKTIME_EXTENSIONS:
+            subtitle_origins = {
+                int(written['id'], 0): original
+                for original, written in zip(
+                    [track for track, _, _ in planned] + [track for _, track in reviewed_inputs], tracks)
+                if written['codec_type'] == 'subtitle'
+            }
         if preserved_captions:
             report('Preserving the existing closed-caption tracks and their video references…')
-            restore_caption_tracks(source, partial, planned, tracks, preserved_captions, source_hash,
-                                   title_languages if 'subtitle' in auto_titles else None)
+            restored = restore_caption_tracks(source, partial, planned, tracks, preserved_captions, source_hash,
+                                              title_languages if 'subtitle' in auto_titles else None)
+            if subtitle_origins is not None:
+                subtitle_origins.update(restored)
         if cea_companions and extension == '.mkv':
             embed_mkv_captions(partial, tracks, Path(stage), cea_formats, report)
         elif cea_companions:
@@ -1283,8 +1299,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             if not inputs:
                 raise RuntimeError('No nonempty timed-text track was available for CEA encoding.')
             captioned = Path(stage) / f'with-captions{extension}'
-            attach_caption_files(partial, captioned, inputs, languages, caption_sources, cea_formats)
+            attach_caption_files(partial, captioned, inputs, languages, caption_sources, cea_formats,
+                                 subtitle_origins=subtitle_origins)
             finish_caption_faststart(captioned, partial)
+        if subtitle_origins is not None:
+            order_quicktime_subtitles(partial, original_language, title_languages, subtitle_origins, report)
         if pgs_tracks:
             report('Extracting and verifying original bitmap subtitle sidecars…')
             sidecars = Path(stage) / 'subtitles'
@@ -2715,6 +2734,62 @@ def matrix_source(stream, iamf_tracks):
             and not needs_spatial_render(stream, iamf_tracks))
 
 
+@lru_cache(maxsize=1)
+def subtitle_language_aliases():
+    names = load_language_names(Path(__file__).with_name('language-names.txt'))
+    short = {name: code for code, name in names.items() if len(code) == 2}
+    return {code: short[name] for code, name in names.items() if len(code) == 3 and name in short}
+
+
+def subtitle_language_code(track, extended):
+    tags = user_tags(track)
+    code = (extended.get(track['index']) or tags.get('language_ietf') or tags.get('language')
+            or 'und').casefold().replace('_', '-')
+    base, separator, suffix = code.partition('-')
+    return subtitle_language_aliases().get(base, base) + separator + suffix
+
+
+def original_audio_language(movie, extended):
+    audio = [track for track in movie['streams'] if track['codec_type'] == 'audio']
+    original = next((track for track in audio if track.get('disposition', {}).get('original')), None)
+    default = next((track for track in audio if track.get('disposition', {}).get('default')), None)
+    selected = original or default or next((track for track in audio if not audio_language_and_role(track)[1]), None)
+    return subtitle_language_code(selected, extended).split('-')[0] if selected else 'und'
+
+
+def subtitle_priority(track, original_language, extended, written=None):
+    code = subtitle_language_code(track, extended)
+    flags = track.get('disposition', {})
+    title = ' '.join(user_tags(track).get(key, '') for key in ('title', 'handler_name', 'name'))
+    forced = flags.get('forced') or re.search(r'\bforced\b', title, re.I)
+    sdh = flags.get('hearing_impaired') or re.search(r'\bSDH\b', title, re.I)
+    role = 2 if sdh else 1 if forced else 0
+    caption = (written or track).get('codec_tag_string') in {'c608', 'c708'}
+    is_original = original_language != 'und' and code.split('-')[0] == original_language
+    return (not is_original, '' if is_original else code, role, caption, code)
+
+
+def order_quicktime_subtitles(path, original_language, extended, origins, report):
+    movie = probe(path)
+    chapters = chapter_index_streams(path, movie)
+    tracks = [track for track in movie['streams'] if track['index'] not in chapters
+              and (track['codec_type'] == 'subtitle' or track.get('codec_tag_string') in {'c608', 'c708'})]
+    def order_key(track):
+        return subtitle_priority(origins.get(int(track['id'], 0), track), original_language, extended, track)
+    current = [int(track['id'], 0) for track in tracks]
+    ordered = [int(track['id'], 0) for track in sorted(tracks, key=order_key)]
+    if current == ordered:
+        return
+    report('Ordering subtitle and caption tracks by language and role…')
+    library.reorder_mp4_tracks(path, ordered)
+    after = probe(path)
+    selected = set(ordered)
+    observed = [int(track['id'], 0) for track in after['streams']
+                if track.get('id') and int(track['id'], 0) in selected]
+    if observed != ordered:
+        raise RuntimeError('Could not verify the subtitle and caption track order.')
+
+
 def sort_planned_audio(planned, targets):
     positions = [index for index, (track, _, _) in enumerate(planned) if track['codec_type'] == 'audio']
     groups = {}
@@ -3388,6 +3463,7 @@ def restore_caption_tracks(source, partial, planned, tracks, captions, source_ha
                for track_id, title in names.items()):
             raise RuntimeError('Could not verify the renamed caption tracks.')
     finish_caption_faststart(partial, partial)
+    return dict(zip(new_ids, captions))
 
 
 def encode_bounded_cea(launcher, path, workspace, rate, formats, movie_end):
@@ -3418,7 +3494,7 @@ def encode_bounded_cea(launcher, path, workspace, rate, formats, movie_end):
 
 
 def attach_caption_files(source, destination, inputs, languages=None, caption_sources=None,
-                         cea_formats=(708, 608)):
+                         cea_formats=(708, 608), subtitle_origins=None):
     source, destination = Path(source), Path(destination)
     extension = destination.suffix.lower()
     if extension not in QUICKTIME_EXTENSIONS:
@@ -3538,6 +3614,10 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
         if len(caption_groups) != 1 or 0 in caption_groups:
             raise RuntimeError('The new caption tracks did not retain their alternate group.')
         os.link(output, destination)
+        if subtitle_origins is not None:
+            subtitle_origins.update({track_id: caption_roles[path]
+                                     for track_id, (path, _, _) in zip(new_ids, donors)
+                                     if path in caption_roles})
     return f'Attached and verified {len(new_ids)} caption tracks.\n{destination}'
 
 
@@ -4934,7 +5014,7 @@ def run_native_job(job, batch=False):
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
                             exclude_subtitles=not include,
                             update_progress=fraction, bitmap_ocr_results=bitmap_results, package_cover=package_cover,
-                            sort_audio=True)
+                            sort_tracks=True)
             fraction(0.9)
             if package:
                 stage_name = 'Preparing library metadata and artwork'

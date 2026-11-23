@@ -1,5 +1,7 @@
 # Handoff
 
+Signed v0.4.15 build `20261123-224019` is at `build/Meedya Remux Helper.app`. Queue subtitles and captions put the original audio language first, then sort by BCP 47 code and role. OCR track names omit the draft label. A Scary Movie excerpt published as MP4 with generated CEA and OCR sidecars, and as MKV with all original packet hashes retained. Separate checks covered the original audio flag and regional language ordering.
+
 Signed v0.4.14 build `20261123-222345` is at `build/Meedya Remux Helper.app` on local `main` at `bda93ff`. The reported Scary Movie export generated three extra AAC tracks because matching used the original 5.1(side) labels. The queue now checks planned AAC labels and sorts audio by losslessness and descending channel count. The signed test excerpt published DTS-HD MA, ALAC, English E-AC3, English AAC, Portuguese AC-3 and Portuguese AAC, with all original packets and start offsets verified. The original MKV and full MP4 were left in place. Full movie rerun and independent review remain open.
 
 Signed v0.4.13 build `20261123-214021` is at `build/Meedya Remux Helper.app`. The divider above the destination controls resizes the bottom Run Log. Visual testing moved it from 130 to 310 points, checked the 90-point minimum and the queue-safe maximum, and restored 130 points. The version footer stayed pinned.

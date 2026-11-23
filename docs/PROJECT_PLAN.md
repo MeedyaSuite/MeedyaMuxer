@@ -365,3 +365,9 @@ Implemented locally in v0.4.12. Signed-worker MP4 tests verified the default and
 ## Queue audio order and duplicate AAC
 
 Order queue audio by losslessness and descending channel count. At equal channel counts within a language and role, put the native lossless track before ALAC and other lossy tracks before AAC. Preserve explicit track order in Advanced. Check for existing AAC against the encoder’s planned output layout before adding a companion. The signed v0.4.14 worker exported the Scary Movie excerpt with six original audio tracks and no added AAC. A scrambled plan test also checked channel ranking, target remapping, and language and channel-count mismatches.
+
+## Queue subtitle and caption order
+
+List the original audio language first. Use the default audio language if the source lacks an original audio flag. Sort other languages by BCP 47 code, with regular, forced and SDH tracks ordered within each language. Apply the order to native subtitles and generated or preserved closed captions. Keep OCR draft status in review files and diagnostics.
+
+Implemented locally in v0.4.15. The Scary Movie excerpt passed MP4 ordering with generated CEA and OCR, and MKV ordering with original packet preservation. Additional checks covered the original audio flag and regional BCP 47 sorting.

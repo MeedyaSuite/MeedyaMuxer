@@ -74,6 +74,32 @@ def mp4_track_header(track):
     return struct.unpack_from('>I', header, id_offset)[0], struct.unpack_from('>H', header, group_offset)[0]
 
 
+def reorder_mp4_tracks(path, ordered_ids):
+    """Reorder selected track boxes without moving samples or changing references."""
+    with Path(path).open('r+b') as file:
+        offset, _, movie = mp4_movie_index(file)
+        _, _, length, header = next(entry for entry in find_boxes(file, 0, file.seek(0, 2))
+                                    if entry[0] == b'moov')
+        wanted = set(ordered_ids)
+        slots, tracks = [], {}
+        for index, (kind, data) in enumerate(movie):
+            if kind != b'trak':
+                continue
+            track_id, _ = mp4_track_header(list(atoms(data)))
+            if track_id in wanted:
+                slots.append(index)
+                tracks[track_id] = data
+        if tracks.keys() != wanted or len(slots) != len(ordered_ids):
+            raise ValueError('Could not match the requested MP4 track order to the movie index.')
+        for slot, track_id in zip(slots, ordered_ids):
+            movie[slot] = b'trak', tracks[track_id]
+        body = encode_boxes(movie)
+        if len(body) != length - header:
+            raise ValueError('Track ordering would change the movie index size.')
+        file.seek(offset + header)
+        file.write(body)
+
+
 def mp4_fallbacks(path):
     with Path(path).open('rb') as file:
         _, _, movie = mp4_movie_index(file)
