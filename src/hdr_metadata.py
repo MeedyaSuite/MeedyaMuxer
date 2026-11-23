@@ -5,11 +5,14 @@ External tools (dovi_tool, hdr10plus_tool) only make metadata. Samples are edite
 here so sample count, order and timestamps stay exact.
 """
 from fractions import Fraction
+import hashlib
 import json
+from pathlib import Path
 import re
+import struct
 
 from embedded_captions import split_sei
-from library_metadata import box
+from library_metadata import atoms, box, encode_boxes, find_boxes, mp4_movie_index, mp4_track_header
 import video_preservation as stereo_video
 
 RPU_NAL = 62
@@ -493,3 +496,179 @@ def presentation_ranks(pts_list):
             raise ValueError('Two video packets share a presentation time.')
         ranks[i] = rank
     return ranks
+
+
+# ---------------------------------------------------------------- MP4 video sample rewrite
+
+def _is_video_track(children):
+    media = dict(atoms(children[b'mdia'])) if b'mdia' in children else {}
+    return media.get(b'hdlr', b'')[8:12] == b'vide'
+
+
+def _sample_table(children):
+    media = dict(atoms(children[b'mdia']))
+    return dict(atoms(dict(atoms(media[b'minf']))[b'stbl']))
+
+
+def _edit_path(payload, path, change):
+    result = []
+    for kind, data in atoms(payload):
+        if kind == path[0]:
+            data = change(data) if len(path) == 1 else _edit_path(data, path[1:], change)
+        result.append((kind, data))
+    return encode_boxes(result)
+
+
+def _stsd_with_record(stsd, record):
+    """Replace any Dolby Vision configuration box in every sample entry."""
+    entries = []
+    for entry_type, entry in atoms(stsd[8:]):
+        if len(entry) < 78:
+            raise ValueError('Invalid video sample entry.')
+        children = [(kind, data) for kind, data in atoms(entry[78:]) if kind not in DOVI_BOX_TYPES]
+        if record is not None:
+            children.append((dovi_box_type(record), record))
+        entries.append((entry_type, entry[:78] + encode_boxes(children)))
+    return stsd[:8] + encode_boxes(entries)
+
+
+def read_video_track(path):
+    """Describe the single video track of a stream-copied MP4 (sample sizes, chunks, entry)."""
+    path = Path(path)
+    with path.open('rb') as file:
+        _, _, movie = mp4_movie_index(file)
+        file.seek(0)
+        ftyp = b''
+        for kind, offset, size, _ in find_boxes(file, 0, path.stat().st_size):
+            if kind == b'ftyp':
+                file.seek(offset)
+                ftyp = file.read(size)
+    tracks = [dict(atoms(payload)) for kind, payload in movie if kind == b'trak']
+    video = [children for children in tracks if _is_video_track(children)]
+    if len(video) != 1:
+        raise ValueError('Expected exactly one video track.')
+    table = _sample_table(video[0])
+    entries = list(atoms(table[b'stsd'][8:]))
+    if len(entries) != 1 or entries[0][0] not in (b'hvc1', b'hev1'):
+        raise ValueError('Unsupported sample entry. Only a single hvc1 or hev1 entry is supported.')
+    entry_type, entry = entries[0]
+    config = next((data for kind, data in atoms(entry[78:]) if kind == b'hvcC'), None)
+    if config is None or len(config) < 22:
+        raise ValueError('The HEVC sample entry has no decoder configuration.')
+    if b'stsz' not in table:
+        raise ValueError('Unsupported compact sample size table.')
+    size_table = table[b'stsz']
+    fixed, count = struct.unpack_from('>II', size_table, 4)
+    sizes = [fixed] * count if fixed else list(struct.unpack_from(f'>{count}I', size_table, 12))
+    stsc = table[b'stsc']
+    runs = [struct.unpack_from('>III', stsc, 8 + 12 * i) for i in range(struct.unpack_from('>I', stsc, 4)[0])]
+    if b'co64' in table:
+        raw = table[b'co64']
+        total = struct.unpack_from('>I', raw, 4)[0]
+        offsets = list(struct.unpack_from(f'>{total}Q', raw, 8))
+    elif b'stco' in table:
+        raw = table[b'stco']
+        total = struct.unpack_from('>I', raw, 4)[0]
+        offsets = list(struct.unpack_from(f'>{total}I', raw, 8))
+    else:
+        raise ValueError('The video track has no chunk offsets.')
+    return {'entry_type': entry_type, 'entry': entry, 'length_size': (config[21] & 3) + 1,
+            'sizes': sizes, 'chunk_offsets': offsets, 'stsc': runs, 'ftyp': ftyp}
+
+
+def iter_samples(path, layout):
+    """Yield video samples in decode order."""
+    sizes, runs, offsets = layout['sizes'], layout['stsc'], layout['chunk_offsets']
+    index = 0
+    with Path(path).open('rb') as file:
+        for chunk, offset in enumerate(offsets, 1):
+            per_chunk = [count for first, count, _ in runs if first <= chunk][-1]
+            file.seek(offset)
+            for _ in range(per_chunk):
+                if index >= len(sizes):
+                    raise ValueError('The chunk table describes more samples than the size table.')
+                sample = file.read(sizes[index])
+                if len(sample) != sizes[index]:
+                    raise ValueError('Truncated video sample.')
+                yield sample
+                index += 1
+    if index != len(sizes):
+        raise ValueError('The chunk table describes fewer samples than the size table.')
+
+
+def rewrite_mp4_samples(source, destination, transform, record, progress=None):
+    """Copy a one-track MP4, replacing each sample with transform(k, sample).
+
+    Only stsz, stsc, chunk offsets and the Dolby Vision box are rewritten, so
+    timing tables stay untouched. Returns (sample count, combined sha256 hex).
+    """
+    layout = read_video_track(source)
+    with Path(source).open('rb') as file:
+        _, _, movie = mp4_movie_index(file)
+    new_sizes = []
+    combined = hashlib.sha256()
+    total = len(layout['sizes'])
+    with Path(destination).open('wb') as out:
+        out.write(layout['ftyp'])
+        header = out.tell()
+        out.write(struct.pack('>I4sQ', 1, b'mdat', 0))
+        data_start = out.tell()
+        for k, sample in enumerate(iter_samples(source, layout)):
+            new = transform(k, sample)
+            out.write(new)
+            new_sizes.append(len(new))
+            combined.update(hashlib.sha256(new).digest())
+            if progress and total and k % 64 == 0:
+                progress(k / total)
+        end = out.tell()
+        out.seek(header)
+        out.write(struct.pack('>I4sQ', 1, b'mdat', end - header))
+        out.seek(end)
+        count = len(new_sizes)
+
+        def rebuild_table(stbl):
+            children = []
+            for kind, data in atoms(stbl):
+                if kind == b'stsz':
+                    data = struct.pack('>III', 0, 0, count) + struct.pack(f'>{count}I', *new_sizes)
+                elif kind == b'stsc':
+                    data = struct.pack('>IIIII', 0, 1, 1, count, 1)
+                elif kind in (b'stco', b'co64'):
+                    kind, data = b'co64', struct.pack('>IIQ', 0, 1, data_start)
+                elif kind == b'stsd':
+                    data = _stsd_with_record(data, record)
+                children.append((kind, data))
+            return encode_boxes(children)
+
+        rebuilt = []
+        for kind, payload in movie:
+            if kind == b'trak' and _is_video_track(dict(atoms(payload))):
+                payload = _edit_path(payload, (b'mdia', b'minf', b'stbl'), rebuild_table)
+            rebuilt.append((kind, payload))
+        out.write(box(b'moov', encode_boxes(rebuilt)))
+    if progress:
+        progress(1.0)
+    return count, combined.hexdigest()
+
+
+def set_mp4_dovi_boxes(path, records_by_track_id):
+    """Replace Dolby Vision configuration boxes in a final MP4/MOV whose moov is at the end."""
+    with Path(path).open('r+b') as file:
+        offset, at_end, movie = mp4_movie_index(file)
+        if not at_end:
+            raise ValueError('Dolby Vision MP4 metadata needs a staged tail index.')
+        pending = dict(records_by_track_id)
+        for i, (kind, payload) in enumerate(movie):
+            if kind != b'trak':
+                continue
+            track_id, _ = mp4_track_header(list(atoms(payload)))
+            if track_id not in pending:
+                continue
+            record = pending.pop(track_id)
+            movie[i] = kind, _edit_path(payload, (b'mdia', b'minf', b'stbl', b'stsd'),
+                                        lambda data, record=record: _stsd_with_record(data, record))
+        if pending:
+            raise ValueError('Could not match all Dolby Vision MP4 tracks.')
+        file.seek(offset)
+        file.write(box(b'moov', encode_boxes(movie)))
+        file.truncate()

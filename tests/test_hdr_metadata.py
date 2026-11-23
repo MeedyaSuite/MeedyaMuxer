@@ -1,4 +1,7 @@
+import hashlib
+import struct
 import sys
+import tempfile
 import unittest
 from fractions import Fraction
 from pathlib import Path
@@ -6,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 
 import hdr_metadata as hdr  # noqa: E402
+from library_metadata import atoms, box, encode_boxes  # noqa: E402
 
 MASTERING = {'side_data_type': 'Mastering display metadata', 'max_luminance': '10000000/10000',
              'min_luminance': '50/10000'}
@@ -392,6 +396,145 @@ class SampleTransformTests(unittest.TestCase):
             hdr.presentation_ranks([0, 1, 1])
         with self.assertRaises(ValueError):
             hdr.presentation_ranks([0, None])
+
+
+def build_mp4(path, samples, moov_first=False, entry_children=()):
+    """Write a minimal one-track hvc1 MP4 with two chunks."""
+    ftyp = box(b'ftyp', b'isom\x00\x00\x02\x00isom')
+    hvcc = box(b'hvcC', bytes([1] + [0] * 20 + [0xFF, 0]))
+    entry = bytes(6) + struct.pack('>H', 1) + bytes(70) + hvcc + b''.join(entry_children)
+    stsd = struct.pack('>II', 0, 1) + box(b'hvc1', entry)
+    count = len(samples)
+    stts = struct.pack('>IIII', 0, 1, count, 1000)
+    stsc = struct.pack('>IIIII', 0, 2, 1, 3, 1)[:8] + struct.pack('>III', 1, 3, 1) + struct.pack('>III', 2, 2, 1)
+    stsz = struct.pack('>III', 0, 0, count) + struct.pack(f'>{count}I', *[len(x) for x in samples])
+
+    def moov(offsets):
+        stco = struct.pack('>II', 0, 2) + struct.pack('>II', *offsets)
+        stbl = encode_boxes([(b'stsd', stsd), (b'stts', stts), (b'stsc', stsc), (b'stsz', stsz), (b'stco', stco)])
+        tkhd = bytes([0, 0, 0, 3]) + bytes(8) + struct.pack('>I', 1) + bytes(100)
+        hdlr = bytes(8) + b'vide' + bytes(13)
+        mdhd = bytes(4) + bytes(8) + struct.pack('>II', 24000, count * 1000) + bytes(4)
+        minf = box(b'stbl', stbl)
+        mdia = encode_boxes([(b'mdhd', mdhd), (b'hdlr', hdlr), (b'minf', minf)])
+        trak = encode_boxes([(b'tkhd', tkhd), (b'mdia', mdia)])
+        return box(b'moov', encode_boxes([(b'mvhd', bytes(100)), (b'trak', trak)]))
+
+    payload = b''.join(samples)
+    mdat = box(b'mdat', payload)
+    size = len(moov((0, 0))) if moov_first else 0
+    start = len(ftyp) + size + 8
+    offsets = (start, start + sum(len(x) for x in samples[:3]))
+    body = ftyp + moov(offsets) + mdat if moov_first else ftyp + mdat + moov(offsets)
+    Path(path).write_bytes(body)
+
+
+def sample_nals(k):
+    return hdr.join_nals([nal(1, bytes([k]) * (k + 2))], 4)
+
+
+class Mp4Tests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.dir = Path(self.folder.name)
+        self.samples = [sample_nals(k) for k in range(5)]
+        self.source = self.dir / 'source.mp4'
+        build_mp4(self.source, self.samples)
+
+    def table(self, path):
+        movie = dict(atoms(Path(path).read_bytes()[len(box(b'ftyp', b'isom\x00\x00\x02\x00isom')):]))
+        return movie
+
+    def stbl(self, path):
+        data = Path(path).read_bytes()
+        offset = 0
+        top = {}
+        while offset < len(data):
+            size = int.from_bytes(data[offset:offset + 4], 'big')
+            header = 8
+            if size == 1:
+                size = int.from_bytes(data[offset + 8:offset + 16], 'big')
+                header = 16
+            top[data[offset + 4:offset + 8]] = data[offset + header:offset + size]
+            offset += size
+        trak = dict(atoms(dict(atoms(top[b'moov']))[b'trak']))
+        return dict(atoms(dict(atoms(dict(atoms(trak[b'mdia']))[b'minf']))[b'stbl'])), top
+
+    def test_read_and_iterate(self):
+        layout = hdr.read_video_track(self.source)
+        self.assertEqual(layout['length_size'], 4)
+        self.assertEqual(layout['sizes'], [len(x) for x in self.samples])
+        self.assertEqual(layout['entry_type'], b'hvc1')
+        self.assertEqual(list(hdr.iter_samples(self.source, layout)), self.samples)
+
+    def test_unsupported_entry(self):
+        data = self.source.read_bytes().replace(b'hvc1', b'avc1')
+        bad = self.dir / 'bad.mp4'
+        bad.write_bytes(data)
+        with self.assertRaises(ValueError):
+            hdr.read_video_track(bad)
+
+    def test_rewrite_adds_record_and_sizes(self):
+        record = hdr.dovi_record(8, 6, 1)
+        rpu = nal(62, b'rpu')
+        target = self.dir / 'converted.mp4'
+        fractions = []
+
+        def transform(k, sample):
+            return hdr.transform_sample(sample, 4, {}, rpu)[0]
+
+        count, digest = hdr.rewrite_mp4_samples(self.source, target, transform, record, fractions.append)
+        self.assertEqual(count, 5)
+        self.assertEqual(fractions[-1], 1.0)
+        expected = [transform(k, x) for k, x in enumerate(self.samples)]
+        combined = hashlib.sha256()
+        for sample in expected:
+            combined.update(hashlib.sha256(sample).digest())
+        self.assertEqual(digest, combined.hexdigest())
+        layout = hdr.read_video_track(target)
+        self.assertEqual(layout['sizes'], [len(x) for x in expected])
+        self.assertEqual(len(layout['chunk_offsets']), 1)
+        self.assertEqual(list(hdr.iter_samples(target, layout)), expected)
+        old, _ = self.stbl(self.source)
+        new, top = self.stbl(target)
+        self.assertEqual(new[b'stts'], old[b'stts'])
+        self.assertIn(b'co64', new)
+        self.assertNotIn(b'stco', new)
+        self.assertIn(hdr.dovi_box(record), new[b'stsd'])
+        self.assertEqual(list(top)[:3], [b'ftyp', b'mdat', b'moov'])
+
+    def test_rewrite_removes_record(self):
+        old_record = hdr.dovi_record(8, 6, 1)
+        source = self.dir / 'with_dv.mp4'
+        build_mp4(source, self.samples, entry_children=(hdr.dovi_box(old_record),))
+        target = self.dir / 'stripped.mp4'
+        hdr.rewrite_mp4_samples(source, target, lambda k, sample: sample, None)
+        new, _ = self.stbl(target)
+        self.assertNotIn(b'dvvC', new[b'stsd'])
+        self.assertEqual(list(hdr.iter_samples(target, hdr.read_video_track(target))), self.samples)
+
+    def test_set_boxes_in_place(self):
+        record = hdr.dovi_record(8, 6, 1)
+        hdr.set_mp4_dovi_boxes(self.source, {1: record})
+        new, _ = self.stbl(self.source)
+        self.assertIn(hdr.dovi_box(record), new[b'stsd'])
+        other = hdr.dovi_record(8, 9, 1)
+        hdr.set_mp4_dovi_boxes(self.source, {1: other})
+        new, _ = self.stbl(self.source)
+        self.assertIn(hdr.dovi_box(other), new[b'stsd'])
+        self.assertNotIn(hdr.dovi_box(record), new[b'stsd'])
+        hdr.set_mp4_dovi_boxes(self.source, {1: None})
+        new, _ = self.stbl(self.source)
+        self.assertNotIn(b'dvvC', new[b'stsd'])
+        with self.assertRaises(ValueError):
+            hdr.set_mp4_dovi_boxes(self.source, {99: record})
+
+    def test_set_boxes_requires_tail_index(self):
+        front = self.dir / 'front.mp4'
+        build_mp4(front, self.samples, moov_first=True)
+        with self.assertRaises(ValueError):
+            hdr.set_mp4_dovi_boxes(front, {1: hdr.dovi_record(8, 6, 1)})
 
 
 if __name__ == '__main__':
