@@ -175,7 +175,7 @@ def significant_side_data(stream):
             if item != {'side_data_type': 'Audio Service Type', 'service_type': 0}]
 
 
-def comparable_side_data(item):
+def comparable_side_data(item, quantize_mastering=False):
     if item.get('side_data_type') != 'Mastering display metadata':
         return item
     result = dict(item)
@@ -183,7 +183,11 @@ def comparable_side_data(item):
                   'white_point_x', 'white_point_y', 'min_luminance', 'max_luminance'):
         if field in result:
             try:
-                result[field] = str(Fraction(result[field]))
+                value = Fraction(result[field])
+                if quantize_mastering and value >= 0:
+                    scale = 10000 if field.endswith('_luminance') else 50000
+                    value = Fraction(int(value * scale + Fraction(1, 2)), scale)
+                result[field] = str(value)
             except (TypeError, ValueError, ZeroDivisionError):
                 pass
     return result
@@ -222,12 +226,17 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
     properties = ('codec_name', 'codec_type', 'width', 'height', 'sample_aspect_ratio',
                   'pix_fmt', 'sample_rate', 'channels', 'channel_layout', 'bits_per_raw_sample',
                   'color_space', 'color_transfer', 'color_primaries', 'color_range')
+    mastering_to_quicktime = (
+        'matroska' in before['format'].get('format_name', '').split(',')
+        and 'mov' in after['format'].get('format_name', '').split(','))
     for source, output in zip(old, new):
         prefix = f'Track {source["index"] + 1}'
-        def side_data(stream):
-            return [comparable_side_data(item) for item in significant_side_data(stream) if not (
+        def side_data(stream, quantize=False):
+            items = [comparable_side_data(item, quantize) for item in significant_side_data(stream) if not (
                 verify_fallbacks_separately and item.get('side_data_type', '').casefold() == 'fallback track')]
-        original_side_data, written_side_data = side_data(source), side_data(output)
+            return sorted(items, key=lambda item: json.dumps(item, sort_keys=True))
+        original_side_data = side_data(source, mastering_to_quicktime)
+        written_side_data = side_data(output)
         if original_side_data != written_side_data:
             raise RuntimeError(f'{prefix} changed its side data list. '
                                f'Expected {original_side_data!r}, found {written_side_data!r}.')
@@ -255,10 +264,13 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
     chapters = before.get('chapters', []), after.get('chapters', [])
     if len(chapters[0]) != len(chapters[1]):
         raise RuntimeError('Chapter count changed.')
-    for source, output in zip(*chapters):
+    for number, (source, output) in enumerate(zip(*chapters), 1):
         if user_tags(source) != user_tags(output) or any(
                 abs(float(source[k]) - float(output[k])) > 0.002 for k in ('start_time', 'end_time')):
-            raise RuntimeError('Chapter timing or metadata changed.')
+            raise RuntimeError(
+                f'Chapter {number} timing or metadata changed. '
+                f'Expected {source["start_time"]}–{source["end_time"]} s {user_tags(source)!r}, '
+                f'found {output["start_time"]}–{output["end_time"]} s {user_tags(output)!r}.')
     return new
 
 
@@ -462,6 +474,37 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False):
             raise RuntimeError(f'These tracks cannot be kept in {container}: {names}. Use MKV to retain them.')
         if any(s.get('codec_name') == 'mlp' for s in movie['streams']):
             raise RuntimeError('This file contains MLP. Use MKV to retain it.')
+
+
+def alac_final_packet_duration(source, stream):
+    # Matroska can omit ALAC packet durations. MP4 needs the final
+    # sample's true duration or its edit list may hide that sample.
+    frames = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
+                 '-show_frames', '-show_entries', 'frame=pts,nb_samples', '-of', 'compact=p=0', str(source))
+    for line in reversed(frames.splitlines()):
+        match = re.search(r'\bpts=(-?\d+)\|nb_samples=([1-9]\d*)', line)
+        if match:
+            pts, samples = map(int, match.groups())
+            duration = Fraction(samples, int(stream['sample_rate'])) / Fraction(stream['time_base'])
+            return f'setts=duration=if(eq(PTS\\,{pts})*lte(DURATION\\,0)\\,{round(duration)}\\,DURATION)'
+    raise ValueError('Could not determine the copied ALAC track’s final sample duration.')
+
+
+def delayed_aac_start(source, stream):
+    if Fraction(stream.get('start_time') or '0') <= 0:
+        return None
+    data = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
+                          '-read_intervals', '%+#1', '-show_packets',
+                          '-show_entries', 'packet=pts_time:packet_side_data=skip_samples',
+                          '-of', 'json', str(source)))
+    packets = data.get('packets', [])
+    if not packets or Fraction(packets[0].get('pts_time') or '0') >= 0:
+        return None
+    skipped = next((item['skip_samples'] for item in packets[0].get('side_data_list', ())
+                    if item.get('skip_samples')), None)
+    if skipped:
+        return Fraction(stream['start_time']), Fraction(skipped, int(stream['sample_rate']))
+    return None
 
 
 def verify_contiguous_audio(path, stream):
@@ -825,6 +868,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 command.extend(('-metadata', f'creation_time={creation_time}'))
         expected = deepcopy(before)
         expected['streams'] = []
+        audio_start_edits = {}
         chapter_titles = timestamp_chapter_titles(before)
         if chapter_titles:
             report(f'Naming {len(chapter_titles)} timestamp-only chapters…')
@@ -850,6 +894,16 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             if extension in QUICKTIME_EXTENSIONS and stream.get('codec_name') in {'subrip', 'ass', 'ssa'}:
                 predicted['codec_name'] = 'mov_text'
                 command.extend((f'-c:{index}', 'mov_text'))
+            if codec is None and extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv'):
+                if stream.get('codec_name') == 'alac':
+                    command.extend((f'-bsf:{index}', alac_final_packet_duration(source, stream)))
+                elif stream.get('codec_name') == 'aac':
+                    if start_edit := delayed_aac_start(source, stream):
+                        audio_start_edits[index] = start_edit
+            if codec == 'aac' and extension in QUICKTIME_EXTENSIONS:
+                delay = Fraction(stream.get('start_time') or '0')
+                if delay > 0:
+                    audio_start_edits[index] = delay, None
             source_tags = user_tags(stream)
             title = source_tags.get('title')
             handler_name = source_tags.get('handler_name')
@@ -1017,12 +1071,19 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if stream['codec_type'] == 'audio' and (flags.get('visual_impaired') or flags.get('descriptions')):
                     described_indices.add(stream['index'])
                     flags.update(visual_impaired=1, descriptions=0)
-            rewrite_index = rewrite_fallbacks or described_indices or restore_stereo
+            rewrite_index = rewrite_fallbacks or described_indices or restore_stereo or audio_start_edits
             faststart = tool('qt-faststart') if rewrite_index else None
             command.extend(('-movflags', '+use_metadata_tags' if rewrite_index else '+faststart+use_metadata_tags'))
+            if before.get('chapters') and same_container(before, '.mkv'):
+                # Avoid FFmpeg's automatic timescale overflowing signed chapter
+                # sample deltas when audio and video use different clocks.
+                command.extend(('-movie_timescale', '48000'))
             if any(stream.get('codec_name') == 'truehd' for stream in before['streams']):
                 command.extend(('-strict', 'experimental'))
-            elif any(is_motion_video(stream) and (stereo_video.stereo_data(stream) or stereo_video.stereo_mode(stream))
+            elif any(is_motion_video(stream) and (
+                         stereo_video.stereo_data(stream) or stereo_video.stereo_mode(stream)
+                         or any(item.get('side_data_type') == 'DOVI configuration record'
+                                for item in stream.get('side_data_list', [])))
                      for stream in before['streams']):
                 command.extend(('-strict', 'unofficial'))
         if update_progress:
@@ -1050,7 +1111,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                    for index, (original, _, _) in enumerate(planned)
                    if is_motion_video(original) and original.get('id')}
             stereo_video.restore_mp4_video_signals(partial, native_stereo, ids)
-        if rewrite_fallbacks or described_indices or restore_stereo:
+        if audio_start_edits:
+            report('Preserving positive AAC start offsets and encoder priming…')
+            staged = probe(partial)
+            library.write_delayed_aac_edits(partial, {
+                int(staged['streams'][index]['id'], 0): edit for index, edit in audio_start_edits.items()
+                if Fraction(staged['streams'][index].get('start_time') or '0') == 0
+            })
+        if rewrite_fallbacks or described_indices or restore_stereo or audio_start_edits:
             report(f'Writing {len(links)} {extension[1:].upper()} fallback links and {len(described_indices)} audio-description tags…')
             finish_mp4_fallbacks(partial, links, faststart, described_indices,
                                  (lambda value: update_progress(0.75 + 0.05 * value)) if update_progress else None)
@@ -1315,6 +1383,24 @@ def subtitle_millis(value):
     hours, minutes, rest = value.split(':')
     seconds, fraction = rest.split(',')
     return ((int(hours) * 60 + int(minutes)) * 60 + int(seconds)) * 1000 + int(fraction)
+
+
+def clip_generated_caption_cues(cues, limit):
+    def clock(value):
+        seconds, millis = divmod(value, 1000)
+        minutes, seconds = divmod(seconds, 60)
+        hours, minutes = divmod(minutes, 60)
+        return f'{hours:02}:{minutes:02}:{seconds:02},{millis:03}'
+
+    blocks = []
+    for block in cues.strip().split('\n\n'):
+        if not block:
+            continue
+        number, timing, text = block.split('\n', 2)
+        start, end = map(subtitle_millis, timing.split(' --> '))
+        if start < limit:
+            blocks.append(f'{number}\n{clock(start)} --> {clock(min(end, limit))}\n{text}')
+    return '\n\n'.join(blocks) + '\n' if blocks else ''
 
 
 def top_subtitle_timings(cues):
@@ -3263,6 +3349,33 @@ def restore_caption_tracks(source, partial, planned, tracks, captions, source_ha
     finish_caption_faststart(partial, partial)
 
 
+def encode_bounded_cea(launcher, path, workspace, rate, formats, movie_end):
+    cues = path.read_text(encoding='utf-8-sig')
+    limit = int(movie_end * 1000)
+    for attempt in range(3):
+        folder = workspace / str(attempt)
+        folder.mkdir()
+        bounded = clip_generated_caption_cues(cues, limit)
+        if not bounded:
+            raise RuntimeError(f'{path.name} has no cues within the movie for CEA generation.')
+        generated_input = path
+        if bounded.strip() != cues.strip():
+            generated_input = folder / 'bounded.srt'
+            generated_input.write_text(bounded, encoding='utf-8')
+        paths = caption_tracks.encode_srt(launcher, generated_input, folder, rate, formats)
+        ends = [Fraction(track['start_time']) + Fraction(track['duration'])
+                for donor in paths for track in probe(donor)['streams']
+                if track.get('codec_tag_string') in {'c608', 'c708'}]
+        overrun = max(ends, default=movie_end) - movie_end
+        if overrun <= 0:
+            if generated_input != path:
+                progress(f'Bounded generated CEA to the movie end for {path.name}.')
+            return paths
+        # Pop-on encoders can emit clearing packets after the last SRT cue.
+        limit -= max(1, round((overrun + 2 / rate) * 1000))
+    raise RuntimeError(f'Generated CEA for {path.name} still extends beyond the movie end.')
+
+
 def attach_caption_files(source, destination, inputs, languages=None, caption_sources=None,
                          cea_formats=(708, 608)):
     source, destination = Path(source), Path(destination)
@@ -3296,7 +3409,11 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
                 rate = Fraction(video_streams[0]['r_frame_rate'])
                 encodes = stage / f'cea-{index}'
                 encodes.mkdir()
-                paths = caption_tracks.encode_srt(launcher, path, encodes, rate, cea_formats)
+                if str(path) in (caption_sources or {}):
+                    paths = encode_bounded_cea(launcher, path, encodes, rate, cea_formats,
+                                               Fraction(before['format']['duration']))
+                else:
+                    paths = caption_tracks.encode_srt(launcher, path, encodes, rate, cea_formats)
             elif suffix == '.scc':
                 converted = stage / f'caption-{index}.mov'
                 run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path),
@@ -3365,7 +3482,13 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
                     Fraction(before['format']['duration']) + tolerance or
                     not new_hashes.get(actual['index']) or
                     new_hashes[actual['index']] != packet_hashes(path).get(stream['index'])):
-                raise RuntimeError(f'{path.name} failed caption format, timing or packet verification.')
+                raise RuntimeError(
+                    f'{path.parent.name}/{path.name} failed caption verification. '
+                    f'Donor {stream.get("codec_tag_string")} start {stream.get("start_time")} duration {duration}, '
+                    f'output {actual.get("codec_tag_string")} start {actual.get("start_time")} '
+                    f'duration {actual.get("duration")} language {actual.get("tags", {}).get("language")}, '
+                    f'expected language {language}, movie duration {before["format"]["duration"]}, '
+                    f'packet hash matches {new_hashes.get(actual["index"]) == packet_hashes(path).get(stream["index"])}.')
         original_links, original_groups = library.mp4_fallbacks(source)
         links, groups = library.mp4_fallbacks(output)
         if links != original_links or any(groups.get(key) != group for key, group in original_groups.items()):
@@ -4654,6 +4777,10 @@ def run_native_job(job, batch=False):
                     progress(f'Bitmap OCR could not finish. The original bitmap sidecars will be kept. {error}')
                 for entry in manifest:
                     if entry.get('ocr_draft'):
+                        if entry['disposition'].get('hearing_impaired'):
+                            progress(f'Keeping bitmap track {entry["source_stream_index"] + 1} and its OCR draft '
+                                     'as sidecars to retain the SDH role.')
+                            continue
                         index = entry['source_stream_index']
                         drafts[index] = ocr / entry['ocr_draft']
                         if entry.get('positioned_cues') and entry.get('ocr_review'):

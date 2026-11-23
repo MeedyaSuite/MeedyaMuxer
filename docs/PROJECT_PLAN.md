@@ -341,3 +341,17 @@ Implemented locally. Equivalent values passed and altered values failed. The ful
 Write per-cue tx3g text boxes for SubRip top-centre cues in MP4 and MOV. Set each affected track's default box at the bottom and use the identity track transform. Verify every positioned sample and keep strict checks on the full cue text and timeline. See [#19](https://github.com/MeedyaSuite/MacRemuxHelper/issues/19).
 
 Implemented locally in v0.4.9. Full MP4 and English MOV checks read back the placement metadata. The multilingual MOV fixture still fails its language tag check. Target-player playback and independent review remain open.
+
+## Dolby Vision and HDR mastering values in MP4 exports
+
+Request Dolby Vision configuration signaling for QuickTime output and verify the record survives. For Matroska to QuickTime, compare mastering display values against their exact destination grid rounding. Reject other value changes and missing side data. Keep automatically generated SDH bitmap OCR drafts with the original bitmap sidecars when the timed-text encoder cannot retain the track's SDH role.
+
+Implemented locally. Rejection checks covered missing and changed Dolby Vision records and incorrect mastering values. The Scary Movie video/subtitle excerpt published with profile 8.1 and identical HEVC packets. A full MP4 with original audio and generated CEA remains open.
+
+## MP4 audio edit lists and generated CEA end timing
+
+Restore a missing final ALAC packet duration from its decoded sample count before muxing. For delayed AAC tracks, use an initial empty edit so encoder priming and the positive presentation offset survive together. Keep packet and offset verification enabled. For generated CEA that runs beyond the movie, re-encode with a bounded final cue and verify the generated track again. Original caption files and subtitle tracks retain their timings.
+
+For Matroska with chapters, set a 48 kHz QuickTime movie clock to prevent FFmpeg’s automatic clock from overflowing long chapter durations. The movie’s original 17 chapter times and names passed under that clock and reproduced the failure at 6 MHz.
+
+Implemented locally in v0.4.11. The full Scary Movie MP4 published and passed readback with the original compressed video and audio, all chapters, both caption formats and sidecars. A short final ALAC frame passed a separate decoded PCM check. Independent review remains open.

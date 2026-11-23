@@ -151,6 +151,52 @@ def write_mp4_track_names(path, names):
             file.truncate()
 
 
+def write_delayed_aac_edits(path, edits):
+    """Keep the source priming skip and positive presentation delay together."""
+    with Path(path).open('r+b') as file:
+        offset, at_end, movie = mp4_movie_index(file)
+        if not at_end:
+            raise ValueError('AAC edit repair requires a staged tail movie index.')
+        mvhd = dict(movie)[b'mvhd']
+        movie_scale, = struct.unpack_from('>I', mvhd, 20 if mvhd[0] == 1 else 12)
+        found = set()
+        for i, (kind, payload) in enumerate(movie):
+            if kind != b'trak':
+                continue
+            track = list(atoms(payload))
+            track_id, _ = mp4_track_header(track)
+            if track_id not in edits:
+                continue
+            found.add(track_id)
+            delay, priming = edits[track_id]
+            mdhd = dict(atoms(dict(track)[b'mdia']))[b'mdhd']
+            media_scale, = struct.unpack_from('>I', mdhd, 20 if mdhd[0] == 1 else 12)
+            children = list(atoms(dict(track).get(b'edts', b'')))
+            edit = dict(children).get(b'elst', b'')
+            if not edit or edit[0] not in (0, 1):
+                raise ValueError('The AAC track has no supported edit list.')
+            fmt = '>Qqi' if edit[0] else '>Iii'
+            if int.from_bytes(edit[4:8], 'big') != 1 or len(edit) != 8 + struct.calcsize(fmt):
+                raise ValueError('The AAC track has a complex edit list.')
+            duration, media_time, rate = struct.unpack_from(fmt, edit, 8)
+            gap = round(delay * movie_scale)
+            # For a new AAC encode FFmpeg folded the positive delay into
+            # its priming edit. Recover the pre-delay media skip from that edit.
+            skip = (round(priming * media_scale) if priming is not None
+                    else media_time + round(delay * media_scale))
+            if not (0 < gap < duration and 0 <= media_time < skip and rate == 65536):
+                raise ValueError('The AAC edit list is inconsistent with source priming.')
+            repaired = b'\x01\0\0\0' + struct.pack('>I', 2)
+            repaired += struct.pack('>QqiQqi', gap, -1, rate, duration - gap, skip, rate)
+            replacement = encode_boxes((key, repaired if key == b'elst' else data) for key, data in children)
+            movie[i] = kind, encode_boxes((key, replacement if key == b'edts' else data) for key, data in track)
+        if found != edits.keys():
+            raise ValueError('Could not match all delayed AAC tracks.')
+        file.seek(offset)
+        file.write(box(b'moov', encode_boxes(movie)))
+        file.truncate()
+
+
 AUDIO_DESCRIPTION_TAG = b'public.accessibility.describes-video'
 
 
