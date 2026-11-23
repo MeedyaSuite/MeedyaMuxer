@@ -8,6 +8,7 @@ import faulthandler
 import filecmp
 from html import escape
 import hashlib
+from itertools import zip_longest
 import json
 import logging
 import os
@@ -554,7 +555,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
-          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, package_cover=None):
+          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, package_cover=None,
+          hdr_conversions=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -724,6 +726,27 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                          'filter': 'aresample=out_chlayout=stereo:matrix_encoding=dplii',
                                          'matrix': True}
                 planned.append((stream, codec, False))
+    hdr_conversions = {index: ops for index, ops in (hdr_conversions or {}).items() if hdr_metadata.ops_active(ops)}
+    hdr_analysis, hdr_tools = {}, {}
+    if hdr_conversions:
+        hdr_analysis = analyze_movie_hdr(source, before)
+        planned_video = {stream['index'] for stream, _, _ in planned if is_motion_video(stream)}
+        for index, ops in sorted(hdr_conversions.items()):
+            if index not in planned_video or index not in hdr_analysis:
+                raise ValueError(f'Track {index + 1} is not a video track in this output.')
+            hdr_metadata.validate_ops(hdr_analysis[index], ops, hdr_analysis[index]['blocker'])
+        if cea_companions and extension == '.mkv':
+            raise ValueError('Embedded MKV CEA cannot be combined with HDR conversion yet.')
+        needed_space = (len(hdr_conversions) + 2) * source.stat().st_size
+        if shutil.disk_usage(destination.parent).free < needed_space:
+            raise RuntimeError('Not enough free space for HDR staging. '
+                               f'About {needed_space // 1_000_000} MB is needed beside the destination.')
+        hdr_tools = find_hdr_tools()
+        missing = set().union(*(hdr_metadata.required_tools(ops) for ops in hdr_conversions.values())) - hdr_tools.keys()
+        if missing:
+            raise RuntimeError(f'{", ".join(sorted(missing))} is required for the selected HDR conversion.')
+        for index in sorted(hdr_conversions):
+            report(f'Video track {index + 1} HDR: {hdr_analysis[index]["summary"]}')
     selections = {
         'Destination': str(destination),
         'Output': f'{extension[1:].upper()} · {"update existing" if replace_revision else "new copy"}',
@@ -749,6 +772,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         'MKV text companion': mkv_subtitle_codec,
         'Positioned ASS': {index + 1: str(path) for index, path in (positioned_ass or {}).items()},
         'LRC lyrics': [str(lyrics[0]), lyrics[1]] if lyrics else None,
+        'HDR conversions': {index + 1: hdr_metadata.describe_ops(ops) for index, ops in sorted(hdr_conversions.items())},
     }
     report('Selected remux options\n' + '\n'.join(
         f'  {label}: {json.dumps(value, ensure_ascii=False)}' for label, value in selections.items()))
@@ -821,6 +845,19 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             lyric_srt.write_text(caption_tracks.lrc_subrip(lrc, round(Fraction(duration) * 1000)),
                                  encoding='utf-8')
             command.extend(('-i', str(lyric_srt)))
+        hdr_staged, hdr_inputs = {}, {}
+        hdr_share = 0.3 if hdr_conversions else 0
+        next_input = (1 + len(apple_inputs) + len(reviewed_inputs) + len(cropped_inputs) + len(ass_inputs)
+                      + (1 if lyrics else 0))
+        for position, (index, ops) in enumerate(sorted(hdr_conversions.items())):
+            def hdr_update(value, position=position):
+                if update_progress:
+                    update_progress(hdr_share * (position + value) / len(hdr_conversions))
+            hdr_staged[index] = stage_hdr_video(source, source_streams[index], hdr_analysis[index], ops,
+                                                Path(stage, 'hdr', f'track-{index + 1}'), hdr_tools, report, hdr_update)
+            hdr_inputs[index] = next_input + position
+            command.extend(('-i', str(hdr_staged[index]['path'])))
+        restore_dovi = extension in QUICKTIME_EXTENSIONS and bool(hdr_staged)
         command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', '0', '-map_metadata', '0', '-c', 'copy'))
         if extension in QUICKTIME_EXTENSIONS:
             # The selected muxer writes ftyp. Do not duplicate the source brand in mdta.
@@ -844,10 +881,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         for index, (stream, codec, replace) in enumerate(planned):
             if index in apple_inputs:
                 command.extend(('-map', f'{apple_inputs[index]}:a:0'))
+            elif stream['index'] in hdr_inputs:
+                command.extend(('-map', f'{hdr_inputs[stream["index"]]}:v:0'))
             else:
                 command.extend(('-map', f'0:{alac_replacements.get(stream["index"], stream["index"])}'))
             command.extend((f'-map_metadata:s:{index}', f'0:s:{stream["index"]}'))
             predicted = deepcopy(stream)
+            if stream['index'] in hdr_staged:
+                predicted['side_data_list'] = deepcopy(hdr_staged[stream['index']]['side_data_list'])
             if is_motion_video(stream) and stream.get('id'):
                 mode = mkv_modes.get(int(stream['id'], 0))
                 if mode:
@@ -916,6 +957,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 # FFmpeg's Matroska muxer drops per-track creation_time; keep the original value as a tag.
                 command.extend((f'-metadata:s:{index}', f'source_creation_time={source_tags["creation_time"]}'))
             renamed = video_titles.get(stream['index'])
+            if stream['index'] in hdr_staged:
+                # Converted video is always named after what it now carries, with "Generated" visible.
+                variants = hdr_metadata.title_variants(hdr_staged[stream['index']]['result'])
+                label = video_resolution_label(stream['width'], stream['height'])
+                renamed = f'{label} ({" / ".join(variants)})' if variants else label
             if stream['codec_type'] in (auto_titles & {'audio', 'subtitle'}) and not (
                     stream['codec_type'] == 'audio' and replace and audio_language_and_role(stream)[1]):
                 renamed = auto_track_title(stream, predicted, codec, title_languages.get(stream['index']))
@@ -1023,7 +1069,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if stream['codec_type'] == 'audio' and (flags.get('visual_impaired') or flags.get('descriptions')):
                     described_indices.add(stream['index'])
                     flags.update(visual_impaired=1, descriptions=0)
-            rewrite_index = rewrite_fallbacks or described_indices or restore_stereo
+            rewrite_index = rewrite_fallbacks or described_indices or restore_stereo or restore_dovi
             faststart = tool('qt-faststart') if rewrite_index else None
             command.extend(('-movflags', '+use_metadata_tags' if rewrite_index else '+faststart+use_metadata_tags'))
             if any(stream.get('codec_name') == 'truehd' for stream in before['streams']):
@@ -1039,7 +1085,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     for line in process.stdout:
                         key, _, value = line.strip().partition('=')
                         if key == 'out_time_us' and duration > 0 and value.lstrip('-').isdigit():
-                            update_progress(min(0.75, max(0, int(value) / 1_000_000 / duration * 0.75)))
+                            update_progress(min(0.75, hdr_share + max(0, int(value) / 1_000_000 / duration) * (0.75 - hdr_share)))
                     if status := process.wait():
                         errors.seek(0)
                         raise command_failure(command[0], status, errors.read())
@@ -1056,7 +1102,12 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                    for index, (original, _, _) in enumerate(planned)
                    if is_motion_video(original) and original.get('id')}
             stereo_video.restore_mp4_video_signals(partial, native_stereo, ids)
-        if rewrite_fallbacks or described_indices or restore_stereo:
+        if restore_dovi:
+            staged = probe(partial)['streams']
+            records = {int(staged[position]['id'], 0): hdr_staged[original['index']]['record']
+                       for position, (original, _, _) in enumerate(planned) if original['index'] in hdr_staged}
+            hdr_metadata.set_mp4_dovi_boxes(partial, records)
+        if rewrite_fallbacks or described_indices or restore_stereo or restore_dovi:
             report(f'Writing {len(links)} {extension[1:].upper()} fallback links and {len(described_indices)} audio-description tags…')
             finish_mp4_fallbacks(partial, links, faststart, described_indices,
                                  (lambda value: update_progress(0.75 + 0.05 * value)) if update_progress else None)
@@ -1139,6 +1190,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                         decoded_pcm_hash(partial, written['index'], pcm_codec,
                                          decoder='alac_at' if index in apple_inputs else None)):
                     raise ValueError(f'{codec.upper()} PCM differs from source track {original["index"] + 1}.')
+            elif original['index'] in hdr_staged:
+                if hdr_staged[original['index']]['digest'] != output_hash.get(written['index']):
+                    raise RuntimeError(f'Video track {original["index"] + 1} changed after verified HDR staging.')
             elif source_hash.get(original['index']) != output_hash.get(written['index']):
                 if original.get('codec_name') != 'mov_text' or written.get('codec_name') != 'mov_text':
                     raise RuntimeError(f'Track {original["index"] + 1} packet payload changed.')
@@ -1154,6 +1208,25 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     raise RuntimeError(f'Track {original["index"] + 1} changed its spatial codec configuration.')
         if not source_hash:
             raise RuntimeError('No input packets could be verified.')
+        for (original, _, _), written in zip(planned, tracks):
+            staged_video = hdr_staged.get(original['index'])
+            if not staged_video:
+                continue
+            number = original['index'] + 1
+            if not same_presentation_times(staged_video['source_times'], packet_times(partial, written['index'])):
+                raise RuntimeError(f'Video track {number} changed video timing.')
+            found = hdr_metadata.analyze_stream(
+                written, sample_video_frames(partial, written['index'], hdr_metadata.HDR_SAMPLE_FRAMES), True)
+            expected_result = staged_video['result']
+            expected_dv, found_dv = expected_result['dolby_vision'], found['dolby_vision']
+            if (set(found['formats']) != set(expected_result['formats'])
+                    or (expected_dv is None) != (found_dv is None)
+                    or (expected_dv and found_dv and expected_dv.get('profile') is not None
+                        and (expected_dv['profile'], expected_dv['compatibility'])
+                        != (found_dv['profile'], found_dv['compatibility']))):
+                raise RuntimeError(f'HDR signalling of video track {number} could not be verified: '
+                                   f'expected {expected_result["formats"]}, found {found["formats"]}.')
+            report(f'Verified video track {number}: {found["summary"]}.')
         for (path, _), written in zip(reviewed_inputs, tracks[len(planned):]):
             cues = subtitle_cues(path, 0)
             if not cues or cues != subtitle_cues(partial, written['index']):
@@ -4568,6 +4641,272 @@ def embed_mkv_captions(partial, tracks, stage, formats, report):
     report(f'Verified embedded CEA for {len(inputs)} subtitle track(s), copied video data and packet timing.')
 
 
+HDR_STAGE_PROPERTIES = ('codec_name', 'pix_fmt', 'width', 'height', 'sample_aspect_ratio',
+                        'bits_per_raw_sample', 'color_space', 'color_transfer', 'color_primaries',
+                        'color_range')
+DOVI_SIDE_DATA = 'DOVI configuration record'
+DOVI_RECORD_FIELDS = ('dv_profile', 'dv_level', 'dv_bl_signal_compatibility_id',
+                      'rpu_present_flag', 'el_present_flag', 'bl_present_flag')
+
+
+def stream_packet_digest(path, index):
+    """Combined sha256 of every packet payload of one stream, as packet_hashes computes it."""
+    command = [tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-show_packets',
+               '-show_entries', 'packet=data_hash', '-show_data_hash', 'sha256',
+               '-of', 'compact=p=0', str(path)]
+    digest = hashlib.sha256()
+    count = 0
+    with tempfile.TemporaryFile(mode='w+t') as errors:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+            for line in process.stdout:
+                fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
+                if 'data_hash' in fields:
+                    digest.update(bytes.fromhex(fields['data_hash'].split(':', 1)[1]))
+                    count += 1
+            if status := process.wait():
+                errors.seek(0)
+                raise command_failure(command[0], status, errors.read())
+    return digest.hexdigest()
+
+
+def packet_times(path, index):
+    """Return (time base, [(pts, dts, duration, flags)]) for one stream's packets."""
+    data = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index),
+                          '-show_packets', '-show_entries', 'packet=pts,dts,duration,flags:stream=time_base',
+                          '-of', 'json', str(path)))
+    base = Fraction(data['streams'][0]['time_base'])
+    return base, [(packet.get('pts'), packet.get('dts'), packet.get('duration'), packet.get('flags'))
+                  for packet in data.get('packets', [])]
+
+
+def same_presentation_times(first, second):
+    (base_a, packets_a), (base_b, packets_b) = first, second
+    if len(packets_a) != len(packets_b):
+        return False
+    tolerance = max(base_a, base_b) + Fraction(1, 1_000_000)
+    for (pts_a, *_), (pts_b, *_) in zip(packets_a, packets_b):
+        if pts_a is None or pts_b is None or abs(pts_a * base_a - pts_b * base_b) > tolerance:
+            return False
+    return True
+
+
+def ensure_hdr_tools(needed, interactive):
+    """Find dovi_tool / hdr10plus_tool, offering a Homebrew install in interactive runs."""
+    found = find_hdr_tools()
+    missing = sorted(set(needed) - found.keys())
+    if not missing or not interactive:
+        return found
+    brew_dirs = tuple(dict.fromkeys(('/opt/homebrew/bin', '/usr/local/bin', *os.get_exec_path())))
+    brew = find_tool('brew', brew_dirs)
+    names = ' and '.join(missing)
+    if not brew:
+        choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                        'buttons {"Cancel", "Install Homebrew"} cancel button "Cancel")',
+                        f'Dolby Vision generation needs {names}. Install Homebrew first? '
+                        'The official installer opens in Terminal and may ask for your administrator password.')
+        if choice != 'Install Homebrew':
+            return found
+        install_homebrew_in_terminal()
+        brew = find_tool('brew', brew_dirs)
+        if not brew:
+            raise RuntimeError('Homebrew was not found after its installer ran.')
+    choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                    'buttons {"Cancel", "Install Tools"} cancel button "Cancel")',
+                    f'Dolby Vision generation needs {names}. Install with Homebrew?')
+    if choice != 'Install Tools':
+        return found
+    progress(f'Installing {names} with Homebrew…')
+    # VERIFY: confirm the Homebrew formula names (dovi_tool, hdr10plus_tool) with `brew info`.
+    environment = dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP='1')
+    result = subprocess.run((brew, 'install', *missing), env=environment, stdin=subprocess.DEVNULL)
+    if result.returncode:
+        raise RuntimeError('Homebrew could not install the HDR metadata tools. Check the run log or Terminal output.')
+    return find_hdr_tools()
+
+
+def run_pipeline(first, second):
+    """Run `first | second`, raising a readable error if either side fails."""
+    with tempfile.TemporaryFile(mode='w+t') as errors_first, tempfile.TemporaryFile(mode='w+t') as errors_second:
+        with subprocess.Popen(first, stdout=subprocess.PIPE, stderr=errors_first) as upstream:
+            with subprocess.Popen(second, stdin=upstream.stdout, stderr=errors_second,
+                                  stdout=subprocess.DEVNULL) as downstream:
+                upstream.stdout.close()
+                status_second = downstream.wait()
+            status_first = upstream.wait()
+        for command, status, errors in ((first, status_first, errors_first), (second, status_second, errors_second)):
+            if status:
+                errors.seek(0)
+                raise command_failure(command[0], status, errors.read())
+
+
+def dovi_side_data(stream):
+    return next((item for item in stream.get('side_data_list', [])
+                 if item.get('side_data_type') == DOVI_SIDE_DATA), None)
+
+
+def non_dovi_side_data_key(stream):
+    return side_data_key([comparable_side_data(item) for item in significant_side_data(stream)
+                          if item.get('side_data_type') != DOVI_SIDE_DATA])
+
+
+def check_staged_stream(label, expected, found, expected_record):
+    """Compare one staged video stream with the expected properties and Dolby Vision record."""
+    for field in HDR_STAGE_PROPERTIES:
+        if expected.get(field) != found.get(field):
+            raise RuntimeError(f'The HDR {label} changed video property {field.replace("_", " ")}.')
+    if non_dovi_side_data_key(expected) != non_dovi_side_data_key(found):
+        raise RuntimeError(f'The HDR {label} changed video side data.')
+    record = dovi_side_data(found)
+    if (record is None) != (expected_record is None):
+        raise RuntimeError(f'The HDR {label} has Dolby Vision configuration {record!r}, '
+                           f'expected {expected_record!r}.')
+    if record is not None and any(record.get(field) != expected_record.get(field) for field in DOVI_RECORD_FIELDS):
+        raise RuntimeError(f'The HDR {label} Dolby Vision configuration {record!r} does not match {expected_record!r}.')
+
+
+def verify_converted_samples(split, converted, ops, rpus, ranks, length_size):
+    """Walk both files sample by sample and check exactly what changed."""
+    old_layout, new_layout = hdr_metadata.read_video_track(split), hdr_metadata.read_video_track(converted)
+    count = 0
+    for k, (old, new) in enumerate(zip_longest(hdr_metadata.iter_samples(split, old_layout),
+                                               hdr_metadata.iter_samples(converted, new_layout))):
+        if old is None or new is None:
+            raise RuntimeError('The converted HDR video has a different number of samples.')
+        old_nals, new_nals = hdr_metadata.split_nals(old, length_size), hdr_metadata.split_nals(new, length_size)
+        if hdr_metadata.core_signature(old_nals) != hdr_metadata.core_signature(new_nals):
+            raise RuntimeError(f'Video sample {k + 1} changed outside the HDR metadata.')
+        for kind in (hdr_metadata.RPU_NAL, hdr_metadata.EL_NAL):
+            before = [nal for nal in old_nals if hdr_metadata.nal_type(nal) == kind]
+            after = [nal for nal in new_nals if hdr_metadata.nal_type(nal) == kind]
+            if kind == hdr_metadata.RPU_NAL and ops['generate']:
+                wanted = [rpus[ranks[k]]]
+            elif ops['strip_dolby_vision']:
+                wanted = []
+            else:
+                wanted = before
+            if after != wanted:
+                raise RuntimeError(f'Video sample {k + 1} has unexpected Dolby Vision data.')
+        wanted_plus = [] if ops['strip_hdr10plus'] else hdr_metadata.hdr10plus_payloads(old_nals)
+        if hdr_metadata.hdr10plus_payloads(new_nals) != wanted_plus:
+            raise RuntimeError(f'Video sample {k + 1} has unexpected HDR10+ data.')
+        count += 1
+    return count
+
+
+def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update):
+    """Write a video-only MP4 whose HEVC samples carry the requested HDR metadata.
+
+    The video is never re-encoded. Returns the staged file and what verification needs.
+    """
+    folder.mkdir(parents=True)
+    index, track = stream['index'], stream['index'] + 1
+    split, converted = folder / 'split.mp4', folder / 'converted.mp4'
+    ffmpeg = tool('ffmpeg')
+    report(f'Staging video track {track} for HDR changes ({hdr_metadata.describe_ops(ops)})…')
+    run(ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-i', str(source), '-map', f'0:{index}',
+        '-map_metadata', '-1', '-map_chapters', '-1', '-c', 'copy', '-avoid_negative_ts', 'disabled',
+        '-strict', 'unofficial', '-f', 'mp4', '-n', str(split))
+    staged = probe(split)['streams']
+    if len(staged) != 1:
+        raise RuntimeError(f'The HDR staging file for video track {track} has {len(staged)} streams.')
+    source_record = dovi_side_data(stream)
+    check_staged_stream(f'staging file for video track {track}', stream, staged[0], source_record)
+    if stream_packet_digest(source, index) != stream_packet_digest(split, 0):
+        raise RuntimeError(f'The HDR staging file changed the packets of video track {track}.')
+    source_times, split_times = packet_times(source, index), packet_times(split, 0)
+    if not same_presentation_times(source_times, split_times):
+        raise RuntimeError(f'The HDR staging file changed the timing of video track {track}.')
+    count = len(split_times[1])
+    layout = hdr_metadata.read_video_track(split)
+    length_size = layout['length_size']
+    if len(layout['sizes']) != count:
+        raise RuntimeError('The HDR staging file packet count does not match its sample table.')
+    update(0.25)
+
+    rpus = []
+    level = None
+    if ops['generate']:
+        dovi_tool = tools['dovi_tool']
+        try:
+            level = hdr_metadata.dovi_level(analysis['width'], analysis['height'],
+                                            Fraction(analysis['frame_rate'] or stream.get('r_frame_rate')))
+        except (ValueError, ZeroDivisionError, TypeError) as error:
+            raise RuntimeError(f'Could not choose a Dolby Vision level for video track {track}. {error}') from error
+        command = [dovi_tool, 'generate', '-j', str(folder / 'generate.json'), '-o', str(folder / 'rpu.bin')]
+        if ops['generate'] == 'hdr10plus':
+            plus_json = folder / 'hdr10plus.json'
+            run_pipeline([ffmpeg, '-v', 'error', '-nostdin', '-i', str(split), '-map', '0:v:0', '-c:v', 'copy',
+                          '-bsf:v', 'hevc_mp4toannexb', '-f', 'hevc', '-'],
+                         [tools['hdr10plus_tool'], 'extract', '-o', str(plus_json), '-'])
+            scenes = len(json.loads(plus_json.read_text(encoding='utf-8')).get('SceneInfo', []))
+            if scenes != count:
+                raise RuntimeError(f'HDR10+ metadata frame count {scenes} does not match {count} video frames.')
+            command.extend(('--hdr10plus-json', str(plus_json)))
+        (folder / 'generate.json').write_text(
+            json.dumps(hdr_metadata.generator_config(analysis, count, ops['generate']), indent=2),
+            encoding='utf-8')
+        run(*command)
+        rpus = hdr_metadata.split_annexb((folder / 'rpu.bin').read_bytes())
+        if len(rpus) != count or any(hdr_metadata.nal_type(rpu) != hdr_metadata.RPU_NAL for rpu in rpus):
+            raise RuntimeError(f'Generated {len(rpus)} Dolby Vision RPUs for {count} video frames.')
+        report(run(dovi_tool, 'info', '-i', str(folder / 'rpu.bin'), '--summary').strip())
+        try:
+            # VERIFY: confirm the JSON field name printed by `dovi_tool info -f`.
+            first = json.loads(run(dovi_tool, 'info', '-i', str(folder / 'rpu.bin'), '-f', '0'))
+            if isinstance(first, dict) and first.get('dovi_profile') not in (None, 8):
+                raise RuntimeError(f'dovi_tool generated profile {first.get("dovi_profile")}, expected 8.')
+        except ValueError:
+            LOG.info('dovi_tool info -f did not return JSON. Relying on the summary.')
+    update(0.40)
+
+    if ops['generate']:
+        record = hdr_metadata.dovi_record(8, level, 1)
+    elif ops['strip_dolby_vision']:
+        record = None
+    else:
+        record = hdr_metadata.record_from_side_data(source_record) if source_record else None
+    ranks = hdr_metadata.presentation_ranks([packet[0] for packet in split_times[1]]) if ops['generate'] else []
+    transform_ops = {'strip_dolby_vision': ops['strip_dolby_vision'], 'strip_hdr10plus': ops['strip_hdr10plus']}
+    totals = {'rpu_removed': 0, 'el_removed': 0, 'hdr10plus_removed': 0}
+
+    def transform(k, sample):
+        if ops['generate']:
+            nals = hdr_metadata.split_nals(sample, length_size)
+            if ops['generate'] == 'hdr10' and hdr_metadata.hdr10plus_payloads(nals):
+                raise RuntimeError('HDR10+ metadata appears later in the stream. Use HDR10+ to Dolby Vision.')
+            if any(hdr_metadata.nal_type(nal) == hdr_metadata.RPU_NAL for nal in nals):
+                raise RuntimeError('Dolby Vision RPU data appears after the sampled frames. Re-inspect the file.')
+        new, stats = hdr_metadata.transform_sample(sample, length_size, transform_ops,
+                                                   rpus[ranks[k]] if ops['generate'] else None)
+        for key, value in stats.items():
+            totals[key] += value
+        return new
+
+    written, digest = hdr_metadata.rewrite_mp4_samples(
+        split, converted, transform, record, lambda value: update(0.40 + 0.40 * value))
+    if written != count:
+        raise RuntimeError('The HDR rewrite changed the number of video samples.')
+    if ops['strip_hdr10plus'] and not totals['hdr10plus_removed']:
+        raise RuntimeError(f'No HDR10+ metadata was found in video track {track} to remove.')
+    update(0.80)
+
+    expected_record = hdr_metadata.record_fields(record) if record is not None else None
+    output = probe(converted)['streams']
+    if len(output) != 1:
+        raise RuntimeError(f'The converted HDR file for video track {track} has {len(output)} streams.')
+    check_staged_stream(f'converted file for video track {track}', staged[0], output[0], expected_record)
+    if stream_packet_digest(converted, 0) != digest:
+        raise RuntimeError(f'The converted HDR file for video track {track} does not match what was written.')
+    if packet_times(converted, 0)[1] != split_times[1]:
+        raise RuntimeError(f'The converted HDR file for video track {track} changed packet timing.')
+    verify_converted_samples(split, converted, ops, rpus, ranks, length_size)
+    split.unlink()
+    update(1.0)
+    return {'path': converted, 'digest': digest, 'source_times': source_times,
+            'side_data_list': output[0].get('side_data_list', []),
+            'result': hdr_metadata.predicted_result(analysis, ops), 'record': record}
+
+
 def embedded_caption_capability(path, movie):
     if not any(is_motion_video(stream) for stream in movie['streams']):
         return None
@@ -4702,6 +5041,34 @@ def run_native_job(job, batch=False):
         compatible_streams = [stream for stream in movie['streams'] if include or (
             stream['codec_type'] != 'subtitle' and stream.get('codec_tag_string') not in {'c608', 'c708'})]
         check_mux_compatibility(dict(movie, streams=compatible_streams), extension, bool(include and bitmap))
+        hdr_ops = {}
+        hdr_items = job.get('hdr_streams', [])
+        if not isinstance(hdr_items, list):
+            raise ValueError('hdr_streams must be a list.')
+        motion_indices = {stream['index'] for stream in movie['streams'] if is_motion_video(stream)}
+        for item in hdr_items:
+            stream_index = item.get('stream') if isinstance(item, dict) else None
+            if (not isinstance(stream_index, int) or isinstance(stream_index, bool)
+                    or stream_index not in motion_indices or stream_index in hdr_ops):
+                raise ValueError('Each hdr_streams entry needs a distinct video stream index.')
+            ops = hdr_metadata.normalize_ops(item)
+            if hdr_metadata.ops_active(ops):
+                hdr_ops[stream_index] = ops
+        if hdr_ops:
+            stage_name = 'Checking HDR conversion tools'
+            needed = set().union(*(hdr_metadata.required_tools(ops) for ops in hdr_ops.values()))
+            try:
+                available = find_hdr_tools() if batch or not needed else ensure_hdr_tools(needed, True)
+            except (OSError, RuntimeError) as error:
+                progress(f'HDR tool setup failed. {error}')
+                available = {}
+            for stream_index in sorted(hdr_ops):
+                missing = hdr_metadata.required_tools(hdr_ops[stream_index]) - available.keys()
+                if missing:
+                    progress(f'Skipping HDR conversion for video track {stream_index + 1}: '
+                             f'{", ".join(sorted(missing))} not installed.')
+                    del hdr_ops[stream_index]
+            stage_name = 'Inspecting the input and checking compatibility'
         selected_cea = job.get('cea_formats', (708, 608) if job.get('cea') else ())
         cea_requested = selected_cea if include else ()
         audio, approved = {}, {}
@@ -4792,7 +5159,8 @@ def run_native_job(job, batch=False):
                             auto_titles=job['titles'], pgs_sidecars=bool(quicktime and include and bitmap),
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
                             exclude_subtitles=not include,
-                            update_progress=fraction, bitmap_ocr_results=bitmap_results, package_cover=package_cover)
+                            update_progress=fraction, bitmap_ocr_results=bitmap_results, package_cover=package_cover,
+                            hdr_conversions=hdr_ops or None)
             fraction(0.9)
             if package:
                 stage_name = 'Preparing library metadata and artwork'

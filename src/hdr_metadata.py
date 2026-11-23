@@ -336,6 +336,15 @@ def dovi_record(profile, level, compatibility, rpu=True, el=False, bl=True, comp
             + bytes(((compatibility << 4) | (compression << 2),)) + bytes(19))
 
 
+def record_fields(record):
+    """The ffprobe-style fields encoded in a configuration record."""
+    flags = int.from_bytes(record[2:4], 'big')
+    return {'dv_profile': flags >> 9, 'dv_level': (flags >> 3) & 0x3f,
+            'dv_bl_signal_compatibility_id': record[4] >> 4,
+            'rpu_present_flag': (flags >> 2) & 1, 'el_present_flag': (flags >> 1) & 1,
+            'bl_present_flag': flags & 1}
+
+
 def dovi_box_type(record):
     profile = int.from_bytes(record[2:4], 'big') >> 9
     return b'dvcC' if profile <= 7 else (b'dvvC' if profile <= 10 else b'dvwC')
