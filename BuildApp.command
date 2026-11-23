@@ -42,7 +42,7 @@ if [[ "$encoder_help" != *'Encoder libfdk_aac ['* ]]; then
 fi
 cp "$fdk_binary" "$bundle/Contents/MacOS/ffmpeg-fdk"
 cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
-cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,trickplay.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
+cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
     "$bundle/Contents/Resources/"
 build_id=$(/bin/date -u +%Y%m%d-%H%M%S)
 cat > "$bundle/Contents/Info.plist" <<PLIST
