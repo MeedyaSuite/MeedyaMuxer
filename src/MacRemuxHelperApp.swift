@@ -82,6 +82,7 @@ private struct RemuxJob: Encodable {
     let cea_formats: [Int]
     let aac: Bool
     let lossless_codecs: [String]
+    let alac_sources: [String: Int]
     let audio_changes: Bool
     let titles: [String]
     let package: Bool
@@ -123,11 +124,23 @@ private struct QueueOptions {
     }
 }
 
+private struct ALACSourceGroup: Decodable, Identifiable {
+    struct Track: Decodable, Identifiable {
+        let id: Int
+        let label: String
+    }
+
+    let id: String
+    let label: String
+    let choices: [Track]
+}
+
 private struct QueueInspection: Decodable {
     let capabilities: Set<String>
     let formatErrors: [String: [String: String]]
     let container: String
     let tracks: [String]
+    let alacSourceGroups: [ALACSourceGroup]?
 
     func blocker(for options: QueueOptions) -> String? {
         formatErrors[options.format]?[options.includeSubtitles ? "keep" : "omit"]
@@ -325,6 +338,7 @@ final class Workflow: ObservableObject {
     @Published private(set) var lastOutputFolders: [URL] = []
     @Published fileprivate var options = QueueOptions()
     @Published fileprivate var overrides: [URL: QueueOptions] = [:]
+    @Published fileprivate var alacOverrides: [URL: [String: Int]] = [:]
 
     @Published fileprivate var editor: QueueEditorSelection?
     @Published fileprivate var draft = QueueOptions()
@@ -344,6 +358,13 @@ final class Workflow: ObservableObject {
 
     var canRemuxNow: Bool {
         !running && !inspecting && sources.count == 1 && runnable.count == 1
+    }
+
+    fileprivate func alacGroups(for source: URL) -> [ALACSourceGroup] {
+        let selected = overrides[source] ?? options
+        guard selected.addALAC, selected.format != "MKV",
+              let inspection = inspections[source], inspection.blocker(for: selected) == nil else { return [] }
+        return inspection.alacSourceGroups ?? []
     }
 
     func queueSummary(for source: URL) -> String {
@@ -522,6 +543,7 @@ final class Workflow: ObservableObject {
         sources.removeAll()
         inspections.removeAll()
         overrides.removeAll()
+        alacOverrides.removeAll()
         inspectionFailures.removeAll()
         if !running {
             status = pendingJobs.isEmpty ? "Add MKV, MP4 or MOV files to begin." : "Queue ready."
@@ -631,6 +653,11 @@ final class Workflow: ObservableObject {
                                subtitles: selected.includeSubtitles, cea_formats: cea,
                                aac: selected.aac && types.contains("audio"),
                                lossless_codecs: selected.losslessCodecs(for: types),
+                               alac_sources: (alacOverrides[source] ?? [:]).filter { item in
+                                   info.alacSourceGroups?.contains { group in
+                                       group.id == item.key && group.choices.contains { $0.id == item.value }
+                                   } ?? false
+                               },
                                audio_changes: selected.audioChanges, titles: titles, package: selected.package,
                                overwrite: replacesOriginal, trash_source_after_export: trashesSource,
                                lookup: selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork)
@@ -649,6 +676,7 @@ final class Workflow: ObservableObject {
         for source in added {
             inspections.removeValue(forKey: source)
             overrides.removeValue(forKey: source)
+            alacOverrides.removeValue(forKey: source)
         }
         return jobs
     }
@@ -934,6 +962,12 @@ struct MacRemuxHelperApp: App {
         }
     }
 
+    private var fileListHeight: CGFloat {
+        let rows = workflow.sources.count == 1 ? 52 : 102
+        let pickers = workflow.sources.reduce(0) { $0 + workflow.alacGroups(for: $1).count }
+        return CGFloat(min(182, rows + pickers * 28))
+    }
+
     private var queueContents: some View {
         VStack(alignment: .leading, spacing: 10) {
             if workflow.sources.isEmpty || workflow.dropTargeted {
@@ -953,25 +987,44 @@ struct MacRemuxHelperApp: App {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(workflow.sources, id: \.self) { source in
-                            HStack(alignment: .top) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(source.lastPathComponent).lineLimit(2)
-                                    Text(workflow.queueSummary(for: source))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(alignment: .top) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(source.lastPathComponent).lineLimit(2)
+                                        Text(workflow.queueSummary(for: source))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button("Options…") {
+                                        workflow.draft = workflow.overrides[source] ?? workflow.options
+                                        workflow.editor = QueueEditorSelection(source: source)
+                                    }
+                                    .disabled(workflow.inspections[source] == nil)
                                 }
-                                Spacer()
-                                Button("Options…") {
-                                    workflow.draft = workflow.overrides[source] ?? workflow.options
-                                    workflow.editor = QueueEditorSelection(source: source)
+                                ForEach(workflow.alacGroups(for: source)) { group in
+                                    if let preferred = group.choices.first {
+                                        Picker("ALAC source · \(group.label)", selection: Binding(
+                                            get: {
+                                                let selected = workflow.alacOverrides[source]?[group.id]
+                                                return group.choices.first { $0.id == selected }?.id ?? preferred.id
+                                            },
+                                            set: { workflow.alacOverrides[source, default: [:]][group.id] = $0 }
+                                        )) {
+                                            ForEach(group.choices) { track in
+                                                Text(track.label).tag(track.id)
+                                            }
+                                        }
+                                        .pickerStyle(.menu)
+                                        .controlSize(.small)
+                                    }
                                 }
-                                .disabled(workflow.inspections[source] == nil)
                             }
                         }
                     }
                 }
                 .accessibilityLabel("Files to add")
-                .frame(height: workflow.sources.count == 1 ? 52 : 102)
+                .frame(height: fileListHeight)
 
                 QueueOptionControls(options: $workflow.options, mediaTypes: workflow.mediaTypes,
                                     sameFormat: workflow.hasSameFormat)

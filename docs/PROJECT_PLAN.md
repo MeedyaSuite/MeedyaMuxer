@@ -355,3 +355,9 @@ Restore a missing final ALAC packet duration from its decoded sample count befor
 For Matroska with chapters, set a 48 kHz QuickTime movie clock to prevent FFmpeg’s automatic clock from overflowing long chapter durations. The movie’s original 17 chapter times and names passed under that clock and reproduced the failure at 6 MHz.
 
 Implemented locally in v0.4.11. The full Scary Movie MP4 published and passed readback with the original compressed video and audio, all chapters, both caption formats and sidecars. A short final ALAC frame passed a separate decoded PCM check. Independent review remains open.
+
+## Choose an ALAC source in the main window
+
+Group eligible MKV sources by language and role for MP4 and MOV jobs. Prefer TrueHD, DTS:X, DTS-HD MA, FLAC and PCM in that order. Show one inline source menu per group and save any override with the queued file. Preserve single eligible tracks and reject stale or cross-role selections. Detect FFmpeg’s TrueHD and FLAC MOV copy limitation before muxing.
+
+Implemented locally in v0.4.12. Signed-worker MP4 tests verified the default and override by decoded PCM and confirmed that original packets and a separate commentary companion were preserved. The MOV restriction and cross-role rejection passed. The main window has not been exercised visually.

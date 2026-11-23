@@ -474,6 +474,12 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False):
             raise RuntimeError(f'These tracks cannot be kept in {container}: {names}. Use MKV to retain them.')
         if any(s.get('codec_name') == 'mlp' for s in movie['streams']):
             raise RuntimeError('This file contains MLP. Use MKV to retain it.')
+        if extension == '.mov':
+            mp4_only = {'flac': 'FLAC', 'truehd': 'Dolby TrueHD'}
+            blocked = sorted({mp4_only[s['codec_name']] for s in movie['streams']
+                              if s.get('codec_name') in mp4_only})
+            if blocked:
+                raise RuntimeError(f'MOV cannot copy {" or ".join(blocked)} with FFmpeg. Use MP4 or MKV.')
 
 
 def alac_final_packet_duration(source, stream):
@@ -4662,7 +4668,11 @@ def queue_inspection(movie, path=None):
                     check_native_video_compatibility(path, movie, extension)
             except RuntimeError as error:
                 blockers['keep' if keep else 'omit'] = str(error)
-    return {'capabilities': sorted(capabilities), 'formatErrors': errors,
+    groups = []
+    if same_container(movie, '.mkv') and 'companion-alac' in capabilities:
+        candidates = queued_lossless_companions(movie, 'alac', LOG.info)
+        groups = alac_source_groups(movie, candidates)
+    return {'capabilities': sorted(capabilities), 'formatErrors': errors, 'alacSourceGroups': groups,
             'container': next((ext[1:].upper() for ext in MEDIA_MUXERS if same_container(movie, ext)), ''),
             'tracks': describe(movie).splitlines()}
 
@@ -4694,6 +4704,62 @@ def queued_lossless_companions(movie, codec, report):
             continue
         tracks.add(track['index'])
     return tracks
+
+
+def alac_source_priority(track):
+    codec = track['codec_name']
+    if codec == 'dts':
+        return 1 if 'DTS:X' in (track.get('profile') or '') else 2
+    if codec.startswith('pcm_'):
+        return 4
+    return {'truehd': 0, 'flac': 3}.get(codec, 5)
+
+
+def alac_source_groups(movie, candidates):
+    by_language_and_role = {}
+    for track in movie['streams']:
+        if track['index'] not in candidates:
+            continue
+        language, roles = audio_language_and_role(track)
+        # An unspecified language is not evidence of a shared mix.
+        if language.casefold() in {'', 'und'}:
+            continue
+        roles = tuple(sorted({'descriptions' if role == 'visual_impaired' else role for role in roles}))
+        by_language_and_role.setdefault((language.casefold().replace('_', '-'), roles), []).append(track)
+    groups = []
+    for (language, roles), tracks in by_language_and_role.items():
+        if len(tracks) < 2:
+            continue
+        ordered = sorted(tracks, key=lambda track: (alac_source_priority(track), track['index']))
+        role = ', '.join(role.replace('_', ' ').capitalize() for role in roles) or 'Main audio'
+        choices = []
+        for track in ordered:
+            name = track['codec_name']
+            codec = track.get('profile') if name == 'dts' else {'truehd': 'Dolby TrueHD'}.get(name, name.upper())
+            title = user_tags(track).get('title')
+            details = [codec, track.get('channel_layout'), title]
+            choices.append({'id': track['index'], 'label': f'Track {track["index"] + 1} · '
+                            + ' · '.join(detail for detail in details if detail)})
+        groups.append({'id': str(tracks[0]['index']),
+                       'label': f'{language_display_name(language)} · {role}', 'choices': choices})
+    return groups
+
+
+def choose_queued_alac_sources(movie, candidates, overrides, report):
+    groups = alac_source_groups(movie, candidates)
+    if not isinstance(overrides, dict) or overrides.keys() - {group['id'] for group in groups}:
+        raise ValueError('The selected ALAC source group has changed. Reload the input to review the tracks.')
+    selected = set(candidates)
+    for group in groups:
+        track_ids = [item['id'] for item in group['choices']]
+        chosen = overrides.get(group['id'], track_ids[0])
+        if type(chosen) is not int or chosen not in track_ids:
+            raise ValueError('The selected ALAC source is no longer eligible. Reload the input to review the tracks.')
+        selected.difference_update(track_ids)
+        selected.add(chosen)
+        choice = next(item['label'] for item in group['choices'] if item['id'] == chosen)
+        report(f'ALAC source for {group["label"]}: {choice}.')
+    return selected
 
 
 def run_native_job(job, batch=False):
@@ -4741,6 +4807,9 @@ def run_native_job(job, batch=False):
             raise ValueError('The requested lossless companion codec is unsupported for this container.')
         lossless = {codec: queued_lossless_companions(movie, codec, progress)
                     for codec in dict.fromkeys(lossless_codecs)}
+        if 'alac' in lossless and quicktime and same_container(movie, '.mkv'):
+            lossless['alac'] = choose_queued_alac_sources(
+                movie, lossless['alac'], job.get('alac_sources', {}), progress)
         aac_layouts = None
         if job['aac']:
             try:
