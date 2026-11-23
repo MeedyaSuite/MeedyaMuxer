@@ -234,5 +234,165 @@ class TitleTests(unittest.TestCase):
         self.assertEqual(hdr.title_variants(hdr.predicted_result(a, self.ops())), ['HLG'])
 
 
+SEI_HEADER = bytes((39 << 1, 1))
+
+
+def sei(*messages):
+    return hdr.encode_sei_nal(SEI_HEADER, messages)
+
+
+def nal(kind, payload=b'\x11\x22'):
+    return bytes((kind << 1, 1)) + payload
+
+
+HDR10PLUS_MESSAGE = (4, hdr.HDR10PLUS_T35 + b'\x00\x00\x01\x02\x03payload')
+MASTERING_MESSAGE = (137, bytes(range(24)))
+CAPTION_MESSAGE = (4, b'\xb5\x00\x31GA94\x03abc')
+
+
+class NumberTests(unittest.TestCase):
+    def test_pq_codes(self):
+        self.assertEqual(hdr.pq_code(10000), 4095)
+        self.assertEqual(hdr.pq_code(0), 0)
+        self.assertAlmostEqual(hdr.pq_code(100), 2081, delta=1)
+        self.assertAlmostEqual(hdr.pq_code(1000), 3079, delta=1)
+
+    def test_levels(self):
+        self.assertEqual(hdr.dovi_level(3840, 2160, Fraction(24000, 1001)), 6)
+        self.assertEqual(hdr.dovi_level(1920, 1080, 24), 3)
+        self.assertEqual(hdr.dovi_level(3840, 2160, '60'), 9)
+        with self.assertRaises(ValueError):
+            hdr.dovi_level(7680, 4320, 240)
+
+    def test_record(self):
+        record = hdr.dovi_record(8, 6, 1)
+        self.assertEqual(len(record), 24)
+        self.assertEqual(record[:5], bytes.fromhex('0100103510'))
+        self.assertEqual(hdr.dovi_box_type(record), b'dvvC')
+        self.assertEqual(hdr.dovi_box_type(hdr.dovi_record(7, 6, 6, el=True)), b'dvcC')
+        boxed = hdr.dovi_box(record)
+        self.assertEqual(boxed[4:8], b'dvvC')
+        self.assertEqual(len(boxed), 32)
+
+    def test_record_from_side_data(self):
+        self.assertEqual(hdr.record_from_side_data(dovi(8, 1, level=6)), hdr.dovi_record(8, 6, 1))
+        self.assertEqual(hdr.record_from_side_data(dovi(7, 6, el=1)),
+                         hdr.dovi_record(7, 6, 6, el=True))
+
+    def test_generator_config(self):
+        a = analyze(video([MASTERING, LIGHT]))
+        plus = hdr.generator_config(a, 240, 'hdr10plus')
+        self.assertEqual(plus['level6'], {
+            'max_display_mastering_luminance': 1000, 'min_display_mastering_luminance': 50,
+            'max_content_light_level': 1000, 'max_frame_average_light_level': 400})
+        self.assertEqual((plus['profile'], plus['cm_version'], plus['length']), ('8.1', 'V40', 240))
+        self.assertNotIn('shots', plus)
+        static = hdr.generator_config(a, 240, 'hdr10')
+        block = static['shots'][0]['metadata_blocks'][0]['Level1']
+        self.assertEqual((static['shots'][0]['start'], static['shots'][0]['duration']), (0, 240))
+        self.assertEqual(block['max_pq'], hdr.pq_code(1000))
+        self.assertEqual(block['avg_pq'], hdr.pq_code(400))
+        with self.assertRaises(ValueError):
+            hdr.generator_config(analyze(video()), 1, 'hdr10')
+
+
+class NalTests(unittest.TestCase):
+    def test_split_join(self):
+        nals = [nal(32), nal(1, b'\x00' * 7), nal(39)]
+        for size in (2, 4):
+            self.assertEqual(hdr.split_nals(hdr.join_nals(nals, size), size), nals)
+        with self.assertRaises(ValueError):
+            hdr.split_nals(b'\x00\x00\x00\x00', 4)
+        with self.assertRaises(ValueError):
+            hdr.split_nals(b'\x00\x00\x00\x09\x01', 4)
+        self.assertEqual(hdr.nal_type(nal(62)), 62)
+
+    def test_escape_round_trip(self):
+        for payload in (b'\x00\x00\x00', b'\x00\x00\x01', b'\x00\x00\x03', b'\x00\x00\x00\x00\x02', b'\x05\x06'):
+            message = (4, payload)
+            encoded = sei(message)
+            self.assertEqual(list(hdr.split_sei(encoded, 2)), [message])
+            self.assertNotIn(b'\x00\x00\x00', encoded[2:])
+            self.assertNotIn(b'\x00\x00\x01', encoded[2:])
+
+    def test_long_message_sizes(self):
+        message = (300, bytes(range(256)) * 2)
+        self.assertEqual(list(hdr.split_sei(sei(message), 2)), [message])
+
+    def test_remove_hdr10plus(self):
+        only = sei(HDR10PLUS_MESSAGE)
+        self.assertEqual(hdr.remove_hdr10plus(only), (None, 1))
+        mixed = sei(MASTERING_MESSAGE, HDR10PLUS_MESSAGE)
+        cleaned, removed = hdr.remove_hdr10plus(mixed)
+        self.assertEqual(removed, 1)
+        self.assertEqual(list(hdr.split_sei(cleaned, 2)), [MASTERING_MESSAGE])
+        self.assertEqual(hdr.remove_hdr10plus(cleaned), (cleaned, 0))
+        plain = sei(MASTERING_MESSAGE)
+        self.assertEqual(hdr.remove_hdr10plus(plain), (plain, 0))
+        captions = sei(CAPTION_MESSAGE, HDR10PLUS_MESSAGE)
+        kept, _ = hdr.remove_hdr10plus(captions)
+        self.assertEqual(list(hdr.split_sei(kept, 2)), [CAPTION_MESSAGE])
+        self.assertEqual(hdr.remove_hdr10plus(nal(1)), (nal(1), 0))
+        self.assertEqual(hdr.hdr10plus_payloads([only, nal(1), plain]), [HDR10PLUS_MESSAGE[1]])
+
+
+class SampleTransformTests(unittest.TestCase):
+    OFF = {'generate': None, 'strip_dolby_vision': False, 'strip_hdr10plus': False}
+
+    def sample(self, *nals, size=4):
+        return hdr.join_nals(list(nals), size)
+
+    def test_strip_dolby_vision(self):
+        sample = self.sample(nal(32), nal(1), nal(62), nal(63))
+        result, stats = hdr.transform_sample(sample, 4, dict(self.OFF, strip_dolby_vision=True))
+        self.assertEqual(hdr.split_nals(result, 4), [nal(32), nal(1)])
+        self.assertEqual((stats['rpu_removed'], stats['el_removed']), (1, 1))
+
+    def test_strip_hdr10plus(self):
+        sample = self.sample(sei(MASTERING_MESSAGE, HDR10PLUS_MESSAGE), nal(1), sei(HDR10PLUS_MESSAGE))
+        result, stats = hdr.transform_sample(sample, 4, dict(self.OFF, strip_hdr10plus=True))
+        self.assertEqual(stats['hdr10plus_removed'], 2)
+        out = hdr.split_nals(result, 4)
+        self.assertEqual(len(out), 2)
+        self.assertEqual(hdr.hdr10plus_payloads(out), [])
+
+    def test_inject_before_end_of_sequence(self):
+        rpu = nal(62, b'rpu')
+        sample = self.sample(nal(1), nal(36), nal(37))
+        result, _ = hdr.transform_sample(sample, 4, self.OFF, rpu)
+        self.assertEqual(hdr.split_nals(result, 4), [nal(1), rpu, nal(36), nal(37)])
+        result, _ = hdr.transform_sample(self.sample(nal(1), nal(40)), 4, self.OFF, rpu)
+        self.assertEqual(hdr.split_nals(result, 4), [nal(1), nal(40), rpu])
+
+    def test_existing_rpu_blocks_injection(self):
+        with self.assertRaises(ValueError):
+            hdr.transform_sample(self.sample(nal(1), nal(62)), 4, self.OFF, nal(62))
+
+    def test_core_signature_is_stable(self):
+        base = [nal(32), sei(MASTERING_MESSAGE), nal(1)]
+        decorated = [nal(32), sei(MASTERING_MESSAGE, HDR10PLUS_MESSAGE), sei(HDR10PLUS_MESSAGE),
+                     nal(1), nal(62), nal(63)]
+        self.assertEqual(hdr.core_signature(base), hdr.core_signature(decorated))
+        for ops in ({'generate': None, 'strip_dolby_vision': True, 'strip_hdr10plus': True},):
+            result, _ = hdr.transform_sample(hdr.join_nals(decorated, 4), 4, ops)
+            self.assertEqual(hdr.core_signature(hdr.split_nals(result, 4)), hdr.core_signature(base))
+
+    def test_split_annexb(self):
+        data = (b'\x00\x00\x00\x01' + nal(62, b'a') + b'\x00\x00\x01' + nal(62, b'bb')
+                + b'\x00\x00\x00\x01' + nal(62, b'c') + b'\x00\x00')
+        self.assertEqual(hdr.split_annexb(data), [nal(62, b'a'), nal(62, b'bb'), nal(62, b'c')])
+        self.assertEqual(hdr.split_annexb(b''), [])
+
+    def test_presentation_ranks(self):
+        # Decode order of an I P B B style stream: pts 0, 3, 1, 2.
+        self.assertEqual(hdr.presentation_ranks([0, 3, 1, 2]), [0, 3, 1, 2])
+        self.assertEqual(hdr.presentation_ranks([0, 1000, 2000]), [0, 1, 2])
+        self.assertEqual(hdr.presentation_ranks([2000, 0, 1000]), [2, 0, 1])
+        with self.assertRaises(ValueError):
+            hdr.presentation_ranks([0, 1, 1])
+        with self.assertRaises(ValueError):
+            hdr.presentation_ranks([0, None])
+
+
 if __name__ == '__main__':
     unittest.main()

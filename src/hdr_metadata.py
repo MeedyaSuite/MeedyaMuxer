@@ -5,7 +5,11 @@ External tools (dovi_tool, hdr10plus_tool) only make metadata. Samples are edite
 here so sample count, order and timestamps stay exact.
 """
 from fractions import Fraction
+import json
+import re
 
+from embedded_captions import split_sei
+from library_metadata import box
 import video_preservation as stereo_video
 
 RPU_NAL = 62
@@ -292,3 +296,200 @@ def describe_ops(ops):
     if ops['strip_hdr10plus']:
         parts.append('remove HDR10+')
     return ' · '.join(parts) or 'no change'
+
+
+# ---------------------------------------------------------------- Dolby Vision helpers
+
+# VERIFY: (level, max pixels per second, max width) must be checked against Dolby's
+# "Dolby Vision Profiles and Levels" specification. Not verified in this build.
+DOVI_LEVELS = (
+    (1, 22118400, 1280), (2, 27648000, 1280), (3, 49766400, 1920), (4, 62208000, 2560),
+    (5, 124416000, 3840), (6, 199065600, 3840), (7, 248832000, 3840), (8, 398131200, 3840),
+    (9, 497664000, 3840), (10, 995328000, 3840), (11, 995328000, 7680), (12, 1990656000, 7680),
+    (13, 3981312000, 7680))
+
+
+def pq_code(nits):
+    """12-bit SMPTE ST 2084 code for an absolute luminance in nits."""
+    m1, m2 = 2610 / 16384, 2523 / 4096 * 128
+    c1, c2, c3 = 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+    y = max(0.0, min(1.0, float(nits) / 10000)) ** m1
+    return round(4095 * ((c1 + c2 * y) / (1 + c3 * y)) ** m2)
+
+
+def dovi_level(width, height, fps):
+    rate = Fraction(fps)
+    pixels = width * height * rate
+    for level, max_pps, max_width in DOVI_LEVELS:
+        if max_pps >= pixels and max_width >= max(width, height):
+            return level
+    raise ValueError('The video exceeds the highest Dolby Vision level.')
+
+
+def dovi_record(profile, level, compatibility, rpu=True, el=False, bl=True, compression=0):
+    """24-byte Dolby Vision configuration record (dvcC / dvvC payload)."""
+    flags = (profile << 9) | (level << 3) | (int(rpu) << 2) | (int(el) << 1) | int(bl)
+    return (bytes((1, 0)) + flags.to_bytes(2, 'big')
+            + bytes(((compatibility << 4) | (compression << 2),)) + bytes(19))
+
+
+def dovi_box_type(record):
+    profile = int.from_bytes(record[2:4], 'big') >> 9
+    return b'dvcC' if profile <= 7 else (b'dvvC' if profile <= 10 else b'dvwC')
+
+
+def dovi_box(record):
+    return box(dovi_box_type(record), record)
+
+
+def record_from_side_data(item):
+    return dovi_record(
+        item['dv_profile'], item['dv_level'], item.get('dv_bl_signal_compatibility_id', 0),
+        rpu=bool(item.get('rpu_present_flag')), el=bool(item.get('el_present_flag')),
+        bl=bool(item.get('bl_present_flag', 1)), compression=item.get('dv_md_compression', 0) or 0)
+
+
+def generator_config(analysis, frame_count, source, profile='8.1'):
+    """JSON config for `dovi_tool generate` (schema from dovi_tool docs/generator.md)."""
+    mastering = analysis.get('mastering')
+    light = analysis.get('content_light') or {}
+    if not mastering:
+        raise ValueError('Dolby Vision generation needs mastering display metadata.')
+    config = {
+        'cm_version': 'V40', 'profile': profile, 'length': frame_count,
+        'level6': {
+            'max_display_mastering_luminance': round(mastering['max_luminance']),
+            'min_display_mastering_luminance': round(mastering['min_luminance'] * 10000),
+            'max_content_light_level': light.get('max_cll') or 0,
+            'max_frame_average_light_level': light.get('max_fall') or 0}}
+    if source == 'hdr10':
+        config['shots'] = [{
+            'start': 0, 'duration': frame_count,
+            'metadata_blocks': [{'Level1': {
+                'min_pq': 0, 'max_pq': pq_code(light.get('max_cll') or 0),
+                'avg_pq': pq_code(light.get('max_fall') or 0)}}]}]
+    return config
+
+
+# ---------------------------------------------------------------- NAL and SEI editing
+
+def split_nals(sample, length_size):
+    nals, offset = [], 0
+    while offset < len(sample):
+        if offset + length_size > len(sample):
+            raise ValueError('Truncated NAL unit length.')
+        size = int.from_bytes(sample[offset:offset + length_size], 'big')
+        offset += length_size
+        if size == 0 or offset + size > len(sample):
+            raise ValueError('Invalid length-prefixed video access unit.')
+        nals.append(sample[offset:offset + size])
+        offset += size
+    return nals
+
+
+def join_nals(nals, length_size):
+    return b''.join(len(nal).to_bytes(length_size, 'big') + nal for nal in nals)
+
+
+def nal_type(nal):
+    return (nal[0] >> 1) & 63
+
+
+def escape_rbsp(rbsp):
+    return re.sub(rb'\x00\x00(?=[\x00-\x03])', b'\x00\x00\x03', rbsp)
+
+
+def _number(value):
+    return b'\xff' * (value // 255) + bytes((value % 255,))
+
+
+def encode_sei_nal(header, messages):
+    rbsp = b''.join(_number(kind) + _number(len(payload)) + payload for kind, payload in messages)
+    return header + escape_rbsp(rbsp + b'\x80')
+
+
+def _is_hdr10plus(kind, payload):
+    return kind == 4 and payload.startswith(HDR10PLUS_T35)
+
+
+def remove_hdr10plus(nal):
+    """Return (nal or None, removed count) for a prefix SEI NAL unit."""
+    if nal_type(nal) != PREFIX_SEI:
+        return nal, 0
+    messages = list(split_sei(nal, 2))
+    removed = sum(1 for kind, payload in messages if _is_hdr10plus(kind, payload))
+    if not removed:
+        return nal, 0
+    kept = [(kind, payload) for kind, payload in messages if not _is_hdr10plus(kind, payload)]
+    return (encode_sei_nal(nal[:2], kept) if kept else None), removed
+
+
+def hdr10plus_payloads(nals):
+    return [payload for nal in nals if nal_type(nal) == PREFIX_SEI
+            for kind, payload in split_sei(nal, 2) if _is_hdr10plus(kind, payload)]
+
+
+def transform_sample(sample, length_size, ops, rpu=None):
+    """Apply the operations to one sample. Returns (new sample, stats)."""
+    nals = split_nals(sample, length_size)
+    stats = {'rpu_removed': 0, 'el_removed': 0, 'hdr10plus_removed': 0}
+    result = []
+    for nal in nals:
+        kind = nal_type(nal)
+        if ops.get('strip_dolby_vision') and kind in (RPU_NAL, EL_NAL):
+            stats['rpu_removed' if kind == RPU_NAL else 'el_removed'] += 1
+            continue
+        if ops.get('strip_hdr10plus') and kind == PREFIX_SEI:
+            nal, removed = remove_hdr10plus(nal)
+            stats['hdr10plus_removed'] += removed
+            if nal is None:
+                continue
+        result.append(nal)
+    if rpu is not None:
+        if any(nal_type(nal) == RPU_NAL for nal in result):
+            raise ValueError('The sample already contains a Dolby Vision RPU.')
+        position = len(result)
+        while position and nal_type(result[position - 1]) in EOS_EOB:
+            position -= 1
+        result.insert(position, rpu)
+    return join_nals(result, length_size), stats
+
+
+def core_signature(nals):
+    """NAL units that must survive any HDR metadata change unchanged."""
+    signature = []
+    for nal in nals:
+        kind = nal_type(nal)
+        if kind in (RPU_NAL, EL_NAL):
+            continue
+        if kind == PREFIX_SEI:
+            nal, _ = remove_hdr10plus(nal)
+            if nal is None:
+                continue
+        signature.append(nal)
+    return signature
+
+
+def split_annexb(data):
+    """Split an Annex B byte stream into NAL units without start codes."""
+    nals, last = [], None
+    for match in re.finditer(rb'\x00\x00\x01', data):
+        if last is not None:
+            nals.append(data[last:match.start()])
+        last = match.end()
+    if last is not None:
+        nals.append(data[last:])
+    return [nal for nal in (nal.rstrip(b'\x00') for nal in nals) if nal]
+
+
+def presentation_ranks(pts_list):
+    """Map each decode-order sample to its presentation-order index."""
+    if any(pts is None for pts in pts_list):
+        raise ValueError('A video packet has no presentation time.')
+    order = sorted(range(len(pts_list)), key=lambda i: pts_list[i])
+    ranks = [0] * len(pts_list)
+    for rank, i in enumerate(order):
+        if rank and pts_list[order[rank - 1]] == pts_list[i]:
+            raise ValueError('Two video packets share a presentation time.')
+        ranks[i] = rank
+    return ranks
