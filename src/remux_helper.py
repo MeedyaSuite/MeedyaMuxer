@@ -128,10 +128,26 @@ def probe(path):
                            '-show_stream_groups', '-show_chapters', '-show_format',
                            '-show_data_hash', 'sha256', '-of', 'json', str(path)))
     if 'mp4' in media.get('format', {}).get('format_name', '').split(','):
-        described = library.mp4_audio_description_ids(path)
+        tags = library.mp4_characteristic_ids(path, library.AUDIO_DESCRIPTION_TAG, library.ORIGINAL_TRACK_TAG,
+                                              prefixes=(library.TRACK_METADATA_TAG_PREFIX,))
+        track_metadata = {}
+        for value, ids in tags.items():
+            if value.startswith(library.TRACK_METADATA_TAG_PREFIX):
+                entry = value[len(library.TRACK_METADATA_TAG_PREFIX):].decode('utf-8')
+                key, _, text = entry.partition(':')
+                if key in library.TRACK_METADATA_KEYS:
+                    for track_id in ids:
+                        track_metadata.setdefault(track_id, {})[key] = text
         for track in media['streams']:
-            if track['codec_type'] == 'audio' and track.get('id') and int(track['id'], 0) in described:
+            if not track.get('id'):
+                continue
+            track_id = int(track['id'], 0)
+            if track['codec_type'] == 'audio' and track_id in tags[library.AUDIO_DESCRIPTION_TAG]:
                 track['disposition'].update(visual_impaired=1, descriptions=0)
+            if track_id in tags[library.ORIGINAL_TRACK_TAG]:
+                track['disposition']['original'] = 1
+            if track_id in track_metadata:
+                track.setdefault('tags', {}).update(track_metadata[track_id])
     return media
 
 
@@ -937,7 +953,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if codec in {'alac', 'flac'}:
                     predicted['bits_per_raw_sample'] = str(target['depth'])
                 if not replace:
-                    predicted['disposition']['default'] = 0
+                    predicted['disposition'].update(default=0, original=0)
                 layout = audio_title_layout(predicted)
                 if not replace:
                     title = handler_name = None
@@ -1070,6 +1086,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         links = {}
         rewrite_fallbacks = False
         described_indices = set()
+        original_indices = set()
+        track_metadata = {}
         if extension in QUICKTIME_EXTENSIONS:
             if extension == '.mov':
                 for stream in expected['streams']:
@@ -1083,10 +1101,16 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 report(f'{extension[1:].upper()} fallback links by output track number: {[(owner + 1, target + 1) for owner, target in links.items()]}')
             for stream in expected['streams']:
                 flags = stream['disposition']
+                if flags.get('original'):
+                    original_indices.add(stream['index'])
+                metadata = {key: value for key, value in user_tags(stream).items()
+                            if key in library.TRACK_METADATA_KEYS}
+                if metadata:
+                    track_metadata[stream['index']] = metadata
                 if stream['codec_type'] == 'audio' and (flags.get('visual_impaired') or flags.get('descriptions')):
                     described_indices.add(stream['index'])
                     flags.update(visual_impaired=1, descriptions=0)
-            rewrite_index = rewrite_fallbacks or described_indices or restore_stereo or audio_start_edits
+            rewrite_index = rewrite_fallbacks or described_indices or original_indices or track_metadata or restore_stereo or audio_start_edits
             faststart = tool('qt-faststart') if rewrite_index else None
             command.extend(('-movflags', '+use_metadata_tags' if rewrite_index else '+faststart+use_metadata_tags'))
             if before.get('chapters') and same_container(before, '.mkv'):
@@ -1133,10 +1157,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 int(staged['streams'][index]['id'], 0): edit for index, edit in audio_start_edits.items()
                 if Fraction(staged['streams'][index].get('start_time') or '0') == 0
             })
-        if rewrite_fallbacks or described_indices or restore_stereo or audio_start_edits:
+        if rewrite_fallbacks or described_indices or original_indices or track_metadata or restore_stereo or audio_start_edits:
             report(f'Writing {len(links)} {extension[1:].upper()} fallback links and {len(described_indices)} audio-description tags…')
             finish_mp4_fallbacks(partial, links, faststart, described_indices,
-                                 (lambda value: update_progress(0.75 + 0.05 * value)) if update_progress else None)
+                                 (lambda value: update_progress(0.75 + 0.05 * value)) if update_progress else None,
+                                 original_indices=original_indices, track_metadata=track_metadata)
         colors = {len(planned) + i: ranges for i, (srt, _) in enumerate(reviewed_inputs)
                   if (ranges := reviewed_text_colors(subtitle_cues(srt, 0)))}
         converted_subrip = {}
@@ -1189,7 +1214,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     # were read back and verified separately against the cue times.
                     source_cues = TOP_SUBTITLE_CUE.sub(r'\1', source_cues)
                     written_cues = TOP_SUBTITLE_CUE.sub(r'\1', written_cues)
-                if source_cues != written_cues:
+                if not subtitle_cues_match(source_cues, written_cues):
                     raise RuntimeError(f'Track {original["index"] + 1} changed subtitle text or cue timing.')
                 continue
             verify_track_offset(original, written)
@@ -1233,7 +1258,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             raise RuntimeError('No input packets could be verified.')
         for (path, _), written in zip(reviewed_inputs, tracks[len(planned):]):
             cues = subtitle_cues(path, 0)
-            if not cues or cues != subtitle_cues(partial, written['index']):
+            if not cues or not subtitle_cues_match(cues, subtitle_cues(partial, written['index'])):
                 raise RuntimeError(f'{Path(path).name} changed subtitle text or cue timing.')
         for original, index in mkv_subtitle_inputs:
             cues = subtitle_cues(source, original['index'])
@@ -1365,6 +1390,45 @@ def subtitle_cues(path, index):
     # Decode both codecs to the same representation, retaining the source timeline.
     return run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-copyts',
                '-i', str(path), '-map', f'0:{index}', '-c:s', 'srt', '-f', 'srt', '-')
+
+
+def comparable_subtitle_styles(cues):
+    """Compare visible styles without depending on the nesting order of tags."""
+    tags = re.compile(r'(<font color="#([0-9a-fA-F]{6})">|</font>|</?[ibu]>)')
+    active = dict.fromkeys('ibu', 0)
+    colors = []
+    result = []
+    offset = 0
+    for tag in tags.finditer(cues):
+        style = tuple(key for key, count in active.items() if count)
+        color = colors[-1] if colors else None
+        result.extend((char, style, color) for char in cues[offset:tag.start()])
+        token = tag[0]
+        if tag[2]:
+            colors.append(tag[2].casefold())
+        elif token == '</font>':
+            if not colors:
+                return None
+            colors.pop()
+        elif token[1] == '/':
+            key = token[2]
+            if not active[key]:
+                return None
+            active[key] -= 1
+        else:
+            active[token[1]] += 1
+        offset = tag.end()
+    if colors or any(active.values()):
+        return None
+    result.extend((char, (), None) for char in cues[offset:])
+    return result
+
+
+def subtitle_cues_match(source, output):
+    if source == output:
+        return True
+    expected = comparable_subtitle_styles(source)
+    return expected is not None and expected == comparable_subtitle_styles(output)
 
 
 def timed_text_packets(path, track):
@@ -1871,6 +1935,9 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
                 end = min(end, declared_end) if end is not None else declared_end
             result = recognized.get(f'{frame:08}.png', {})
             lines = sorted(result.get('lines', []), key=lambda line: (line['y'], line['x']))
+            # Vision can emit Unicode noncharacters that the subtitle decoder
+            # rejects. They have no text representation to preserve.
+            lines = [dict(line, text=line['text'].replace('\ufffe', '').replace('\uffff', '')) for line in lines]
             text = '\n'.join(line['text'] for line in lines).strip()
             valid = bool(text and end is not None and 0 <= start < end
                          and srt_timestamp(start) != srt_timestamp(end))
@@ -2675,21 +2742,27 @@ def confirm_existing_fallbacks(links, streams):
                   f'Link these suggested fallback pairs only if they contain the same mix.\n\n{choices}') == 'Link Suggested'
 
 
-def finish_mp4_fallbacks(partial, links, faststart, described_indices=(), update_progress=None):
+def finish_mp4_fallbacks(partial, links, faststart, described_indices=(), update_progress=None,
+                         original_indices=(), track_metadata=None):
     staged = probe(partial)
     ids = {stream['index']: int(stream['id'], 0) for stream in staged['streams'] if stream.get('id')}
     expected = {ids[owner]: ids[target] for owner, target in links.items()}
     library.write_mp4_fallbacks(partial, expected)
-    described = {ids[index] for index in described_indices}
-    if described:
-        library.write_mp4_audio_description(partial, described)
+    characteristics = {library.AUDIO_DESCRIPTION_TAG: {ids[index] for index in described_indices},
+                       library.ORIGINAL_TRACK_TAG: {ids[index] for index in original_indices}}
+    for index, entries in (track_metadata or {}).items():
+        for key, value in entries.items():
+            tag = library.TRACK_METADATA_TAG_PREFIX + f'{key}:{value}'.encode('utf-8')
+            characteristics.setdefault(tag, set()).add(ids[index])
+    if any(characteristics.values()):
+        library.write_mp4_characteristics(partial, characteristics)
     optimized = partial.parent / 'fallback-faststart.mp4'
     if update_progress:
         library.copy_with_progress([faststart, str(partial), str(optimized)], partial, optimized, update_progress)
     else:
         run(faststart, str(partial), str(optimized))
-    if library.mp4_audio_description_ids(optimized) != described:
-        raise RuntimeError('MP4 audio-description tags could not be verified.')
+    if library.mp4_characteristic_ids(optimized, *characteristics) != characteristics:
+        raise RuntimeError('MP4 track characteristic tags could not be verified.')
     actual, groups = library.mp4_fallbacks(optimized)
     if actual != expected or any(not groups.get(owner) or groups[owner] != groups.get(target)
                                  for owner, target in expected.items()):
@@ -4971,7 +5044,17 @@ def run_native_job(job, batch=False):
                                      'as sidecars to retain the SDH role.')
                             continue
                         index = entry['source_stream_index']
-                        drafts[index] = ocr / entry['ocr_draft']
+                        draft = ocr / entry['ocr_draft']
+                        try:
+                            if not subtitle_cues(draft, 0).strip():
+                                raise ValueError('The draft has no decodable cues.')
+                        except (OSError, RuntimeError, ValueError) as error:
+                            LOG.info('Could not decode OCR draft %s for track %s.', draft.name, index + 1,
+                                     exc_info=True)
+                            progress(f'Keeping bitmap track {index + 1} and its OCR draft as sidecars. '
+                                     f'Timed-text validation failed for {draft.name}. {error}')
+                            continue
+                        drafts[index] = draft
                         if entry.get('positioned_cues') and entry.get('ocr_review'):
                             review = ocr / entry['ocr_review']
                             cues = json.loads(review.read_text(encoding='utf-8'))

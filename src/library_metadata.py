@@ -224,27 +224,33 @@ def write_delayed_aac_edits(path, edits):
 
 
 AUDIO_DESCRIPTION_TAG = b'public.accessibility.describes-video'
+ORIGINAL_TRACK_TAG = b'org.meedyasuite.original-track'
+TRACK_METADATA_TAG_PREFIX = b'org.meedyasuite.track-metadata:'
+TRACK_METADATA_KEYS = {'source_id', 'filename', 'mimetype'}
 
 
-def mp4_audio_description_ids(path):
+def mp4_characteristic_ids(path, *characteristics, prefixes=()):
     with Path(path).open('rb') as file:
         _, _, movie = mp4_movie_index(file)
-    ids = set()
+    ids = {value: set() for value in characteristics}
     for kind, payload in movie:
         if kind != b'trak':
             continue
         track = list(atoms(payload))
-        if any(tag == b'tagc' and value == AUDIO_DESCRIPTION_TAG
-               for child, user in track if child == b'udta' for tag, value in atoms(user)):
-            ids.add(mp4_track_header(track)[0])
+        for child, user in track:
+            if child == b'udta':
+                for tag, value in atoms(user):
+                    if tag == b'tagc' and (value in ids or value.startswith(prefixes)):
+                        ids.setdefault(value, set()).add(mp4_track_header(track)[0])
     return ids
 
 
-def write_mp4_audio_description(path, ids):
+def write_mp4_characteristics(path, characteristics):
+    ids = set().union(*characteristics.values())
     with Path(path).open('r+b') as file:
         offset, at_end, movie = mp4_movie_index(file)
         if not at_end:
-            raise ValueError('Audio description tagging requires a staged tail movie index.')
+            raise ValueError('Track characteristics require a staged tail movie index.')
         found = set()
         for index, (kind, payload) in enumerate(movie):
             if kind != b'trak':
@@ -258,9 +264,10 @@ def write_mp4_audio_description(path, ids):
             if len(users) > 1:
                 raise ValueError('Multiple MP4 track user data boxes.')
             tags = list(atoms(track[users[0]][1])) if users else []
-            tag = (b'tagc', AUDIO_DESCRIPTION_TAG)
-            if tag not in tags:
-                tags.append(tag)
+            for value, selected in characteristics.items():
+                tag = (b'tagc', value)
+                if track_id in selected and tag not in tags:
+                    tags.append(tag)
             user = b'udta', encode_boxes(tags)
             if users:
                 track[users[0]] = user
@@ -268,7 +275,7 @@ def write_mp4_audio_description(path, ids):
                 track.append(user)
             movie[index] = kind, encode_boxes(track)
         if found != ids:
-            raise ValueError('Could not match the MP4 audio description tracks.')
+            raise ValueError('Could not match the MP4 tracks for characteristic tags.')
         file.seek(offset)
         file.write(box(b'moov', encode_boxes(movie)))
         file.truncate()

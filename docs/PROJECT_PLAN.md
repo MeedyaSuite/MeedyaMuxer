@@ -371,3 +371,9 @@ Order queue audio by losslessness and descending channel count. At equal channel
 List the original audio language first. Use the default audio language if the source lacks an original audio flag. Sort other languages by BCP 47 code, with regular, forced and SDH tracks ordered within each language. Apply the order to native subtitles and generated or preserved closed captions. Keep OCR draft status in review files and diagnostics.
 
 Implemented locally in v0.4.15. The Scary Movie excerpt passed MP4 ordering with generated CEA and OCR, and MKV ordering with original packet preservation. Additional checks covered the original audio flag and regional BCP 47 sorting.
+
+## Recover from an unreadable OCR draft
+
+Check automatically generated SubRip drafts before adding them as timed text. If strict FFmpeg decoding rejects a draft, keep the original bitmap and draft sidecars, report the track and reason, and proceed with other tracks. Continue strict verification for embedded source subtitles and manually reviewed conversions. A signed-worker fixture with FFmpeg’s invalid UTF-8 error published the MP4, kept the rejected draft and PGS, embedded valid drafts and preserved the video packets.
+
+The Odyssey’s Latin American Spanish OCR contained U+FFFE. Remove that noncharacter and U+FFFF when building drafts. Preserve original-track flags, source identifiers and image filename/MIME metadata in QuickTime track user data, and verify that cue text, timing and visible styles are equivalent even when markup nesting differs.
