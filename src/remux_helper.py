@@ -5252,6 +5252,169 @@ def run_native_job(job, batch=False):
         close_run_log(handler)
 
 
+def join_track_signature(track):
+    fields = ('codec_type', 'codec_name', 'profile', 'extradata_hash', 'width', 'height',
+              'sample_aspect_ratio', 'display_aspect_ratio', 'pix_fmt', 'color_range', 'color_space',
+              'color_transfer', 'color_primaries', 'channels', 'channel_layout', 'sample_rate',
+              'bits_per_raw_sample')
+    roles = tuple(track.get('disposition', {}).get(role, 0) for role in
+                  ('original', 'forced', 'hearing_impaired', 'visual_impaired', 'descriptions', 'comment', 'dub'))
+    return tuple(track.get(field) for field in fields), user_tags(track).get('language', 'und'), roles
+
+
+def scan_join_packets(path, consume):
+    command = (tool('ffprobe'), '-v', 'error', '-show_packets', '-show_data_hash', 'sha256',
+               '-show_entries', 'packet=stream_index,pts_time,duration_time,data_hash,flags:'
+                                'packet_side_data=skip_samples,discard_padding',
+               '-of', 'compact=p=0', str(path))
+    with tempfile.TemporaryFile(mode='w+t') as errors:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+            try:
+                for line in process.stdout:
+                    fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
+                    if 'stream_index' not in fields:
+                        continue
+                    if 'data_hash' not in fields or fields.get('pts_time') in (None, 'N/A'):
+                        raise ValueError(f'{path.name} contains a packet without a hash or presentation time.')
+                    consume(int(fields['stream_index']), fields)
+            except BaseException:
+                process.terminate()
+                raise
+            if status := process.wait():
+                errors.seek(0)
+                raise command_failure(command[0], status, errors.read())
+
+
+def verify_join_packets(sources, output, movies, scratch):
+    from contextlib import ExitStack
+
+    streams = movies[0]['streams']
+    count = len(streams)
+    offsets = {}
+    bounds = {}
+    tolerance = Fraction(2, 1000)
+    with ExitStack() as stack:
+        records = [stack.enter_context((scratch / f'packets-{i}').open('w+t')) for i in range(count)]
+        for segment, (source, movie) in enumerate(zip(sources, movies)):
+            indices = {track['index']: i for i, track in enumerate(movie['streams'])}
+            started = set()
+
+            def record(index, packet):
+                slot = indices[index]
+                if slot not in started and streams[slot]['codec_type'] == 'video' and 'K' not in packet.get('flags', ''):
+                    raise ValueError(f'{source.name} track {slot + 1} does not begin at a keyframe.')
+                started.add(slot)
+                records[slot].write(json.dumps([segment, packet['pts_time'], packet.get('duration_time'),
+                                                packet['data_hash'], int(packet.get('skip_samples', 0)),
+                                                int(packet.get('discard_padding', 0))]) + '\n')
+
+            scan_join_packets(source, record)
+            if any(track['codec_type'] in {'video', 'audio'} and i not in started for i, track in enumerate(streams)):
+                raise ValueError(f'{source.name} has an empty video or audio track.')
+
+        for record_file in records:
+            record_file.seek(0)
+        indices = {track['index']: i for i, track in enumerate(probe(output)['streams'])}
+
+        def compare(index, packet):
+            slot = indices[index]
+            record_line = records[slot].readline()
+            if not record_line:
+                raise ValueError(f'Joining added packets to track {slot + 1}.')
+            segment, pts, duration, digest, skip, padding = json.loads(record_line)
+            if (skip, padding) != (int(packet.get('skip_samples', 0)), int(packet.get('discard_padding', 0))):
+                raise ValueError(f'Joining changed audio priming or end padding in track {slot + 1}.')
+            if packet['data_hash'] != digest:
+                raise ValueError(f'Joining changed packet content or order in track {slot + 1}.')
+            delta = Fraction(packet['pts_time']) - Fraction(pts)
+            if abs(delta - offsets.setdefault(segment, delta)) > tolerance:
+                raise ValueError(f'Joining changed timing or sync within clip {segment + 1}.')
+            written = packet.get('duration_time')
+            if streams[slot]['codec_type'] in {'video', 'audio'}:
+                start = Fraction(packet['pts_time'])
+                end = start + (Fraction(written) if written not in (None, 'N/A') else 0)
+                earliest, latest = bounds.get(segment, (start, end))
+                bounds[segment] = min(earliest, start), max(latest, end)
+            if duration not in (None, 'N/A') and written not in (None, 'N/A'):
+                if abs(Fraction(duration) - Fraction(written)) > tolerance:
+                    raise ValueError(f'Joining changed a packet duration in track {slot + 1}.')
+
+        scan_join_packets(output, compare)
+        if any(record_file.readline() for record_file in records):
+            raise ValueError('Joining lost source packets.')
+    if any(bounds[i][0] < bounds[i - 1][1] - tolerance for i in range(1, len(sources))):
+        raise ValueError('Joined video or audio overlaps a previous clip at a boundary.')
+    return offsets
+
+
+def run_join_job(job):
+    log_path, handler = start_run_log()
+    progress(f'Run log: {log_path}')
+    stage_name = 'Checking join inputs'
+    try:
+        sources = [Path(path).resolve(strict=True) for path in job['sources']]
+        destination = Path(job['destination']).absolute()
+        if not sources or any(path.suffix.lower() not in {'.mkv', '.mp4', '.mov'} for path in sources):
+            raise ValueError('Choose one or more MKV, MP4 or MOV clips.')
+        if destination.suffix.lower() != '.mkv' or os.path.lexists(destination):
+            raise ValueError('Choose an unused MKV output path.')
+        if len(set(sources)) != len(sources):
+            raise ValueError('Each clip can appear once in the Joining list.')
+        revisions = [file_revision(source) for source in sources]
+        movies = [probe(source) for source in sources]
+        baseline = [join_track_signature(track) for track in movies[0]['streams']]
+        for position, (source, movie) in enumerate(zip(sources, movies), 1):
+            progress(f'{position}. {source.name}')
+            tracks = movie['streams']
+            if not any(is_motion_video(track) for track in tracks) or any(
+                    track['codec_type'] not in {'video', 'audio', 'subtitle'}
+                    or track.get('disposition', {}).get('attached_pic') for track in tracks):
+                raise ValueError(f'{source.name} needs a video track and can only contain video, audio and subtitle tracks.')
+            if [join_track_signature(track) for track in tracks] != baseline:
+                raise ValueError(f'{source.name} has a different track order, codec configuration, picture geometry, '
+                                 'audio layout or language/role. A packet-copy join cannot verify this change.')
+        stage_name = 'Appending clips without re-encoding'
+        with tempfile.TemporaryDirectory(prefix='.meedya-join-', dir=destination.parent) as folder:
+            scratch = Path(folder)
+            output = scratch / 'joined.mkv'
+            command = (tool('mkvmerge'), '--gui-mode', '--append-mode', 'file', '-o', str(output),
+                       str(sources[0]), *('+' + str(source) for source in sources[1:]))
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+                for line in process.stdout:
+                    line = line.strip()
+                    if match := re.fullmatch(r'#GUI#progress (\d+)%', line):
+                        print(f'MEEDYA_PROGRESS={int(match[1]) * 0.008:.3f}', flush=True)
+                    elif line:
+                        progress(line)
+                if status := process.wait():
+                    raise RuntimeError(f'MKVToolNix reported warnings or errors (exit {status}). See the messages above.')
+            stage_name = 'Verifying the joined tracks'
+            movie = probe(output)
+            if [join_track_signature(track) for track in movie['streams']] != baseline:
+                raise ValueError('The joined MKV has different track parameters or roles.')
+            progress('Checking every packet, clip order and within-clip sync…')
+            shifts = verify_join_packets(sources, output, movies, scratch)
+            expected_chapters = [(chapter, shifts[i]) for i, item in enumerate(movies)
+                                 for chapter in item.get('chapters', [])]
+            written_chapters = movie.get('chapters', [])
+            if len(written_chapters) != len(expected_chapters) or any(
+                    user_tags(old) != user_tags(new)
+                    or any(abs(Fraction(new[key]) - Fraction(old[key]) - shift) > Fraction(2, 1000)
+                           for key in ('start_time', 'end_time'))
+                    for (old, shift), new in zip(expected_chapters, written_chapters)):
+                raise ValueError('Joining changed or lost source chapter metadata or chapter starts.')
+            if any(file_revision(source) != revision for source, revision in zip(sources, revisions)):
+                raise ValueError('An input changed during the join. No output was published.')
+            os.link(output, destination)
+        print('MEEDYA_PROGRESS=1.000', flush=True)
+        progress(f'Joined and verified {len(sources)} clip(s): {destination}')
+    except Exception as error:
+        report_failure(stage_name, error)
+        raise SystemExit(1)
+    finally:
+        close_run_log(handler)
+
+
 def dispatch():
     global tvdb_credentials
     if sys.argv[1:2] == ['--settings-input']:
@@ -5263,6 +5426,8 @@ def dispatch():
         del sys.argv[1]
     if len(sys.argv) == 3 and sys.argv[1] == '--job':
         run_native_job(json.loads(sys.argv[2]), batch=batch)
+    elif len(sys.argv) == 3 and sys.argv[1] == '--join':
+        run_join_job(json.loads(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] in ('--inspect', '--queue-inspect'):
         info = queue_inspection(probe(sys.argv[2]), sys.argv[2])
         print(json.dumps(info if sys.argv[1] == '--queue-inspect' else info['capabilities']))

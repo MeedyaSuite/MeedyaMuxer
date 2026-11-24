@@ -6,13 +6,14 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 
 ## Supported workflows
 
-- Offer optional Apple movie and episode lookup, IMDb local movie search and TheTVDB episode lookup during MKV, MP4 and MOV tagging and packaging. Apply metadata only after the user chooses a match.
+- Offer optional Apple movie and episode lookup, IMDb local movie search and TheTVDB episode lookup during MKV, MP4 and MOV tagging and packaging. Apply exact catalog matches automatically when running the queue. Log misses and continue. The manual workflow can ask the user to review matches.
 - Offer TMDB movie lookup with optional sourced regional ratings and catalogue artwork, and optional audio order, exact ALAC replacement, FLAC companions and Pro Logic II stereo companions.
 
 - Replace timestamp-only chapter labels with sequential chapter names during remuxing. Match the timestamp to the chapter start and verify the output chapter timing.
 
 - Launch from a local macOS app bundle with a SwiftUI file picker, progress display and access to run logs. Keep the existing workflow prompts and verification engine available through both launchers.
 
+- Join ordered compatible MKV, MP4 and MOV clips without re-encoding. Save one verified MKV and hand it back to Remuxing for optional MP4 or MOV export.
 - Remux MKV, MP4 or MOV into any of those containers when tracks are compatible. Copy the original tracks by default and offer an optional AAC-LC companion for non-AAC audio.
 - Offer a separate nondefault ALAC companion for recognized lossless sources. Verify decoded PCM and preserve the original, including its object audio and playback metadata.
 - Preserve companion audio parameters wherever supported. Show the best supported alternative without increasing source rate, bit depth or channel count. Add a labelled downmix only after confirmation.
@@ -30,14 +31,16 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 - Keep matrixed, spatial or uncertain audio in the output. If the available tools can produce a verified AAC companion, include both. Offer replacement only for plain stereo with an explicit declaration and no conflicting playback information detected. Keep Original is the default.
 - Tag and package an existing MKV, MP4 or MOV with reviewed catalog metadata, artwork, NFO, a manifest and optional Jellyfin previews. Tag and Package is available directly or as part of a queued remux.
 
+- Embed basic and enhanced LRC as timed lyric subtitles in MP4 and MKV. Preserve contextual secondary audio titles when auto-titling.
+
+- Queue multiple files with shared options, automatic subtitle handling and visible progress. Publish one final media file when a tagged package is selected.
+
 ## What counts as done
 
 A remux matches the selected container and retains copied compressed packets, track start offsets, and the chapter and metadata properties covered by verification. Companion tracks pass their AAC or ALAC checks, and MP4 fallback references point to the intended tracks. If verification fails, the app leaves the input intact and reports the run log. After a successful export or package, it offers to open the output folder.
 
+A join preserves compressed packets in the selected clip order, within-clip sync and chapter metadata. Publish only after verification passes. Support for changes to picture geometry or audio layout across a seam requires codec, container and player evidence.
+
 Keep routine copy, compatibility audio and library packaging easy to use. Broader conversion, authoring and renderer work belongs in MeedyaConverter unless the owner accepts a specific interim change.
 
 [Requirements and usage](../README.md) · [Project plan](PROJECT_PLAN.md) · [Current handoff](HANDOFF.md)
-
-- Embed basic and enhanced LRC as timed lyric subtitles in MP4 and MKV. Preserve contextual secondary audio titles when auto-titling.
-
-- Queue multiple files with shared options, automatic subtitle handling and visible progress. Publish one final media file when a tagged package is selected.

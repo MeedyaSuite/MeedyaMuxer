@@ -318,6 +318,12 @@ private struct QueueRunProgress {
 final class Workflow: ObservableObject {
     static let shared = Workflow()
 
+    @Published fileprivate var showJoining = false
+    @Published fileprivate var joinSources: [URL] = []
+    @Published fileprivate var joinSelection: URL?
+    @Published fileprivate var joinedFile: URL?
+    @Published fileprivate var joining = false
+
     @Published private(set) var running = false
     @Published private(set) var inspecting = false
     @Published var dropTargeted = false
@@ -718,6 +724,64 @@ final class Workflow: ObservableObject {
         return script
     }
 
+    func addJoinClips() {
+        for clip in selectMedia(multiple: true) where !joinSources.contains(clip) {
+            joinSources.append(clip)
+        }
+        if joinSelection == nil { joinSelection = joinSources.first }
+    }
+
+    func canMoveJoinClip(by offset: Int) -> Bool {
+        guard let selected = joinSelection, let index = joinSources.firstIndex(of: selected) else { return false }
+        return joinSources.indices.contains(index + offset)
+    }
+
+    func moveJoinClip(by offset: Int) {
+        guard canMoveJoinClip(by: offset), let selected = joinSelection,
+              let index = joinSources.firstIndex(of: selected) else { return }
+        joinSources.swapAt(index, index + offset)
+    }
+
+    func removeJoinClip() {
+        guard let selected = joinSelection, let index = joinSources.firstIndex(of: selected) else { return }
+        joinSources.remove(at: index)
+        joinSelection = joinSources.isEmpty ? nil : joinSources[min(index, joinSources.count - 1)]
+    }
+
+    func useJoinedFile() {
+        guard let joinedFile else { return }
+        showJoining = false
+        enqueue([joinedFile])
+    }
+
+    func joinClips() {
+        guard !running, !joinSources.isEmpty, let script = jobEngine() else { return }
+        let panel = NSSavePanel()
+        panel.title = "Save Joined MKV"
+        panel.allowedContentTypes = [UTType(filenameExtension: "mkv") ?? .data]
+        panel.nameFieldStringValue = "Joined Clips.mkv"
+        panel.directoryURL = joinSources.first?.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let output = panel.url else { return }
+        let options = ["sources": joinSources.map(\.path), "destination": output.path] as [String: Any]
+        guard let data = try? JSONSerialization.data(withJSONObject: options),
+              let json = String(data: data, encoding: .utf8) else { return }
+        running = true
+        joining = true
+        joinedFile = nil
+        progressValue = 0
+        status = "Joining clips…"
+        transcript = ""
+        Task {
+            let success = await run(script, arguments: ["--join", json], name: output.lastPathComponent) { fraction in
+                if fraction.isFinite { self.progressValue = min(1, max(self.progressValue, fraction)) }
+            }
+            status = success ? "Joined MKV is ready." : "Joining failed. See the Run Log."
+            if success { joinedFile = output }
+            joining = false
+            running = false
+        }
+    }
+
     func remuxNow() {
         guard canRemuxNow, let script = jobEngine(),
               let job = prepareJobs(runnable).first else { return }
@@ -950,12 +1014,12 @@ struct MacRemuxHelperApp: App {
             Button(workflow.lastOutputFolders.count > 1 ? "Open Output Folders" : "Open Output Folder",
                    action: workflow.openOutput)
                 .disabled(workflow.lastOutputFolders.isEmpty || workflow.running)
-            Button("Remux Now", action: workflow.remuxNow)
+            primaryWorkflowButton(Button("Remux Now", action: workflow.remuxNow))
                 .keyboardShortcut(workflow.canRemuxNow ? .defaultAction : nil)
                 .disabled(!workflow.canRemuxNow)
             Button("Add to Queue", action: workflow.addToQueue)
                 .disabled(workflow.runnable.isEmpty || workflow.inspecting)
-            Button("Run Queue", action: workflow.runQueue)
+            primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
                 .keyboardShortcut(workflow.canRemuxNow ? nil : .defaultAction)
                 .disabled(workflow.pendingJobs.isEmpty || workflow.running)
         }
@@ -1113,67 +1177,146 @@ struct MacRemuxHelperApp: App {
         .padding(.vertical, 7)
     }
 
+    @ViewBuilder
+    private func primaryWorkflowButton(_ button: Button<Text>) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            button.buttonStyle(.glassProminent)
+        } else {
+            button.buttonStyle(.borderedProminent)
+        }
+        #else
+        button.buttonStyle(.borderedProminent)
+        #endif
+    }
+
+    private var joiningPane: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button("Add Clips…", action: workflow.addJoinClips)
+                Button { workflow.moveJoinClip(by: -1) } label: { Image(systemName: "arrow.up") }
+                    .disabled(!workflow.canMoveJoinClip(by: -1))
+                    .help("Move selected clip up")
+                    .accessibilityLabel("Move selected clip up")
+                Button { workflow.moveJoinClip(by: 1) } label: { Image(systemName: "arrow.down") }
+                    .disabled(!workflow.canMoveJoinClip(by: 1))
+                    .help("Move selected clip down")
+                    .accessibilityLabel("Move selected clip down")
+                Button("Remove", action: workflow.removeJoinClip).disabled(workflow.joinSelection == nil)
+            }
+            .disabled(workflow.joining)
+            List(selection: $workflow.joinSelection) {
+                ForEach(Array(workflow.joinSources.enumerated()), id: \.element) { index, clip in
+                    HStack {
+                        Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
+                        VStack(alignment: .leading) {
+                            Text(clip.lastPathComponent).lineLimit(1)
+                            Text(clip.deletingLastPathComponent().path)
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    .tag(clip)
+                }
+            }
+            .overlay {
+                if workflow.joinSources.isEmpty {
+                    Text("Add MKV, MP4 or MOV clips to join in order.")
+                        .foregroundStyle(.secondary)
+                        .allowsHitTesting(false)
+                }
+            }
+            HStack {
+                if workflow.joining || workflow.joinedFile != nil { ProgressView(value: workflow.progressValue) }
+                Spacer()
+                if workflow.joinedFile != nil {
+                    Button("Use in Remuxing", action: workflow.useJoinedFile).disabled(workflow.running)
+                }
+                primaryWorkflowButton(Button("Join Clips…", action: workflow.joinClips))
+                    .disabled(workflow.running || workflow.joinSources.isEmpty)
+            }
+            Text(workflow.status).font(.caption)
+            Divider()
+            RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
+                .frame(height: 130)
+        }
+        .padding(16)
+    }
+
     var body: some Scene {
         Window(appTitle, id: "main") {
             VStack(spacing: 0) {
-                queueToolbar
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                GeometryReader { geometry in
-                    let limits = CGFloat(90)...max(90, geometry.size.height - workflow.destinationHeight - 135)
-                    let visibleHeight = min(limits.upperBound, max(limits.lowerBound, workflow.logHeight))
-                    VStack(spacing: 0) {
-                        ScrollView {
-                            queueContents
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 16)
-                                .padding(.bottom, 10)
-                        }
-                        .accessibilityLabel("Queue and shared options")
-                        .frame(minHeight: 0, maxHeight: .infinity)
-                        if !workflow.pendingJobs.isEmpty {
-                            Divider()
-                            pendingQueue
-                        }
-                        ZStack {
-                            Divider()
-                            Capsule()
-                                .fill(.secondary)
-                                .frame(width: 28, height: 3)
-                        }
-                        .frame(height: 9)
-                        .contentShape(Rectangle())
-                        .help("Drag to adjust the height of the Run Log.")
-                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                            .onChanged { value in
-                                if workflow.logHeightAtDragStart == nil { workflow.logHeightAtDragStart = visibleHeight }
-                                let start = workflow.logHeightAtDragStart ?? visibleHeight
-                                workflow.logHeight = min(limits.upperBound, max(limits.lowerBound, start - value.translation.height))
+                Picker("Workflow", selection: $workflow.showJoining) {
+                    Text("Remuxing").tag(false)
+                    Text("Joining").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 260)
+                .padding(.vertical, 8)
+                Divider()
+                if workflow.showJoining {
+                    joiningPane
+                } else {
+                    queueToolbar
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    GeometryReader { geometry in
+                        let limits = CGFloat(90)...max(90, geometry.size.height - workflow.destinationHeight - 135)
+                        let visibleHeight = min(limits.upperBound, max(limits.lowerBound, workflow.logHeight))
+                        VStack(spacing: 0) {
+                            ScrollView {
+                                queueContents
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .padding(.bottom, 10)
                             }
-                            .onEnded { _ in workflow.logHeightAtDragStart = nil })
-                        .accessibilityLabel("Run Log height")
-                        .accessibilityValue("\(Int(visibleHeight)) points")
-                        .accessibilityAdjustableAction { direction in
-                            let change: CGFloat
-                            switch direction {
-                            case .increment: change = 24
-                            case .decrement: change = -24
-                            @unknown default: return
+                            .accessibilityLabel("Queue and shared options")
+                            .frame(minHeight: 0, maxHeight: .infinity)
+                            if !workflow.pendingJobs.isEmpty {
+                                Divider()
+                                pendingQueue
                             }
-                            workflow.logHeight = min(limits.upperBound, max(limits.lowerBound, visibleHeight + change))
-                        }
-                        destinationAndActions
-                            .fixedSize(horizontal: false, vertical: true)
-                            .background {
-                                GeometryReader { controls in
-                                    Color.clear.preference(key: DestinationHeightKey.self, value: controls.size.height)
+                            ZStack {
+                                Divider()
+                                Capsule()
+                                    .fill(.secondary)
+                                    .frame(width: 28, height: 3)
+                            }
+                            .frame(height: 9)
+                            .contentShape(Rectangle())
+                            .help("Drag to adjust the height of the Run Log.")
+                            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                .onChanged { value in
+                                    if workflow.logHeightAtDragStart == nil { workflow.logHeightAtDragStart = visibleHeight }
+                                    let start = workflow.logHeightAtDragStart ?? visibleHeight
+                                    workflow.logHeight = min(limits.upperBound, max(limits.lowerBound, start - value.translation.height))
                                 }
+                                .onEnded { _ in workflow.logHeightAtDragStart = nil })
+                            .accessibilityLabel("Run Log height")
+                            .accessibilityValue("\(Int(visibleHeight)) points")
+                            .accessibilityAdjustableAction { direction in
+                                let change: CGFloat
+                                switch direction {
+                                case .increment: change = 24
+                                case .decrement: change = -24
+                                @unknown default: return
+                                }
+                                workflow.logHeight = min(limits.upperBound, max(limits.lowerBound, visibleHeight + change))
                             }
-                        Divider()
-                        RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
-                            .frame(height: visibleHeight)
+                            destinationAndActions
+                                .fixedSize(horizontal: false, vertical: true)
+                                .background {
+                                    GeometryReader { controls in
+                                        Color.clear.preference(key: DestinationHeightKey.self, value: controls.size.height)
+                                    }
+                                }
+                            Divider()
+                            RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
+                                .frame(height: visibleHeight)
+                        }
+                        .onPreferenceChange(DestinationHeightKey.self) { workflow.destinationHeight = $0 }
                     }
-                    .onPreferenceChange(DestinationHeightKey.self) { workflow.destinationHeight = $0 }
                 }
                 Divider()
                 Text(appVersion)
@@ -1185,7 +1328,7 @@ struct MacRemuxHelperApp: App {
                     .padding(.vertical, 5)
             }
             .frame(minWidth: 580, minHeight: 500, alignment: .topLeading)
-            .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: workflow.dropFiles)
+            .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: { !workflow.showJoining && workflow.dropFiles($0) })
             .sheet(item: $workflow.editor) { selection in
                 if let inspection = workflow.inspections[selection.source] {
                     QueueFileEditor(source: selection.source, inspection: inspection,
