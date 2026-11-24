@@ -1,4 +1,4 @@
-# MacRemuxHelper project plan
+# MeedyaMuxer project plan
 
 The [project outline](PROJECT_OUTLINE.md) defines the scope and acceptance criteria. The [README](../README.md) lists prerequisites. The [handoff](HANDOFF.md) records the current branch, review boundary and next action. GitHub issues track open work and decisions.
 
@@ -451,7 +451,11 @@ Local v0.5.4 builds published at the standard local paths and passed signature a
 
 Issue [#20](https://github.com/MeedyaSuite/MacRemuxHelper/issues/20) adds per-video-track HDR analysis and conversion without re-encoding. HLG to Dolby Vision 8.4 stays with [#21](https://github.com/MeedyaSuite/MacRemuxHelper/issues/21); the reserved action `dv84-from-hlg` and the profile and compatibility parameters in `hdr_metadata.py` leave room for it.
 
-The v0.6.1 build 31 fix handles the RPU payload records emitted by `dovi_tool generate`. Add the HEVC type 62 header when a record lacks it and report count and payload-prefix failures separately. The revision also distinguishes the automatic audio companion and SDR trickplay changes from v0.6.0 build 30.
+The v0.6.1 fix handles the RPU payload records emitted by `dovi_tool generate`. Add the HEVC type 62 header when a record lacks it and report count and payload-prefix failures separately. The revision also distinguishes the automatic audio companion and SDR trickplay changes from v0.6.0 build 30.
+
+The v0.6.2 builder bundles signed copies of `dovi_tool` and `hdr10plus_tool` in both app distributions. It checks host architecture and macOS library linkage and includes the tool notices. The worker prefers the bundled copies to system installations unless an explicit override is set. An extracted arm64 release ZIP passed signature verification and converted a real 120-frame HDR10+ excerpt to Dolby Vision 8.1 with external HDR-tool discovery disabled. FFmpeg and FFprobe remain external dependencies for the release archive. Clean-Mac playback and independent review are pending.
+
+The full Chosen episode passed MP4 packaging with the fix at `25a2f42`. Independent extraction with `dovi_tool` 2.3.4 and `hdr10plus_tool` 1.7.2 read 88,422 Dolby Vision RPUs and 88,422 HDR10+ frame records from the staged package. The final MP4 reported Dolby Vision profile 8 with HDR10 compatibility and contained four SDR JPEG trickplay sheets. GStreamer CEA encoding was unavailable, so five timed-text tracks were kept. The test used a temporary destination with source Trash and catalog lookup disabled. The signed v0.6.1 review app displays UTC build ID `20261124-203851`. Apple-device playback and independent code review remain open.
 
 Design: `src/hdr_metadata.py` holds the pure logic (classification, eligibility, operations, Dolby Vision records, NAL and SEI editing, MP4 sample rewrite). External tools only make metadata: `hdr10plus_tool extract`, `dovi_tool generate` and `dovi_tool info`. The worker stream-copies each selected track to a video-only MP4, rewrites its samples with the new metadata, then maps that file as an extra input of the normal remux so every existing post-fix and verification still runs. Verification checks the packet digest, presentation times, per-sample NAL content and the final HDR signalling.
 
@@ -488,3 +492,46 @@ Use the lower-cost tier at medium effort for compatibility evidence and implemen
 Use an aligned SDR track when available. Otherwise tone-map tagged PQ or HLG, including supported Dolby Vision base layers, to one standard SDR JPEG set. Verify grid dimensions, sample interval, highlight separation and the final Jellyfin client playback. Keep HDR-only Dolby Vision with no verified compatible base outside this path until a suitable renderer is tested.
 
 **Current state** — Implemented locally. Synthetic PQ and HLG highlight ramps and a Dolby Vision 8.1/HDR10+ Odyssey excerpt passed with FFmpeg 9.0.2. A queue package of the excerpt kept the HDR video, produced one English AAC, and published an SDR JPEG grid. Jellyfin client playback remains open.
+
+## MeedyaMuxer identity and bundled MediaInfo
+
+[Identity and MediaInfo #29](https://github.com/MeedyaSuite/MacRemuxHelper/issues/29)
+
+The macOS app, executable, window and release archive use MeedyaMuxer. The bundle ID is `com.MeedyaSuite.MeedyaMuxer`. Keep the existing TheTVDB Keychain service and shared support paths. Migrate missing preferences from prior bundle domains on first launch. Build the multi-resolution ICNS from the editable `src/MeedyaMuxer.svg` source.
+
+Bundle the standalone MediaArea CLI and its licence with both distributions. The official MediaInfo 26.10 package and CLI passed vendor signature checks. The standalone binary linked only to macOS libraries and could inspect a real HEVC MKV from inside the app. The signed arm64 builds and all 71 worker tests passed. Synthetic preference migration passed with old and new values and on repeat runs. Live Dock and window presentation, first-launch Keychain access and independent review remain open.
+
+## Filename-first catalog lookup
+
+[Catalog lookup #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12)
+
+Interactive Apple lookup starts with the filename-derived movie title and optional release year, or show, season and episode. Display candidates for confirmation. If Apple returns no match, offer an edited title or optional Apple TV link or ID. Keep the queue's exact-match rule and its release-year requirement for automatic movie tagging. For TV, verify the show and both episode numbers.
+
+**Current state** — Implemented locally in v0.6.4. All 76 tests passed, including filename parsing, optional link retry, numbered movie titles and episode identity checks. Apple's public catalog matched The Chosen S02E01 and returned no verified S06E04. Movie title queries for The Matrix and Inception returned no results in the tested storefronts. Use the existing alternative providers when available. The signed app and ZIP are in build/release. Live dialog and independent review checks remain open.
+
+## Catalog provider coverage and attribution
+
+[Catalog lookup #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12)
+
+Use Apple title and episode search, TMDB movie and episode APIs, TheTVDB movie and aired-episode APIs, and user-supplied IMDb title and episode datasets. Save TheTVDB and TMDB credentials in separate Keychain items and send them to the worker on the private settings pipe. Interactive lookup asks for confirmation. Queue fallback checks title and year or series and exact episode numbers before applying a match.
+
+Show a clickable TheTVDB credit in the provider's candidate lists, Catalog Settings and Credits, and include the credit and source URLs in the exported metadata. Credits also includes TMDB's approved logo and required notice. IMDb datasets remain user-supplied. [TheTVDB attribution](https://thetvdb.com/api-information#attribution) · [TMDB attribution](https://developer.themoviedb.org/docs/faq) · [IMDb datasets](https://developer.imdb.com/non-commercial-datasets/)
+
+**Current state** — Implemented locally in v0.6.5 build 20261124-215253. All 80 tests passed, including TMDB episode validation, queue fallback, the TheTVDB credit link and an IMDb TSV join. The app and extracted release ZIP passed signature verification. Live authenticated providers, native dialogs and independent review remain open.
+
+## Make queue setting scope visible
+
+[Queue controls #16](https://github.com/MeedyaSuite/MacRemuxHelper/issues/16)
+
+Separate input files, Batch Defaults, per-file edits and Queued Jobs. Show which defaults each file uses, allow queueing just one input, and display saved settings for waiting jobs. Make an ineligible Dolby Vision add visibly skipped on that file without clearing the defaults for future inputs. An unavailable generation option shows as unchecked in the individual file editor. Retain worker eligibility checks and the existing output and Trash safeguards.
+
+**Current state** — Implemented locally in v0.6.6 build 20261124-221011. A Swift workflow fixture verified an existing Dolby Vision input, an eligible HDR10+ input, a custom MOV override, single-file and batch queueing, and saved settings after changing defaults. The signed app and extracted ZIP verified. The live window layout and independent review remain open.
+
+
+## Metadata tab
+
+1. Reuse the interactive catalog workflow from a dedicated tab for one existing MKV, MP4 or MOV.
+2. Save a separate native-tagged copy and library sidecars through the existing verified packager. The Metadata tab skips audio changes and preview generation. Cancelling before destination selection writes no package.
+3. Check the catalog and folder dialogs in the signed app, then complete independent review before landing.
+
+Local v0.6.7 build 20261124-221743 passed the 80-test suite. Synthetic MP4, MOV and MKV worker runs with a simulated catalog response verified embedded tags, NFO sidecars, packet hashes, chapters and original file hashes. Search cancellation wrote no package. The signed app and extracted ZIP passed signature verification. [Catalog #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12)

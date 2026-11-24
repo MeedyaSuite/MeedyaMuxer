@@ -1,4 +1,4 @@
-# MacRemuxHelper project outline
+# MeedyaMuxer project outline
 
 ## Project goal
 
@@ -30,7 +30,7 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 - Offer SRT and ASS companions in MKV and let users reuse remux settings while keeping per-file and replacement choices explicit.
 - In MP4, highlight tracks without a likely AAC equivalent. Use language, speaker layout, channel count and role as hints. Leave the decision about whether two tracks contain the same mix to the user.
 - Keep matrixed, spatial or uncertain audio in the output. If the available tools can produce a verified AAC companion, include both. Offer replacement only for plain stereo with an explicit declaration and no conflicting playback information detected. Keep Original is the default.
-- Tag and package an existing MKV, MP4 or MOV with reviewed catalog metadata, artwork, NFO, a manifest and optional Jellyfin previews. Tag and Package is available directly or as part of a queued remux.
+- Use the Metadata tab to search catalogs and save an existing MKV, MP4 or MOV as a tagged copy with artwork and library sidecars. Keep the same container and preserve the tracks and chapters. Advanced and queued remux workflows also offer tagging and optional Jellyfin previews.
 
 - Embed basic and enhanced LRC as timed lyric subtitles in MP4 and MKV. Preserve contextual secondary audio titles when auto-titling.
 
@@ -38,11 +38,11 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 
 ## Product and package identities
 
-The shared product ID is `com.MeedyaSuite.RemuxHelper`. The IDs below use the exact casing shown.
+The macOS app is MeedyaMuxer. The table lists its bundle ID and the previously reserved package IDs for other platforms.
 
 | Platform | Package ID | Status |
 | --- | --- | --- |
-| macOS | `com.MeedyaSuite.RemuxHelper.Mac` | Configured |
+| macOS | `com.MeedyaSuite.MeedyaMuxer` | Configured |
 | Windows x64 | `com.MeedyaSuite.RemuxHelper.Win64` | Reserved |
 | Windows ARM64 | `com.MeedyaSuite.RemuxHelper.WinARM64` | Reserved |
 | Linux | `com.MeedyaSuite.RemuxHelper.Linux` | Reserved |

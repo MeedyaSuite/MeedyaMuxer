@@ -95,6 +95,10 @@ def find_tool(name, directories):
 
 def tool(name):
     directories = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')
+    if name == 'mediainfo':
+        bundled = Path(__file__).resolve().parent.parent / 'MacOS' / name
+        if bundled.is_file() and os.access(bundled, os.X_OK):
+            return str(bundled)
     if name in {'ffmpeg', 'ffprobe', 'qt-faststart'}:
         directories = ('/opt/homebrew/opt/ffmpeg-full/bin', '/usr/local/opt/ffmpeg-full/bin',
                        *directories, '/opt/homebrew/opt/ffmpeg/bin', '/usr/local/opt/ffmpeg/bin')
@@ -109,8 +113,11 @@ def fdk_ffmpeg():
     bundled = script.parent.parent / 'MacOS' / 'ffmpeg-fdk'
     if bundled.is_file():
         return str(bundled)
-    local_build = script.parent.parent / 'build' / 'Meedya Remux Helper.app' / 'Contents' / 'MacOS' / 'ffmpeg-fdk'
-    return str(local_build) if local_build.is_file() else tool('ffmpeg')
+    for app in ('MeedyaMuxer.app', 'Meedya Remux Helper.app'):
+        local_build = script.parent.parent / 'build' / app / 'Contents' / 'MacOS' / 'ffmpeg-fdk'
+        if local_build.is_file():
+            return str(local_build)
+    return tool('ffmpeg')
 
 
 def fdk_vbr_mode():
@@ -3752,6 +3759,7 @@ def find_hdr_tools(names=('dovi_tool', 'hdr10plus_tool')):
         override = os.environ.get(HDR_TOOL_ENVIRONMENT[name])
         if override:
             candidates.append(override)
+        candidates.append(Path(__file__).resolve().parent.parent / 'MacOS' / name)
         for directory in dict.fromkeys((*HDR_TOOL_DIRECTORIES, *os.get_exec_path())):
             path = find_tool(name, (directory,))
             if path:
@@ -3764,7 +3772,7 @@ def find_hdr_tools(names=('dovi_tool', 'hdr10plus_tool')):
             except (OSError, subprocess.TimeoutExpired):
                 continue
             if result.returncode == 0:
-                found[name] = path
+                found[name] = str(path)
                 break
     return found
 
@@ -4360,14 +4368,7 @@ def apply_apple_match(record, entry):
             artwork.setdefault('poster', entry['artworkUrl100'])
 
 
-def find_apple_episode(phrase, show, season, number):
-    progress(f'Checking Apple TV for {show} S{season:02}E{number:02}…')
-    entries = library.search_apple_episode(phrase, season, number)
-    if not entries:
-        dialog('display dialog (item 1 of argv) buttons {"OK"}',
-               'Apple TV returned no matching episodes. You can use a public Apple TV episode link '
-               'or numeric catalog ID on another lookup.')
-        return None
+def choose_apple_episode(entries, show, season, number):
     selection = choose_catalog_result(f'Check the title and show against {show} S{season:02}E{number:02}.', [
         f'{entry["trackName"]} · {entry.get("showName") or entry.get("collectionName") or ""} '
         f'· S{entry["season"]:02}E{entry["episode"]:02} · {(entry.get("releaseDate") or "")[:10]} '
@@ -4383,6 +4384,119 @@ def find_apple_episode(phrase, show, season, number):
 # The app sends the saved credentials on a private pipe at worker startup.
 # The standalone Terminal launcher has no app settings.
 tvdb_credentials = ('', '')
+tmdb_credential = ''
+imdb_directory = ''
+
+
+def tmdb_token():
+    return tmdb_credential or os.getenv('TMDB_READ_TOKEN', '').strip()
+
+
+def imdb_dataset(name):
+    directory = (Path(imdb_directory).expanduser() if imdb_directory else
+                 Path.home() / 'Library/Application Support/MacRemuxHelper')
+    candidates = (directory / f'title.{name}.tsv.gz', directory / f'title.{name}.tsv')
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def choose_tvdb_result(prompt, rows):
+    if not rows:
+        return choose_catalog_result(prompt, rows)
+    credit = 'Metadata provided by TheTVDB'
+    while True:
+        picked = choose_catalog_result(f'{prompt}\n\n{credit}', [
+            *rows, f'{credit} · Open https://thetvdb.com/',
+        ])
+        if picked != len(rows):
+            return picked
+        run('/usr/bin/open', 'https://thetvdb.com/')
+
+
+def record_tvdb_credit(record):
+    record.setdefault('attributions', {})['tvdb'] = {
+        'label': 'Metadata provided by TheTVDB', 'url': 'https://thetvdb.com/',
+    }
+    progress('Metadata provided by TheTVDB · https://thetvdb.com/')
+
+
+def apply_imdb_match(record, title, year, identifier, series=None):
+    record.setdefault('ids', {})['imdb'] = identifier
+    record.setdefault('sources', {})['imdb'] = f'https://www.imdb.com/title/{identifier}/'
+    if series:
+        record['ids']['imdb_series'] = series
+    if not any(key in record['ids'] for key in ('apple', 'apple_tv')):
+        record['title'] = title
+        if not record.get('date') and re.fullmatch(r'\d{4}', year):
+            record['date'] = year
+
+
+def lookup_imdb_episode(record, show, season, number):
+    basics, episodes = imdb_dataset('basics'), imdb_dataset('episode')
+    if not basics or not episodes:
+        return
+    entries = library.imdb_episodes(basics, episodes, show, season, number)
+    selected = choose_catalog_result('Confirm the episode from the local IMDb datasets.', [
+        f'{entry["show"]} ({entry["series_year"]}) · S{season:02}E{number:02} · {entry["name"]}'
+        for entry in entries])
+    if selected is not None:
+        entry = entries[selected]
+        apply_imdb_match(record, entry['name'], entry['year'], entry['id'], entry['series_id'])
+
+
+def apply_tmdb_episode(record, show, entry):
+    record.setdefault('ids', {}).update(tmdb=str(entry['id']), tmdb_series=str(show['id']))
+    record.setdefault('sources', {})['tmdb'] = (
+        f'https://www.themoviedb.org/tv/{show["id"]}/season/{entry["season_number"]}/episode/{entry["episode_number"]}')
+    imdb = entry.get('external_ids', {}).get('imdb_id') or ''
+    if re.fullmatch(r'tt\d+', imdb):
+        record['ids'].setdefault('imdb', imdb)
+    record.update(show=show['name'], title=entry['name'])
+    for key, value in (('date', entry.get('air_date')), ('plot', entry.get('overview'))):
+        if value:
+            record[key] = value
+
+
+def lookup_tmdb_episode(record, show, season, number):
+    token = tmdb_token()
+    entries = library.tmdb_series(token, show)
+    selected = choose_catalog_result('Choose the show in TMDB.', [
+        f'{entry["name"]} · {entry.get("first_air_date") or ""} · {entry["id"]}' for entry in entries])
+    if selected is not None:
+        series = entries[selected]
+        episode = library.tmdb_episode(token, series['id'], season, number)
+        if choose_catalog_result('Confirm the episode in TMDB.', [
+                f'{series["name"]} S{season:02}E{number:02} · {episode["name"]}']) is not None:
+            apply_tmdb_episode(record, series, episode)
+
+
+def apply_tvdb_movie(record, entry):
+    identifier = str(entry['tvdb_id'])
+    record.setdefault('ids', {})['tvdb'] = identifier
+    record.setdefault('sources', {})['tvdb'] = f'https://thetvdb.com/dereferrer/movie/{identifier}'
+    record_tvdb_credit(record)
+    if not any(key in record['ids'] for key in ('apple', 'apple_tv')):
+        record['title'] = entry['name']
+        if not record.get('date') and re.fullmatch(r'\d{4}', str(entry.get('year', ''))):
+            record['date'] = str(entry['year'])
+        if entry.get('overview'):
+            record['plot'] = entry['overview']
+
+
+def apply_tmdb_movie(record, entry):
+    record.setdefault('ids', {})['tmdb'] = str(entry['id'])
+    imdb = entry.get('external_ids', {}).get('imdb_id') or ''
+    if re.fullmatch(r'tt\d+', imdb):
+        record['ids'].setdefault('imdb', imdb)
+    record.setdefault('sources', {})['tmdb'] = f'https://www.themoviedb.org/movie/{entry["id"]}'
+    for key, value in (('title', entry.get('title')), ('date', entry.get('release_date')),
+                       ('plot', entry.get('overview')), ('genres', [genre['name']
+                        for genre in entry.get('genres', []) if genre.get('name')])):
+        if value:
+            record[key] = value
+    for key, role in (('poster_path', 'poster'), ('backdrop_path', 'fanart')):
+        image = entry.get(key) or ''
+        if re.fullmatch(r'/[A-Za-z0-9_-]+\.(?:jpg|png)', image):
+            record.setdefault('catalog_artwork', {})[role] = 'https://image.tmdb.org/t/p/w1280' + image
 
 
 def lookup_tvdb_episode(record, phrase, season, number):
@@ -4391,13 +4505,13 @@ def lookup_tvdb_episode(record, phrase, season, number):
         return
     token = library.tvdb_login(key, pin)
     series = library.tvdb_series(token, phrase)
-    selection = choose_catalog_result('Choose the show in TheTVDB.', [
+    selection = choose_tvdb_result('Choose the show in TheTVDB.', [
         f'{row["name"]} · {row.get("year", "")} · {row["tvdb_id"]}' for row in series])
     if selection is None:
         return
     show = series[selection]
     entries = library.tvdb_episodes(token, show['tvdb_id'], season, number)
-    selection = choose_catalog_result('Confirm the episode in TheTVDB aired order.', [
+    selection = choose_tvdb_result('Confirm the episode in TheTVDB aired order.', [
         f'{show["name"]} S{season:02}E{number:02} · {row["name"]} · {row.get("aired", "")}'
         for row in entries])
     if selection is None:
@@ -4408,6 +4522,7 @@ def lookup_tvdb_episode(record, phrase, season, number):
 def apply_tvdb_match(record, show, entry):
     record.setdefault('ids', {}).update(tvdb=str(entry['id']), tvdb_series=str(show['tvdb_id']))
     record.setdefault('sources', {})['tvdb'] = f'https://thetvdb.com/dereferrer/episode/{entry["id"]}'
+    record_tvdb_credit(record)
     record.update(show=show['name'], title=entry['name'])
     for key, value in (('date', entry.get('aired')), ('plot', entry.get('overview'))):
         if value:
@@ -4421,6 +4536,10 @@ def lookup_episode_metadata(record, allow_manual_id):
         choices.extend(['TheTVDB', 'Apple TV and TheTVDB'])
         prompt = ('Choose which catalogs to search. When both are selected, Apple TV values take precedence '
                   'and TheTVDB fills gaps.')
+    if tmdb_token():
+        choices.append('TMDB')
+    if imdb_dataset('basics') and imdb_dataset('episode'):
+        choices.append('IMDb (local datasets)')
     manual = 'Enter a TheTVDB ID Manually'
     if allow_manual_id:
         choices.append(manual)
@@ -4431,17 +4550,36 @@ def lookup_episode_metadata(record, allow_manual_id):
     if selected == manual:
         return enter_catalog_id(record, 'tvdb', r'[0-9]+')
 
-    show = record.get('show', '')
+    show = record.get('show') or ''
     season, number = record['season'], record['episode']
+    if not show or type(season) is not int or type(number) is not int:
+        dialog('display dialog (item 1 of argv) buttons {"OK"}',
+               'Episode lookup needs a show name, season and episode number.')
+        return
+    if selected in ('TMDB', 'IMDb (local datasets)'):
+        lookup = lookup_tmdb_episode if selected == 'TMDB' else lookup_imdb_episode
+        try:
+            lookup(record, show, season, number)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            catalog_lookup_failed(selected, error)
+        return
     apple = None
     if selected in ('Apple TV', 'Apple TV and TheTVDB'):
-        phrase = catalog_search_phrase(
-            f'Search Apple TV for the show in S{season:02}E{number:02}, or enter a catalog ID or Apple TV URL.', show)
-        if phrase:
-            try:
-                apple = find_apple_episode(phrase, show, season, number)
-            except (OSError, ValueError, TypeError, KeyError) as error:
-                catalog_lookup_failed('Apple TV', error)
+        try:
+            progress(f'Checking Apple TV for {show} S{season:02}E{number:02}…')
+            entries = library.search_apple_episode(show, season, number) if show.strip() else []
+            if not entries:
+                phrase = catalog_search_phrase(
+                    f'No verified Apple match for S{season:02}E{number:02}. '
+                    'Try another show name, an Apple TV episode link, or a catalog ID.', show)
+                entries = library.search_apple_episode(phrase, season, number) if phrase else []
+                if phrase and not entries:
+                    dialog('display dialog (item 1 of argv) buttons {"OK"}',
+                           'Apple returned no matching episodes for this search.')
+            if entries:
+                apple = choose_apple_episode(entries, show, season, number)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            catalog_lookup_failed('Apple TV', error)
     if selected in ('TheTVDB', 'Apple TV and TheTVDB'):
         phrase = catalog_search_phrase(f'Search TheTVDB for the show in S{season:02}E{number:02}.',
                                        (apple or {}).get('showName') or show)
@@ -4472,6 +4610,75 @@ def unique_batch_match(provider, entries, id_field):
 def batch_metadata_warning(source, reason):
     progress(f'Metadata warning: {source.name!r}: {reason} '
              'Continuing with existing and filename metadata.')
+
+
+def batch_episode_fallback(record, show, season, number, title_matches):
+    token = tmdb_token()
+    if token:
+        try:
+            series = unique_batch_match('TMDB series', (
+                row for row in library.tmdb_series(token, show)
+                if catalog_identity(show) in {catalog_identity(row.get('name')),
+                                              catalog_identity(row.get('original_name'))}), 'id')
+            if series:
+                entry = library.tmdb_episode(token, series['id'], season, number)
+                if title_matches(entry['name']):
+                    apply_tmdb_episode(record, series, entry)
+                    return True
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            catalog_lookup_failed('TMDB', error, interactive=False)
+    basics, episodes = imdb_dataset('basics'), imdb_dataset('episode')
+    if basics and episodes:
+        try:
+            entry = unique_batch_match('IMDb', (row for row in library.imdb_episodes(
+                basics, episodes, show, season, number) if title_matches(row['name'])), 'id')
+            if entry:
+                apply_imdb_match(record, entry['name'], entry['year'], entry['id'], entry['series_id'])
+                return True
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            catalog_lookup_failed('IMDb', error, interactive=False)
+    return False
+
+
+def batch_movie_fallback(record, title, year):
+    token = tmdb_token()
+    if token:
+        try:
+            entry = unique_batch_match('TMDB', (row for row in library.tmdb_movies(token, f'{title} ({year})')
+                if catalog_identity(row.get('title')) == catalog_identity(title)
+                and (row.get('release_date') or '')[:4] == year), 'id')
+            if entry:
+                details = library.tmdb_movie_details(token, entry['id'])
+                if (details.get('id') != entry['id']
+                        or catalog_identity(details.get('title')) != catalog_identity(title)
+                        or (details.get('release_date') or '')[:4] != year):
+                    raise ValueError('TMDB movie details did not match the selected title and year.')
+                apply_tmdb_movie(record, details)
+                return True
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            catalog_lookup_failed('TMDB', error, interactive=False)
+    if tvdb_credentials[0]:
+        try:
+            entry = unique_batch_match('TheTVDB', (row for row in library.tvdb_movies(
+                library.tvdb_login(*tvdb_credentials), title)
+                if catalog_identity(row.get('name')) == catalog_identity(title)
+                and str(row.get('year') or '') == year), 'tvdb_id')
+            if entry:
+                apply_tvdb_movie(record, entry)
+                return True
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            catalog_lookup_failed('TheTVDB', error, interactive=False)
+    dataset = imdb_dataset('basics')
+    if dataset:
+        try:
+            exact = [(name, date, identifier) for inexact, name, date, identifier
+                     in library.imdb_movies(dataset, f'{title} ({year})') if not inexact]
+            if len(exact) == 1:
+                apply_imdb_match(record, *exact[0])
+                return True
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            catalog_lookup_failed('IMDb', error, interactive=False)
+    return False
 
 
 def lookup_batch_metadata(record, source, episode_hint):
@@ -4521,18 +4728,19 @@ def lookup_batch_metadata(record, source, episode_hint):
             apply_apple_match(record, apple)
             progress(f'Apple TV: applied exact episode match {apple["trackId"]}.')
             matched = True
+        if not matched:
+            matched = batch_episode_fallback(record, show, season, number, title_matches)
     else:
-        movie = re.fullmatch(r'(.+?)\s+\((\d{4})\)(?:\s+-\s+.*)?', source.stem)
-        if movie:
-            title, year = movie.groups()
-        else:
-            title, year = record.get('title'), str(record.get('date') or '')[:4]
+        title, year = library.movie_search_terms(source.stem)
+        if not year:
+            title = library.movie_search_terms(record.get('title') or title)[0]
+            year = str(record.get('date') or '')[:4]
         if not catalog_identity(title) or not re.fullmatch(r'[0-9]{4}', year):
             batch_metadata_warning(source, 'Movie lookup needs a title and release year.')
             return
         try:
             apple = unique_batch_match('Apple', (
-                entry for entry in library.search_apple(title)
+                entry for entry in library.search_apple(title, by_title=True)
                 if catalog_identity(entry.get('trackName')) == catalog_identity(title)
                 and (entry.get('releaseDate') or '')[:4] == year), 'trackId')
             if apple:
@@ -4541,11 +4749,25 @@ def lookup_batch_metadata(record, source, episode_hint):
                 matched = True
         except errors as error:
             catalog_lookup_failed('Apple', error, interactive=False)
+        if not matched:
+            matched = batch_movie_fallback(record, title, year)
     if not matched:
         batch_metadata_warning(source, 'No automatic catalog match was applied.')
 
 
-def lookup_library_metadata(record, allow_manual_id=False):
+def apple_movie_results(phrase, year='', by_title=False):
+    if not phrase:
+        return []
+    if not by_title and (phrase.startswith('https://') or (phrase.isascii() and phrase.isdecimal())):
+        return library.search_apple(phrase)
+    title, supplied_year = library.movie_search_terms(phrase)
+    year = supplied_year or year
+    entries = library.search_apple(title, by_title=True)
+    dated = [entry for entry in entries if not year or (entry.get('releaseDate') or '')[:4] == year]
+    return sorted(dated, key=lambda entry: catalog_identity(entry.get('trackName')) != catalog_identity(title))
+
+
+def lookup_library_metadata(record, allow_manual_id=False, source=None):
     if record['type'] == 'episode':
         return lookup_episode_metadata(record, allow_manual_id)
     used = set()
@@ -4553,10 +4775,18 @@ def lookup_library_metadata(record, allow_manual_id=False):
     clean = re.match(r'^(.+?\s*\((?:19|20)\d{2}\))(?:\s+-\s+.*)?$', full_title)
     if clean:
         full_title = clean[1]
-    defaults = {'Apple': re.sub(r'\s*\(\d{4}\)$', '', full_title), 'IMDb': full_title, 'TMDB': full_title}
+    apple_title, apple_year = library.movie_search_terms(source.stem if source is not None else full_title)
+    embedded_year = str(record.get('date') or '')[:4]
+    apple_year = apple_year or (embedded_year if re.fullmatch(r'\d{4}', embedded_year) else '')
+    defaults = {'Apple': f'{apple_title} ({apple_year})' if apple_year else apple_title,
+                'IMDb': f'{apple_title} ({apple_year})' if apple_year else apple_title,
+                'TMDB': f'{apple_title} ({apple_year})' if apple_year else apple_title}
+    if tvdb_credentials[0]:
+        defaults['TheTVDB'] = defaults['Apple']
+    apple_tried = False
     while len(used) < len(defaults):
         providers = [provider for provider in defaults if provider not in used]
-        if len(providers) == 3:
+        if len(providers) >= 3:
             selection = choose_catalog_result('Choose a catalog to search. Skip uses the existing metadata.', providers)
             choice = f'Search {providers[selection]}' if selection is not None else None
         else:
@@ -4568,20 +4798,22 @@ def lookup_library_metadata(record, allow_manual_id=False):
         if not choice or choice == 'Done':
             return
         provider = choice.removeprefix('Search ')
-        phrase = catalog_search_phrase(
-            f'Search {provider} by title' + (' or enter a catalog ID or Apple TV URL' if provider == 'Apple' else ''),
-            defaults[provider])
-        if not phrase:
-            used.add(provider)
-            continue
-        defaults[provider] = phrase
         try:
             if provider == 'Apple':
-                entries = library.search_apple(phrase)
+                entries = apple_movie_results(apple_title, apple_year, by_title=True) if not apple_tried else []
+                apple_tried = True
+                if not entries:
+                    phrase = catalog_search_phrase(
+                        'No Apple match for the current search. Try a movie title, an optional release year, '
+                        'or paste an Apple TV link or catalog ID.', defaults['Apple'])
+                    if not phrase:
+                        used.add(provider)
+                        continue
+                    defaults['Apple'] = phrase
+                    entries = apple_movie_results(phrase)
                 if not entries:
                     dialog('display dialog (item 1 of argv) buttons {"OK"}',
-                           'Apple returned no results. Try another title or paste a public Apple TV link. '
-                           'You can also enter a numeric Apple catalog ID.')
+                           'Apple returned no movies for this search.')
                     continue
                 selection = choose_catalog_result('Choose the matching Apple movie.', [
                     f'{entry["trackName"]} · {entry.get("collectionName") or entry.get("artistName", "")} '
@@ -4589,10 +4821,16 @@ def lookup_library_metadata(record, allow_manual_id=False):
                     for entry in entries])
                 if selection is not None:
                     apply_apple_match(record, entries[selection])
-                    used.add(provider)
-            elif provider == 'IMDb':
-                dataset = Path.home() / 'Library/Application Support/MacRemuxHelper/title.basics.tsv.gz'
-                if not dataset.is_file():
+                used.add(provider)
+                continue
+            phrase = catalog_search_phrase(f'Search {provider} by title.', defaults[provider])
+            if not phrase:
+                used.add(provider)
+                continue
+            defaults[provider] = phrase
+            if provider == 'IMDb':
+                dataset = imdb_dataset('basics')
+                if dataset is None:
                     path = dialog('return POSIX path of (choose file with prompt '
                                   '"Choose the IMDb title.basics.tsv.gz or title.basics.tsv dataset")')
                     if path is None:
@@ -4605,15 +4843,19 @@ def lookup_library_metadata(record, allow_manual_id=False):
                                                    for _, title, year, identifier in entries])
                 if selection is not None:
                     _, title, year, identifier = entries[selection]
-                    record.setdefault('ids', {})['imdb'] = identifier
-                    record.setdefault('sources', {})['imdb'] = f'https://www.imdb.com/title/{identifier}/'
-                    if not any(key in record['ids'] for key in ('apple', 'apple_tv')):
-                        record['title'] = title
-                        if not record.get('date') and re.fullmatch(r'\d{4}', year):
-                            record['date'] = year
-                    used.add(provider)
+                    apply_imdb_match(record, title, year, identifier)
+                used.add(provider)
+            elif provider == 'TheTVDB':
+                title, year = library.movie_search_terms(phrase)
+                entries = [entry for entry in library.tvdb_movies(library.tvdb_login(*tvdb_credentials), title)
+                           if not year or str(entry.get('year') or '') == year]
+                selection = choose_tvdb_result('Choose the matching TheTVDB movie.', [
+                    f'{entry["name"]} · {entry.get("year", "")} · {entry["tvdb_id"]}' for entry in entries])
+                if selection is not None:
+                    apply_tvdb_movie(record, entries[selection])
+                used.add(provider)
             elif provider == 'TMDB':
-                token = os.getenv('TMDB_READ_TOKEN') or dialog(
+                token = tmdb_token() or dialog(
                     'return text returned of (display dialog "Enter your TMDB API read access token" '
                     'default answer "" with hidden answer buttons {"Skip", "Continue"} '
                     'default button "Continue" cancel button "Skip")')
@@ -4626,20 +4868,7 @@ def lookup_library_metadata(record, allow_manual_id=False):
                 if selection is None:
                     continue
                 entry = library.tmdb_movie_details(token.strip(), entries[selection]['id'])
-                record.setdefault('ids', {})['tmdb'] = str(entry['id'])
-                imdb = entry.get('external_ids', {}).get('imdb_id')
-                if imdb and re.fullmatch(r'tt\d+', imdb):
-                    record['ids'].setdefault('imdb', imdb)
-                record.setdefault('sources', {})['tmdb'] = f'https://www.themoviedb.org/movie/{entry["id"]}'
-                for key, value in (('title', entry.get('title')), ('date', entry.get('release_date')),
-                                   ('plot', entry.get('overview')), ('genres', [genre['name']
-                                    for genre in entry.get('genres', []) if genre.get('name')])):
-                    if value:
-                        record[key] = value
-                for key, role in (('poster_path', 'poster'), ('backdrop_path', 'fanart')):
-                    image = entry.get(key) or ''
-                    if re.fullmatch(r'/[A-Za-z0-9_-]+\.(?:jpg|png)', image):
-                        record.setdefault('catalog_artwork', {})[role] = 'https://image.tmdb.org/t/p/w1280' + image
+                apply_tmdb_movie(record, entry)
                 ratings = library.tmdb_regional_ratings(entry)
                 if ratings and dialog(
                         'return button returned of (display dialog (item 1 of argv) '
@@ -4677,7 +4906,7 @@ def matroska_package_tools():
         raise RuntimeError('Install MKVToolNix to write and verify native MKV tags.') from error
 
 
-def library_ui(source, log_path):
+def library_ui(source, log_path, *, metadata_only=False):
     matroska_tools = matroska_package_tools() if source.suffix.lower() == '.mkv' else None
     record = library.from_embedded(source, probe, matroska_tools[1] if matroska_tools else None)
     if record['type'] == 'movie':
@@ -4694,7 +4923,7 @@ def library_ui(source, log_path):
                 record.update(episode)
     elif record['type'] == 'episode':
         apply_filename_episode(record, library.episode_from_filename(source))
-    if lookup_library_metadata(record, allow_manual_id=True) is False:
+    if lookup_library_metadata(record, allow_manual_id=True, source=source) is False:
         return
     if record['type'] == 'movie':
         for provider, pattern in (('tmdb', r'[0-9]+'), ('imdb', r'tt[0-9]+')):
@@ -4745,11 +4974,13 @@ def library_ui(source, log_path):
             for old_name in (role + '.jpg', role + '.png'):
                 assets.pop(old_name, None)
             assets[role + extension] = raw
-    info = probe(source)
-    iamf_tracks = iamf_track_indices(info)
-    flacs = [track for track in info['streams'] if track.get('codec_name') == 'flac']
     transform = None
-    if source.suffix.lower() == '.mp4' and len(flacs) == 1:
+    flacs = []
+    if not metadata_only and source.suffix.lower() == '.mp4':
+        info = probe(source)
+        iamf_tracks = iamf_track_indices(info)
+        flacs = [track for track in info['streams'] if track.get('codec_name') == 'flac']
+    if len(flacs) == 1:
         flac = flacs[0]
         alac = [track for track in info['streams'] if track.get('codec_name') == 'alac'
                 and track.get('channels') == flac.get('channels')
@@ -4770,11 +5001,13 @@ def library_ui(source, log_path):
                 transform = lambda target: remove_verified_flac(target, flac['id'])
     faststart = None
     if matroska_tools is None:
-        optimize = dialog('return button returned of (display dialog "Make this file web optimised?" '
-                          'buttons {"Cancel", "Keep Layout", "Fast Start"} default button "Fast Start" '
-                          'cancel button "Cancel")')
-        if optimize is None:
-            return
+        optimize = 'Keep Layout'
+        if not metadata_only:
+            optimize = dialog('return button returned of (display dialog "Make this file web optimised?" '
+                              'buttons {"Cancel", "Keep Layout", "Fast Start"} default button "Fast Start" '
+                              'cancel button "Cancel")')
+            if optimize is None:
+                return
         if optimize == 'Fast Start' or transform or library.movie_layout(source)['fast_start']:
             try:
                 faststart = tool('qt-faststart')
@@ -4785,11 +5018,13 @@ def library_ui(source, log_path):
                           'The movie index may move to the end to fit the new tags.') is None:
                     return
                 transform = None
-    previews = dialog('return button returned of (display dialog "Generate Jellyfin seek previews? '
-                      'This can take several minutes." buttons {"Cancel", "Skip", "Generate"} '
-                      'default button "Skip" cancel button "Cancel")')
-    if previews is None:
-        return
+    previews = 'Skip'
+    if not metadata_only:
+        previews = dialog('return button returned of (display dialog "Generate Jellyfin seek previews? '
+                          'This can take several minutes." buttons {"Cancel", "Skip", "Generate"} '
+                          'default button "Skip" cancel button "Cancel")')
+        if previews is None:
+            return
     destination = dialog('return POSIX path of (choose folder with prompt "Choose where to save the library package")')
     if destination is None:
         return
@@ -4798,6 +5033,7 @@ def library_ui(source, log_path):
     res = library.package(source, output, record, probe, assets,
                           generate_preview if previews == 'Generate' else None, faststart, transform,
                           matroska_tools=matroska_tools)
+    progress(f'Saved tagged copy and sidecars: {output}')
     confirm_completion('Library package saved', f'{res["quality"]} · {res["width"]} × {res["height"]}\n{output}',
                        output, log_path)
 
@@ -5191,7 +5427,7 @@ def main(source_path=None):
         confirm_completion('Verified remux', message, output.parent, log_path)
     except Exception as exc:
         report_failure('Advanced workflow', exc)
-        dialog('display dialog (item 1 of argv) with title "Meedya Remux Helper for Mac" '
+        dialog('display dialog (item 1 of argv) with title "MeedyaMuxer" '
                'buttons {"OK"} with icon caution', f'{str(exc)[:1500]}\n\nLog: {log_path}')
         raise SystemExit(1)
     finally:
@@ -6041,7 +6277,7 @@ def run_native_job(job, batch=False):
                         if batch:
                             lookup_batch_metadata(record, source, episode_hint)
                         else:
-                            lookup_library_metadata(record)
+                            lookup_library_metadata(record, source=source)
                     else:
                         progress('Catalog lookup is off for this job. Packaging with existing and filename metadata.')
                 if overwrite:
@@ -6403,12 +6639,30 @@ def run_join_job(job):
         close_run_log(handler)
 
 
+def run_metadata_job(path):
+    log_path, handler = start_run_log()
+    try:
+        progress(f'Run log: {log_path}')
+        source = Path(path).expanduser().absolute()
+        if source.suffix.lower() not in {'.mkv', '.mp4', '.mov'} or not source.is_file():
+            raise ValueError('Choose an existing MKV, MP4 or MOV file.')
+        progress(f'Reading metadata: {source.name}')
+        library_ui(source, log_path, metadata_only=True)
+    except Exception as error:
+        report_failure('Looking up metadata or saving tags', error)
+        raise SystemExit(1)
+    finally:
+        close_run_log(handler)
+
+
 def dispatch():
-    global tvdb_credentials
+    global tvdb_credentials, tmdb_credential, imdb_directory
     if sys.argv[1:2] == ['--settings-input']:
         del sys.argv[1]
         settings = json.load(sys.stdin)
         tvdb_credentials = (settings['key'].strip(), settings['pin'].strip())
+        tmdb_credential = settings.get('tmdb', '').strip()
+        imdb_directory = settings.get('imdbDirectory', '').strip()
     batch = sys.argv[1:2] == ['--batch']
     if batch:
         del sys.argv[1]
@@ -6423,6 +6677,8 @@ def dispatch():
                 setup()
             except (OSError, RuntimeError) as error:
                 progress(f'{name} setup did not complete: {error}')
+    elif len(sys.argv) == 3 and sys.argv[1] == '--metadata':
+        run_metadata_job(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == '--join':
         run_join_job(json.loads(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] in ('--inspect', '--queue-inspect'):

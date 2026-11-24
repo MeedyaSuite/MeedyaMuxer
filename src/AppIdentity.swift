@@ -1,11 +1,15 @@
 import Foundation
 
 enum AppIdentity {
-    static let productID = "com.MeedyaSuite.RemuxHelper"
-    static let bundleID = productID + ".Mac"
+    static let bundleID = "com.MeedyaSuite.MeedyaMuxer"
     static let legacyBundleID = "org.meedyasuite.MacRemuxHelper"
-    static let previousBundleIDs = [productID + ".mac", legacyBundleID]
-    private static let migrationKey = "didMigrateMacPackagePreferences"
+    static let previousBundleIDs = [
+        "com.MeedyaSuite.RemuxHelper.Mac",
+        "com.MeedyaSuite.RemuxHelper.mac",
+        "com.MeedyaSuite.RemuxHelper",
+        legacyBundleID
+    ]
+    private static let migrationKey = "didMigrateMeedyaMuxerPreferences"
 
     static func migratePreferences(
         defaults: UserDefaults = .standard,

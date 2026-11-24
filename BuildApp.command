@@ -3,8 +3,8 @@ set -eu
 
 repo=${0:A:h}
 sources="$repo/src"
-default_destination="$repo/build/Meedya Remux Helper.app"
-release_destination="$repo/build/release/Meedya Remux Helper.app"
+default_destination="$repo/build/MeedyaMuxer.app"
+release_destination="$repo/build/release/MeedyaMuxer.app"
 release_build=false
 if [[ "${1:-}" == --release ]]; then
     if (( $# != 1 )); then
@@ -36,14 +36,64 @@ scratch=$(mktemp -d "${destination:h}/.mac-remux-build.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 bundle="$scratch/${destination:t}"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+hdr_notices="$bundle/Contents/Resources/HDR Tool Notices"
+mkdir -p "$hdr_notices"
+for hdr_tool in dovi_tool hdr10plus_tool; do
+    if ! hdr_prefix=$(brew --prefix "$hdr_tool") ||
+       [[ ! -x "$hdr_prefix/bin/$hdr_tool" || ! -s "$hdr_prefix/LICENSE" ]]; then
+        print -u2 "Install the build dependencies with: brew install dovi_tool hdr10plus_tool"
+        exit 1
+    fi
+    hdr_binary="$bundle/Contents/MacOS/$hdr_tool"
+    cp -L "$hdr_prefix/bin/$hdr_tool" "$hdr_binary"
+    /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$hdr_binary"
+    if ! /usr/bin/otool -L "$hdr_binary" | /usr/bin/awk 'NR > 1 && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/Library\// { exit 1 }'; then
+        print -u2 "$hdr_tool depends on libraries outside macOS and cannot be bundled as-is."
+        exit 1
+    fi
+    cp "$hdr_prefix/LICENSE" "$hdr_notices/$hdr_tool-LICENSE.txt"
+    if [[ -s "$hdr_prefix/sbom.spdx.json" ]]; then
+        cp "$hdr_prefix/sbom.spdx.json" "$hdr_notices/$hdr_tool.spdx.json"
+    fi
+    /usr/bin/codesign --force --sign - "$hdr_binary"
+    "$hdr_binary" --version
+done
+mediainfo_stage=${MEEDYA_MEDIAINFO_BUILD:-}
+if [[ -n "$mediainfo_stage" ]]; then
+    mediainfo_binary="$mediainfo_stage/mediainfo"
+    mediainfo_notice="$mediainfo_stage/License.html"
+else
+    mediainfo_binary="$default_destination/Contents/MacOS/mediainfo"
+    mediainfo_notice="$default_destination/Contents/Resources/MediaInfo Notices/License.html"
+fi
+if [[ ! -x "$mediainfo_binary" || ! -s "$mediainfo_notice" ]]; then
+    print -u2 "Prepare the official MediaInfo CLI and licence and set MEEDYA_MEDIAINFO_BUILD. See README.md."
+    exit 1
+fi
+mediainfo_target="$bundle/Contents/MacOS/mediainfo"
+cp -L "$mediainfo_binary" "$mediainfo_target"
+/usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$mediainfo_target"
+mediainfo_links=$(/usr/bin/otool -L "$mediainfo_target")
+if ! /usr/bin/awk '/^[[:space:]]/ && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/Library\// { exit 1 }' <<< "$mediainfo_links"; then
+    print -u2 "MediaInfo must use only macOS libraries. Use the standalone MediaArea CLI."
+    exit 1
+fi
+mkdir -p "$bundle/Contents/Resources/MediaInfo Notices"
+cp "$mediainfo_notice" "$bundle/Contents/Resources/MediaInfo Notices/License.html"
+/usr/bin/codesign --force --sign - "$mediainfo_target"
+"$mediainfo_target" --version
 if [[ "$release_build" == false ]]; then
     fdk_build=${MEEDYA_FDK_BUILD:-}
     if [[ -n "$fdk_build" ]]; then
         fdk_binary="$fdk_build/ffmpeg-fdk"
         fdk_licenses="$fdk_build/FDK Licenses"
     else
-        fdk_binary="$default_destination/Contents/MacOS/ffmpeg-fdk"
-        fdk_licenses="$default_destination/Contents/Resources/FDK Licenses"
+        fdk_app="$default_destination"
+        if [[ ! -x "$fdk_app/Contents/MacOS/ffmpeg-fdk" ]]; then
+            fdk_app="$repo/build/Meedya Remux Helper.app"
+        fi
+        fdk_binary="$fdk_app/Contents/MacOS/ffmpeg-fdk"
+        fdk_licenses="$fdk_app/Contents/Resources/FDK Licenses"
     fi
     if [[ ! -x "$fdk_binary" || ! -d "$fdk_licenses" ]]; then
         print -u2 'Build the FDK encoder first and set MEEDYA_FDK_BUILD. See README.md.'
@@ -59,19 +109,28 @@ if [[ "$release_build" == false ]]; then
 fi
 cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
     "$bundle/Contents/Resources/"
+if ! command -v rsvg-convert >/dev/null; then
+    print -u2 "Install the icon build dependency with: brew install librsvg"
+    exit 1
+fi
+icon_source="$sources/MeedyaMuxer.svg"
+/usr/bin/python3 "$sources/build_app_icon.py" "$icon_source" "$bundle/Contents/Resources/MeedyaMuxer.icns"
+cp "$icon_source" "$bundle/Contents/Resources/"
+rsvg-convert -w 192 "$sources/TMDB-Approved.svg" -o "$bundle/Contents/Resources/TMDB-Approved.png"
 build_id=$(/bin/date -u +%Y%m%d-%H%M%S)
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleDisplayName</key><string>Meedya Remux Helper for Mac</string>
-    <key>CFBundleName</key><string>Meedya Remux Helper for Mac</string>
-    <key>CFBundleIdentifier</key><string>com.MeedyaSuite.RemuxHelper.Mac</string>
-    <key>CFBundleExecutable</key><string>MeedyaRemuxHelper</string>
+    <key>CFBundleDisplayName</key><string>MeedyaMuxer</string>
+    <key>CFBundleName</key><string>MeedyaMuxer</string>
+    <key>CFBundleIdentifier</key><string>com.MeedyaSuite.MeedyaMuxer</string>
+    <key>CFBundleExecutable</key><string>MeedyaMuxer</string>
+    <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>31</string>
-    <key>CFBundleShortVersionString</key><string>0.6.1</string>
+    <key>CFBundleShortVersionString</key><string>0.6.7</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -81,7 +140,7 @@ PLIST
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/AppIdentity.swift" -o "$bundle/Contents/MacOS/MeedyaRemuxHelper"
+    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/AppIdentity.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
@@ -97,7 +156,7 @@ cp "$sources/InstallApp.swift" "$scratch/main.swift"
     "$scratch/main.swift" "$sources/AppIdentity.swift" -o "$scratch/install-app"
 "$scratch/install-app" "$bundle" "$destination" "$install_mode"
 if [[ "$release_build" == true ]]; then
-    archive="${destination:h}/Meedya-Remux-Helper-macOS-$(/usr/bin/uname -m).zip"
+    archive="${destination:h}/MeedyaMuxer-macOS-$(/usr/bin/uname -m).zip"
     /usr/bin/ditto -c -k --keepParent "$destination" "$scratch/release.zip"
     /bin/mv -f -- "$scratch/release.zip" "$archive"
     print -r -- "$archive"

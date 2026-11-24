@@ -21,14 +21,15 @@ if replace && FileManager.default.fileExists(atPath: destination.path) {
           let existing = Bundle(url: destination),
           let identifier = existing.bundleIdentifier,
           ([AppIdentity.bundleID] + AppIdentity.previousBundleIDs).contains(identifier),
-          existing.executableURL?.lastPathComponent == "MeedyaRemuxHelper" else {
-        fail("The build destination is occupied by something other than Meedya Remux Helper.")
+          let executable = existing.executableURL?.lastPathComponent,
+          ["MeedyaMuxer", "MeedyaRemuxHelper"].contains(executable) else {
+        fail("The build destination is occupied by something other than MeedyaMuxer.")
     }
 
     let path = destination.resolvingSymlinksInPath().path
     if NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
         .contains(where: { $0.bundleURL?.resolvingSymlinksInPath().path == path }) {
-        fail("Quit Meedya Remux Helper before rebuilding this copy.")
+        fail("Quit MeedyaMuxer before rebuilding this copy.")
     }
     flags = UInt32(RENAME_SWAP)
 }

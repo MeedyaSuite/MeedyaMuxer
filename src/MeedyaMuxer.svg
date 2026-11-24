@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>MeedyaMuxer</title>
+  <desc>Three media tracks converge into one output on a deep blue tile.</desc>
+  <defs>
+    <linearGradient id="tile" x1="0" x2="1" y1="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#263D68"/>
+      <stop offset="1" stop-color="#10192D"/>
+    </linearGradient>
+    <linearGradient id="output" x1="254" x2="754" y1="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#98F5EA"/>
+      <stop offset="1" stop-color="#E5FAFF"/>
+    </linearGradient>
+  </defs>
+  <rect x="70" y="70" width="884" height="884" rx="204" fill="url(#tile)"/>
+  <rect x="74" y="74" width="876" height="876" rx="200" fill="none" stroke="#A6C9FA" stroke-opacity=".3" stroke-width="8"/>
+  <g fill="none" stroke-width="66" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M254 320h112c108 0 122 192 238 192" stroke="#A4A4FF"/>
+    <path d="M254 704h112c108 0 122-192 238-192" stroke="#6EB5FF"/>
+    <path d="M254 512h500" stroke="url(#output)"/>
+    <path d="m695 448 64 64-64 64" stroke="#E5FAFF"/>
+  </g>
+</svg>

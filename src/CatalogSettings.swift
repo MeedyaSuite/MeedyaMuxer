@@ -1,3 +1,4 @@
+import AppKit
 import Security
 import SwiftUI
 
@@ -5,17 +6,17 @@ struct TVDBCredentials: Codable {
     var key = ""
     var pin = ""
 
-    private static var query: [String: Any] {
+    private static func query(_ account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             // Keep the service stable across bundle ID upgrades.
             kSecAttrService as String: AppIdentity.legacyBundleID,
-            kSecAttrAccount as String: "TheTVDB"
+            kSecAttrAccount as String: account
         ]
     }
 
-    static func load() throws -> Self {
-        var request = query
+    static func load(account: String = "TheTVDB") throws -> Self {
+        var request = query(account)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -26,18 +27,19 @@ struct TVDBCredentials: Codable {
         return try JSONDecoder().decode(Self.self, from: data)
     }
 
-    func save() throws {
+    func save(account: String = "TheTVDB") throws {
+        let query = Self.query(account)
         let trimmed = Self(key: key.trimmingCharacters(in: .whitespacesAndNewlines),
                            pin: pin.trimmingCharacters(in: .whitespacesAndNewlines))
         if trimmed.key.isEmpty {
-            let status = SecItemDelete(Self.query as CFDictionary)
+            let status = SecItemDelete(query as CFDictionary)
             if status != errSecItemNotFound { try Self.check(status) }
             return
         }
         let attributes: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(trimmed)]
-        let status = SecItemUpdate(Self.query as CFDictionary, attributes as CFDictionary)
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
-            try Self.check(SecItemAdd(Self.query.merging(attributes) { _, new in new } as CFDictionary, nil))
+            try Self.check(SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil))
         } else {
             try Self.check(status)
         }
@@ -55,6 +57,29 @@ private final class CatalogSettingsModel: ObservableObject {
     @Published var credentials = TVDBCredentials()
     @Published private(set) var status = ""
     @Published private(set) var loaded = false
+    @Published var tmdb = TVDBCredentials()
+    @Published private(set) var tmdbLoaded = false
+    @Published private(set) var tmdbStatus = ""
+
+    func loadTMDB() {
+        guard !tmdbLoaded else { return }
+        do {
+            tmdb = try TVDBCredentials.load(account: "TMDB")
+            tmdbLoaded = true
+        } catch {
+            tmdbStatus = "Could not read TMDB settings from Keychain."
+        }
+    }
+
+    func saveTMDB() {
+        do {
+            try tmdb.save(account: "TMDB")
+            tmdbStatus = tmdb.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "TMDB lookup disabled." : "TMDB settings saved."
+        } catch {
+            tmdbStatus = "Could not save TMDB settings to Keychain."
+        }
+    }
 
     func load() {
         guard !loaded else { return }
@@ -81,6 +106,7 @@ private final class CatalogSettingsModel: ObservableObject {
 
 struct CatalogSettings: View {
     @StateObject private var model = CatalogSettingsModel()
+    @AppStorage("imdbDatasetDirectory") private var imdbDirectory = ""
 
     var body: some View {
         Form {
@@ -93,9 +119,53 @@ struct CatalogSettings: View {
             if !model.status.isEmpty {
                 Text(model.status).font(.callout)
             }
+            Link("Metadata provided by TheTVDB", destination: URL(string: "https://thetvdb.com/")!)
+            SecureField("TMDB Read Access Token", text: $model.tmdb.key)
+            Button("Save TMDB Settings", action: model.saveTMDB).disabled(!model.tmdbLoaded)
+            if !model.tmdbStatus.isEmpty {
+                Text(model.tmdbStatus).font(.callout)
+            }
+            HStack {
+                TextField("IMDb Dataset Folder", text: $imdbDirectory)
+                Button("Choose…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = false
+                    panel.canChooseDirectories = true
+                    if panel.runModal() == .OK, let folder = panel.url {
+                        imdbDirectory = folder.path
+                    }
+                }
+            }
+            Text("IMDb uses local title.basics and title.episode TSV or TSV.GZ datasets.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Link("Download IMDb datasets", destination: URL(string: "https://developer.imdb.com/non-commercial-datasets/")!)
         }
         .padding(20)
         .frame(width: 420)
-        .onAppear(perform: model.load)
+        .onAppear {
+            model.load()
+            model.loadTMDB()
+        }
+    }
+}
+
+struct CatalogCredits: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Link("Metadata provided by TheTVDB", destination: URL(string: "https://thetvdb.com/")!)
+            Link(destination: URL(string: "https://www.themoviedb.org/")!) {
+                if let path = Bundle.main.url(forResource: "TMDB-Approved", withExtension: "png"),
+                   let logo = NSImage(contentsOf: path) {
+                    Image(nsImage: logo).resizable().scaledToFit().frame(width: 72).accessibilityLabel("TMDB")
+                } else {
+                    Text("The Movie Database")
+                }
+            }
+            Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+            Link("IMDb non-commercial datasets", destination: URL(string: "https://developer.imdb.com/non-commercial-datasets/")!)
+        }
+        .padding(20)
+        .frame(width: 420, alignment: .leading)
     }
 }

@@ -745,12 +745,39 @@ def from_embedded(path, probe=None, matroska_extract=None):
 
 
 def episode_from_filename(path):
-    match = re.fullmatch(r'(?P<show>.+?)\s+[sS](?P<season>\d{1,3})[eE](?P<episode>\d{1,4})'
-                         r'(?:\s+\((?P<title>.+?)\))?(?:\s+-\s+.*)?', path.stem)
+    match = re.fullmatch(r'(?P<show>.+?)[ ._]+s(?P<season>\d{1,3})[ ._]*e(?P<episode>\d{1,4})'
+                         r'(?![ ._-]*e\d|[ ._-]*s\d+e\d)'
+                         r'(?:\s+\((?P<title>.+?)\))?(?:\s+-\s+.*|[ ._]+.*)?', path.stem, re.I)
     if not match:
         return None
-    return dict(type='episode', show=match['show'], title=match['title'] or f'S{int(match["season"]):02}E{int(match["episode"]):02}',
+    show = match['show']
+    if re.search(r'[ ._]s\d{1,3}[ ._]*e\d{1,4}', show, re.I):
+        return None
+    if not any(char.isspace() for char in show):
+        show = re.sub(r'[._]+', ' ', show).strip()
+    return dict(type='episode', show=show, title=match['title'] or f'S{int(match["season"]):02}E{int(match["episode"]):02}',
                 season=int(match['season']), episode=int(match['episode']))
+
+
+def movie_search_terms(value):
+    """Derive a catalog title and optional year from a movie title or stem."""
+    value = value.strip()
+    match = re.fullmatch(r'(.+?)\s*\(((?:18|19|20)\d{2})\)(?:[ ._-]+.*)?', value)
+    if match:
+        value, year = match.groups()
+    else:
+        parts = re.split(r'[ ._-]+(?:2160p|1080p|720p|480p|web[ ._-]?(?:dl|rip)|'
+                         r'blu[ ._-]?ray|b[dr]rip|hdtv|remux)\b', value, maxsplit=1, flags=re.I)
+        value = parts[0]
+        separator = r'[ ._]+' if len(parts) > 1 else r'[._]+'
+        match = re.fullmatch(rf'(.+?){separator}((?:18|19|20)\d{{2}})', value)
+        if match and int(match[2]) <= date.today().year + 1:
+            value, year = match.groups()
+        else:
+            year = ''
+    if not any(char.isspace() for char in value):
+        value = re.sub(r'[._]+', ' ', value)
+    return value.strip(), year
 
 
 def catalog_json(root, route, params=None, payload=None, token=None):
@@ -766,11 +793,11 @@ def catalog_json(root, route, params=None, payload=None, token=None):
         return json.load(response)
 
 
-def search_apple(phrase, episode=False):
+def search_apple(phrase, episode=False, by_title=False):
     root = 'https://itunes.apple.com'
-    if phrase.startswith('https://'):
+    if not by_title and phrase.startswith('https://'):
         return [apple_tv_page(phrase, episode)]
-    if phrase.isascii() and phrase.isdecimal():
+    if not by_title and phrase.isascii() and phrase.isdecimal():
         values = catalog_json(root, '/lookup', {'id': phrase, 'country': 'us'})['results']
         values = [entry for entry in values if str(entry.get('trackId')) == phrase]
     else:
@@ -807,6 +834,11 @@ def search_apple_episode(show, season, episode):
         if not matched:
             raise ValueError(f'The Apple entry could not be verified as S{season:02}E{episode:02}.')
         return matched
+    hint = episode_from_filename(Path(show + '.mkv'))
+    if hint:
+        if (hint['season'], hint['episode']) != (season, episode):
+            raise ValueError(f'The Apple entry must match S{season:02}E{episode:02}.')
+        show = hint['show']
     root = 'https://itunes.apple.com'
     def identity(value):
         return re.sub(r'[\W_]+', '', value.casefold().replace('&', 'and'))
@@ -830,6 +862,15 @@ def search_apple_episode(show, season, episode):
                     and entry.get('trackName') and entry.get('trackId')):
                 found[entry['trackId']] = dict(entry, season=season, episode=episode,
                                                showName=match[1], seasonArtwork=item.get('artworkUrl100'))
+    if not found:
+        # Some storefront results omit the season collection from season search.
+        # A direct episode query still needs exact series and episode evidence.
+        for entry in search_apple(show, episode=True):
+            collection = re.fullmatch(r'(.+?)[ ,:–-]+(?:Season|Series)\s+\d+',
+                                      entry.get('collectionName') or '', re.I)
+            name = entry.get('showName') or (collection[1] if collection else '')
+            if identity(name) == identity(show) and apple_episode_numbers(entry) == (season, episode):
+                found[entry['trackId']] = dict(entry, season=season, episode=episode, showName=name)
     return list(found.values())
 
 
@@ -903,6 +944,45 @@ def imdb_movies(dataset, phrase):
     return matches
 
 
+def imdb_rows(dataset, columns):
+    opener = gzip.open if Path(dataset).suffix == '.gz' else open
+    with opener(dataset, 'rt', encoding='utf-8', newline='') as source:
+        rows = csv.DictReader(source, delimiter='\t', quoting=csv.QUOTE_NONE)
+        if not set(columns) <= set(rows.fieldnames or ()):
+            raise ValueError('The IMDb dataset has missing columns.')
+        yield from rows
+
+
+def imdb_episodes(basics, episodes, show, season, number):
+    def title_key(value):
+        return re.sub(r'[\W_]+', '', value.casefold().replace('&', 'and'))
+
+    columns = ('tconst', 'titleType', 'primaryTitle', 'originalTitle', 'startYear')
+    wanted = title_key(show)
+    series = {}
+    for row in imdb_rows(basics, columns):
+        if (row['titleType'] in {'tvSeries', 'tvMiniSeries'}
+                and wanted in {title_key(row['primaryTitle']), title_key(row['originalTitle'])}):
+            series[row['tconst']] = row
+    if not series:
+        return []
+    parents = {row['tconst']: row['parentTconst']
+               for row in imdb_rows(episodes, ('tconst', 'parentTconst', 'seasonNumber', 'episodeNumber'))
+               if row['parentTconst'] in series and row['seasonNumber'] == str(season)
+               and row['episodeNumber'] == str(number)}
+    if not parents:
+        return []
+    found = []
+    for row in imdb_rows(basics, columns):
+        identifier = row['tconst']
+        if row['titleType'] == 'tvEpisode' and identifier in parents:
+            parent = series[parents[identifier]]
+            found.append({'id': identifier, 'name': row['primaryTitle'], 'series_id': parent['tconst'],
+                          'show': parent['primaryTitle'], 'series_year': parent['startYear'],
+                          'year': row['startYear']})
+    return found
+
+
 TVDB_API = 'https://api4.thetvdb.com/v4'
 TMDB_API = 'https://api.themoviedb.org/3'
 
@@ -922,6 +1002,28 @@ def tmdb_movies(token, phrase):
 def tmdb_movie_details(token, identifier):
     return catalog_json(TMDB_API, f'/movie/{int(identifier)}',
                         {'append_to_response': 'release_dates,external_ids'}, token=token)
+
+
+def tmdb_series(token, title):
+    values = catalog_json(TMDB_API, '/search/tv', {'query': title, 'include_adult': 'false'},
+                          token=token).get('results', [])
+    return [row for row in values if type(row.get('id')) is int and row.get('name')]
+
+
+def tmdb_episode(token, series_id, season, number):
+    entry = catalog_json(TMDB_API, f'/tv/{int(series_id)}/season/{season}/episode/{number}',
+                         {'append_to_response': 'external_ids'}, token=token)
+    if ((entry.get('season_number'), entry.get('episode_number')) != (season, number)
+            or ('show_id' in entry and entry['show_id'] != int(series_id))
+            or type(entry.get('id')) is not int or not entry.get('name')):
+        raise ValueError('TMDB returned a different episode.')
+    return entry
+
+
+def tvdb_movies(token, title):
+    values = catalog_json(TVDB_API, '/search', {'query': title, 'type': 'movie'}, token=token).get('data') or []
+    return [row for row in values if str(row.get('tvdb_id', '')).isascii()
+            and str(row.get('tvdb_id', '')).isdecimal() and row.get('name')]
 
 
 def tmdb_regional_ratings(entry):
