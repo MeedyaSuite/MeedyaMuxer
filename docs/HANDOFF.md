@@ -1,7 +1,7 @@
 # Handoff
 
-Local `main` is at `c82441f` with uncommitted changes for one-step Joining. Signed v0.4.19 build `20261124-084634` is at `build/Meedya Remux Helper.app`. Build with `./BuildApp.command`. [Requirements and usage](../README.md)
+The `v0.5.0` release is built locally. The release ZIP is `build/release/Meedya-Remux-Helper-macOS-arm64.zip`, build `20261124-085420`. The normal FDK-enabled local app is at `build/Meedya Remux Helper.app`, build `20261124-085442`. Use `git rev-parse v0.5.0^{commit}` for the release commit. [GitHub release](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.5.0) · [Release instructions](../README.md#build-and-publish-a-github-release)
 
-- Joining now exports MKV, MP4 or MOV directly. The worker stages a verified MKV and, when requested, runs the existing verified QuickTime remux before publishing. The FFmpeg fallback can join without MKVToolNix and recovered the mixed AC-3 case.
-- Signed-worker checks covered the three containers with and without MKVToolNix discovery, the AC-3 retry, and chapter restoration. Gapped chapters can still fail QuickTime verification.
-- Start the next session by reviewing the diff, then test the new picker and playback on both sides of a seam. Keep dynamic geometry and speaker-layout acceptance separate. The owner controls publication. [Project plan](PROJECT_PLAN.md) · [Joining #22](https://github.com/MeedyaSuite/MacRemuxHelper/issues/22) · [Dynamic parameters #23](https://github.com/MeedyaSuite/MacRemuxHelper/issues/23)
+- The extracted release archive passed signature and version checks, 18 join exports and an AudioToolbox stereo encode probe. It uses external FFmpeg and carries no FDK binary. The release is ad hoc signed.
+- Joining stages a verified MKV, then runs the verified QuickTime remux for MP4 or MOV. Normal completion and handled failures remove staging. Tests cover installed MKVToolNix, disabled MKVToolNix discovery, mixed AC-3 retry and chapter restoration.
+- Start the next session by checking the current branch and tracker. Playback across seams, independent review, dynamic track changes and options for unsupported tracks remain open. The owner controls future publications. [Joining #22](https://github.com/MeedyaSuite/MacRemuxHelper/issues/22) · [Dynamic parameters #23](https://github.com/MeedyaSuite/MacRemuxHelper/issues/23)
