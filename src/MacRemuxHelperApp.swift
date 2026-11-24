@@ -329,6 +329,7 @@ final class Workflow: ObservableObject {
     @Published private(set) var inspecting = false
     @Published var dropTargeted = false
     private var loadingDrop = false
+    private var toolsChecked = false
     @Published private(set) var inspectionFailures: [URL] = []
     @Published private(set) var status = "Add MKV, MP4 or MOV files to begin."
     @Published private(set) var transcript = ""
@@ -498,6 +499,12 @@ final class Workflow: ObservableObject {
         inspecting = true
         inspectionFailures.removeAll { files.contains($0) }
         Task {
+            if !running, !(await checkTools(script)) {
+                inspectionFailures.append(contentsOf: files)
+                inspecting = false
+                status = "Tool setup did not complete. Retry inspection when ready."
+                return
+            }
             let (results, failures) = await Task.detached {
                 var found: [URL: QueueInspection] = [:]
                 var failures: [(URL, String)] = []
@@ -725,6 +732,25 @@ final class Workflow: ObservableObject {
         return script
     }
 
+    private func checkTools(_ script: URL) async -> Bool {
+        if toolsChecked { return true }
+        let success = await run(script, arguments: ["--setup-tools"], name: "Tool setup") { _ in }
+        toolsChecked = success
+        return success
+    }
+
+    func setupTools() {
+        guard !running, !inspecting, let script = jobEngine() else { return }
+        inspecting = true
+        toolsChecked = false
+        status = "Checking media tools…"
+        Task {
+            let success = await checkTools(script)
+            inspecting = false
+            status = success ? "Media tool check complete." : "Tool setup did not complete. See the Run Log."
+        }
+    }
+
     func addJoinClips() {
         for clip in selectMedia(multiple: true) where !joinSources.contains(clip) {
             joinSources.append(clip)
@@ -756,7 +782,7 @@ final class Workflow: ObservableObject {
     }
 
     func joinClips() {
-        guard !running, !joinSources.isEmpty, let script = jobEngine() else { return }
+        guard !running, !inspecting, !joinSources.isEmpty, let script = jobEngine() else { return }
         let panel = NSSavePanel()
         let format = joinFormat
         panel.title = "Save Joined \(format.uppercased())"
@@ -774,6 +800,12 @@ final class Workflow: ObservableObject {
         status = "Joining clips…"
         transcript = ""
         Task {
+            guard await checkTools(script) else {
+                status = "Tool setup did not complete. See the Run Log."
+                joining = false
+                running = false
+                return
+            }
             let success = await run(script, arguments: ["--join", json], name: output.lastPathComponent) { fraction in
                 if fraction.isFinite { self.progressValue = min(1, max(self.progressValue, fraction)) }
             }
@@ -1035,6 +1067,8 @@ struct MacRemuxHelperApp: App {
             Spacer()
             Button("Advanced…", action: workflow.advanced)
                 .disabled(workflow.running || workflow.inspecting)
+            Button("Set Up Tools…", action: workflow.setupTools)
+                .disabled(workflow.running || workflow.inspecting)
             Button("Open Logs", action: workflow.openLogs)
         }
     }
@@ -1205,6 +1239,9 @@ struct MacRemuxHelperApp: App {
                     .help("Move selected clip down")
                     .accessibilityLabel("Move selected clip down")
                 Button("Remove", action: workflow.removeJoinClip).disabled(workflow.joinSelection == nil)
+                Spacer()
+                Button("Set Up Tools…", action: workflow.setupTools)
+                    .disabled(workflow.running || workflow.inspecting)
             }
             .disabled(workflow.joining)
             List(selection: $workflow.joinSelection) {
@@ -1243,7 +1280,7 @@ struct MacRemuxHelperApp: App {
                     Button("Use in Remuxing", action: workflow.useJoinedFile).disabled(workflow.running)
                 }
                 primaryWorkflowButton(Button("Join Clips…", action: workflow.joinClips))
-                    .disabled(workflow.running || workflow.joinSources.isEmpty)
+                    .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty)
             }
             Text(workflow.status).font(.caption)
             Divider()

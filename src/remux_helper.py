@@ -3404,19 +3404,9 @@ def install_homebrew_in_terminal():
 def ensure_cea_gstreamer(formats=(708, 608)):
     if find_cea_gstreamer(formats):
         return True
-    brew_dirs = tuple(dict.fromkeys(('/opt/homebrew/bin', '/usr/local/bin', *os.get_exec_path())))
-    brew = find_tool('brew', brew_dirs)
+    brew = offer_homebrew('Installing the GStreamer CEA caption encoder requires Homebrew.')
     if not brew:
-        choice = dialog('return button returned of (display dialog (item 1 of argv) '
-                        'buttons {"Cancel", "Install Homebrew"} cancel button "Cancel")',
-                        'CEA caption creation needs GStreamer and its caption plugins. Install Homebrew first? '
-                        'The official installer opens in Terminal and may ask for your administrator password.')
-        if choice != 'Install Homebrew':
-            return False
-        install_homebrew_in_terminal()
-        brew = find_tool('brew', brew_dirs)
-        if not brew:
-            raise RuntimeError('Homebrew was not found after its installer ran.')
+        return False
     installed = subprocess.run((brew, 'list', '--versions', 'gstreamer'),
                                capture_output=True, text=True)
     action = 'reinstall' if installed.returncode == 0 and installed.stdout.strip() else 'install'
@@ -3426,14 +3416,90 @@ def ensure_cea_gstreamer(formats=(708, 608)):
                     f'GStreamer or its CEA plugins are unavailable. {button} with Homebrew?', button)
     if choice != button:
         return False
-    progress(f'{button} with Homebrew…')
-    environment = dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP='1')
-    result = subprocess.run((brew, action, 'gstreamer'), env=environment, stdin=subprocess.DEVNULL)
-    if result.returncode:
-        raise RuntimeError('Homebrew could not install a working GStreamer. Check the run log or Terminal output.')
+    install_brew_formula(brew, 'gstreamer', action)
     if not find_cea_gstreamer(formats):
         raise RuntimeError('GStreamer is installed, but its required CEA encoding elements could not be loaded.')
     return True
+
+
+def offer_homebrew(reason):
+    directories = tuple(dict.fromkeys(('/opt/homebrew/bin', '/usr/local/bin', *os.get_exec_path())))
+    if brew := find_tool('brew', directories):
+        return brew
+    choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                    'buttons {"Cancel", "Open Terminal", "Install in Background"} '
+                    'default button "Open Terminal" cancel button "Cancel")',
+                    f'{reason} Homebrew is missing. Install it using the official installer? '
+                    'Background installation works only when macOS does not need interaction. '
+                    'Terminal can handle administrator or developer tools prompts.')
+    if choice == 'Install in Background':
+        progress('Running the official Homebrew installer in the background…')
+        with tempfile.TemporaryDirectory(prefix='meedya-homebrew-') as folder:
+            installer = Path(folder, 'install.sh')
+            run('/usr/bin/curl', '-fsSL',
+                'https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh', '-o', str(installer))
+            result = subprocess.run(('/bin/bash', str(installer)), stdin=subprocess.DEVNULL,
+                                    env=dict(os.environ, NONINTERACTIVE='1'))
+        if result.returncode:
+            choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                            'buttons {"Cancel", "Open Terminal"} cancel button "Cancel")',
+                            f'Background Homebrew installation exited with status {result.returncode}. '
+                            'Try the official installer in Terminal?')
+    if choice == 'Open Terminal':
+        install_homebrew_in_terminal()
+    elif choice != 'Install in Background':
+        return None
+    brew = find_tool('brew', directories)
+    if not brew:
+        raise RuntimeError('Homebrew was not found after its installer ran.')
+    return brew
+
+
+def install_brew_formula(brew, formula, action='install'):
+    progress(f'Homebrew: {action} {formula}…')
+    result = subprocess.run((brew, action, formula), stdin=subprocess.DEVNULL,
+                            env=dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP='1'))
+    if result.returncode:
+        raise RuntimeError(f'Homebrew could not {action} {formula} (exit {result.returncode}). '
+                           'Check the preceding output.')
+
+
+def setup_mkvtoolnix():
+    try:
+        paths = [tool(name) for name in ('mkvmerge', 'mkvpropedit', 'mkvextract')]
+    except RuntimeError:
+        choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                        'buttons {"Skip", "Install MKVToolNix"} cancel button "Skip")',
+                        'Install MKVToolNix with Homebrew? It provides native MKV tagging and an optional Joining engine.')
+        if choice != 'Install MKVToolNix':
+            return
+        brew = offer_homebrew('Installing MKVToolNix requires Homebrew.')
+        if not brew:
+            return
+        install_brew_formula(brew, 'mkvtoolnix')
+        paths = [tool(name) for name in ('mkvmerge', 'mkvpropedit', 'mkvextract')]
+    progress(f'MKVToolNix: {", ".join(paths)}')
+
+
+def setup_mediainfo():
+    try:
+        path = tool('mediainfo')
+    except RuntimeError:
+        choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                        'buttons {"Skip", "Install MediaInfo"} cancel button "Skip")',
+                        'Install the optional MediaInfo command-line tool with Homebrew? '
+                        'It provides an additional way to inspect media stream metadata.')
+        if choice != 'Install MediaInfo':
+            return
+        brew = offer_homebrew('Installing MediaInfo requires Homebrew.')
+        if not brew:
+            return
+        install_brew_formula(brew, 'media-info')
+        path = tool('mediainfo')
+    version = run(path, '--Version').strip()
+    if not version:
+        raise RuntimeError('MediaInfo did not report a version.')
+    progress(f'MediaInfo: {path} ({version.splitlines()[-1]})')
 
 
 def check_dependencies(offer_install=True):
@@ -3449,19 +3515,20 @@ def check_dependencies(offer_install=True):
     except RuntimeError:
         ready = False
     if not ready and offer_install:
-        brew = find_tool('brew', ('/opt/homebrew/bin', '/usr/local/bin'))
-        installed = brew and subprocess.run([brew, 'list', '--versions', 'ffmpeg', 'ffmpeg-full'],
-                                            capture_output=True, text=True).stdout.strip()
-        if brew and not found and not installed:
-            choice = dialog('return button returned of (display dialog (item 1 of argv) '
-                            'buttons {"Cancel", "Install FFmpeg Full"} default button "Install FFmpeg Full" '
-                            'cancel button "Cancel")',
-                            'FFmpeg and FFprobe are required. Install ffmpeg-full with Homebrew?')
-            if choice is None:
-                return False
-            if choice == 'Install FFmpeg Full':
-                subprocess.run([brew, 'install', 'ffmpeg-full'], check=True)
-                return check_dependencies(offer_install=False)
+        choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                        'buttons {"Cancel", "Install FFmpeg Full"} default button "Install FFmpeg Full" '
+                        'cancel button "Cancel")',
+                        'The app needs working FFmpeg and FFprobe with stream-group support. '
+                        'Set up the recommended ffmpeg-full formula with Homebrew?')
+        if choice != 'Install FFmpeg Full':
+            return False
+        brew = offer_homebrew('Installing ffmpeg-full requires Homebrew.')
+        if not brew:
+            return False
+        installed = subprocess.run((brew, 'list', '--versions', 'ffmpeg-full'), capture_output=True, text=True)
+        action = 'reinstall' if installed.returncode == 0 and installed.stdout.strip() else 'install'
+        install_brew_formula(brew, 'ffmpeg-full', action)
+        return check_dependencies(offer_install=False)
     if not ready:
         raise RuntimeError('MacRemuxHelper needs working FFmpeg and FFprobe binaries with stream-group support. '
                            'Check the existing installation or install ffmpeg-full if neither package is installed.')
@@ -5257,9 +5324,39 @@ def join_track_signature(track):
               'sample_aspect_ratio', 'display_aspect_ratio', 'pix_fmt', 'color_range', 'color_space',
               'color_transfer', 'color_primaries', 'channels', 'channel_layout', 'sample_rate',
               'bits_per_raw_sample')
-    roles = tuple(track.get('disposition', {}).get(role, 0) for role in
-                  ('original', 'forced', 'hearing_impaired', 'visual_impaired', 'descriptions', 'comment', 'dub'))
-    return tuple(track.get(field) for field in fields), user_tags(track).get('language', 'und'), roles
+    signature = {field: track.get(field) for field in fields}
+    signature['language'] = user_tags(track).get('language', 'und')
+    signature['roles'] = tuple(role for role in
+                               ('original', 'forced', 'hearing_impaired', 'visual_impaired',
+                                'descriptions', 'comment', 'dub')
+                               if track.get('disposition', {}).get(role))
+    return signature
+
+
+def align_join_tracks(source, movie, baseline):
+    tracks = movie['streams']
+    signatures = [join_track_signature(track) for track in tracks]
+    if signatures == baseline:
+        return movie
+    if len(signatures) != len(baseline):
+        raise ValueError(f'{source.name} has {len(tracks)} tracks. The first clip has {len(baseline)}.')
+    aligned = []
+    for slot, expected in enumerate(baseline, 1):
+        matches = [track for track, actual in zip(tracks, signatures) if actual == expected]
+        if not matches:
+            closest = min(signatures, key=lambda actual: sum(
+                actual[field] != value for field, value in expected.items()))
+            differences = ', '.join(f'{field.replace("_", " ")} ({value} → {closest[field]})'
+                                    for field, value in expected.items() if closest[field] != value)
+            raise ValueError(f'{source.name} has no match for track {slot} of the first clip: {differences}.')
+        if len(matches) != 1:
+            raise ValueError(f'{source.name} has multiple matches for track {slot}. '
+                             'Put its tracks in the same order as the first clip before joining.')
+        aligned.append(matches[0])
+    if len({track['index'] for track in aligned}) != len(tracks):
+        raise ValueError(f'{source.name} does not have a one-to-one match to the first clip’s tracks.')
+    progress(f'{source.name}: matching equivalent tracks to the first clip’s order.')
+    return dict(movie, streams=aligned)
 
 
 def scan_join_packets(path, consume):
@@ -5325,10 +5422,10 @@ def verify_join_packets(sources, output, movies, scratch):
             if (skip, padding) != (int(packet.get('skip_samples', 0)), int(packet.get('discard_padding', 0))):
                 raise ValueError(f'Joining changed audio priming or end padding in track {slot + 1}.')
             if packet['data_hash'] != digest:
-                raise ValueError(f'Joining changed packet content or order in track {slot + 1}.')
+                raise ValueError(f'Joining changed packet content or order in {sources[segment].name}, track {slot + 1}.')
             delta = Fraction(packet['pts_time']) - Fraction(pts)
             if abs(delta - offsets.setdefault(segment, delta)) > tolerance:
-                raise ValueError(f'Joining changed timing or sync within clip {segment + 1}.')
+                raise ValueError(f'Joining changed timing or sync in {sources[segment].name}, track {slot + 1}.')
             written = packet.get('duration_time')
             if streams[slot]['codec_type'] in {'video', 'audio'}:
                 start = Fraction(packet['pts_time'])
@@ -5342,12 +5439,14 @@ def verify_join_packets(sources, output, movies, scratch):
         scan_join_packets(output, compare)
         if any(record_file.readline() for record_file in records):
             raise ValueError('Joining lost source packets.')
-    if any(bounds[i][0] < bounds[i - 1][1] - tolerance for i in range(1, len(sources))):
-        raise ValueError('Joined video or audio overlaps a previous clip at a boundary.')
+    for i in range(1, len(sources)):
+        if bounds[i][0] < bounds[i - 1][1] - tolerance:
+            raise ValueError(f'Video or audio overlaps at the boundary from {sources[i - 1].name} to {sources[i].name}.')
     return offsets
 
 
-def append_join_clips(sources, output, mkvmerge, first_tracks):
+def append_join_clips(sources, output, mkvmerge, movies):
+    first_tracks = movies[0]['streams']
     if mkvmerge:
         command = (mkvmerge, '--gui-mode', '--append-mode', 'file', '-o', str(output),
                    str(sources[0]), *('+' + str(source) for source in sources[1:]))
@@ -5374,10 +5473,11 @@ def append_join_clips(sources, output, mkvmerge, first_tracks):
     # against the final append, including packets that a normalization might drop.
     concat_list = output.parent / 'clips.ffconcat'
     filenames = [f'clip-{index}.mkv' for index in range(len(sources))]
-    for index, (source, filename) in enumerate(zip(sources, filenames), 1):
+    for index, (source, filename, movie) in enumerate(zip(sources, filenames, movies), 1):
         progress(f'Preparing clip {index} of {len(sources)} with FFmpeg stream copy…')
+        mapping = [option for track in movie['streams'] for option in ('-map', f'0:{track["index"]}')]
         run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-i', str(source),
-            '-map', '0', '-c', 'copy', str(output.parent / filename))
+            *mapping, '-c', 'copy', str(output.parent / filename))
         print(f'MEEDYA_PROGRESS={0.5 * index / len(sources):.3f}', flush=True)
     concat_list.write_text('ffconcat version 1.0\n' + ''.join(f'file {name}\n' for name in filenames),
                            encoding='utf-8')
@@ -5454,9 +5554,7 @@ def run_join_job(job):
                     track['codec_type'] not in {'video', 'audio', 'subtitle'}
                     or track.get('disposition', {}).get('attached_pic') for track in tracks):
                 raise ValueError(f'{source.name} needs a video track and can only contain video, audio and subtitle tracks.')
-            if [join_track_signature(track) for track in tracks] != baseline:
-                raise ValueError(f'{source.name} has a different track order, codec configuration, picture geometry, '
-                                 'audio layout or language/role. A packet-copy join cannot verify this change.')
+            movies[position - 1] = align_join_tracks(source, movie, baseline)
         if extension in QUICKTIME_EXTENSIONS:
             for source, movie in zip(sources, movies):
                 try:
@@ -5467,26 +5565,33 @@ def run_join_job(job):
         with tempfile.TemporaryDirectory(prefix='.meedya-join-', dir=destination.parent) as folder:
             scratch = Path(folder)
             output = scratch / 'joined.mkv'
+            reordered = any([track['index'] for track in movie['streams']] !=
+                            sorted(track['index'] for track in movie['streams']) for movie in movies)
             mkvmerge = find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
-            if mkvmerge:
+            if mkvmerge and not reordered:
                 try:
                     progress('Appending with MKVToolNix…')
-                    append_join_clips(sources, output, mkvmerge, movies[0]['streams'])
+                    append_join_clips(sources, output, mkvmerge, movies)
                     verify_join_output(sources, output, movies, baseline, scratch)
                 except (OSError, RuntimeError, ValueError) as error:
                     progress(f'MKVToolNix join could not be verified: {error} Trying FFmpeg stream copy.')
                     output.unlink(missing_ok=True)
             if not output.exists():
                 progress('Appending with FFmpeg stream copy…')
-                append_join_clips(sources, output, None, movies[0]['streams'])
+                append_join_clips(sources, output, None, movies)
                 verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=True)
             if extension in QUICKTIME_EXTENSIONS:
                 stage_name = f'Exporting the verified join to {extension[1:].upper()}'
                 exported = scratch / destination.name
                 progress(f'Writing and verifying {extension[1:].upper()}…')
-                remux(output, exported, progress,
-                      update_progress=lambda fraction: print(
-                          f'MEEDYA_PROGRESS={0.70 + 0.29 * fraction:.3f}', flush=True))
+                try:
+                    remux(output, exported, progress,
+                          update_progress=lambda fraction: print(
+                              f'MEEDYA_PROGRESS={0.70 + 0.29 * fraction:.3f}', flush=True))
+                except (RuntimeError, ValueError):
+                    progress('The intermediate MKV passed Joining verification. Choose MKV as the output '
+                             'to keep that timeline and its tracks.')
+                    raise
                 output = exported
             if any(file_revision(source) != revision for source, revision in zip(sources, revisions)):
                 raise ValueError('An input changed during the join. No output was published.')
@@ -5511,6 +5616,15 @@ def dispatch():
         del sys.argv[1]
     if len(sys.argv) == 3 and sys.argv[1] == '--job':
         run_native_job(json.loads(sys.argv[2]), batch=batch)
+    elif sys.argv[1:] == ['--setup-tools']:
+        if not check_dependencies():
+            progress('FFmpeg setup was cancelled.')
+            raise SystemExit(1)
+        for name, setup in (('MKVToolNix', setup_mkvtoolnix), ('MediaInfo', setup_mediainfo)):
+            try:
+                setup()
+            except (OSError, RuntimeError) as error:
+                progress(f'{name} setup did not complete: {error}')
     elif len(sys.argv) == 3 and sys.argv[1] == '--join':
         run_join_job(json.loads(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] in ('--inspect', '--queue-inspect'):

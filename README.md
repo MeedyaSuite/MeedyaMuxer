@@ -43,10 +43,34 @@ Changing containers keeps the original filename stem. Enable **Move Source to Tr
 After a verified remux or library package, choose **Open Output Folder** to open it in Finder or **Done** to finish. If MacRemuxHelper is running in a single-tab Apple Terminal window, it closes that window after the command finishes. Shared Terminal windows and failed runs stay open.
 
 - macOS with the system Python 3 and AppleScript.
-- FFmpeg and FFprobe with stream-group support. The app accepts a usable FFmpeg or `ffmpeg-full` installation without an installer prompt. When neither is installed and Homebrew is available, it offers to install `ffmpeg-full`.
+- FFmpeg and FFprobe with stream-group support. **Homebrew's `ffmpeg-full` is recommended** for its broader codec and filter coverage. A compatible regular FFmpeg installation also works. [Homebrew ffmpeg-full](https://formulae.brew.sh/formula/ffmpeg-full)
 - macOS supplies AudioToolbox and VideoToolbox. The app checks both. AAC prefers the bundled Fraunhofer FDK AAC encoder and falls back to Apple AudioToolbox AAC if FDK is unavailable. AAC also requires a decoder for the source audio. VideoToolbox is optional for current workflows because remuxing copies the video. ALAC uses FFmpeg or Apple's `afconvert` and AudioToolbox decoder for supported 20- and 32-bit conversions.
 - `qt-faststart` for MP4 and MOV fallback authoring and relocating the movie index during packaging. Optional FLAC removal requires Apple Command Line Tools. If they are missing, the app offers installation or lets you keep both tracks.
 - A writable destination with room for the temporary output. MKV tagging requires MKVToolNix with `mkvpropedit` and `mkvextract`. Title-only MKV track edits also use `mkvmerge`.
+
+- Optional MediaInfo CLI for inspecting stream metadata. Homebrew uses the `media-info` formula and installs the `mediainfo` command. [Homebrew MediaInfo](https://formulae.brew.sh/formula/media-info)
+
+### Install FFmpeg Full on macOS
+
+Install [Homebrew](https://brew.sh/) if needed. In Terminal, run:
+
+```sh
+brew install ffmpeg-full
+"$(brew --prefix ffmpeg-full)/bin/ffmpeg" -version
+"$(brew --prefix ffmpeg-full)/bin/ffprobe" -version
+```
+
+The app finds FFmpeg Full in Homebrew’s standard macOS locations. It lives in its own Homebrew directory, so the commands above use its explicit path. [FFmpeg Full formula](https://formulae.brew.sh/formula/ffmpeg-full)
+
+You can also use the in-app **Install FFmpeg Full** prompt when FFmpeg or FFprobe is missing or unusable. Choose **Set Up Tools…** in either tab to run the check yourself.
+
+### Set up other media tools
+
+The app checks dependencies before the first file inspection or join. It also offers the optional `mkvtoolnix` formula for native MKV tagging and Joining. Joining can fall back to FFmpeg if you skip MKVToolNix. The setup also offers MediaInfo when it is missing and logs its version when available. FFprobe continues to handle in-app stream mapping and verification. Tools are installed only after you choose to install them. [Homebrew MKVToolNix formula](https://formulae.brew.sh/formula/mkvtoolnix)
+
+If Homebrew itself is missing, choose **Install in Background** or **Open Terminal**. The background option runs the official noninteractive installer, and if that fails you can retry in Terminal for administrator or developer tools prompts. Homebrew has its own macOS support requirements. [Homebrew installation](https://docs.brew.sh/Installation)
+
+FFmpeg handles remuxing, audio conversion and a range of caption and subtitle processing. Generating new CEA tracks from timed text also needs GStreamer and its caption plugins. The app checks those separately when needed. The GitHub archive relies on external FFmpeg and can use AudioToolbox AAC. Standard local builds can still bundle FDK AAC.
 
 ### Build and publish a GitHub release
 
@@ -54,16 +78,21 @@ Use minor version increments for substantial new workflows and patch increments 
 
 Before publication, extract the ZIP to a temporary directory, check the version and signature, verify that the FDK binary is absent and run the relevant worker checks from the extracted app. Commit the matching source, push the approved commit, then use the approved version tag and upload the ZIP to GitHub Releases. Use the same version in the bundle, tag and release notes. Record the architecture and ad hoc signing status for downloaders.
 
-### First build of the bundled FDK encoder
+### Build the optional Fraunhofer FDK AAC encoder on macOS
 
-Use the unpacked FFmpeg 9.0.2 and FDK AAC 2.0.3 source releases. The build needs the Apple Command Line Tools, pkg-config, and Autotools (Autoconf, Automake and Libtool). The build directory must be new.
+Use the GitHub app with AudioToolbox AAC, or build MacRemuxHelper locally to include Fraunhofer FDK AAC. FDK AAC is a library used by an FFmpeg executable compiled with the `libfdk_aac` encoder. Installing the library by itself cannot add the encoder to FFmpeg Full. Homebrew currently marks its standalone `fdk-aac` formula disabled. [FFmpeg FDK AAC encoder](https://ffmpeg.org/ffmpeg-codecs.html#libfdk_005faac) · [Homebrew FDK AAC formula](https://formulae.brew.sh/formula/fdk-aac)
+
+1. Install Apple’s Command Line Tools with `xcode-select --install` if you have neither Xcode nor its Command Line Tools. Install the remaining build tools with `brew install pkgconf autoconf automake libtool`.
+2. Download and unpack the source archives for [FFmpeg 9.0.2](https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz) and [FDK AAC 2.0.3](https://github.com/mstorsjo/fdk-aac/releases/tag/v2.0.3).
+3. From the MacRemuxHelper repository root, run the commands below. Replace the example paths with your unpacked source directories and a new build directory whose parent already exists.
 
 ```sh
 zsh src/build_fdk_ffmpeg.zsh /path/to/ffmpeg-9.0.2 /path/to/fdk-aac-2.0.3 /path/to/new-encoder-build
+/path/to/new-encoder-build/ffmpeg-fdk -hide_banner -h encoder=libfdk_aac
 MEEDYA_FDK_BUILD=/path/to/new-encoder-build ./BuildApp.command
 ```
 
-The app bundles the encoder with FDK AAC statically linked and includes both notices. The helper uses the bundled FFmpeg for remux commands that encode with FDK AAC. AudioToolbox uses the standard FFmpeg. The standard FFmpeg and FFprobe dependencies still handle inspection and other processing. Subsequent builds reuse the encoder in the existing app unless you supply a new encoder build.
+The encoder check should print the `libfdk_aac` encoder options. The resulting app is in `build/Meedya Remux Helper.app`. In **Settings → Audio**, choose **Fraunhofer FDK AAC** and set the VBR mode. Mode 3 is the default. The app bundles the encoder with FDK AAC statically linked and includes both notices. Keep FFmpeg Full installed for FFprobe and other processing. Subsequent local builds reuse the bundled encoder unless you supply a new one.
 
 ## Join clips
 
@@ -74,7 +103,7 @@ The app bundles the encoder with FDK AAC statically linked and includes both not
 
 Joining uses the existing FFmpeg and FFprobe dependencies. If MKVToolNix is installed, the app can use it first and retry with FFmpeg when the append fails verification. An MP4 or MOV export uses a private intermediate MKV, and the fallback can also stage a copy of each clip. Keep enough free space beside the output for this work. The staging folder is removed after success or a handled failure. A forced quit or power loss can leave a hidden `.meedya-join-*` folder beside the intended output.
 
-The clips need corresponding tracks in the same order, matching codec settings, picture geometry, audio sample rate and speaker layout, and matching track language and role. Every video track must start on a keyframe. Joining rejects attachments and cover art tracks. It checks packet order, timing, audio trim and chapters before publishing. Short edits, timing gaps, incompatible tracks and container limitations can still stop a job. For example, MOV cannot copy TrueHD or FLAC with FFmpeg, and the current MP4/MOV export can reject gapped chapters. The Run Log gives the failure. Dynamic layout changes are tracked in [issue #23](https://github.com/MeedyaSuite/MacRemuxHelper/issues/23).
+The clips need corresponding tracks with matching codec settings, picture geometry, sample rate, speaker layout, and track language and role. Joining matches equivalent tracks to the first clip’s order when that mapping is unique. If a mapping is ambiguous, align the tracks first. The Run Log identifies the file and differing track settings. Every video track must start on a keyframe. Joining rejects attachments and cover art tracks. It checks packet order, timing, audio trim and chapters before publishing. Short edits, timing gaps, incompatible tracks and container limitations can still stop a job. For example, MOV cannot copy TrueHD or FLAC with FFmpeg, and the current MP4/MOV export can reject gapped chapters. The Run Log gives the failure. Dynamic layout changes are tracked in [issue #23](https://github.com/MeedyaSuite/MacRemuxHelper/issues/23).
 
 Primary workflow buttons use system Liquid Glass on macOS 26 and later when built with a compatible SDK. Older macOS versions retain standard bordered buttons.
 
@@ -179,7 +208,7 @@ The app verifies the generated service data and checks insertion timing against 
 
 During a new MP4 or MOV remux, **Also Add CEA** creates CEA-708 and CEA-608 companions for timed-text tracks alongside the timed text. Every motion-video track references the captions. The captions have language-based names and a shared alternate group. The video streams are copied, without captions injected into their compressed bitstreams.
 
-The app transcript and saved run log list the selected remux options before encoding. Before encoding from SRT or timed text, the app checks that GStreamer and the required elements load. If needed, it offers to install or reinstall GStreamer with Homebrew, and offers the official Terminal installer if Homebrew is missing. The app checks the elements again after installation. During a remux, you can continue with timed text only if CEA is unavailable. Attaching existing authored CEA tracks does not require GStreamer.
+The app transcript and saved run log list the selected remux options before encoding. Before encoding from SRT or timed text, the app checks that GStreamer and the required elements load. If needed, it offers to install or reinstall GStreamer with Homebrew, and offers background or Terminal Homebrew setup if Homebrew is missing. The app checks the elements again after installation. During a remux, you can continue with timed text only if CEA is unavailable. Attaching existing authored CEA tracks does not require GStreamer.
 
 An MP4-to-MP4 remux also preserves existing CEA-608 and CEA-708 tracks and their original video reference pattern. Caption packet data, timing, track flags and labels are checked before saving.
 

@@ -406,3 +406,9 @@ Local v0.4.19 recovered the mixed MOV/MKV/MP4 AC-3 boundary packet through the F
 Use a separate local archive build to preserve the FDK-enabled developer build. Version 0.5.0 marks the Joining workflow. Build with `./BuildApp.command --release`, verify the extracted signature and version, exercise the worker and AAC availability check, then publish the matching version from the approved pushed commit. The archive uses external FFmpeg and excludes the local FDK-enabled binary. See the [release instructions](../README.md#build-and-publish-a-github-release).
 
 For join compatibility, keep packet copy the default. Evaluate explicit track mapping for reorderable inputs, legal container-switch suggestions, and separate opt-in conversion for incompatible tracks. Use the existing verified ALAC replacement and subtitle paths where applicable. Review each fallback against packet preservation, chapter timing and playback before enabling it in Joining. [Joining #22](https://github.com/MeedyaSuite/MacRemuxHelper/issues/22) · [Dynamic parameters #23](https://github.com/MeedyaSuite/MacRemuxHelper/issues/23)
+
+### First-run tool setup and matching reordered tracks
+
+Run a shared dependency check before first inspection or joining. Offer the recommended ffmpeg-full formula, optional MKVToolNix and MediaInfo CLI, and the official Homebrew installer with a background option and a Terminal retry. Keep approval at the prompt and recheck installed tools. Offer a manual check from both tabs. The GitHub archive continues to omit the local FDK-enabled binary.
+
+Match uniquely equivalent tracks to the first clip before FFmpeg concatenation. Verify each output track against the originals in that mapping. Fail early with the differing track settings or ambiguity, and suggest MKV if a verified intermediate fails QuickTime export. Keep dynamic changes and opt-in conversions tracked in #22 and #23.
