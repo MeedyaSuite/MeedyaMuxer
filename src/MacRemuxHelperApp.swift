@@ -91,6 +91,29 @@ private struct RemuxJob: Encodable {
     let lookup: Bool
     let trickplay: Bool
     let catalog_artwork: Bool
+    let hdr_streams: [HDRStreamJob]
+}
+
+private struct HDRStreamJob: Encodable {
+    let stream: Int
+    let generate_dolby_vision: String?
+    let strip_dolby_vision: Bool
+    let strip_hdr10plus: Bool
+}
+
+private struct HDRChoices: Equatable {
+    var dolbyVisionFromHDR10Plus = false
+    var dolbyVisionFromHDR10 = false
+    var removeDolbyVision = false
+    var removeHDR10Plus = false
+}
+
+private struct VideoHDRInspection: Decodable {
+    let stream: Int
+    let track: Int
+    let summary: String
+    let eligible: Set<String>
+    let reasons: [String: String]
 }
 
 private struct QueueOptions {
@@ -115,6 +138,35 @@ private struct QueueOptions {
     var renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
     var renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
     var renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
+    var hdr = HDRChoices()
+    var hdrByStream: [Int: HDRChoices] = [:]
+
+    func hdrJobs(for info: QueueInspection) -> [HDRStreamJob] {
+        info.videoHdr.compactMap { video in
+            let choices = hdrByStream[video.stream] ?? hdr
+            let generate: String? = choices.dolbyVisionFromHDR10Plus && video.eligible.contains("dv-from-hdr10plus")
+                ? "hdr10plus"
+                : (choices.dolbyVisionFromHDR10 && video.eligible.contains("dv-from-hdr10") ? "hdr10" : nil)
+            let stripDolbyVision = generate == nil && choices.removeDolbyVision && video.eligible.contains("strip-dv")
+            let stripHDR10Plus = choices.removeHDR10Plus && video.eligible.contains("strip-hdr10plus")
+            guard generate != nil || stripDolbyVision || stripHDR10Plus else { return nil }
+            return HDRStreamJob(stream: video.stream, generate_dolby_vision: generate,
+                                strip_dolby_vision: stripDolbyVision, strip_hdr10plus: stripHDR10Plus)
+        }
+    }
+
+    func hdrLabels(for info: QueueInspection) -> [String] {
+        var labels: [String] = []
+        for job in hdrJobs(for: info) {
+            var parts: [String] = []
+            if job.generate_dolby_vision == "hdr10plus" { parts.append("DV 8.1 from HDR10+") }
+            if job.generate_dolby_vision == "hdr10" { parts.append("DV 8.1 from HDR10") }
+            if job.strip_dolby_vision { parts.append("Remove DV") }
+            if job.strip_hdr10plus { parts.append("Remove HDR10+") }
+            for part in parts where !labels.contains(part) { labels.append(part) }
+        }
+        return labels
+    }
 
     func losslessCodecs(for capabilities: Set<String>) -> [String] {
         [(addALAC, "alac"), (format == "MKV" && addFLAC, "flac")]
@@ -141,9 +193,33 @@ private struct QueueInspection: Decodable {
     let container: String
     let tracks: [String]
     let alacSourceGroups: [ALACSourceGroup]?
+    let videoHdr: [VideoHDRInspection]
 
     func blocker(for options: QueueOptions) -> String? {
         formatErrors[options.format]?[options.includeSubtitles ? "keep" : "omit"]
+    }
+}
+
+private struct HDRToggles: View {
+    @Binding var choices: HDRChoices
+    let available: (String) -> Bool
+    let reason: (String) -> String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Toggle("Add Dolby Vision 8.1 from HDR10+", isOn: $choices.dolbyVisionFromHDR10Plus)
+                .disabled(!available("dv-from-hdr10plus"))
+                .help(reason("dv-from-hdr10plus") ?? "Generate Dolby Vision Profile 8.1 metadata from HDR10+ and keep HDR10+. The video is not re-encoded. Needs dovi_tool and hdr10plus_tool. The track title says Generated Dolby Vision.")
+            Toggle("Add Dolby Vision 8.1 from HDR10", isOn: $choices.dolbyVisionFromHDR10)
+                .disabled(!available("dv-from-hdr10"))
+                .help(reason("dv-from-hdr10") ?? "Generate Dolby Vision Profile 8.1 metadata from static HDR10 values. The video is not re-encoded. Needs dovi_tool. The track title says Generated Dolby Vision.")
+            Toggle("Remove Dolby Vision (Keep HDR10 Base)", isOn: $choices.removeDolbyVision)
+                .disabled(!available("strip-dv"))
+                .help(reason("strip-dv") ?? "Remove Dolby Vision metadata and keep the HDR10 base layer. Profile 7 enhancement layers are discarded.")
+            Toggle("Remove HDR10+ Metadata", isOn: $choices.removeHDR10Plus)
+                .disabled(!available("strip-hdr10plus"))
+                .help(reason("strip-hdr10plus") ?? "Remove HDR10+ dynamic metadata and keep the HDR10 base.")
+        }
     }
 }
 
@@ -151,6 +227,18 @@ private struct QueueOptionControls: View {
     @Binding var options: QueueOptions
     let mediaTypes: Set<String>
     let sameFormat: Bool
+    var showsHDR = true
+
+    private var hdrUnavailableReason: String? {
+        options.format == "MKV" && options.includeSubtitles && (options.cea608 || options.cea708)
+            && ceaUnavailableReason == nil ? "HDR conversion can't be combined with embedded MKV CEA yet." : nil
+    }
+
+    private var hdrToolsMissing: Bool {
+        (mediaTypes.contains("hdr-dv-from-hdr10plus")
+            && !(mediaTypes.contains("tool-dovi_tool") && mediaTypes.contains("tool-hdr10plus_tool")))
+            || (mediaTypes.contains("hdr-dv-from-hdr10") && !mediaTypes.contains("tool-dovi_tool"))
+    }
 
     private var ceaUnavailableReason: String? {
         if !options.includeSubtitles { return "Turn on Keep Subtitles and Captions to add CEA." }
@@ -206,6 +294,23 @@ private struct QueueOptionControls: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.leading, 16)
+                }
+                if showsHDR {
+                    Text("Video HDR (copied video, no re-encode)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 4)
+                    HDRToggles(choices: $options.hdr,
+                               available: { mediaTypes.contains("hdr-" + $0) },
+                               reason: { _ in nil })
+                        .disabled(hdrUnavailableReason != nil)
+                    if let note = hdrUnavailableReason {
+                        Text(note).font(.caption).foregroundStyle(.secondary)
+                    } else if hdrToolsMissing {
+                        Text("dovi_tool and hdr10plus_tool are offered for install when a single job runs. Queued runs skip conversions whose tools are missing.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -394,6 +499,11 @@ final class Workflow: ObservableObject {
                 if selected.cea608 { choices.append("CEA-608") }
                 if selected.cea708 { choices.append("CEA-708") }
             }
+        }
+        let hdrSummary = info.videoHdr.map(\.summary).filter { $0 != "SDR" }
+        if !hdrSummary.isEmpty { choices.append(hdrSummary.joined(separator: " / ")) }
+        if !(selected.format == "MKV" && selected.includeSubtitles && (selected.cea608 || selected.cea708)) {
+            choices.append(contentsOf: selected.hdrLabels(for: info))
         }
         if selected.aac && info.capabilities.contains("audio") { choices.append("AAC if needed") }
         for codec in selected.losslessCodecs(for: info.capabilities) {
@@ -672,6 +782,7 @@ final class Workflow: ObservableObject {
             let captionCapability = selected.format == "MKV" ? "mkv-cea-source" : "cea-source"
             let cea = selected.includeSubtitles && types.contains(captionCapability)
                 ? [(selected.cea608, 608), (selected.cea708, 708)].compactMap { $0.0 ? $0.1 : nil } : []
+            let hdr = selected.format == "MKV" && !cea.isEmpty ? [] : selected.hdrJobs(for: info)
             let stem = source.deletingPathExtension().lastPathComponent
             let ext = selected.format.lowercased()
             var sequence = 1
@@ -701,7 +812,8 @@ final class Workflow: ObservableObject {
                                },
                                audio_changes: selected.audioChanges, titles: titles, package: selected.package,
                                overwrite: replacesOriginal, trash_source_after_export: trashesSource,
-                               lookup: selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork)
+                               lookup: selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
+                               hdr_streams: hdr)
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 return nil
             }
@@ -985,8 +1097,31 @@ private struct QueueFileEditor: View {
                 Text(blocker).foregroundStyle(.red)
             }
             ScrollView {
-                QueueOptionControls(options: $options, mediaTypes: inspection.capabilities,
-                                    sameFormat: inspection.container == options.format)
+                VStack(alignment: .leading, spacing: 12) {
+                    if inspection.videoHdr.contains(where: { $0.summary != "SDR" }) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Video HDR (copied video, no re-encode)").font(.headline)
+                            ForEach(inspection.videoHdr, id: \.stream) { video in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Track \(video.track): \(video.summary)").font(.callout)
+                                    HDRToggles(
+                                        choices: Binding(
+                                            get: { options.hdrByStream[video.stream] ?? options.hdr },
+                                            set: { options.hdrByStream[video.stream] = $0 }),
+                                        available: { video.eligible.contains($0) },
+                                        reason: { video.reasons[$0] })
+                                        .padding(.leading, 16)
+                                }
+                            }
+                            if options.format == "MKV" && options.includeSubtitles && (options.cea608 || options.cea708) {
+                                Text("HDR conversion can't be combined with embedded MKV CEA yet.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    QueueOptionControls(options: $options, mediaTypes: inspection.capabilities,
+                                        sameFormat: inspection.container == options.format, showsHDR: false)
+                }
             }
             HStack {
                 Button("Use Shared Options") { apply(nil); dismiss() }
@@ -996,7 +1131,7 @@ private struct QueueFileEditor: View {
             }
         }
         .padding(20)
-        .frame(width: 560, height: 590)
+        .frame(width: 560, height: 680)
     }
 }
 

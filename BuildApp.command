@@ -57,7 +57,7 @@ if [[ "$release_build" == false ]]; then
     cp "$fdk_binary" "$bundle/Contents/MacOS/ffmpeg-fdk"
     cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
 fi
-cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,trickplay.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
+cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
     "$bundle/Contents/Resources/"
 build_id=$(/bin/date -u +%Y%m%d-%H%M%S)
 cat > "$bundle/Contents/Info.plist" <<PLIST
@@ -70,8 +70,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key><string>com.MeedyaSuite.RemuxHelper.Mac</string>
     <key>CFBundleExecutable</key><string>MeedyaRemuxHelper</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>29</string>
-    <key>CFBundleShortVersionString</key><string>0.5.4</string>
+    <key>CFBundleVersion</key><string>30</string>
+    <key>CFBundleShortVersionString</key><string>0.5.5</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
