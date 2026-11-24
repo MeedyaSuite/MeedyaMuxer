@@ -446,3 +446,14 @@ In local v0.5.2, each Remuxing input has a row removal control. Joining labels t
 Use the exact IDs in the [product and package identity registry](PROJECT_OUTLINE.md#product-and-package-identities). For the Mac upgrade, preserve the established Keychain service and migrate missing values from the prior lowercase `.mac` preferences and then the original `org.meedyasuite.MacRemuxHelper` domain. Accept the current and both prior bundle IDs for build replacements and stop if the destination copy is running.
 
 Local v0.5.4 builds published at the standard local paths and passed signature and bundle ID readback. Synthetic preference checks covered both source domains, precedence, the prior migration marker, case-only migration and repeated runs. First launch and existing Keychain access on an upgraded install remain open. [App build and launcher #13](https://github.com/MeedyaSuite/MacRemuxHelper/issues/13)
+
+## Future work — Audio Editions
+
+[Audio Editions #26](https://github.com/MeedyaSuite/MacRemuxHelper/issues/26)
+
+1. Gather format and player evidence at a lower-cost tier, medium effort. Cover MP4/M4A first with ALAC, standard and binaural AAC, AC-3 5.1, and E-AC-3 Atmos and discrete 7.1. Test AC-4 Atmos and DTS independently and evaluate Matroska MKA as a second output.
+2. Design the timeline and fallback rules at the strongest tier, high effort. Pick a reference mix, check alignment at the beginning, middle and end, account for encoder delay and padding, and allow manual offset and audition. Flag drift and different edits. Define MP4 alternate groups, explicit fallback links and the default separately.
+3. Implement at a lower-cost tier, medium effort. Preserve supplied audio packets and spatial metadata where supported. Import LRC or SRT on the reference timeline, embed timed text and offer optional lyric sidecars.
+4. Verify at the strongest tier and obtain independent review. Use three independent encodes of one recording. Check packet preservation, alignment, lyrics near both ends, manual track selection and automatic fallback on the target players before expanding the codec matrix.
+
+**Current state** — Backlog. Implementation and playback checks are pending.
