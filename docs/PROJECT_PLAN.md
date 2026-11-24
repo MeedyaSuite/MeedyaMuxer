@@ -377,3 +377,9 @@ Implemented locally in v0.4.15. The Scary Movie excerpt passed MP4 ordering with
 Check automatically generated SubRip drafts before adding them as timed text. If strict FFmpeg decoding rejects a draft, keep the original bitmap and draft sidecars, report the track and reason, and proceed with other tracks. Continue strict verification for embedded source subtitles and manually reviewed conversions. A signed-worker fixture with FFmpeg’s invalid UTF-8 error published the MP4, kept the rejected draft and PGS, embedded valid drafts and preserved the video packets.
 
 The Odyssey’s Latin American Spanish OCR contained U+FFFE. Remove that noncharacter and U+FFFF when building drafts. Preserve original-track flags, source identifiers and image filename/MIME metadata in QuickTime track user data, and verify that cue text, timing and visible styles are equivalent even when markup nesting differs.
+
+## Subler-compatible QuickTime media characteristics
+
+Write the public QuickTime Original Content marker and read the older private marker for compatibility. Preserve authored public tags. Map main and auxiliary content, audio description, dubbed or explicitly labelled translation and speech enhancement, and forced and SDH subtitle roles. Verify track tags after Fast Start and retain existing media checks.
+
+Implemented locally in v0.4.17. Subler displayed Main Program Content and Original Content checked on exported audio and video. A second MP4 fixture verified commentary auxiliary tags and unchanged packet hashes. Mapping checks covered additional accessibility, translation and subtitle roles. Independent review remains open. Core, Converter, MeedyaDL, Subtitler and Manager have linked adoption goals in their own project plans and trackers.

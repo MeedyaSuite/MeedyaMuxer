@@ -128,8 +128,13 @@ def probe(path):
                            '-show_stream_groups', '-show_chapters', '-show_format',
                            '-show_data_hash', 'sha256', '-of', 'json', str(path)))
     if 'mp4' in media.get('format', {}).get('format_name', '').split(','):
-        tags = library.mp4_characteristic_ids(path, library.AUDIO_DESCRIPTION_TAG, library.ORIGINAL_TRACK_TAG,
-                                              prefixes=(library.TRACK_METADATA_TAG_PREFIX,))
+        tags = library.mp4_characteristic_ids(
+            path, prefixes=(b'public.', library.LEGACY_ORIGINAL_TRACK_TAG, library.TRACK_METADATA_TAG_PREFIX))
+        characteristics = {}
+        for value, ids in tags.items():
+            if value.startswith(b'public.') or value == library.LEGACY_ORIGINAL_TRACK_TAG:
+                for track_id in ids:
+                    characteristics.setdefault(track_id, set()).add(value)
         track_metadata = {}
         for value, ids in tags.items():
             if value.startswith(library.TRACK_METADATA_TAG_PREFIX):
@@ -142,10 +147,19 @@ def probe(path):
             if not track.get('id'):
                 continue
             track_id = int(track['id'], 0)
-            if track['codec_type'] == 'audio' and track_id in tags[library.AUDIO_DESCRIPTION_TAG]:
-                track['disposition'].update(visual_impaired=1, descriptions=0)
-            if track_id in tags[library.ORIGINAL_TRACK_TAG]:
-                track['disposition']['original'] = 1
+            flags = track['disposition']
+            values = characteristics.get(track_id, set())
+            if track['codec_type'] == 'audio' and library.AUDIO_DESCRIPTION_TAG in values:
+                flags.update(visual_impaired=1, descriptions=0)
+            if values & {library.ORIGINAL_TRACK_TAG, library.LEGACY_ORIGINAL_TRACK_TAG}:
+                flags['original'] = 1
+            if track['codec_type'] == 'audio' and library.DUBBED_TAG in values:
+                flags['dub'] = 1
+            if track['codec_type'] == 'subtitle':
+                if library.FORCED_SUBTITLES_TAG in values:
+                    flags['forced'] = 1
+                if {library.TRANSCRIBES_DIALOG_TAG, library.DESCRIBES_SOUND_TAG} <= values:
+                    flags['hearing_impaired'] = 1
             if track_id in track_metadata:
                 track.setdefault('tags', {}).update(track_metadata[track_id])
     return media
@@ -1085,8 +1099,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             expected['streams'].append(predicted)
         links = {}
         rewrite_fallbacks = False
-        described_indices = set()
-        original_indices = set()
+        track_characteristics = {}
         track_metadata = {}
         if extension in QUICKTIME_EXTENSIONS:
             if extension == '.mov':
@@ -1099,18 +1112,29 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             links, rewrite_fallbacks = plan_mp4_fallbacks(source, before, planned, expected['streams'], confirm_fallbacks)
             if links:
                 report(f'{extension[1:].upper()} fallback links by output track number: {[(owner + 1, target + 1) for owner, target in links.items()]}')
+            authored = {}
+            if 'mov' in before['format']['format_name'].split(','):
+                for tag, ids in library.mp4_characteristic_ids(source, prefixes=(b'public.',)).items():
+                    for track_id in ids:
+                        authored.setdefault(track_id, set()).add(tag)
             for stream in expected['streams']:
+                index = stream['index']
+                original, encoded, replaced = planned[index] if index < len(planned) else (stream, None, False)
+                track_id = int(original.get('id') or '0', 0)
+                previous = authored.get(track_id, set())
+                if encoded and not replaced:
+                    previous = previous - {library.ORIGINAL_TRACK_TAG}
+                values = quicktime_track_characteristics(stream, previous)
+                if values:
+                    track_characteristics[index] = values
                 flags = stream['disposition']
-                if flags.get('original'):
-                    original_indices.add(stream['index'])
+                if library.AUDIO_DESCRIPTION_TAG in values:
+                    flags.update(visual_impaired=1, descriptions=0)
                 metadata = {key: value for key, value in user_tags(stream).items()
                             if key in library.TRACK_METADATA_KEYS}
                 if metadata:
-                    track_metadata[stream['index']] = metadata
-                if stream['codec_type'] == 'audio' and (flags.get('visual_impaired') or flags.get('descriptions')):
-                    described_indices.add(stream['index'])
-                    flags.update(visual_impaired=1, descriptions=0)
-            rewrite_index = rewrite_fallbacks or described_indices or original_indices or track_metadata or restore_stereo or audio_start_edits
+                    track_metadata[index] = metadata
+            rewrite_index = rewrite_fallbacks or track_characteristics or track_metadata or restore_stereo or audio_start_edits
             faststart = tool('qt-faststart') if rewrite_index else None
             command.extend(('-movflags', '+use_metadata_tags' if rewrite_index else '+faststart+use_metadata_tags'))
             if before.get('chapters') and same_container(before, '.mkv'):
@@ -1157,11 +1181,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 int(staged['streams'][index]['id'], 0): edit for index, edit in audio_start_edits.items()
                 if Fraction(staged['streams'][index].get('start_time') or '0') == 0
             })
-        if rewrite_fallbacks or described_indices or original_indices or track_metadata or restore_stereo or audio_start_edits:
-            report(f'Writing {len(links)} {extension[1:].upper()} fallback links and {len(described_indices)} audio-description tags…')
-            finish_mp4_fallbacks(partial, links, faststart, described_indices,
+        if extension in QUICKTIME_EXTENSIONS and rewrite_index:
+            report(f'Writing {len(links)} {extension[1:].upper()} fallback links and track characteristics…')
+            finish_mp4_fallbacks(partial, links, faststart, track_characteristics,
                                  (lambda value: update_progress(0.75 + 0.05 * value)) if update_progress else None,
-                                 original_indices=original_indices, track_metadata=track_metadata)
+                                 track_metadata=track_metadata)
         colors = {len(planned) + i: ranges for i, (srt, _) in enumerate(reviewed_inputs)
                   if (ranges := reviewed_text_colors(subtitle_cues(srt, 0)))}
         converted_subrip = {}
@@ -2742,14 +2766,48 @@ def confirm_existing_fallbacks(links, streams):
                   f'Link these suggested fallback pairs only if they contain the same mix.\n\n{choices}') == 'Link Suggested'
 
 
-def finish_mp4_fallbacks(partial, links, faststart, described_indices=(), update_progress=None,
-                         original_indices=(), track_metadata=None):
+def quicktime_track_characteristics(track, authored=()):
+    values = set(authored)
+    kind = track['codec_type']
+    flags = track['disposition']
+    if kind not in {'audio', 'video', 'subtitle'}:
+        return values
+    if flags.get('original'):
+        values.add(library.ORIGINAL_TRACK_TAG)
+    _, roles = audio_language_and_role(track)
+    if not values & {library.MAIN_CONTENT_TAG, library.AUXILIARY_CONTENT_TAG}:
+        auxiliary = flags.get('attached_pic') or flags.get('timed_thumbnails') or 'comment' in roles
+        values.add(library.AUXILIARY_CONTENT_TAG if auxiliary else library.MAIN_CONTENT_TAG)
+    title = ' '.join(user_tags(track).get(key, '') for key in ('title', 'handler_name', 'name'))
+    if kind == 'audio':
+        if set(roles) & {'visual_impaired', 'descriptions'}:
+            values.add(library.AUDIO_DESCRIPTION_TAG)
+        if flags.get('dub'):
+            values.add(library.DUBBED_TAG)
+        if re.search(r'\bvoice[ -]+over translation\b', title, re.I):
+            values.add(library.VOICE_OVER_TAG)
+        if re.search(r'\b(?:enhances speech intelligibility|dialogue enhancement)\b', title, re.I):
+            values.add(library.SPEECH_INTELLIGIBILITY_TAG)
+        if re.search(r'\blanguage translation\b', title, re.I):
+            values.add(library.TRANSLATION_TAG)
+    elif kind == 'subtitle':
+        if flags.get('forced'):
+            values.add(library.FORCED_SUBTITLES_TAG)
+        if flags.get('hearing_impaired'):
+            values.update((library.TRANSCRIBES_DIALOG_TAG, library.DESCRIBES_SOUND_TAG))
+    return values
+
+
+def finish_mp4_fallbacks(partial, links, faststart, track_characteristics, update_progress=None,
+                         track_metadata=None):
     staged = probe(partial)
     ids = {stream['index']: int(stream['id'], 0) for stream in staged['streams'] if stream.get('id')}
     expected = {ids[owner]: ids[target] for owner, target in links.items()}
     library.write_mp4_fallbacks(partial, expected)
-    characteristics = {library.AUDIO_DESCRIPTION_TAG: {ids[index] for index in described_indices},
-                       library.ORIGINAL_TRACK_TAG: {ids[index] for index in original_indices}}
+    characteristics = {}
+    for index, values in track_characteristics.items():
+        for value in values:
+            characteristics.setdefault(value, set()).add(ids[index])
     for index, entries in (track_metadata or {}).items():
         for key, value in entries.items():
             tag = library.TRACK_METADATA_TAG_PREFIX + f'{key}:{value}'.encode('utf-8')

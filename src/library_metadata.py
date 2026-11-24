@@ -224,7 +224,17 @@ def write_delayed_aac_edits(path, edits):
 
 
 AUDIO_DESCRIPTION_TAG = b'public.accessibility.describes-video'
-ORIGINAL_TRACK_TAG = b'org.meedyasuite.original-track'
+ORIGINAL_TRACK_TAG = b'public.original-content'
+LEGACY_ORIGINAL_TRACK_TAG = b'org.meedyasuite.original-track'
+MAIN_CONTENT_TAG = b'public.main-program-content'
+AUXILIARY_CONTENT_TAG = b'public.auxiliary-content'
+DUBBED_TAG = b'public.translation.dubbed'
+VOICE_OVER_TAG = b'public.translation.voice-over'
+TRANSLATION_TAG = b'public.translation'
+SPEECH_INTELLIGIBILITY_TAG = b'public.accessibility.enhances-speech-intelligibility'
+TRANSCRIBES_DIALOG_TAG = b'public.accessibility.transcribes-spoken-dialog'
+DESCRIBES_SOUND_TAG = b'public.accessibility.describes-music-and-sound'
+FORCED_SUBTITLES_TAG = b'public.subtitles.forced-only'
 TRACK_METADATA_TAG_PREFIX = b'org.meedyasuite.track-metadata:'
 TRACK_METADATA_KEYS = {'source_id', 'filename', 'mimetype'}
 
@@ -240,6 +250,7 @@ def mp4_characteristic_ids(path, *characteristics, prefixes=()):
         for child, user in track:
             if child == b'udta':
                 for tag, value in atoms(user):
+                    value = value.rstrip(b'\0') if tag == b'tagc' else value
                     if tag == b'tagc' and (value in ids or value.startswith(prefixes)):
                         ids.setdefault(value, set()).add(mp4_track_header(track)[0])
     return ids

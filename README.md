@@ -26,6 +26,9 @@ Hover over a queue control for its tooltip. **Add Files** starts in the last sel
 
 **Remux Now** and **Run Queue** put lossless audio first, then lossy audio, with more channels first within each tier. At equal channel counts within a language and role, native lossless tracks precede ALAC and other lossy formats precede AAC. Existing AAC can satisfy the request for a companion when it matches the language, role, channel count and planned speaker layout. Advanced still supports explicit track ordering. Subtitle and caption tracks put the original audio language first, using the default audio language when there is no original flag. Other languages sort by BCP 47 code. Within a language, regular tracks come before forced and SDH tracks. OCR draft status appears in the sidecars and Run Log. If a generated draft fails timed-text validation, the original bitmap and draft are kept as sidecars and the remux continues.
 
+MP4 and MOV store standard QuickTime media characteristics that tools such as Subler can read. Original Content follows the source flag. Main or Auxiliary Content follows the track role when no authored value is present. Explicit translation, speech accessibility and subtitle roles supply the corresponding characteristics. Existing public track characteristics are carried through a remux.
+
+
 
 For MKV to MP4 or MOV, **Add ALAC Companions** shows an **ALAC source** menu beneath each file when multiple eligible tracks share a language and role. The default order is TrueHD, DTS:X, DTS-HD Master Audio, FLAC, then PCM. Change the menu to use another track for that group. **Add to Queue** saves the choice for that file, and the Run Log lists the track used. A standalone eligible commentary or other role still gets its own companion, and the original tracks are copied. FFmpeg cannot copy TrueHD or FLAC into MOV. Use MP4 to keep those tracks in a QuickTime-family output.
 
