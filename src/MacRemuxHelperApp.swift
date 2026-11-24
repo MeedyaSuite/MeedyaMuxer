@@ -317,10 +317,10 @@ private struct QueueOptionControls: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 Toggle("Add AAC Companions When Needed", isOn: $options.aac)
-                    .help("Add playback-compatible AAC when no likely equivalent exists. Keeps original audio.")
+                    .help("Pick one compatible AAC source per language and audio role. Prefer more channels, then lossless. Original tracks are kept.")
                     .disabled(!mediaTypes.contains("audio"))
                 Toggle("Allow AAC Parameter Changes", isOn: $options.audioChanges)
-                    .help("Allow lower sample rate, reduced encoder input precision, speaker relabelling or downmixing. The original audio is kept.")
+                    .help("Allow lower sample rate, reduced encoder input precision or speaker relabelling. Use Advanced to approve a downmix.")
                     .disabled(!options.aac || !mediaTypes.contains("audio"))
                     .padding(.leading, 16)
                 Toggle("Add ALAC Companions", isOn: $options.addALAC)
@@ -345,7 +345,7 @@ private struct QueueOptionControls: View {
                         .help("Download available artwork from the selected catalog match.")
                         .disabled(!options.lookup)
                     Toggle("Generate Jellyfin Trickplay", isOn: $options.trickplay)
-                        .help("Create image previews for seeking in Jellyfin when the source supports it.")
+                        .help("Create SDR JPEG previews for seeking in Jellyfin, including tone mapping compatible HDR video.")
                 }
                 .padding(.leading, 16)
                 .disabled(!options.package)

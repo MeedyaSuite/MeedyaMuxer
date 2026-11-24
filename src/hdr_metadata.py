@@ -494,6 +494,22 @@ def split_annexb(data):
     return [nal for nal in (nal.rstrip(b'\x00') for nal in nals) if nal]
 
 
+def generated_rpu_nals(data, frame_count):
+    """Convert dovi_tool's Annex B RPU records to HEVC NAL units."""
+    records = split_annexb(data)
+    if len(records) != frame_count:
+        raise ValueError(f'Expected {frame_count} Dolby Vision RPUs, found {len(records)}.')
+    header = b'\x7c\x01'
+    prefix = b'\x19\x08\x09'
+    nals = []
+    for index, record in enumerate(records, 1):
+        payload = record[len(header):] if record.startswith(header) else record
+        if not payload.startswith(prefix):
+            raise ValueError(f'Generated Dolby Vision RPU {index} has an invalid payload prefix.')
+        nals.append(header + payload)
+    return nals
+
+
 def presentation_ranks(pts_list):
     """Map each decode-order sample to its presentation-order index."""
     if any(pts is None for pts in pts_list):

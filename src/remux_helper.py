@@ -664,7 +664,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     if mkv_subtitle_codec and (extension != '.mkv' or mkv_subtitle_codec not in {'subrip', 'ass'}):
         raise RuntimeError('Choose MKV for SRT or ASS subtitle companions.')
     auto_titles = title_types(auto_titles)
-    title_languages = source_title_languages(source, before) if auto_titles & {'audio', 'subtitle'} or reviewed_subtitles or sort_tracks else {}
+    title_languages = source_title_languages(source, before) if (
+        auto_titles & {'audio', 'subtitle'} or reviewed_subtitles or sort_tracks or confirm_fallbacks) else {}
     video_titles = video_track_titles(source, before) if 'video' in auto_titles else {}
     aac_actions = aac_actions or {}
     approved_audio_changes = approved_audio_changes or {}
@@ -1215,7 +1216,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                         # so the positioning and style writer can verify it.
                         tag = 'text' if stream.get('codec_tag_string') == 'text' else 'tx3g'
                         command.extend((f'-tag:{stream["index"]}', tag))
-            links, rewrite_fallbacks = plan_mp4_fallbacks(source, before, planned, expected['streams'], confirm_fallbacks)
+            links, rewrite_fallbacks = plan_mp4_fallbacks(
+                source, before, planned, expected['streams'], confirm_fallbacks, title_languages)
             if links:
                 report(f'{extension[1:].upper()} fallback links by output track number: {[(owner + 1, target + 1) for owner, target in links.items()]}')
             authored = {}
@@ -3040,7 +3042,7 @@ def audio_fallback_kind(track):
     return codec
 
 
-def plan_mp4_fallbacks(source, before, planned, streams, confirm):
+def plan_mp4_fallbacks(source, before, planned, streams, confirm, languages=None):
     audio = {i: stream for i, stream in enumerate(streams) if stream['codec_type'] == 'audio'}
     originals = {track['index']: i for i, (track, codec, replace) in enumerate(planned)
                  if i in audio and (not codec or (codec == 'alac' and replace))}
@@ -3067,6 +3069,17 @@ def plan_mp4_fallbacks(source, before, planned, streams, confirm):
                 candidates = matches
         if len(candidates) == 1 and roles[index][0] != 'und':
             suggestions[index] = candidates[0]
+        if codec == 'aac' and index not in suggestions and confirm:
+            group = companion_source_group(planned[index][0], languages)
+            equivalent_layouts = {'5.0(side)': '5.0', '5.1(side)': '5.1'}
+            layout = track.get('channel_layout')
+            compatible = [other for other, target in audio.items() if planned[other][1] == 'aac'
+                          and companion_source_group(planned[other][0], languages) == group and group[2] is None
+                          and layout and target.get('channels') == track.get('channels')
+                          and equivalent_layouts.get(layout, layout) == equivalent_layouts.get(
+                              target.get('channel_layout'), target.get('channel_layout'))]
+            if len(compatible) == 1:
+                suggestions[index] = compatible[0]
 
     existing = {}
     if 'mov' in before['format']['format_name'].split(','):
@@ -3959,15 +3972,26 @@ def generate_preview(media, folder, info):
         raise ValueError('No playable video for trickplay.')
     primary = videos[0]
     duration = float(primary.get('duration') or info['format']['duration'])
-    hdr = {'smpte2084', 'arib-std-b67'}
-    stream = primary
-    if primary.get('color_transfer') in hdr:
-        stream = next((v for v in videos[1:] if v.get('color_transfer') == 'bt709'
-                       and abs(float(v.get('duration') or 0) - duration) < 0.15
-                       and abs(float(v.get('start_time') or 0) - float(primary.get('start_time') or 0)) < 0.15), None)
-        if stream is None:
-            raise ValueError('This HDR file needs an aligned SDR track for the helper’s trickplay export.')
-    return trickplay.generate(media, stream, folder, tool('ffmpeg'), probe, duration)
+    frames = sample_video_frames(media, primary['index'], 4, timeout=15) if primary['codec_name'] == 'hevc' else []
+    analysis = hdr_metadata.analyze_stream(primary, frames, False)
+    dolby = analysis.get('dolby_vision')
+    compatibility = dolby.get('compatibility') if dolby else None
+    transfer = next((value for value in (primary.get('color_transfer'), *(f.get('color_transfer') for f in frames))
+                     if value in {'smpte2084', 'arib-std-b67'}), None)
+    if dolby:
+        transfer = {1: 'smpte2084', 4: 'arib-std-b67', 6: 'smpte2084'}.get(compatibility, transfer)
+    if not transfer and (not dolby or compatibility == 2):
+        return trickplay.generate(media, primary, folder, tool('ffmpeg'), probe, duration)
+    aligned = next((v for v in videos[1:] if v.get('color_transfer') == 'bt709' and not dovi_side_data(v)
+                    and abs(float(v.get('duration') or 0) - duration) < 0.15
+                    and abs(float(v.get('start_time') or 0) - float(primary.get('start_time') or 0)) < 0.15), None)
+    if aligned:
+        return trickplay.generate(media, aligned, folder, tool('ffmpeg'), probe, duration)
+    if dolby and compatibility not in {1, 4, 6}:
+        raise ValueError('Dolby Vision trickplay needs a verified HDR10/HLG base layer or an aligned SDR track.')
+    if any(primary.get(key) in {None, '', 'unknown', 'unspecified'} for key in ('color_primaries', 'color_space')):
+        raise ValueError('HDR trickplay requires identified color primaries and matrix coefficients.')
+    return trickplay.generate(media, primary, folder, tool('ffmpeg'), probe, duration, hdr_transfer=transfer)
 
 
 def remove_verified_flac(target, track_id):
@@ -5559,9 +5583,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
             json.dumps(hdr_metadata.generator_config(analysis, count, ops['generate']), indent=2),
             encoding='utf-8')
         run(*command)
-        rpus = hdr_metadata.split_annexb((folder / 'rpu.bin').read_bytes())
-        if len(rpus) != count or any(hdr_metadata.nal_type(rpu) != hdr_metadata.RPU_NAL for rpu in rpus):
-            raise RuntimeError(f'Generated {len(rpus)} Dolby Vision RPUs for {count} video frames.')
+        rpus = hdr_metadata.generated_rpu_nals((folder / 'rpu.bin').read_bytes(), count)
         report(run(dovi_tool, 'info', '-i', str(folder / 'rpu.bin'), '--summary').strip())
         try:
             # VERIFY: confirm the JSON field name printed by `dovi_tool info -f`.
@@ -5688,14 +5710,15 @@ def queue_inspection(movie, path=None):
                 blockers['keep' if keep else 'omit'] = str(error)
     groups = []
     if same_container(movie, '.mkv') and 'companion-alac' in capabilities:
-        candidates = queued_lossless_companions(movie, 'alac', LOG.info)
-        groups = alac_source_groups(movie, candidates)
+        languages = source_title_languages(path, movie) if path is not None else {}
+        candidates = queued_lossless_companions(movie, 'alac', LOG.info, languages)
+        groups = alac_source_groups(movie, candidates, languages)
     return {'capabilities': sorted(capabilities), 'formatErrors': errors, 'alacSourceGroups': groups,
             'container': next((ext[1:].upper() for ext in MEDIA_MUXERS if same_container(movie, ext)), ''),
             'tracks': describe(movie).splitlines(), 'videoHdr': hdr_streams}
 
 
-def queued_lossless_companions(movie, codec, report):
+def queued_lossless_companions(movie, codec, report, languages=None):
     streams = movie['streams']
     spatial = iamf_track_indices(movie)
     candidates = [track for track in streams if is_lossless_source(track)
@@ -5714,7 +5737,10 @@ def queued_lossless_companions(movie, codec, report):
             detail = reason or ' '.join(target['changes']) + ' Use Advanced to approve these changes.'
             report(f'Skipping {codec.upper()} for track {track["index"] + 1}. {detail}')
             continue
-        matches = set(possible_audio_matches(track, streams, codec))
+        group = companion_source_group(track, languages)
+        equivalents = [existing for existing in streams if existing['codec_type'] == 'audio'
+                       and (codec != 'alac' or companion_source_group(existing, languages) == group)]
+        matches = set(possible_audio_matches(track, equivalents, codec))
         if any(str(existing['index'] + 1) in matches
                and int(existing.get('sample_rate') or 0) == target['rate']
                and int(existing.get('bits_per_raw_sample') or existing.get('bits_per_sample') or 0) == target['depth']
@@ -5733,22 +5759,74 @@ def alac_source_priority(track):
     return {'truehd': 0, 'flac': 3}.get(codec, 5)
 
 
-def alac_source_groups(movie, candidates):
+def companion_source_group(track, languages=None):
+    _, roles = audio_language_and_role(track)
+    language = subtitle_language_code(track, languages or {})
+    roles = tuple(sorted({'descriptions' if role == 'visual_impaired' else role for role in roles}))
+    tags = user_tags(track)
+    title = ' '.join(tags.get(key, '') for key in ('title', 'handler_name', 'name'))
+    mix = tuple(label for label, pattern in (
+        ('binaural', r'\b(?:binaural|headphone mix)\b'),
+        ('isolated score', r'\b(?:isolated score|music only)\b'),
+        ('alternate mix', r'\b(?:alternate mix|original mix|theatrical mix|near.field|home theater mix)\b'),
+    ) if re.search(pattern, title, re.I))
+    # Unknown languages and explicitly distinct mixes need their own source decisions.
+    separate = track['index'] if language in {'', 'und'} or mix else None
+    return language, roles, separate
+
+
+def queued_aac_companions(movie, layouts, allow_changes, report, languages=None):
+    streams = movie['streams']
+    spatial = iamf_track_indices(movie)
+    groups = {}
+    for stream in streams:
+        if (stream['codec_type'] != 'audio' or stream.get('codec_name') == 'aac'
+                or needs_spatial_render(stream, spatial)):
+            continue
+        number = stream['index'] + 1
+        target, reason = companion_parameters(stream, 'aac', layouts)
+        if not reason and target['channels'] < stream['channels']:
+            reason = 'Automatic AAC preserves channel count. Use Advanced to approve a downmix.'
+        if reason or (target['changes'] and not allow_changes):
+            report(f'Skipping AAC for track {number}. {reason or "Parameter changes are disabled."}')
+            continue
+        groups.setdefault(companion_source_group(stream, languages), []).append((stream, target))
+    selected = {}
+    for group, candidates in groups.items():
+        stream, target = max(candidates, key=lambda pair: (
+            pair[1]['channels'], is_lossless_source(pair[0]),
+            pair[0].get('channel_layout') == pair[1]['layout'], -pair[0]['index'],
+        ))
+        matches = [str(existing['index'] + 1) for existing in streams if existing['codec_type'] == 'audio'
+                   and existing['codec_name'] == 'aac' and companion_source_group(existing, languages) == group
+                   and existing.get('channels') == target['channels']
+                   and existing.get('channel_layout') == target['layout']]
+        number = stream['index'] + 1
+        if matches:
+            report(f'Skipping AAC for track {number}. Existing AAC track(s) {", ".join(matches)} '
+                   'match its language, role and planned layout.')
+            continue
+        selected[stream['index']] = target
+        if len(candidates) > 1:
+            report(f'AAC source for {language_display_name(group[0])}: track {number} '
+                   f'({target["layout"]}, {"lossless" if is_lossless_source(stream) else "lossy"} source).')
+    return selected
+
+
+def alac_source_groups(movie, candidates, languages=None):
     by_language_and_role = {}
     for track in movie['streams']:
         if track['index'] not in candidates:
             continue
-        language, roles = audio_language_and_role(track)
-        # An unspecified language is not evidence of a shared mix.
-        if language.casefold() in {'', 'und'}:
+        language, roles, separate = companion_source_group(track, languages)
+        if separate is not None:
             continue
-        roles = tuple(sorted({'descriptions' if role == 'visual_impaired' else role for role in roles}))
-        by_language_and_role.setdefault((language.casefold().replace('_', '-'), roles), []).append(track)
+        by_language_and_role.setdefault((language, roles), []).append(track)
     groups = []
     for (language, roles), tracks in by_language_and_role.items():
         if len(tracks) < 2:
             continue
-        ordered = sorted(tracks, key=lambda track: (alac_source_priority(track), track['index']))
+        ordered = sorted(tracks, key=lambda track: (-track['channels'], alac_source_priority(track), track['index']))
         role = ', '.join(role.replace('_', ' ').capitalize() for role in roles) or 'Main audio'
         choices = []
         for track in ordered:
@@ -5763,8 +5841,8 @@ def alac_source_groups(movie, candidates):
     return groups
 
 
-def choose_queued_alac_sources(movie, candidates, overrides, report):
-    groups = alac_source_groups(movie, candidates)
+def choose_queued_alac_sources(movie, candidates, overrides, report, languages=None):
+    groups = alac_source_groups(movie, candidates, languages)
     if not isinstance(overrides, dict) or overrides.keys() - {group['id'] for group in groups}:
         raise ValueError('The selected ALAC source group has changed. Reload the input to review the tracks.')
     selected = set(candidates)
@@ -5851,11 +5929,13 @@ def run_native_job(job, batch=False):
         if not isinstance(lossless_codecs, list) or any(
                 not isinstance(codec, str) or codec not in allowed_codecs for codec in lossless_codecs):
             raise ValueError('The requested lossless companion codec is unsupported for this container.')
-        lossless = {codec: queued_lossless_companions(movie, codec, progress)
+        languages = source_title_languages(source, movie) if job['aac'] or 'alac' in lossless_codecs else {}
+        lossless = {codec: queued_lossless_companions(movie, codec, progress, languages)
                     for codec in dict.fromkeys(lossless_codecs)}
-        if 'alac' in lossless and quicktime and same_container(movie, '.mkv'):
+        if 'alac' in lossless:
+            overrides = job.get('alac_sources', {}) if quicktime and same_container(movie, '.mkv') else {}
             lossless['alac'] = choose_queued_alac_sources(
-                movie, lossless['alac'], job.get('alac_sources', {}), progress)
+                movie, lossless['alac'], overrides, progress, languages)
         aac_layouts = None
         if job['aac']:
             try:
@@ -5863,22 +5943,11 @@ def run_native_job(job, batch=False):
             except RuntimeError as error:
                 progress(f'Skipping AAC companions. {error}')
         if aac_layouts is not None:
-            for stream in movie['streams']:
-                if (stream['codec_type'] != 'audio' or stream.get('codec_name') == 'aac'
-                        or possible_audio_matches(stream, movie['streams'], 'aac') or needs_spatial_render(stream, iamf_track_indices(movie))):
-                    continue
-                target, reason = companion_parameters(stream, 'aac', aac_layouts)
-                if reason or (target['changes'] and not job['audio_changes']):
-                    progress(f'Skipping AAC for track {stream["index"] + 1}. {reason or "Parameter changes are disabled."}')
-                    continue
-                matches = aac_companion_matches(stream, movie['streams'], target)
-                if matches:
-                    progress(f'Skipping AAC for track {stream["index"] + 1}. Existing AAC track(s) '
-                             f'{", ".join(matches)} match the planned language, role and speaker layout.')
-                    continue
-                audio[stream['index']] = 'add'
+            targets = queued_aac_companions(movie, aac_layouts, job['audio_changes'], progress, languages)
+            for index, target in targets.items():
+                audio[index] = 'add'
                 if target['changes']:
-                    approved[(stream['index'], 'aac')] = target
+                    approved[(index, 'aac')] = target
         def fraction(value):
             print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)
         stage_name = 'Preparing tracks and staging files'

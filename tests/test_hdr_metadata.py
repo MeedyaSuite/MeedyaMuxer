@@ -387,6 +387,16 @@ class SampleTransformTests(unittest.TestCase):
         self.assertEqual(hdr.split_annexb(data), [nal(62, b'a'), nal(62, b'bb'), nal(62, b'c')])
         self.assertEqual(hdr.split_annexb(b''), [])
 
+    def test_generated_rpu_records_become_hevc_nals(self):
+        raw = b'\x19\x08\x09\x40\x00\x00\x03\x01\x80'
+        hevc = b'\x7c\x01' + raw
+        start = b'\x00\x00\x00\x01'
+        self.assertEqual(hdr.generated_rpu_nals(start + raw + start + hevc, 2), [hevc, hevc])
+        with self.assertRaisesRegex(ValueError, 'Expected 2.*found 1'):
+            hdr.generated_rpu_nals(start + raw, 2)
+        with self.assertRaisesRegex(ValueError, 'RPU 2 has an invalid payload prefix'):
+            hdr.generated_rpu_nals(start + raw + start + b'\x7c\x01bad', 2)
+
     def test_presentation_ranks(self):
         # Decode order of an I P B B style stream: pts 0, 3, 1, 2.
         self.assertEqual(hdr.presentation_ranks([0, 3, 1, 2]), [0, 3, 1, 2])

@@ -451,6 +451,8 @@ Local v0.5.4 builds published at the standard local paths and passed signature a
 
 Issue [#20](https://github.com/MeedyaSuite/MacRemuxHelper/issues/20) adds per-video-track HDR analysis and conversion without re-encoding. HLG to Dolby Vision 8.4 stays with [#21](https://github.com/MeedyaSuite/MacRemuxHelper/issues/21); the reserved action `dv84-from-hlg` and the profile and compatibility parameters in `hdr_metadata.py` leave room for it.
 
+The v0.6.1 build 31 fix handles the RPU payload records emitted by `dovi_tool generate`. Add the HEVC type 62 header when a record lacks it and report count and payload-prefix failures separately. The revision also distinguishes the automatic audio companion and SDR trickplay changes from v0.6.0 build 30.
+
 Design: `src/hdr_metadata.py` holds the pure logic (classification, eligibility, operations, Dolby Vision records, NAL and SEI editing, MP4 sample rewrite). External tools only make metadata: `hdr10plus_tool extract`, `dovi_tool generate` and `dovi_tool info`. The worker stream-copies each selected track to a video-only MP4, rewrites its samples with the new metadata, then maps that file as an extra input of the normal remux so every existing post-fix and verification still runs. Verification checks the packet digest, presentation times, per-sample NAL content and the final HDR signalling.
 
 Implemented locally. The work was built on branch `alpha` as v0.5.0 (7 commits from `main` at v0.4.18), then merged into local `main` on 24 November 2026 and versioned v0.6.0 build 30, because the README reserves minor versions for substantial new workflows. The merge resolved 13 conflicts against `main`'s text-track, track-metadata and standard-placement changes, and left out an accidentally committed 68 MB Linux `imageio_ffmpeg` wheel that is still in `origin/alpha`'s history. After the merge the full unit suite passed (64 tests) and the signed bundle built, passed `codesign --verify` and reported 0.6.0 with `hdr_metadata.py` inside. Not yet done: the app was not launched, so the HDR toggles have not been seen, and no independent review has happened. Verified without the real HDR tools: unit tests, and worker runs with stand-in `dovi_tool` scripts that produced Dolby Vision 8.1 in MKV, MP4 and MOV and removed it again. Still to check on a Mac with the real tools: `hdr10plus_tool extract` stdin use and its `SceneInfo` frame count, `dovi_tool generate --hdr10plus-json` output, the Dolby Vision level table, Homebrew formula names, Matroska Dolby Vision signalling in the bundled FFmpeg, and playback of `hvc1` plus `dvvC` on Apple devices. `dovi_tool` and `hdr10plus_tool` are installed on this Mac in `/opt/homebrew/bin`, so these checks can now run once an HDR10+ or Dolby Vision sample is chosen. Known gaps: no HDR options in the **Advanced** workflow, HDR conversion is blocked with embedded MKV CEA, and MKV sources remuxed to MP4 keep FFmpeg's `hev1` tag. [#20](https://github.com/MeedyaSuite/MacRemuxHelper/issues/20) stays open for those checks and [#21](https://github.com/MeedyaSuite/MacRemuxHelper/issues/21) is not started.
@@ -465,3 +467,24 @@ Implemented locally. The work was built on branch `alpha` as v0.5.0 (7 commits f
 4. Verify at the strongest tier and obtain independent review. Use three independent encodes of one recording. Check packet preservation, alignment, lyrics near both ends, manual track selection and automatic fallback on the target players before expanding the codec matrix.
 
 **Current state** — Backlog. Implementation and playback checks are pending.
+
+## Automatic audio companion source policy
+
+[MacRemuxHelper #27](https://github.com/MeedyaSuite/MacRemuxHelper/issues/27) · [MeedyaConverter #553](https://github.com/MWBMPartners/MeedyaConverter/issues/553)
+
+1. Group candidates by language and role. Use extended language tags when available. Keep unknown languages and explicitly labelled binaural, isolated score and alternate mixes separate. Keep original tracks so a default choice can be reviewed or overridden.
+2. Choose the highest channel count the encoder can preserve for automatic AAC. At equal count prefer a lossless source, then the original speaker labels. If an encoder cannot retain 7.1 and a compatible native 5.1 source exists, use the native 5.1. Require Advanced approval for a downmix. An existing AAC with the same planned layout can satisfy the selection.
+3. For ALAC choose eligible lossless sources, highest channel count first. Keep the explicit approval gate for speaker labels, rate and precision and verify decoded PCM. An ALAC label alone cannot establish the quality of the upstream source.
+4. Treat grouping as source selection only. Only share fallback links across originals after verifying or confirming that the tracks carry the same mix. Check layout, timing, original track preservation and fallback links. Keep title-specific presets and explicit user overrides in scope.
+
+Use the lower-cost tier at medium effort for compatibility evidence and implementation. Use the strongest tier at high effort for design and independent review.
+
+**Current state** — Implemented locally. The full Odyssey source planned one English AAC from DTS-HD MA. An opening excerpt verified that AAC and the retained AC-3. Explicitly approved ALAC also passed PCM verification on that excerpt. A separate seek-cut sample failed ALAC PCM verification and was withheld. Full-film and player checks remain open.
+
+## SDR trickplay from HDR
+
+[Trickplay #28](https://github.com/MeedyaSuite/MacRemuxHelper/issues/28)
+
+Use an aligned SDR track when available. Otherwise tone-map tagged PQ or HLG, including supported Dolby Vision base layers, to one standard SDR JPEG set. Verify grid dimensions, sample interval, highlight separation and the final Jellyfin client playback. Keep HDR-only Dolby Vision with no verified compatible base outside this path until a suitable renderer is tested.
+
+**Current state** — Implemented locally. Synthetic PQ and HLG highlight ramps and a Dolby Vision 8.1/HDR10+ Odyssey excerpt passed with FFmpeg 9.0.2. A queue package of the excerpt kept the HDR video, produced one English AAC, and published an SDR JPEG grid. Jellyfin client playback remains open.

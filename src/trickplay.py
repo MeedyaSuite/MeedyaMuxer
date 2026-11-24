@@ -8,16 +8,25 @@ WIDTH = 320
 GRID = 10
 
 
-def generate(source, stream, folder, ffmpeg, probe, duration):
+def generate(source, stream, folder, ffmpeg, probe, duration, hdr_transfer=None):
     tile_dir = Path(folder) / f'{WIDTH} - {GRID}x{GRID}'
     tile_dir.mkdir(parents=True)
+    scale = f'scale={WIDTH}:-2:flags=lanczos'
+    if hdr_transfer:
+        # swscale's perceptual intent rolls off HDR highlights and maps the gamut
+        # to sRGB before the 8-bit, full-range JPEG conversion.
+        scale += (f':in_transfer={hdr_transfer}:out_transfer=iec61966-2-1'
+                  ':out_primaries=bt709:out_color_matrix=bt601:out_range=full:intent=perceptual,format=yuvj420p')
     vf = (f'fps=1/{INTERVAL}:start_time=0:round=up:eof_action=pass,'
-          f'scale={WIDTH}:-2:flags=lanczos,setsar=1,tile={GRID}x{GRID}:color=black')
+          f'{scale},setsar=1,tile={GRID}x{GRID}:color=black')
     cmd = [ffmpeg, '-v', 'error', '-nostdin', '-xerror', '-threads', '4', '-i', str(source),
            '-map', f'0:{stream["index"]}', '-an', '-sn', '-dn', '-filter_threads', '2',
            '-vf', vf, '-c:v', 'mjpeg', '-q:v', '4', '-threads', '1',
            '-start_number', '0', str(tile_dir / '%d.jpg')]
-    subprocess.run(cmd, check=True)
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode:
+        context = 'HDR-to-SDR trickplay conversion' if hdr_transfer else 'Trickplay generation'
+        raise RuntimeError(f'{context} failed. {result.stderr.strip()}')
     files = sorted(tile_dir.glob('*.jpg'), key=lambda f: int(f.stem))
     expected = math.ceil(duration / (INTERVAL * GRID * GRID))
     if len(files) != expected or [f.stem for f in files] != list(map(str, range(expected))):
@@ -25,8 +34,9 @@ def generate(source, stream, folder, ffmpeg, probe, duration):
     sizes = set()
     for image in files:
         image_stream = probe(image)['streams'][0]
-        if image_stream['codec_name'] != 'mjpeg':
-            raise ValueError('A trickplay sheet is not a JPEG.')
+        if (image_stream['codec_name'] != 'mjpeg'
+                or image_stream.get('color_transfer') in {'smpte2084', 'arib-std-b67'}):
+            raise ValueError('Expected an SDR JPEG trickplay sheet.')
         sizes.add((image_stream['width'], image_stream['height']))
     if len(sizes) != 1:
         raise ValueError('Trickplay sheets have inconsistent dimensions.')
@@ -36,4 +46,5 @@ def generate(source, stream, folder, ffmpeg, probe, duration):
     return {'format': 'jellyfin-jpeg', 'path': str(Path(folder).name / Path(tile_dir.name)),
             'interval_ms': INTERVAL * 1000, 'tile_columns': GRID, 'tile_rows': GRID,
             'thumbnail_width': WIDTH, 'thumbnail_height': height // GRID,
-            'sheets': len(files), 'source_stream': stream['index']}
+            'sheets': len(files), 'source_stream': stream['index'],
+            'color_mode': 'tone-mapped-sdr' if hdr_transfer else 'sdr'}
