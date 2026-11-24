@@ -5347,6 +5347,89 @@ def verify_join_packets(sources, output, movies, scratch):
     return offsets
 
 
+def append_join_clips(sources, output, mkvmerge, first_tracks):
+    if mkvmerge:
+        command = (mkvmerge, '--gui-mode', '--append-mode', 'file', '-o', str(output),
+                   str(sources[0]), *('+' + str(source) for source in sources[1:]))
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+            for line in process.stdout:
+                line = line.strip()
+                if match := re.fullmatch(r'#GUI#progress (\d+)%', line):
+                    print(f'MEEDYA_PROGRESS={int(match[1]) * 0.006:.3f}', flush=True)
+                elif line:
+                    progress(line)
+            if status := process.wait():
+                raise RuntimeError(f'MKVToolNix reported warnings or errors (exit {status}).')
+        return
+
+    ffmpeg = tool('ffmpeg')
+    # QuickTime sample-entry vendor codes are structural, not Matroska track tags.
+    vendor_tags = [option for index in range(len(first_tracks))
+                   for option in (f'-metadata:s:{index}', 'vendor_id=')]
+    if len(sources) == 1:
+        run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-i', str(sources[0]),
+            '-map', '0', '-c', 'copy', *vendor_tags, str(output))
+        return
+    # Normalize container time bases before concatenation. Originals are verified
+    # against the final append, including packets that a normalization might drop.
+    concat_list = output.parent / 'clips.ffconcat'
+    filenames = [f'clip-{index}.mkv' for index in range(len(sources))]
+    for index, (source, filename) in enumerate(zip(sources, filenames), 1):
+        progress(f'Preparing clip {index} of {len(sources)} with FFmpeg stream copy…')
+        run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-i', str(source),
+            '-map', '0', '-c', 'copy', str(output.parent / filename))
+        print(f'MEEDYA_PROGRESS={0.5 * index / len(sources):.3f}', flush=True)
+    concat_list.write_text('ffconcat version 1.0\n' + ''.join(f'file {name}\n' for name in filenames),
+                           encoding='utf-8')
+    dispositions = []
+    for index, track in enumerate(first_tracks):
+        flags = '+'.join(key for key, value in track.get('disposition', {}).items() if value)
+        dispositions.extend((f'-disposition:{index}', flags or '0'))
+    run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-f', 'concat', '-safe', '1',
+        '-auto_convert', '0', '-i', str(concat_list), '-map', '0', '-c', 'copy',
+        *dispositions, *vendor_tags, str(output))
+
+
+def restore_join_chapters(output, expected):
+    def escape(value):
+        return re.sub(r'([\\=;#\n])', r'\\\1', value)
+
+    metadata = output.parent / 'joined-chapters.ffmeta'
+    lines = [';FFMETADATA1']
+    for chapter, shift in expected:
+        start, end = (round((Fraction(chapter[key]) + shift) * 1_000_000)
+                      for key in ('start_time', 'end_time'))
+        lines.extend(('[CHAPTER]', 'TIMEBASE=1/1000000', f'START={start}', f'END={end}'))
+        lines.extend(f'{escape(key)}={escape(value)}' for key, value in user_tags(chapter).items())
+    metadata.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    revised = output.parent / 'with-chapters.mkv'
+    run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(output),
+        '-f', 'ffmetadata', '-i', str(metadata), '-map', '0', '-map_chapters', '1',
+        '-c', 'copy', str(revised))
+    revised.replace(output)
+
+
+def verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=False):
+    movie = probe(output)
+    if [join_track_signature(track) for track in movie['streams']] != baseline:
+        raise ValueError('The joined MKV has different track parameters or roles.')
+    progress('Checking every packet, clip order and within-clip sync…')
+    shifts = verify_join_packets(sources, output, movies, scratch)
+    expected = [(chapter, shifts[i]) for i, item in enumerate(movies)
+                for chapter in item.get('chapters', [])]
+    if restore_chapters and expected:
+        progress('Copying chapter names and shifting chapter times to the joined timeline…')
+        restore_join_chapters(output, expected)
+        return verify_join_output(sources, output, movies, baseline, scratch)
+    written = movie.get('chapters', [])
+    if len(written) != len(expected) or any(
+            user_tags(old) != user_tags(new)
+            or any(abs(Fraction(new[key]) - Fraction(old[key]) - shift) > Fraction(2, 1000)
+                   for key in ('start_time', 'end_time'))
+            for (old, shift), new in zip(expected, written)):
+        raise ValueError('Joining changed or lost source chapter metadata or chapter times.')
+
+
 def run_join_job(job):
     log_path, handler = start_run_log()
     progress(f'Run log: {log_path}')
@@ -5356,8 +5439,9 @@ def run_join_job(job):
         destination = Path(job['destination']).absolute()
         if not sources or any(path.suffix.lower() not in {'.mkv', '.mp4', '.mov'} for path in sources):
             raise ValueError('Choose one or more MKV, MP4 or MOV clips.')
-        if destination.suffix.lower() != '.mkv' or os.path.lexists(destination):
-            raise ValueError('Choose an unused MKV output path.')
+        extension = destination.suffix.lower()
+        if extension not in MEDIA_MUXERS or os.path.lexists(destination):
+            raise ValueError('Choose an unused MKV, MP4 or MOV output path.')
         if len(set(sources)) != len(sources):
             raise ValueError('Each clip can appear once in the Joining list.')
         revisions = [file_revision(source) for source in sources]
@@ -5373,36 +5457,37 @@ def run_join_job(job):
             if [join_track_signature(track) for track in tracks] != baseline:
                 raise ValueError(f'{source.name} has a different track order, codec configuration, picture geometry, '
                                  'audio layout or language/role. A packet-copy join cannot verify this change.')
+        if extension in QUICKTIME_EXTENSIONS:
+            for source, movie in zip(sources, movies):
+                try:
+                    check_mux_compatibility(movie, extension)
+                except RuntimeError as error:
+                    raise ValueError(f'{source.name}: {error}') from error
         stage_name = 'Appending clips without re-encoding'
         with tempfile.TemporaryDirectory(prefix='.meedya-join-', dir=destination.parent) as folder:
             scratch = Path(folder)
             output = scratch / 'joined.mkv'
-            command = (tool('mkvmerge'), '--gui-mode', '--append-mode', 'file', '-o', str(output),
-                       str(sources[0]), *('+' + str(source) for source in sources[1:]))
-            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
-                for line in process.stdout:
-                    line = line.strip()
-                    if match := re.fullmatch(r'#GUI#progress (\d+)%', line):
-                        print(f'MEEDYA_PROGRESS={int(match[1]) * 0.008:.3f}', flush=True)
-                    elif line:
-                        progress(line)
-                if status := process.wait():
-                    raise RuntimeError(f'MKVToolNix reported warnings or errors (exit {status}). See the messages above.')
-            stage_name = 'Verifying the joined tracks'
-            movie = probe(output)
-            if [join_track_signature(track) for track in movie['streams']] != baseline:
-                raise ValueError('The joined MKV has different track parameters or roles.')
-            progress('Checking every packet, clip order and within-clip sync…')
-            shifts = verify_join_packets(sources, output, movies, scratch)
-            expected_chapters = [(chapter, shifts[i]) for i, item in enumerate(movies)
-                                 for chapter in item.get('chapters', [])]
-            written_chapters = movie.get('chapters', [])
-            if len(written_chapters) != len(expected_chapters) or any(
-                    user_tags(old) != user_tags(new)
-                    or any(abs(Fraction(new[key]) - Fraction(old[key]) - shift) > Fraction(2, 1000)
-                           for key in ('start_time', 'end_time'))
-                    for (old, shift), new in zip(expected_chapters, written_chapters)):
-                raise ValueError('Joining changed or lost source chapter metadata or chapter starts.')
+            mkvmerge = find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
+            if mkvmerge:
+                try:
+                    progress('Appending with MKVToolNix…')
+                    append_join_clips(sources, output, mkvmerge, movies[0]['streams'])
+                    verify_join_output(sources, output, movies, baseline, scratch)
+                except (OSError, RuntimeError, ValueError) as error:
+                    progress(f'MKVToolNix join could not be verified: {error} Trying FFmpeg stream copy.')
+                    output.unlink(missing_ok=True)
+            if not output.exists():
+                progress('Appending with FFmpeg stream copy…')
+                append_join_clips(sources, output, None, movies[0]['streams'])
+                verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=True)
+            if extension in QUICKTIME_EXTENSIONS:
+                stage_name = f'Exporting the verified join to {extension[1:].upper()}'
+                exported = scratch / destination.name
+                progress(f'Writing and verifying {extension[1:].upper()}…')
+                remux(output, exported, progress,
+                      update_progress=lambda fraction: print(
+                          f'MEEDYA_PROGRESS={0.70 + 0.29 * fraction:.3f}', flush=True))
+                output = exported
             if any(file_revision(source) != revision for source, revision in zip(sources, revisions)):
                 raise ValueError('An input changed during the join. No output was published.')
             os.link(output, destination)

@@ -13,7 +13,7 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 
 - Launch from a local macOS app bundle with a SwiftUI file picker, progress display and access to run logs. Keep the existing workflow prompts and verification engine available through both launchers.
 
-- Join ordered compatible MKV, MP4 and MOV clips without re-encoding. Save one verified MKV and hand it back to Remuxing for optional MP4 or MOV export.
+- Join ordered compatible MKV, MP4 and MOV clips without re-encoding. Export one verified MKV, MP4 or MOV and offer a handoff to Remuxing for further editing or packaging.
 - Remux MKV, MP4 or MOV into any of those containers when tracks are compatible. Copy the original tracks by default and offer an optional AAC-LC companion for non-AAC audio.
 - Offer a separate nondefault ALAC companion for recognized lossless sources. Verify decoded PCM and preserve the original, including its object audio and playback metadata.
 - Preserve companion audio parameters wherever supported. Show the best supported alternative without increasing source rate, bit depth or channel count. Add a labelled downmix only after confirmation.

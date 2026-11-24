@@ -319,6 +319,7 @@ final class Workflow: ObservableObject {
     static let shared = Workflow()
 
     @Published fileprivate var showJoining = false
+    @Published fileprivate var joinFormat = "mkv"
     @Published fileprivate var joinSources: [URL] = []
     @Published fileprivate var joinSelection: URL?
     @Published fileprivate var joinedFile: URL?
@@ -757,9 +758,10 @@ final class Workflow: ObservableObject {
     func joinClips() {
         guard !running, !joinSources.isEmpty, let script = jobEngine() else { return }
         let panel = NSSavePanel()
-        panel.title = "Save Joined MKV"
-        panel.allowedContentTypes = [UTType(filenameExtension: "mkv") ?? .data]
-        panel.nameFieldStringValue = "Joined Clips.mkv"
+        let format = joinFormat
+        panel.title = "Save Joined \(format.uppercased())"
+        panel.allowedContentTypes = [UTType(filenameExtension: format) ?? .data]
+        panel.nameFieldStringValue = "Joined Clips.\(format)"
         panel.directoryURL = joinSources.first?.deletingLastPathComponent()
         guard panel.runModal() == .OK, let output = panel.url else { return }
         let options = ["sources": joinSources.map(\.path), "destination": output.path] as [String: Any]
@@ -775,7 +777,7 @@ final class Workflow: ObservableObject {
             let success = await run(script, arguments: ["--join", json], name: output.lastPathComponent) { fraction in
                 if fraction.isFinite { self.progressValue = min(1, max(self.progressValue, fraction)) }
             }
-            status = success ? "Joined MKV is ready." : "Joining failed. See the Run Log."
+            status = success ? "Joined \(format.uppercased()) is ready." : "Joining failed. See the Run Log."
             if success { joinedFile = output }
             joining = false
             running = false
@@ -1227,6 +1229,14 @@ struct MacRemuxHelperApp: App {
                 }
             }
             HStack {
+                Picker("Output", selection: $workflow.joinFormat) {
+                    Text("MKV").tag("mkv")
+                    Text("MP4").tag("mp4")
+                    Text("MOV").tag("mov")
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 240)
+                .disabled(workflow.joining)
                 if workflow.joining || workflow.joinedFile != nil { ProgressView(value: workflow.progressValue) }
                 Spacer()
                 if workflow.joinedFile != nil {

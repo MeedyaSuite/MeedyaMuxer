@@ -3,7 +3,7 @@
 MacRemuxHelper is a local macOS tool for remuxing and preparing MKV, MP4 and MOV files for a media library while MeedyaConverter is under development. It keeps original tracks by default and checks the exported file before saving it. [MeedyaConverter](https://github.com/MeedyaSuite/MeedyaConverter)
 
 - **Remux to MKV, MP4 or MOV.** Copy tracks or add optional AAC and eligible lossless ALAC or FLAC companions. MP4 and MOV can link a retained original to its AAC fallback.
-- **Join clips without re-encoding.** Order compatible MKV, MP4 and MOV clips into one verified MKV, then use Remuxing to export MP4 or MOV.
+- **Join clips without re-encoding.** Order compatible clips and export directly to MKV, MP4 or MOV from Joining.
 - **Keep or generate track titles.** Use resolution and HDR formats for video, such as `4K UHD (Dolby Vision / HDR10+)`, and editable native language names for audio and subtitles, such as `Português Brasileiro · Dolby Digital`.
 - **Package an existing MKV, MP4 or MOV.** Add reviewed metadata, artwork, and library sidecars, with optional Jellyfin seek previews.
 
@@ -63,10 +63,12 @@ The app bundles the encoder with FDK AAC statically linked and includes both not
 
 1. Open **Joining** and click **Add Clips…**. Add one or more MKV, MP4 or MOV files.
 2. Select a clip and click the **Up** or **Down** arrow to put it in the desired order. **Remove** drops the selected row from the list.
-3. Click **Join Clips…** and choose an unused MKV filename. The Run Log lists the clip order and the result of verification.
-4. Click **Use in Remuxing** to load the joined MKV in the **Remuxing** tab. Choose MP4 or MOV and set your usual remux options if you need a QuickTime-family copy.
+3. Choose **MKV**, **MP4** or **MOV** under **Output**, click **Join Clips…**, and choose an unused filename. The Run Log lists the clip order, the tool used and the result of verification.
+4. Use **Use in Remuxing** if you want to edit or package the result afterward.
 
-Joining requires MKVToolNix (`mkvmerge`) and the FFprobe dependency listed above. Keep enough space for the staged MKV and its verification data beside the output. Joining copies packets, keeps the inputs, and checks packet order, timing, and chapters before publishing. Clips must have matching track order and codec configuration, picture geometry, speaker layout, and track language and role. Some combinations can still fail packet verification. The Run Log gives the reason. Support for deliberate picture or channel-layout changes is tracked in [issue #23](https://github.com/MeedyaSuite/MacRemuxHelper/issues/23).
+Joining uses the existing FFmpeg and FFprobe dependencies. If MKVToolNix is installed, the app can use it first and retry with FFmpeg when the append fails verification. An MP4 or MOV export uses a private intermediate MKV, and the fallback can also stage a copy of each clip. Keep enough free space beside the output for this work.
+
+The clips need corresponding tracks in the same order, matching codec settings, picture geometry, audio sample rate and speaker layout, and matching track language and role. Every video track must start on a keyframe. Joining rejects attachments and cover art tracks. It checks packet order, timing, audio trim and chapters before publishing. Short edits, timing gaps, incompatible tracks and container limitations can still stop a job. For example, MOV cannot copy TrueHD or FLAC with FFmpeg, and the current MP4/MOV export can reject gapped chapters. The Run Log gives the failure. Dynamic layout changes are tracked in [issue #23](https://github.com/MeedyaSuite/MacRemuxHelper/issues/23).
 
 Primary workflow buttons use system Liquid Glass on macOS 26 and later when built with a compatible SDK. Older macOS versions retain standard bordered buttons.
 
