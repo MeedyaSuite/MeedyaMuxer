@@ -35,6 +35,22 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 
 - Queue multiple files with shared options, automatic subtitle handling and visible progress. Publish one final media file when a tagged package is selected.
 
+## Product and package identities
+
+The shared product ID is `com.MeedyaSuite.RemuxHelper`. The IDs below use the exact casing shown.
+
+| Platform | Package ID | Status |
+| --- | --- | --- |
+| macOS | `com.MeedyaSuite.RemuxHelper.Mac` | Configured |
+| Windows x64 | `com.MeedyaSuite.RemuxHelper.Win64` | Reserved |
+| Windows ARM64 | `com.MeedyaSuite.RemuxHelper.WinARM64` | Reserved |
+| Linux | `com.MeedyaSuite.RemuxHelper.Linux` | Reserved |
+| Raspberry Pi | `com.MeedyaSuite.RemuxHelper.Pi` | Reserved |
+
+## Portability
+
+Keep the macOS app and Terminal launcher on the same verification worker. The source, prerequisites, plan and current handoff must be usable from a fresh checkout. macOS is the acceptance environment for the app, Apple media frameworks and signed bundles. The release archive uses external media tools. A developer can also build a local bundle with FDK AAC. Optional tools add specific functions. MediaInfo is available through tool setup for inspection, while current stream classification and packet verification use FFprobe.
+
 ## What counts as done
 
 A remux matches the selected container and retains copied compressed packets, track start offsets, and the chapter and metadata properties covered by verification. Companion tracks pass their AAC or ALAC checks, and MP4 fallback references point to the intended tracks. If verification fails, the app leaves the input intact and reports the run log. After a successful export or package, it offers to open the output folder.

@@ -15,9 +15,25 @@ MacRemuxHelper is a local macOS tool for remuxing and preparing MKV, MP4 and MOV
 - [`docs/`](docs/) contains the project goals, plan and handoff.
 - `build/` is created by the build script and holds the local app bundle. Git ignores this directory.
 
+## Continue development on another machine
+
+1. Clone the repository with an account that has access. Start with the [current handoff](docs/HANDOFF.md), then use the [project outline](docs/PROJECT_OUTLINE.md) for scope and the [project plan](docs/PROJECT_PLAN.md) for acceptance checks. Read any applicable workstation and repository instructions.
+2. Compare `git status --short --branch`, `git log -1 --oneline`, and the latest release tag with the handoff. The checkout contains the source. Build output, local settings, Keychain credentials and test media live outside Git. Recreate dependencies and test inputs on the new machine.
+3. Use a Mac with Xcode or its Command Line Tools to build and verify the app. A session on another OS can review and edit the source. Check the SwiftUI app, Apple media frameworks, code signing and release ZIP on macOS before describing them as verified.
+4. Prefer an isolated worktree and preserve ongoing work. Record what actually ran in the handoff and update the linked issues. Obtain owner approval before pushing, merging, tagging or publishing another archive.
+
+| Area | Entry point |
+| --- | --- |
+| SwiftUI window, queue, Joining and tool setup | [src/MacRemuxHelperApp.swift](src/MacRemuxHelperApp.swift) |
+| Catalog preferences and Keychain access | [src/CatalogSettings.swift](src/CatalogSettings.swift) |
+| Track inspection, remuxing, Joining, dependency setup and verification | [src/remux_helper.py](src/remux_helper.py) |
+| Catalog, library tags and packaging | [src/library_metadata.py](src/library_metadata.py) |
+| macOS app build and release archive | [BuildApp.command](BuildApp.command) |
+| Terminal workflow | [Launch.command](Launch.command) |
+
 ## Requirements and launch
 
-On macOS 13 or later, download the archive for your Mac from [GitHub Releases](https://github.com/MeedyaSuite/MacRemuxHelper/releases), or follow the encoder steps below to build locally with bundled FDK AAC. Rebuild **Meedya Remux Helper.app** by double-clicking **BuildApp.command**, then open `build/Meedya Remux Helper.app` or drag it into **Applications** in Finder. Quit the app before rebuilding. Each successful rebuild replaces the app at the same path after the new bundle has been signed and verified. The bundle contains the helper’s code and resources, so you can open it from Applications or Spotlight independently of the repository. The build requires the Xcode Command Line Tools or Xcode and produces an ad hoc signed app for the current Mac architecture. The app displays **Meedya Remux Helper for Mac**. Drag one or more MKV, MP4 or MOV files from Finder into the queue, or use **Add Files**. The app inspects the files to enable applicable controls. If inspection fails, check the transcript and choose **Retry Inspection** or clear the queue. Set the container, track options and destination. Click **Remux Now** to start a single selected file immediately, or **Add to Queue** to save those choices for the selected files. Click **Run Queue** to process the waiting jobs. You can prepare and add files while any remux is running. After **Remux Now**, waiting jobs start when you click **Run Queue**. Jobs added during a queue run join that run, and the progress bar and Dock badge recalculate against the full queue. MP4 and MOV fast-start copies report progress from bytes written. Each job contributes equally. The queue options are arranged in two columns. The destination and queue controls stay above the pinned Run Log, which scrolls independently. Drag the handle above **Save in Same Folder as Source** up to make the Run Log taller or down to give the queue more room. Turn off **Follow Output** to read earlier messages while a job runs. **Advanced** opens the single-file workflow for detailed per-track choices.
+On macOS 13 or later, download the Apple silicon archive from [GitHub Releases](https://github.com/MeedyaSuite/MacRemuxHelper/releases), or follow the encoder steps below to build locally with bundled FDK AAC. Rebuild **Meedya Remux Helper.app** by double-clicking **BuildApp.command**, then open `build/Meedya Remux Helper.app` or drag it into **Applications** in Finder. Quit the app before rebuilding. Each successful rebuild replaces the app at the same path after the new bundle has been signed and verified. The bundle contains the helper’s code and resources, so you can open it from Applications or Spotlight independently of the repository. The build requires the Xcode Command Line Tools or Xcode and produces an ad hoc signed app for the current Mac architecture. The app displays **Meedya Remux Helper for Mac**. Drag one or more MKV, MP4 or MOV files from Finder into the queue, or use **Add Files**. The app inspects the files to enable applicable controls. If inspection fails, check the transcript and choose **Retry Inspection** or clear the queue. Set the container, track options and destination. Click **Remux Now** to start a single selected file immediately, or **Add to Queue** to save those choices for the selected files. Click **Run Queue** to process the waiting jobs. You can prepare and add files while any remux is running. After **Remux Now**, waiting jobs start when you click **Run Queue**. Jobs added during a queue run join that run, and the progress bar and Dock badge recalculate against the full queue. MP4 and MOV fast-start copies report progress from bytes written. Each job contributes equally. The queue options are arranged in two columns. The destination and queue controls stay above the pinned Run Log, which scrolls independently. Drag the handle above **Save in Same Folder as Source** up to make the Run Log taller or down to give the queue more room. Turn off **Follow Output** to read earlier messages while a job runs. **Advanced** opens the single-file workflow for detailed per-track choices.
 
 The queue defaults to keeping subtitles, adding AAC when needed, replacing eligible same-format sources through Trash, and saving tagged MKV, MP4 and MOV files with catalog lookup, artwork and trickplay. Each choice can be turned off. For **MP4** and **MOV**, **Add CEA-608 Track** and **Add CEA-708 Track** create separate tracks. For **MKV**, **Embed CEA-608** and **Embed CEA-708** generate captions inside a compatible copied video. Packaging options appear under **Save Tagged Media and Sidecars**. This setting carries across format changes and applies to same-format copies and replacements. MKV packaging requires MKVToolNix.
 
@@ -49,6 +65,10 @@ After a verified remux or library package, choose **Open Output Folder** to open
 - A writable destination with room for the temporary output. MKV tagging requires MKVToolNix with `mkvpropedit` and `mkvextract`. Title-only MKV track edits also use `mkvmerge`.
 
 - Optional MediaInfo CLI for inspecting stream metadata. Homebrew uses the `media-info` formula and installs the `mediainfo` command. [Homebrew MediaInfo](https://formulae.brew.sh/formula/media-info)
+
+### Upgrade from an earlier bundle ID
+
+Quit the earlier app before replacing it. On first launch, v0.5.4 fills in missing preferences under `com.MeedyaSuite.RemuxHelper.Mac` from the prior `.mac` domain and then from `org.meedyasuite.MacRemuxHelper`. The migration leaves existing values in place and does not remove the earlier preferences. TheTVDB continues to use its existing Keychain entry. macOS may ask you to approve access for the upgraded app. See the [package ID registry](docs/PROJECT_OUTLINE.md#product-and-package-identities) for the shared product ID and reserved platform IDs.
 
 ### Install FFmpeg Full on macOS
 
@@ -94,12 +114,42 @@ MEEDYA_FDK_BUILD=/path/to/new-encoder-build ./BuildApp.command
 
 The encoder check should print the `libfdk_aac` encoder options. The resulting app is in `build/Meedya Remux Helper.app`. In **Settings → Audio**, choose **Fraunhofer FDK AAC** and set the VBR mode. Mode 3 is the default. The app bundles the encoder with FDK AAC statically linked and includes both notices. Keep FFmpeg Full installed for FFprobe and other processing. Subsequent local builds reuse the bundled encoder unless you supply a new one.
 
+### Smoke-test a fresh checkout on macOS
+
+From the repository root, build the archive-style app with `./BuildApp.command --release`. Use the signed bundle under `build/release/` for these checks. For the FDK-enabled local bundle, use the FDK build steps above and set `app` to `build/Meedya Remux Helper.app`.
+
+```sh
+app="build/release/Meedya Remux Helper.app"
+worker="$app/Contents/Resources/remux_helper.py"
+codesign --verify --deep --strict "$app"
+/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' -c 'Print MacRemuxBuildID' "$app/Contents/Info.plist"
+/usr/bin/python3 -B "$worker" --setup-tools
+```
+
+Generate two short clips without using private media. The Joining worker should publish an MP4 only after verification succeeds. Run Log output identifies the backend and verification stages.
+
+```sh
+scratch="$(mktemp -d /tmp/macremux-smoke.XXXXXX)"
+ffmpeg_bin="$(brew --prefix ffmpeg-full 2>/dev/null)/bin/ffmpeg"
+if [ "$ffmpeg_bin" = /bin/ffmpeg ] || [ ! -x "$ffmpeg_bin" ]; then
+  ffmpeg_bin="$(command -v ffmpeg)"
+fi
+for color in red blue; do
+  "$ffmpeg_bin" -v error -f lavfi -i "color=c=$color:s=160x90:r=25:d=1" \
+    -c:v libx264 -g 1 -pix_fmt yuv420p -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709 -disposition:v:0 default "$scratch/$color.mkv"
+done
+/usr/bin/python3 -B "$worker" --join "{\"sources\":[\"$scratch/red.mkv\",\"$scratch/blue.mkv\"],\"destination\":\"$scratch/joined.mp4\"}"
+test -s "$scratch/joined.mp4"
+```
+
+This check covers the signed worker and a short packet-copy export. Use the [project plan](docs/PROJECT_PLAN.md#next-acceptance-pass) for clean-machine installs, independent review and playback checks.
+
 ## Join clips
 
 1. Open **Joining** and click **Add Clips…**. Add one or more MKV, MP4 or MOV files.
 2. Select a clip and click the **Up** or **Down** arrow to put it in the desired order. **Remove** drops the selected row from the list.
 3. Choose **MKV**, **MP4** or **MOV** under **Output**, click **Join Clips…**, and choose an unused filename. The Run Log lists the clip order, the tool used and the result of verification.
-4. Use **Use in Remuxing** if you want to edit or package the result afterward.
+4. Click **Add Output to Remuxing** if you want to edit or package the result afterward. This adds it alongside any inputs already in Remuxing. Use the **×** beside any input to remove that row from the list.
 
 Joining uses the existing FFmpeg and FFprobe dependencies. If MKVToolNix is installed, the app can use it first and retry with FFmpeg when the append fails verification. An MP4 or MOV export uses a private intermediate MKV, and the fallback can also stage a copy of each clip. Keep enough free space beside the output for this work. The staging folder is removed after success or a handled failure. A forced quit or power loss can leave a hidden `.meedya-join-*` folder beside the intended output.
 

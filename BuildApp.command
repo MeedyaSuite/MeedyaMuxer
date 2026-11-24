@@ -67,11 +67,11 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <dict>
     <key>CFBundleDisplayName</key><string>Meedya Remux Helper for Mac</string>
     <key>CFBundleName</key><string>Meedya Remux Helper for Mac</string>
-    <key>CFBundleIdentifier</key><string>org.meedyasuite.MacRemuxHelper</string>
+    <key>CFBundleIdentifier</key><string>com.MeedyaSuite.RemuxHelper.Mac</string>
     <key>CFBundleExecutable</key><string>MeedyaRemuxHelper</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>26</string>
-    <key>CFBundleShortVersionString</key><string>0.5.1</string>
+    <key>CFBundleVersion</key><string>29</string>
+    <key>CFBundleShortVersionString</key><string>0.5.4</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -81,7 +81,7 @@ PLIST
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" -o "$bundle/Contents/MacOS/MeedyaRemuxHelper"
+    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/AppIdentity.swift" -o "$bundle/Contents/MacOS/MeedyaRemuxHelper"
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
@@ -92,8 +92,9 @@ if [[ "$release_build" == false ]]; then
 fi
 /usr/bin/codesign --sign - "$bundle"
 /usr/bin/codesign --verify --deep --strict "$bundle"
+cp "$sources/InstallApp.swift" "$scratch/main.swift"
 /usr/bin/xcrun swiftc -swift-version 5 -module-cache-path "$scratch/cache" \
-    "$sources/InstallApp.swift" -o "$scratch/install-app"
+    "$scratch/main.swift" "$sources/AppIdentity.swift" -o "$scratch/install-app"
 "$scratch/install-app" "$bundle" "$destination" "$install_mode"
 if [[ "$release_build" == true ]]; then
     archive="${destination:h}/Meedya-Remux-Helper-macOS-$(/usr/bin/uname -m).zip"

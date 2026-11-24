@@ -8,7 +8,8 @@ struct TVDBCredentials: Codable {
     private static var query: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "org.meedyasuite.MacRemuxHelper",
+            // Keep the service stable across bundle ID upgrades.
+            kSecAttrService as String: AppIdentity.legacyBundleID,
             kSecAttrAccount as String: "TheTVDB"
         ]
     }

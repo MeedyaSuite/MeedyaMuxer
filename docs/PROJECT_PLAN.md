@@ -4,6 +4,13 @@ The [project outline](PROJECT_OUTLINE.md) defines the scope and acceptance crite
 
 For each package, use a capable lower-cost model at medium effort to gather facts and implement. Use the strongest tier at high effort for design and independent review. Keep one active planning agent at a time. Run the checks for real before reporting that a workflow passed.
 
+## Next acceptance pass
+
+1. Confirm the branch and source baseline against the [handoff](HANDOFF.md). Gather facts and prepare fixtures at medium effort with a lower-cost model. Use a strong model at high effort for design and independent review, and a lower-cost implementation tier at medium effort. Keep verification tied to the tested build and tool versions.
+2. On a clean Mac, use the [README smoke test](../README.md#smoke-test-a-fresh-checkout-on-macos) and exercise **Set Up Tools…** in both tabs. Record results for installed tools, missing FFmpeg, skipping or installing optional tools, and Homebrew background or Terminal setup. Respect installation prompts. [Tool setup #6](https://github.com/MeedyaSuite/MacRemuxHelper/issues/6)
+3. Test one-step exports, track order matching and seeking across seams in QuickTime Player where applicable and another player. Check packet and chapter verification, source preservation, and failure cleanup. Keep dynamic geometry and audio layouts separate from ordinary joining. [Joining #22](https://github.com/MeedyaSuite/MacRemuxHelper/issues/22) · [Dynamic layouts #23](https://github.com/MeedyaSuite/MacRemuxHelper/issues/23)
+4. Record completed checks and remaining issues, request independent review, and prepare the archive and notes for the owner’s publication decision. If MediaInfo classification enters scope, compare known Atmos and plain E-AC-3 samples and require unambiguous stream identity before using its findings. [Verification #3](https://github.com/MeedyaSuite/MacRemuxHelper/issues/3)
+
 ## 1. Land the AAC companion workflow
 
 [Issue #1](https://github.com/MeedyaSuite/MacRemuxHelper/issues/1) · [AAC companion workflow milestone](https://github.com/MeedyaSuite/MacRemuxHelper/milestone/1)
@@ -412,3 +419,15 @@ For join compatibility, keep packet copy the default. Evaluate explicit track ma
 Run a shared dependency check before first inspection or joining. Offer the recommended ffmpeg-full formula, optional MKVToolNix and MediaInfo CLI, and the official Homebrew installer with a background option and a Terminal retry. Keep approval at the prompt and recheck installed tools. Offer a manual check from both tabs. The GitHub archive continues to omit the local FDK-enabled binary.
 
 Match uniquely equivalent tracks to the first clip before FFmpeg concatenation. Verify each output track against the originals in that mapping. Fail early with the differing track settings or ambiguity, and suggest MKV if a verified intermediate fails QuickTime export. Keep dynamic changes and opt-in conversions tracked in #22 and #23.
+
+Source for this package is on `main` at `6e26e18`. The signed v0.5.1 bundles were built locally and are described in the handoff. Installed dependency detection passed in both workers. Missing-tool installs and cancellation were exercised with mocks. The extracted archive from the v0.5.1 join implementation passed 18 synthetic export cases. Reordered tracks passed in all three containers. Gapped MP4 chapters and aspect mismatches failed safely. GitHub v0.5.0 is the latest published release. Clean-Mac setup, visual acceptance, playback and independent review remain open.
+
+The documented H.264 smoke fixture passed with explicit BT.709, limited range and a default video flag. Minimal H.264 fixtures lacking those settings hit the MP4 color-range or disposition guard, and the worker withheld the export. Reproduce those cases separately to decide which QuickTime defaults are equivalent to unspecified Matroska fields. [Compatibility #17](https://github.com/MeedyaSuite/MacRemuxHelper/issues/17)
+
+In local v0.5.2, each Remuxing input has a row removal control. Joining labels the explicit transfer action **Add Output to Remuxing**. Compilation and signature verification passed. Check that adding a different input preserves the current list and that removing a row leaves the files and waiting jobs intact. [Queue controls #16](https://github.com/MeedyaSuite/MacRemuxHelper/issues/16)
+
+## Mac bundle identity and preference migration
+
+Use the exact IDs in the [product and package identity registry](PROJECT_OUTLINE.md#product-and-package-identities). For the Mac upgrade, preserve the established Keychain service and migrate missing values from the prior lowercase `.mac` preferences and then the original `org.meedyasuite.MacRemuxHelper` domain. Accept the current and both prior bundle IDs for build replacements and stop if the destination copy is running.
+
+Local v0.5.4 builds published at the standard local paths and passed signature and bundle ID readback. Synthetic preference checks covered both source domains, precedence, the prior migration marker, case-only migration and repeated runs. First launch and existing Keychain access on an upgraded install remain open. [App build and launcher #13](https://github.com/MeedyaSuite/MacRemuxHelper/issues/13)

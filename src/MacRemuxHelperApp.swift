@@ -567,6 +567,30 @@ final class Workflow: ObservableObject {
         }
     }
 
+    func removeSource(_ source: URL) {
+        guard !inspecting else { return }
+        removeSources([source])
+        if !running {
+            if sources.isEmpty {
+                status = pendingJobs.isEmpty ? "Add MKV, MP4 or MOV files to begin." : "Queue ready."
+            } else if inspectionFailures.isEmpty {
+                status = "Ready to add to queue."
+            } else {
+                status = "Could not inspect \(inspectionFailures.count) file(s)."
+            }
+        }
+    }
+
+    private func removeSources(_ removed: Set<URL>) {
+        sources.removeAll { removed.contains($0) }
+        inspectionFailures.removeAll { removed.contains($0) }
+        for source in removed {
+            inspections.removeValue(forKey: source)
+            overrides.removeValue(forKey: source)
+            alacOverrides.removeValue(forKey: source)
+        }
+    }
+
     func removePendingJob(_ id: UUID) {
         guard !running else { return }
         guard let index = pendingJobs.firstIndex(where: { $0.id == id }) else { return }
@@ -688,13 +712,7 @@ final class Workflow: ObservableObject {
                                destinationKey: destinationKey, trashesSourceAfterExport: trashesSource,
                                arguments: ["--job", json])
         }
-        let added = Set(jobs.map(\.source))
-        sources.removeAll { added.contains($0) }
-        for source in added {
-            inspections.removeValue(forKey: source)
-            overrides.removeValue(forKey: source)
-            alacOverrides.removeValue(forKey: source)
-        }
+        removeSources(Set(jobs.map(\.source)))
         return jobs
     }
 
@@ -776,7 +794,7 @@ final class Workflow: ObservableObject {
     }
 
     func useJoinedFile() {
-        guard let joinedFile else { return }
+        guard !inspecting, let joinedFile else { return }
         showJoining = false
         enqueue([joinedFile])
     }
@@ -1035,6 +1053,10 @@ struct MacRemuxHelperApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var workflow = Workflow.shared
 
+    init() {
+        AppIdentity.migratePreferences()
+    }
+
     private var queueStatus: some View {
         Text(workflow.inspecting && !workflow.running ? "Inspecting files…" : workflow.status)
     }
@@ -1112,6 +1134,13 @@ struct MacRemuxHelperApp: App {
                                         workflow.editor = QueueEditorSelection(source: source)
                                     }
                                     .disabled(workflow.inspections[source] == nil)
+                                    Button {
+                                        workflow.removeSource(source)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                    }
+                                    .accessibilityLabel("Remove \(source.lastPathComponent) from Remuxing")
+                                    .help("Remove this file from the list")
                                 }
                                 ForEach(workflow.alacGroups(for: source)) { group in
                                     if let preferred = group.choices.first {
@@ -1277,7 +1306,9 @@ struct MacRemuxHelperApp: App {
                 if workflow.joining || workflow.joinedFile != nil { ProgressView(value: workflow.progressValue) }
                 Spacer()
                 if workflow.joinedFile != nil {
-                    Button("Use in Remuxing", action: workflow.useJoinedFile).disabled(workflow.running)
+                    Button("Add Output to Remuxing", action: workflow.useJoinedFile)
+                        .disabled(workflow.running || workflow.inspecting)
+                        .help("Add the joined file to the existing Remuxing input list")
                 }
                 primaryWorkflowButton(Button("Join Clips…", action: workflow.joinClips))
                     .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty)

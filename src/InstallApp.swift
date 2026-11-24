@@ -10,18 +10,23 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
+guard Bundle(url: source)?.bundleIdentifier == AppIdentity.bundleID else {
+    fail("The new app has an unexpected bundle identifier.")
+}
+
 var flags = UInt32(RENAME_EXCL)
 if replace && FileManager.default.fileExists(atPath: destination.path) {
     guard let values = try? destination.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
           values.isDirectory == true, values.isSymbolicLink == false,
           let existing = Bundle(url: destination),
-          existing.bundleIdentifier == "org.meedyasuite.MacRemuxHelper",
+          let identifier = existing.bundleIdentifier,
+          ([AppIdentity.bundleID] + AppIdentity.previousBundleIDs).contains(identifier),
           existing.executableURL?.lastPathComponent == "MeedyaRemuxHelper" else {
         fail("The build destination is occupied by something other than Meedya Remux Helper.")
     }
 
     let path = destination.resolvingSymlinksInPath().path
-    if NSRunningApplication.runningApplications(withBundleIdentifier: "org.meedyasuite.MacRemuxHelper")
+    if NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
         .contains(where: { $0.bundleURL?.resolvingSymlinksInPath().path == path }) {
         fail("Quit Meedya Remux Helper before rebuilding this copy.")
     }
