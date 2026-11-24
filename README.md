@@ -70,7 +70,7 @@ After a verified remux or library package, choose **Open Output Folder** to open
 
 ### Upgrade from an earlier bundle ID
 
-Quit the earlier app before replacing it. On first launch, v0.5.5 fills in missing preferences under `com.MeedyaSuite.RemuxHelper.Mac` from the prior `.mac` domain and then from `org.meedyasuite.MacRemuxHelper`. The migration leaves existing values in place and does not remove the earlier preferences. TheTVDB continues to use its existing Keychain entry. macOS may ask you to approve access for the upgraded app. See the [package ID registry](docs/PROJECT_OUTLINE.md#product-and-package-identities) for the shared product ID and reserved platform IDs.
+Quit the earlier app before replacing it. On first launch, v0.5.4 fills in missing preferences under `com.MeedyaSuite.RemuxHelper.Mac` from the prior `.mac` domain and then from `org.meedyasuite.MacRemuxHelper`. The migration leaves existing values in place and does not remove the earlier preferences. TheTVDB continues to use its existing Keychain entry. macOS may ask you to approve access for the upgraded app. See the [package ID registry](docs/PROJECT_OUTLINE.md#product-and-package-identities) for the shared product ID and reserved platform IDs.
 
 ### Install FFmpeg Full on macOS
 
