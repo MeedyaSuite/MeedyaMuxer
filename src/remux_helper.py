@@ -627,7 +627,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
-          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, package_cover=None, sort_tracks=False):
+          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, package_cover=None, sort_tracks=False,
+          confirm_text_sidecars=None, confirm_standard_placement=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -708,7 +709,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         raise RuntimeError('The subtitle sidecar folder already exists. Choose a new destination.')
     pgs_indices = {stream['index'] for stream in pgs_tracks}
     reviewed_subtitles = reviewed_subtitles or {}
-    subtitle_positions = subtitle_positions or {}
+    original_reviewed_subtitles = reviewed_subtitles
+    original_subtitle_positions = subtitle_positions = subtitle_positions or {}
     if subtitle_positions.keys() - reviewed_subtitles.keys():
         raise RuntimeError('Position data must be paired with a reviewed SRT.')
     if reviewed_subtitles.keys() - pgs_indices:
@@ -838,6 +840,52 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         f'  {label}: {json.dumps(value, ensure_ascii=False)}' for label, value in selections.items()))
     with tempfile.TemporaryDirectory(prefix='.meedya-remux-', dir=destination.parent) as stage:
         partial = Path(stage, f'media{extension}')
+        prepared_text, text_sidecars = {}, []
+        placement_review_sidecars = set()
+        if extension in QUICKTIME_EXTENSIONS:
+            video = next((stream for stream, _, _ in planned if is_motion_video(stream)), None)
+            video_size = (video['width'], video['height']) if video else None
+            text_sources = [stream for stream, _, _ in planned
+                            if stream.get('codec_name') in {'subrip', 'ass', 'ssa'}]
+            if text_sources:
+                report('Checking subtitle conversion before copying video and audio…')
+                prepared_text, text_sidecars = preflight_text_tracks(
+                    source, text_sources, Path(stage), report, video_size, muxer,
+                    confirm_standard_placement if replace_revision is None else None)
+            if text_sidecars:
+                if replace_revision is not None or os.path.lexists(destination.with_name(destination.name + '.subtitles')):
+                    raise RuntimeError('Subtitle sidecars require a new output and sidecar folder.')
+                fallback_entries = [entry for _, entry in text_sidecars
+                                    if entry['source_stream_index'] not in prepared_text]
+                if fallback_entries and confirm_text_sidecars and not confirm_text_sidecars(fallback_entries):
+                    return None
+                sidecar_indices = {entry['source_stream_index'] for entry in fallback_entries}
+                retained = [(index, item) for index, item in enumerate(planned)
+                            if item[0]['index'] not in sidecar_indices]
+                targets = {new: targets[old] for new, (old, _) in enumerate(retained) if old in targets}
+                planned = [item for _, item in retained]
+            for source_index, path in list(reviewed_subtitles.items()):
+                cues = ''
+                try:
+                    cues = subtitle_cues(path, 0)
+                    positions = {0: subtitle_positions[source_index]} if source_index in subtitle_positions else {}
+                    verify_timed_text_preview(path, cues, Path(stage), muxer, video_size, positions,
+                                              subtitle_crop, reviewed_text_colors(cues))
+                except (RuntimeError, ValueError) as error:
+                    can_drop_placement = (source_index in subtitle_positions and confirm_standard_placement
+                                          and standard_placement_verifies(path, cues, Path(stage), muxer, video_size))
+                    if can_drop_placement:
+                        placement_review_sidecars.add(source_index)
+                    subtitle_positions = {index: review for index, review in subtitle_positions.items()
+                                          if index != source_index}
+                    if can_drop_placement and confirm_standard_placement(source_streams[source_index]):
+                        report(f'Embedding bitmap track {source_index + 1} as text with standard placement.')
+                        continue
+                    if bitmap_ocr_results is None and not can_drop_placement:
+                        raise RuntimeError(f'Track {source_index + 1} reviewed SRT cannot be embedded. {error}') from error
+                    report(f'Keeping bitmap track {source_index + 1} and its subtitle text as sidecars. {error}')
+                    reviewed_subtitles = {index: draft for index, draft in reviewed_subtitles.items()
+                                          if index != source_index}
         report('Copying tracks and encoding selected audio companions…')
         encode_aac = any(codec == 'aac' for _, codec, _ in planned)
         ffmpeg = tool('ffmpeg')
@@ -905,6 +953,12 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             lyric_srt.write_text(caption_tracks.lrc_subrip(lrc, round(Fraction(duration) * 1000)),
                                  encoding='utf-8')
             command.extend(('-i', str(lyric_srt)))
+        text_inputs = {}
+        next_input = 1 + len(apple_inputs) + len(reviewed_inputs) + len(cropped_inputs) + len(ass_inputs) + bool(lyrics)
+        for source_index, (path, _) in prepared_text.items():
+            text_inputs[source_index] = next_input
+            next_input += 1
+            command.extend(('-i', str(path)))
         command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', '0', '-map_metadata', '0', '-c', 'copy'))
         if extension in QUICKTIME_EXTENSIONS:
             # The selected muxer writes ftyp. Do not duplicate the source brand in mdta.
@@ -929,6 +983,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         for index, (stream, codec, replace) in enumerate(planned):
             if index in apple_inputs:
                 command.extend(('-map', f'{apple_inputs[index]}:a:0'))
+            elif stream['index'] in text_inputs:
+                command.extend(('-map', f'{text_inputs[stream["index"]]}:s:0'))
             else:
                 command.extend(('-map', f'0:{alac_replacements.get(stream["index"], stream["index"])}'))
             command.extend((f'-map_metadata:s:{index}', f'0:s:{stream["index"]}'))
@@ -1188,13 +1244,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                  track_metadata=track_metadata)
         colors = {len(planned) + i: ranges for i, (srt, _) in enumerate(reviewed_inputs)
                   if (ranges := reviewed_text_colors(subtitle_cues(srt, 0)))}
-        converted_subrip = {}
+        converted_subrip = {index: prepared_text[stream['index']][1]
+                            for index, (stream, _, _) in enumerate(planned)
+                            if stream['index'] in prepared_text}
         top_positions = {}
         if extension in QUICKTIME_EXTENSIONS:
             for index, (stream, _, _) in enumerate(planned):
                 if stream.get('codec_name') == 'subrip' and expected['streams'][index].get('codec_name') == 'mov_text':
-                    cues = subtitle_cues(source, stream['index'])
-                    converted_subrip[index] = cues
+                    cues = converted_subrip[index]
                     if ranges := reviewed_text_colors(cues):
                         colors[index] = ranges
                     if positions := top_subtitle_timings(cues):
@@ -1226,13 +1283,16 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             cover_hash = hashlib.sha256(hashlib.sha256(package_cover).digest()).hexdigest()
             if source_hash.get(packaged_cover_index) != cover_hash:
                 raise ValueError('The package cover does not match the original attached picture.')
+        reviewed_indices = [written['index'] for written in tracks[len(planned):len(planned) + len(reviewed_inputs)]]
+        converted_indices = [tracks[index]['index'] for index in converted_subrip]
+        written_text = read_subtitle_tracks(partial, converted_indices + reviewed_indices, Path(stage))
         text_packets = None
         for index, ((original, codec, _), written) in enumerate(zip(planned, tracks)):
             if original.get('codec_name') in {'subrip', 'ass', 'ssa'} and written.get('codec_name') == 'mov_text':
                 source_cues = converted_subrip.get(index)
                 if source_cues is None:
                     source_cues = subtitle_cues(source, original['index'])
-                written_cues = subtitle_cues(partial, written['index'])
+                written_cues = written_text[written['index']]
                 if index in top_positions:
                     # FFmpeg's SRT decoder does not expose the tx3g boxes. Those
                     # were read back and verified separately against the cue times.
@@ -1282,7 +1342,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             raise RuntimeError('No input packets could be verified.')
         for (path, _), written in zip(reviewed_inputs, tracks[len(planned):]):
             cues = subtitle_cues(path, 0)
-            if not cues or not subtitle_cues_match(cues, subtitle_cues(partial, written['index'])):
+            if not cues or not subtitle_cues_match(cues, written_text[written['index']]):
                 raise RuntimeError(f'{Path(path).name} changed subtitle text or cue timing.')
         for original, index in mkv_subtitle_inputs:
             cues = subtitle_cues(source, original['index'])
@@ -1334,7 +1394,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if stream.get('codec_name') != 'mov_text' or (lyrics and stream['index'] == lyric_index):
                     continue
                 index = stream['index']
-                cues = subtitle_cues(partial, index)
+                cues = written_text[index] if index in written_text else subtitle_cues(partial, index)
                 if cues.strip():
                     srt = Path(stage) / f'caption-{index}.srt'
                     srt.write_text(cues, encoding='utf-8')
@@ -1345,19 +1405,22 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                         caption_sources[str(srt)] = planned[index][0]
                     elif index - len(planned) < len(reviewed_inputs):
                         caption_sources[str(srt)] = reviewed_inputs[index - len(planned)][1]
-            if not inputs:
-                raise RuntimeError('No nonempty timed-text track was available for CEA encoding.')
-            captioned = Path(stage) / f'with-captions{extension}'
-            attach_caption_files(partial, captioned, inputs, languages, caption_sources, cea_formats,
-                                 subtitle_origins=subtitle_origins)
-            finish_caption_faststart(captioned, partial)
+            if inputs:
+                captioned = Path(stage) / f'with-captions{extension}'
+                attach_caption_files(partial, captioned, inputs, languages, caption_sources, cea_formats,
+                                     subtitle_origins=subtitle_origins)
+                finish_caption_faststart(captioned, partial)
+            else:
+                report('Skipping CEA generation because no timed-text tracks could be embedded.')
         if subtitle_origins is not None:
             order_quicktime_subtitles(partial, original_language, title_languages, subtitle_origins, report)
-        if pgs_tracks:
-            report('Extracting and verifying original bitmap subtitle sidecars…')
+        if pgs_tracks or text_sidecars:
             sidecars = Path(stage) / 'subtitles'
             sidecars.mkdir()
-            manifest = extract_pgs_sidecars(source, before, pgs_tracks, sidecars)
+            manifest = []
+            if pgs_tracks:
+                report('Extracting and verifying original bitmap subtitle sidecars…')
+                manifest = extract_pgs_sidecars(source, before, pgs_tracks, sidecars)
             if bitmap_crop:
                 video = next((track for track in tracks if is_motion_video(track)), None)
                 for entry in manifest:
@@ -1369,6 +1432,17 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if source_index in subtitle_positions and not bitmap_ocr_results:
                     positioned_ttml_from_review(entry, sidecars, reviewed_subtitles[source_index],
                                                 subtitle_positions[source_index], subtitle_crop)
+                if source_index in placement_review_sidecars:
+                    if source_index in reviewed_subtitles:
+                        entry['embedded_placement'] = 'standard'
+                    if not bitmap_ocr_results:
+                        for key, inputs, suffix in (
+                            ('reviewed_srt', original_reviewed_subtitles, '.reviewed.srt'),
+                            ('position_review', original_subtitle_positions, '.reviewed.json'),
+                        ):
+                            output = (sidecars / entry['file']).with_suffix(suffix)
+                            shutil.copyfile(inputs[source_index], output)
+                            entry[key] = output.name
             if pgs_ocr:
                 report('Generating PGS OCR drafts for review…')
                 draft_pgs_subtitles(sidecars, manifest, Path(stage))
@@ -1384,6 +1458,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     for key in ('ocr_unresolved', 'positioned_cues'):
                         if key in result:
                             entry[key] = result[key]
+            for path, entry in text_sidecars:
+                path.rename(sidecars / path.name)
+                manifest.append(entry)
             (sidecars / 'manifest.json').write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
             publish_pgs_export(partial, destination, sidecars)
@@ -1397,6 +1474,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     default_summary = f'\nDefault audio track: {default_index + 1}.' if default_index is not None else ''
     fallback_summary = f'\n{extension[1:].upper()} fallback links verified: {len(links)}.' if links else ''
     subtitle_summary = f'\nVerified bitmap subtitle sidecars: {len(pgs_tracks)}.' if pgs_tracks else ''
+    if text_sidecars:
+        subtitle_summary += f'\nOriginal text tracks kept as verified Matroska subtitle sidecars: {len(text_sidecars)}.'
     if cropped_outputs:
         subtitle_summary += f'\nVerified crop-adjusted PGS tracks: {len(cropped_outputs)}.'
     if ass_outputs:
@@ -1414,6 +1493,151 @@ def subtitle_cues(path, index):
     # Decode both codecs to the same representation, retaining the source timeline.
     return run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-copyts',
                '-i', str(path), '-map', f'0:{index}', '-c:s', 'srt', '-f', 'srt', '-')
+
+
+def read_subtitle_tracks(path, indices, stage):
+    if not indices:
+        return {}
+    with tempfile.TemporaryDirectory(dir=stage) as folder:
+        outputs = {index: Path(folder) / f'{index}.srt' for index in indices}
+        command = [tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-copyts', '-i', str(path)]
+        for index, output in outputs.items():
+            command.extend(('-map', f'0:{index}', '-c:s', 'srt', str(output)))
+        run(*command)
+        return {index: output.read_text(encoding='utf-8') for index, output in outputs.items()}
+
+
+def serialize_subrip_overlaps(cues):
+    """Write one cue for each interval where the same source text is visible."""
+    events = {}
+    for order, block in enumerate(cues.strip('\n').split('\n\n')):
+        _, timing, text = block.split('\n', 2)
+        start, end = map(subtitle_millis, timing.split(' --> '))
+        if start >= end:
+            raise ValueError('A subtitle cue has a nonpositive duration.')
+        events.setdefault(start, ([], []))[0].append((order, text))
+        events.setdefault(end, ([], []))[1].append(order)
+    active, intervals = {}, []
+    has_overlap = False
+    prior = None
+    for time, (starting, ending) in sorted(events.items()):
+        if active:
+            texts = [active[order] for order in sorted(active)]
+            has_overlap |= len(texts) > 1
+            if len(texts) > 1 and any(r'{\an' in text for text in texts):
+                raise ValueError('Overlapping cues include explicit subtitle placement.')
+            intervals.append((prior, time, '\n'.join(texts)))
+        for order in ending:
+            del active[order]
+        active.update(starting)
+        prior = time
+    if not has_overlap:
+        return cues
+
+    def timestamp(value):
+        seconds, millis = divmod(value, 1000)
+        minutes, seconds = divmod(seconds, 60)
+        hours, minutes = divmod(minutes, 60)
+        return f'{hours:02}:{minutes:02}:{seconds:02},{millis:03}'
+
+    return '\n\n'.join(f'{index}\n{timestamp(start)} --> {timestamp(end)}\n{text}'
+                       for index, (start, end, text) in enumerate(intervals, 1)) + '\n\n'
+
+
+def preflight_text_tracks(source, streams, stage, report, video_size, muxer, confirm_standard_placement=None):
+    # Extract in one read of the movie and retain the original packets for fallback.
+    ffmpeg = tool('ffmpeg')
+    extracted = stage / 'original-text.mks'
+    command = (ffmpeg, '-v', 'error', '-xerror', '-nostdin', '-copyts')
+    mapping = [item for stream in streams for item in ('-map', f'0:{stream["index"]}')]
+    run(*command, '-i', str(source), *mapping, '-c', 'copy', '-default_mode',
+        'passthrough', '-avoid_negative_ts', 'disabled', '-f', 'matroska', str(extracted))
+    originals = pgs_packet_info(source)
+    prepared, sidecars = {}, []
+
+    def packet_contents(packets):
+        return [(packet.get('pts_time'), packet.get('duration_time'), packet.get('data_hash'))
+                for packet in packets]
+
+    for index, stream in enumerate(streams):
+        source_index = stream['index']
+        number = source_index + 1
+        original = stage / f'track-{number}.mks'
+        flags = '+'.join(flag for flag, enabled in stream['disposition'].items() if enabled)
+        run(*command, '-i', str(extracted), '-map', f'0:{index}', '-c', 'copy',
+            '-disposition:s:0', flags or '0', '-default_mode', 'passthrough',
+            '-avoid_negative_ts', 'disabled', '-f', 'matroska', str(original))
+        written = probe(original)['streams'][0]
+        if (packet_contents(originals.get(source_index, [])) != packet_contents(pgs_packet_info(original).get(0, []))
+                or any(stream.get(key) != written.get(key) for key in ('codec_name', 'extradata_hash', 'disposition'))
+                or any(user_tags(stream).get(key) != user_tags(written).get(key) for key in ('title', 'language'))):
+            raise RuntimeError(f'Could not verify the original packets and metadata for subtitle track {number}.')
+        cues = ''
+        try:
+            cues = subtitle_cues(original, 0)
+            if not cues.strip():
+                raise ValueError('The source has no decodable subtitle cues.')
+            text_input = original
+            colors, top = {}, set()
+            if stream['codec_name'] == 'subrip':
+                normalized = serialize_subrip_overlaps(cues)
+                if normalized != cues:
+                    text_input = stage / f'prepared-{number}.srt'
+                    text_input.write_text(normalized, encoding='utf-8')
+                    cues = normalized
+                colors, top = reviewed_text_colors(cues), top_subtitle_timings(cues)
+            verify_timed_text_preview(text_input, cues, stage, muxer, video_size, {}, None, colors, top)
+        except (RuntimeError, ValueError) as error:
+            entry = {'source_stream_index': source_index, 'file': original.name, 'codec': stream['codec_name'],
+                     'language': user_tags(stream).get('language', 'und'),
+                     'title': user_tags(stream).get('title', ''),
+                     'disposition': stream['disposition'], 'timed_text_error': str(error)}
+            if confirm_standard_placement and stream['codec_name'] == 'subrip' and TOP_SUBTITLE_CUE.search(cues):
+                try:
+                    standard = serialize_subrip_overlaps(TOP_SUBTITLE_CUE.sub(r'\1', cues))
+                    standard_input = stage / f'standard-{number}.srt'
+                    standard_input.write_text(standard, encoding='utf-8')
+                    if (standard_placement_verifies(standard_input, standard, stage, muxer, video_size)
+                            and confirm_standard_placement(stream)):
+                        prepared[source_index] = standard_input, standard
+                        entry['embedded_placement'] = 'standard'
+                except ValueError:
+                    pass
+            if source_index in prepared:
+                report(f'Embedding text track {number} with standard placement and keeping its original as a sidecar.')
+            else:
+                report(f'Keeping text track {number} as a Matroska subtitle sidecar. {error}')
+            sidecars.append((original, entry))
+        else:
+            prepared[source_index] = text_input, cues
+    return prepared, sidecars
+
+
+def standard_placement_verifies(path, cues, stage, muxer, video_size):
+    try:
+        verify_timed_text_preview(path, cues, stage, muxer, video_size, {}, None, reviewed_text_colors(cues))
+    except (RuntimeError, ValueError):
+        return False
+    return True
+
+
+def verify_timed_text_preview(source, cues, stage, muxer, video_size, positions, crop, colors, top=None):
+    if not cues.strip():
+        raise ValueError('The source has no decodable subtitle cues.')
+    with tempfile.TemporaryDirectory(dir=stage) as folder:
+        preview = Path(folder) / 'preview.mp4'
+        run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-copyts', '-i', str(source),
+            '-map', '0:s:0', '-c:s', 'mov_text', '-tag:s:0', 'tx3g',
+            '-avoid_negative_ts', 'disabled', '-f', muxer, str(preview))
+        if positions or colors or top:
+            if video_size is None:
+                raise ValueError('Styled or positioned timed text requires a video track.')
+            position_reviewed_subtitles(preview, positions, tool('qt-faststart'), crop,
+                                        {0: colors} if colors else {}, {0: top} if top else {}, video_size)
+        written = subtitle_cues(preview, 0)
+        expected = TOP_SUBTITLE_CUE.sub(r'\1', cues) if top else cues
+        if not subtitle_cues_match(expected, written):
+            raise ValueError('Timed text changes subtitle text, style or timing.')
 
 
 def comparable_subtitle_styles(cues):
@@ -1551,12 +1775,15 @@ def reviewed_text_colors(cues):
     return results
 
 
-def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=None, top_positions=None):
+def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=None, top_positions=None,
+                                video_size=None):
     movie = probe(path)
-    video = next((stream for stream in movie['streams'] if is_motion_video(stream)), None)
-    if video is None:
-        raise RuntimeError('Positioned timed text requires a video track.')
-    width, height = video['width'], video['height']
+    if video_size is None:
+        video = next((stream for stream in movie['streams'] if is_motion_video(stream)), None)
+        if video is None:
+            raise RuntimeError('Positioned timed text requires a video track.')
+        video_size = video['width'], video['height']
+    width, height = video_size
     if not (0 < width < 32768 and 0 < height < 32768):
         raise RuntimeError('The video dimensions are outside the timed-text coordinate range.')
     tracks, expected = {}, {}
@@ -4765,7 +4992,10 @@ def main(source_path=None):
                         bitmap_crop=bitmap_crop, positioned_ass=positioned_ass, lyrics=lyrics,
                         cea_companions=cea_companions, mkv_subtitle_codec=mkv_subtitle_codec,
                         flac_tracks=flac_tracks, track_order=track_order, alac_replacements=alac_replacements,
-                        matrix_tracks=matrix_tracks)
+                        matrix_tracks=matrix_tracks, confirm_text_sidecars=confirm_text_subtitle_sidecars,
+                        confirm_standard_placement=confirm_standard_subtitle_placement)
+        if message is None:
+            return
         if not preset:
             save = dialog('return button returned of (display dialog (item 1 of argv) '
                           'buttons {"No", "Save Preset"} default button "No" cancel button "No")',
@@ -4788,6 +5018,49 @@ def main(source_path=None):
     finally:
         LOG.info('Session ended.')
         close_run_log(log_handler)
+
+
+def confirm_text_subtitle_sidecars(entries):
+    details = '\n'.join(f'Track {entry["source_stream_index"] + 1} ({entry["language"]})'
+                        for entry in entries)
+    choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                    'buttons {"Cancel", "Save with Sidecars"} default button "Save with Sidecars" '
+                    'cancel button "Cancel")',
+                    f'These subtitle tracks cannot be verified as MP4 or MOV timed text:\n\n{details}\n\n'
+                    'Keep their originals in subtitle sidecars and embed the tracks that passed?')
+    return choice == 'Save with Sidecars'
+
+
+def confirm_standard_subtitle_placement(stream):
+    tags = user_tags(stream)
+    label = tags.get('title') or tags.get('language', 'und')
+    choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                    'buttons {"Keep as Sidecar", "Use Standard Placement"} '
+                    'default button "Keep as Sidecar" cancel button "Keep as Sidecar")',
+                    f'Track {stream["index"] + 1} ({label}) can be embedded with standard placement. '
+                    'Its text, styling and timing passed verification with this change. '
+                    'The original will be saved as a sidecar.')
+    return choice == 'Use Standard Placement'
+
+
+def cover_for_quicktime_package(source, movie):
+    pictures = [stream for stream in movie['streams'] if stream.get('disposition', {}).get('attached_pic')]
+    if len(pictures) != 1:
+        return None
+    picture = pictures[0]
+    if any(same_container(movie, extension) for extension in QUICKTIME_EXTENSIONS):
+        candidate = library.read_apple_tags(source).get(b'covr', b'')
+    elif picture.get('codec_name') in {'mjpeg', 'png'}:
+        ffmpeg = tool('ffmpeg')
+        result = subprocess.run((ffmpeg, '-v', 'error', '-nostdin', '-i', str(source),
+                                 '-map', f'0:{picture["index"]}', '-frames:v', '1', '-c', 'copy',
+                                 '-f', 'image2pipe', '-'), capture_output=True)
+        if result.returncode:
+            raise command_failure(ffmpeg, result.returncode, result.stderr.decode(errors='replace'))
+        candidate = result.stdout
+    else:
+        return None
+    return candidate if candidate.startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')) else None
 
 
 def trash_original(source, revision):
@@ -5204,13 +5477,7 @@ def run_native_job(job, batch=False):
                 if not cea:
                     progress('Continuing with timed text because CEA encoding is unavailable.')
             package = job.get('package', False)
-            package_cover = None
-            pictures = [stream for stream in movie['streams'] if stream.get('disposition', {}).get('attached_pic')]
-            if package and quicktime and len(pictures) == 1 and any(
-                    same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS):
-                candidate = library.read_apple_tags(source).get(b'covr', b'')
-                if candidate.startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')):
-                    package_cover = candidate
+            package_cover = cover_for_quicktime_package(source, movie) if package and quicktime else None
             work = stage / 'remux'
             work.mkdir()
             target = (work / f'{destination.stem} - remux{extension}' if overwrite
@@ -5222,7 +5489,8 @@ def run_native_job(job, batch=False):
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
                             exclude_subtitles=not include,
                             update_progress=fraction, bitmap_ocr_results=bitmap_results, package_cover=package_cover,
-                            sort_tracks=True)
+                            sort_tracks=True, confirm_standard_placement=(
+                                None if batch else confirm_standard_subtitle_placement))
             fraction(0.9)
             if package:
                 stage_name = 'Preparing library metadata and artwork'

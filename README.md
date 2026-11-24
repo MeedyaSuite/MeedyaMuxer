@@ -233,6 +233,12 @@ The app recognizes MPEG-H/360 Reality Audio, Apple APAC/ASAF, Eclipsa Audio/IAMF
 
 MP4 outputs place the movie index at the front. TrueHD is retained through FFmpeg's experimental MP4 muxing support and verified as a copied track. Player support varies. With confirmation, SubRip tracks are converted to MP4 timed text and checked for cue text and timing. For MP4 and MOV, standard top-centre SubRip cues marked `{\an8}` are written as per-cue QuickTime timed-text boxes. Ordinary cues in those tracks use a bottom box. The app verifies cue text, timing and placement data before saving. MP4 may mark the first subtitle as default if the source had no default. MLP, other bitmap subtitles, ASS/SSA subtitles and attachments still require MKV in this tool.
 
+### Text subtitles in MP4 and MOV
+
+Before copying video and audio, the app converts the source text tracks on their own and verifies the result. Overlapping SubRip cues with ordinary placement are split at their start and end times so both lines remain visible during the overlap. If text, style or timing cannot be verified, or overlapping cues have explicit placement, the app keeps the original track in a packet-verified `.mks` file beside the export. **Advanced** asks before saving with these sidecars. **Remux Now** and **Run Queue** save them automatically and list the affected tracks in the Run Log. The sidecar manifest records the language, flags and reason for each fallback.
+
+In **Advanced** and **Remux Now**, **Use Standard Placement** appears for a specific subtitle track only if its original placement fails and a second check verifies its text, styles and timing with standard placement. The choice applies to that track for the current export. Its original remains in the sidecars, including the reviewed SRT and placement data when supplied for a bitmap track. Compatible tracks keep their placement. **Run Queue** keeps affected originals as sidecars without prompting.
+
 ### Bitmap subtitles
 
 When exporting an MKV with PGS, VobSub or DVB-SUB to MP4 or MOV, choose **Save Bitmap Sidecars** to keep the originals beside the output. PGS uses SUP. VobSub and DVB-SUB use subtitle-only Matroska files so their codec configuration is included. The app verifies the packet payloads and timestamps and records language, titles and flags in a manifest. External subtitle support varies by player.
