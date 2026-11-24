@@ -22,6 +22,7 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 - Offer Title Case names for audio and separate subtitle or caption tracks. Keep current titles by default. Use editable native language labels and conventional regional names where available, and preserve established spellings such as AAC, DTS-HD and TrueHD.
 - Treat stereo as implicit in generated audio titles. Keep Mono and other channel layouts visible.
 - Name video tracks by resolution and detected HDR variants, such as `4K UHD (Dolby Vision / HDR10+)`.
+- Analyse HDR per video track and, on request, convert HEVC video without re-encoding: add generated Dolby Vision 8.1 from HDR10+ or HDR10, remove Dolby Vision, or remove HDR10+. Conversions are opt-in, the generated metadata is labelled as an approximation, and the result is verified per sample. HLG to Dolby Vision 8.4 is separate future work.
 - Offer a verified update at the existing path for same-container MKV, MP4 and MOV edits. Prefer a title-only metadata edit when possible, and stage a remux when needed. Require the user to choose replacement explicitly.
 - Offer SubRip conversion to MP4 timed text and verify subtitle text and cue timing.
 - Preserve PGS, VobSub and DVB-SUB images and timing in verified sidecars. Offer a crop-adjusted PGS companion when the images and windows fit the new canvas, as a sidecar for MP4 or an extra track for MKV. Offer OCR drafts for review and accept proofread SRT as verified MP4 timed text with positioning, plus positioned TTML and ASS exports.
@@ -54,6 +55,8 @@ Keep the macOS app and Terminal launcher on the same verification worker. The so
 ## What counts as done
 
 A remux matches the selected container and retains copied compressed packets, track start offsets, and the chapter and metadata properties covered by verification. Companion tracks pass their AAC or ALAC checks, and MP4 fallback references point to the intended tracks. If verification fails, the app leaves the input intact and reports the run log. After a successful export or package, it offers to open the output folder.
+
+An HDR conversion rewrites only the HEVC metadata. Packet timing, picture data and every other track stay identical, and the output must carry exactly the HDR signalling that was requested. Otherwise nothing is published.
 
 A join preserves compressed packets in the selected clip order, within-clip sync and chapter metadata. Publish only after verification passes. Support for changes to picture geometry or audio layout across a seam requires codec, container and player evidence.
 
