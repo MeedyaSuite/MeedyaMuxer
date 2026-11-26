@@ -1,4 +1,8 @@
 #!/usr/bin/python3
+# Run media inspection, remuxing, joining and metadata workflows for the macOS app.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+# Reference: https://ffmpeg.org/ffmpeg-codecs.html
+
 """Local macOS GUI for verified remuxing and audio companions."""
 from copy import deepcopy
 from fractions import Fraction
@@ -11,6 +15,7 @@ import hashlib
 from itertools import zip_longest
 import json
 import logging
+import math
 import os
 import re
 import shlex
@@ -37,6 +42,7 @@ import video_preservation as stereo_video
 LOG = logging.getLogger('MacRemuxHelper')
 
 
+# Open a log for one job and direct crash traces to the same file.
 def start_run_log():
     folder = Path.home() / 'Library' / 'Logs' / 'MacRemuxHelper'
     try:
@@ -54,6 +60,7 @@ def start_run_log():
     return Path(name), handler
 
 
+# Detach and close the job handler so later jobs get independent logs.
 def close_run_log(handler):
     faulthandler.disable()
     LOG.removeHandler(handler)
@@ -61,12 +68,14 @@ def close_run_log(handler):
     handler.close()
 
 
+# Keep the traceback in the run log and expose the failing stage to the caller.
 def report_failure(stage, error):
     LOG.error('%s failed', stage, exc_info=(type(error), error, error.__traceback__))
     print(f'{stage} failed: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
     traceback.print_exception(type(error), error, error.__traceback__)
 
 
+# Format a tool exit status and its stderr without treating a signal as a normal exit.
 def command_failure(executable, status, stderr):
     if status < 0:
         try:
@@ -80,11 +89,13 @@ def command_failure(executable, status, stderr):
     return RuntimeError(f'{Path(executable).name} {result}.' + (f'\n{detail}' if detail else ''))
 
 
+# Send a user-facing status line to both the job log and the app transcript.
 def progress(message):
     LOG.info('%s', message)
     print(message, flush=True)
 
 
+# Find an executable in the ordered trusted directories, or return no match.
 def find_tool(name, directories):
     for directory in directories:
         path = Path(directory, name)
@@ -93,6 +104,7 @@ def find_tool(name, directories):
     return None
 
 
+# Resolve a required tool and fail early when it is missing. Prefer bundled MediaInfo.
 def tool(name):
     directories = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')
     if name == 'mediainfo':
@@ -108,6 +120,7 @@ def tool(name):
     return path
 
 
+# Find the FDK-enabled FFmpeg independently of the general remux binary.
 def fdk_ffmpeg():
     script = Path(__file__).resolve()
     bundled = script.parent.parent / 'MacOS' / 'ffmpeg-fdk'
@@ -120,11 +133,13 @@ def fdk_ffmpeg():
     return tool('ffmpeg')
 
 
+# Clamp saved FDK VBR settings to the range the encoder accepts.
 def fdk_vbr_mode():
     mode = os.environ.get('MEEDYA_FDK_VBR', '3')
     return mode if mode in ('1', '2', '3', '4', '5') else '3'
 
 
+# Capture tool output and turn a failed exit into an exception containing its diagnostics.
 def run(*args):
     result = subprocess.run(args, capture_output=True, text=True)
     if result.returncode:
@@ -132,6 +147,7 @@ def run(*args):
     return result.stdout
 
 
+# Read FFprobe JSON and restore QuickTime characteristics that it does not expose directly.
 def probe(path):
     media = json.loads(run(tool('ffprobe'), '-v', 'error', '-show_streams',
                            '-show_stream_groups', '-show_chapters', '-show_format',
@@ -174,6 +190,7 @@ def probe(path):
     return media
 
 
+# Hash encoded packets by stream to check copied media without decoding it.
 def packet_hashes(path):
     command = [tool('ffprobe'), '-v', 'error', '-show_packets',
                '-show_entries', 'packet=stream_index,data_hash',
@@ -192,6 +209,7 @@ def packet_hashes(path):
     return {index: digest.hexdigest() for index, digest in hashes.items()}
 
 
+# Hash decoded PCM so equivalent lossless encodings can be compared.
 def decoded_pcm_hash(path, index, codec='pcm_s32le', audio_filter=None, decoder=None):
     filters = ('-af', audio_filter) if audio_filter else ()
     decoder_option = (f'-c:{index}', decoder) if decoder else ()
@@ -202,6 +220,7 @@ def decoded_pcm_hash(path, index, codec='pcm_s32le', audio_filter=None, decoder=
     return digest
 
 
+# Normalize tag keys while excluding values that muxers regenerate.
 def user_tags(data):
     generated = {'encoder', 'duration', 'bps', 'number_of_frames', 'number_of_bytes',
                  '_statistics_writing_app', '_statistics_writing_date_utc', '_statistics_tags',
@@ -209,11 +228,13 @@ def user_tags(data):
     return {k.lower(): v for k, v in data.get('tags', {}).items() if k.lower() not in generated}
 
 
+# Drop routine default service information before comparing playback metadata.
 def significant_side_data(stream):
     return [item for item in stream.get('side_data_list', [])
             if item != {'side_data_type': 'Audio Service Type', 'service_type': 0}]
 
 
+# Normalize representation differences before comparing HDR or other side data.
 def comparable_side_data(item, quantize_mastering=False):
     if item.get('side_data_type') != 'Mastering display metadata':
         return item
@@ -232,6 +253,7 @@ def comparable_side_data(item, quantize_mastering=False):
     return result
 
 
+# Resolve QuickTime chapter references so their internal streams are not treated as captions.
 def chapter_index_streams(path, movie):
     if not movie.get('chapters') or 'mov' not in movie['format']['format_name'].split(','):
         return set()
@@ -263,6 +285,7 @@ def side_data_key(items):
     return sorted(json.dumps(item, sort_keys=True, default=str) for item in items)
 
 
+# Compare expected and written tracks before publication, including playback-affecting fields.
 def verify_metadata(before, after, verify_fallbacks_separately=False):
     old, new = before['streams'], after['streams']
     if len(old) != len(new):
@@ -275,6 +298,7 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
         and 'mov' in after['format'].get('format_name', '').split(','))
     for source, output in zip(old, new):
         prefix = f'Track {source["index"] + 1}'
+        # Extract native signaling used by the output verification step.
         def side_data(stream, quantize=False):
             items = [comparable_side_data(item, quantize) for item in significant_side_data(stream) if not (
                 verify_fallbacks_separately and item.get('side_data_type', '').casefold() == 'fallback track')]
@@ -318,6 +342,7 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
     return new
 
 
+# Find timestamp-only chapter labels that can be replaced with readable chapter names.
 def timestamp_chapter_titles(movie):
     names = {}
     for index, chapter in enumerate(movie.get('chapters', [])):
@@ -334,6 +359,7 @@ def timestamp_chapter_titles(movie):
     return names
 
 
+# Check track start and duration within the destination clock’s precision.
 def verify_track_offset(source, output):
     if (source['codec_type'] not in {'audio', 'video', 'subtitle'}
             or source.get('disposition', {}).get('attached_pic')):
@@ -356,6 +382,7 @@ MEDIA_MUXERS = {'.mkv': 'matroska', '.mp4': 'mp4', '.mov': 'mov'}
 BITMAP_SUBTITLE_CODECS = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}
 
 
+# Explain which native stereoscopic signals cannot survive the chosen container.
 def stereo_export_blockers(movie, extension):
     if extension not in QUICKTIME_EXTENSIONS or any(same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS):
         return []
@@ -372,6 +399,7 @@ def stereo_export_blockers(movie, extension):
     return blockers
 
 
+# Reject exports that would silently lose native video relationships.
 def check_native_video_compatibility(path, movie, extension):
     if extension in QUICKTIME_EXTENSIONS and same_container(movie, '.mkv'):
         if any(relationships or 0x7670 in fields or 0x53b9 in fields
@@ -383,6 +411,7 @@ def check_native_video_compatibility(path, movie, extension):
             raise RuntimeError('This MP4 has native stereoscopic metadata that cannot be mapped losslessly to MKV.')
 
 
+# Retrieve the decoder’s configuration bytes independently of picture packets.
 def video_extradata(path, index):
     value = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index),
                            '-show_data', '-show_entries', 'stream=extradata', '-of', 'json', str(path)))
@@ -391,6 +420,7 @@ def video_extradata(path, index):
                                   for line in dump.splitlines() if ':' in line))
 
 
+# Group Matroska laces when one source container exposes packets differently.
 def laced_packet_groups(path, indices):
     groups = {index: [] for index in indices}
     previous = {}
@@ -421,6 +451,7 @@ def laced_packet_groups(path, indices):
     return groups
 
 
+# Compare decoder configuration and presentation signals for copied video tracks.
 def verify_video_signals(source, destination, before, after, planned, expected):
     pairs = [(original, written) for (original, _, _), written in zip(planned, after['streams'])
              if is_motion_video(original)]
@@ -499,6 +530,7 @@ def verify_video_signals(source, destination, before, after, planned, expected):
                     side['type'] = old_side['type']
 
 
+# Reject unsupported track and container combinations before staging the export.
 def check_mux_compatibility(movie, extension, pgs_sidecars=False):
     if extension == '.mkv' and any(stream.get('codec_tag_string') in {'c608', 'c708'}
                                   for stream in movie['streams']):
@@ -526,6 +558,7 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False):
                 raise RuntimeError(f'MOV cannot copy {" or ".join(blocked)} with FFmpeg. Use MP4 or MKV.')
 
 
+# Recover a final ALAC packet duration from sample count when the muxer omits it.
 def alac_final_packet_duration(source, stream):
     # Matroska can omit ALAC packet durations. MP4 needs the final
     # sample's true duration or its edit list may hide that sample.
@@ -540,6 +573,7 @@ def alac_final_packet_duration(source, stream):
     raise ValueError('Could not determine the copied ALAC track’s final sample duration.')
 
 
+# Find the edit needed to preserve both encoder priming and a positive audio start offset.
 def delayed_aac_start(source, stream):
     if Fraction(stream.get('start_time') or '0') <= 0:
         return None
@@ -557,6 +591,7 @@ def delayed_aac_start(source, stream):
     return None
 
 
+# Verify timing and boundaries of re-encoded audio before accepting a companion.
 def verify_contiguous_audio(path, stream):
     command = (tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
                '-show_frames', '-show_entries', 'frame=best_effort_timestamp_time,nb_samples',
@@ -586,6 +621,7 @@ def verify_contiguous_audio(path, stream):
                     process.terminate()
 
 
+# Write Apple-encoded ALAC into a temporary file for separate PCM verification.
 def stage_apple_alac(source, stream, target, stage):
     verify_contiguous_audio(source, stream)
     pcm = stage / f'pcm-{stream["index"]}.caf'
@@ -599,6 +635,7 @@ def stage_apple_alac(source, stream, target, stage):
     return encoded
 
 
+# Check the actual container reported by FFprobe rather than relying on the extension.
 def verify_container(movie, extension, label='Output'):
     if not same_container(movie, extension):
         reported = movie['format']['format_name']
@@ -608,12 +645,14 @@ def verify_container(movie, extension, label='Output'):
 TRACK_TITLE_TYPES = {'video': 'Video', 'audio': 'Audio', 'subtitle': 'Subtitles and Captions'}
 
 
+# Read both legacy all-or-none presets and individual track categories.
 def title_types(value):
     if isinstance(value, bool):
         return set(TRACK_TITLE_TYPES) if value else set()
     return {kind for kind in value if kind in TRACK_TITLE_TYPES}
 
 
+# Offer only track types in the input, with application defaults preselected.
 def choose_title_types(movie):
     available = {track['codec_type'] for track in movie['streams'] if
                  is_motion_video(track) or track['codec_type'] in {'audio', 'subtitle'}}
@@ -637,13 +676,53 @@ def choose_title_types(movie):
     return {kind for kind, label in labels.items() if label in answer.split(',')}
 
 
+# Offer separate caption formats and distinguish cancellation from choosing neither.
+def choose_cea_formats(embedded):
+    labels = {'608': 'CEA-608', '708': 'CEA-708'}
+    defaults = set(os.getenv('MEEDYA_CEA_DEFAULTS', '').split(','))
+    prompt = ('Embed CEA in compatible video? Existing embedded CEA is checked across the full video.'
+              if embedded else 'Create separate CEA tracks from timed text? This requires GStreamer. '
+              'CEA uses standard placement and does not carry bitmap cue positions or colours.')
+    answer = dialog(
+        'set AppleScript\'s text item delimiters to ","\n'
+        'set choices to text items of (item 1 of argv)\n'
+        'set defaults to {}\n'
+        'if item 2 of argv is not "" then set defaults to text items of (item 2 of argv)\n'
+        'set picked to choose from list choices with prompt (item 3 of argv) '
+        'OK button name "Continue" default items defaults with multiple selections allowed and empty selection allowed\n'
+        'if picked is false then return "CANCEL"\n'
+        'return picked as text',
+        ','.join(labels.values()), ','.join(label for number, label in labels.items() if number in defaults),
+        prompt + ' Clear both selections to skip CEA generation.')
+    if answer is None or answer == 'CANCEL':
+        return None
+    return [int(number) for number, label in labels.items() if label in answer.split(',')]
+
+
+# Translate FFmpeg progress records into a bounded job fraction and phase-specific statistics.
+def read_mux_progress(lines, duration, hdr_share, update_progress, report_statistics):
+    fields = {}
+    for line in lines:
+        key, _, value = line.strip().partition('=')
+        if key in {'speed', 'total_size', 'out_time_us'}:
+            fields[key] = value.strip()
+        if key == 'out_time_us' and duration > 0 and value.lstrip('-').isdigit():
+            fraction = max(0, int(value) / 1_000_000 / duration)
+            update_progress(min(0.75, hdr_share + fraction * (0.75 - hdr_share)))
+        if key == 'progress':
+            if report_statistics and fields:
+                report_statistics('Copying and encoding tracks', fields)
+            fields = {}
+
+
+# Plan, stage and verify a same- or cross-container export before publishing it.
 def remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
           alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, package_cover=None, sort_tracks=False,
           confirm_text_sidecars=None, confirm_standard_placement=None,
-          hdr_conversions=None):
+          hdr_conversions=None, report_statistics=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -872,7 +951,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         'MKV text companion': mkv_subtitle_codec,
         'Positioned ASS': {index + 1: str(path) for index, path in (positioned_ass or {}).items()},
         'LRC lyrics': [str(lyrics[0]), lyrics[1]] if lyrics else None,
-        'HDR conversions': {index + 1: hdr_metadata.describe_ops(ops) for index, ops in sorted(hdr_conversions.items())},
+        'HDR conversions': {index + 1: hdr_metadata.describe_ops(ops, hdr_analysis[index]) for index, ops in sorted(hdr_conversions.items())},
     }
     report('Selected remux options\n' + '\n'.join(
         f'  {label}: {json.dumps(value, ensure_ascii=False)}' for label, value in selections.items()))
@@ -999,7 +1078,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             command.extend(('-i', str(path)))
         hdr_staged, hdr_inputs = {}, {}
         hdr_share = 0.3 if hdr_conversions else 0
+        if hdr_conversions and report_statistics:
+            report_statistics('Preparing HDR video tracks')
         for position, (index, ops) in enumerate(sorted(hdr_conversions.items())):
+            # Map one video track’s staging progress into the shared job fraction.
             def hdr_update(value, position=position):
                 if update_progress:
                     update_progress(hdr_share * (position + value) / len(hdr_conversions))
@@ -1121,7 +1203,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 command.extend((f'-metadata:s:{index}', f'source_creation_time={source_tags["creation_time"]}'))
             renamed = video_titles.get(stream['index'])
             if stream['index'] in hdr_staged:
-                # Converted video is always named after what it now carries, with "Generated" visible.
+                # Converted video is always named after what it now carries, with format names only.
                 variants = hdr_metadata.title_variants(hdr_staged[stream['index']]['result'])
                 label = video_resolution_label(stream['width'], stream['height'])
                 renamed = f'{label} ({" / ".join(variants)})' if variants else label
@@ -1266,16 +1348,17 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 command.extend(('-strict', 'unofficial'))
         if update_progress:
             duration = float(before['format'].get('duration') or 0)
+            if report_statistics:
+                report_statistics('Copying and encoding tracks')
             with tempfile.TemporaryFile(mode='w+t') as errors:
                 with subprocess.Popen((*command, '-progress', 'pipe:1', '-nostats', '-f', muxer, '-n', str(partial)),
                                       stdout=subprocess.PIPE, stderr=errors, text=True) as process:
-                    for line in process.stdout:
-                        key, _, value = line.strip().partition('=')
-                        if key == 'out_time_us' and duration > 0 and value.lstrip('-').isdigit():
-                            update_progress(min(0.75, hdr_share + max(0, int(value) / 1_000_000 / duration) * (0.75 - hdr_share)))
+                    read_mux_progress(process.stdout, duration, hdr_share, update_progress, report_statistics)
                     if status := process.wait():
                         errors.seek(0)
                         raise command_failure(command[0], status, errors.read())
+            if report_statistics:
+                report_statistics('Verifying tracks and preparing output')
             update_progress(0.75)
         else:
             run(*command, '-f', muxer, '-n', str(partial))
@@ -1443,6 +1526,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             original, = probe(path)['streams']
             source_packets = pgs_packet_info(path).get(original['index'], [])
             output_packets = muxed_subtitle_packets.get(written['index'], [])
+            # Reduce media packets to the fields needed for the preservation comparison.
             def payload(packets):
                 return [tuple(packet.get(key) for key in ('pts_time', 'duration_time', 'data_hash'))
                         for packet in packets]
@@ -1575,12 +1659,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             f'{flac_summary}{subtitle_summary}\n{destination}')
 
 
+# Decode one subtitle stream to SRT for text and timing comparison.
 def subtitle_cues(path, index):
     # Decode both codecs to the same representation, retaining the source timeline.
     return run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-copyts',
                '-i', str(path), '-map', f'0:{index}', '-c:s', 'srt', '-f', 'srt', '-')
 
 
+# Read several subtitle tracks without changing their original order.
 def read_subtitle_tracks(path, indices, stage):
     if not indices:
         return {}
@@ -1620,6 +1706,7 @@ def serialize_subrip_overlaps(cues):
     if not has_overlap:
         return cues
 
+    # Normalize timestamp values for this pass so arithmetic uses consistent units.
     def timestamp(value):
         seconds, millis = divmod(value, 1000)
         minutes, seconds = divmod(seconds, 60)
@@ -1630,6 +1717,7 @@ def serialize_subrip_overlaps(cues):
                        for index, (start, end, text) in enumerate(intervals, 1)) + '\n\n'
 
 
+# Check timed-text conversion on a small subtitle-only stage before copying media.
 def preflight_text_tracks(source, streams, stage, report, video_size, muxer, confirm_standard_placement=None):
     # Extract in one read of the movie and retain the original packets for fallback.
     ffmpeg = tool('ffmpeg')
@@ -1641,6 +1729,7 @@ def preflight_text_tracks(source, streams, stage, report, video_size, muxer, con
     originals = pgs_packet_info(source)
     prepared, sidecars = {}, []
 
+    # Compare subtitle packet timestamps, durations and payload hashes before allowing a sidecar.
     def packet_contents(packets):
         return [(packet.get('pts_time'), packet.get('duration_time'), packet.get('data_hash'))
                 for packet in packets]
@@ -1699,6 +1788,7 @@ def preflight_text_tracks(source, streams, stage, report, video_size, muxer, con
     return prepared, sidecars
 
 
+# Allow standard placement only when a second conversion check passes.
 def standard_placement_verifies(path, cues, stage, muxer, video_size):
     try:
         verify_timed_text_preview(path, cues, stage, muxer, video_size, {}, None, reviewed_text_colors(cues))
@@ -1707,6 +1797,7 @@ def standard_placement_verifies(path, cues, stage, muxer, video_size):
     return True
 
 
+# Verify decoded text, cue timing and the requested formatting from the preview.
 def verify_timed_text_preview(source, cues, stage, muxer, video_size, positions, crop, colors, top=None):
     if not cues.strip():
         raise ValueError('The source has no decodable subtitle cues.')
@@ -1758,6 +1849,7 @@ def comparable_subtitle_styles(cues):
     return result
 
 
+# Compare normalized cue text, style and timestamps.
 def subtitle_cues_match(source, output):
     if source == output:
         return True
@@ -1765,6 +1857,7 @@ def subtitle_cues_match(source, output):
     return expected is not None and expected == comparable_subtitle_styles(output)
 
 
+# Read the raw timed-text samples and optional display boxes for one stream.
 def timed_text_packets(path, track):
     data = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(track),
                           '-show_packets', '-show_entries', 'packet=pos,size,pts_time,duration_time',
@@ -1782,6 +1875,7 @@ def timed_text_packets(path, track):
     return visible
 
 
+# Interpret one timed-text sample’s display rectangle in its subtitle canvas.
 def subtitle_rectangle(canvas, box, video_size, crop=None):
     w, h = canvas
     x, y, box_width, box_height = box
@@ -1805,13 +1899,16 @@ TOP_SUBTITLE_CUE = re.compile(
     r'(?m)^(\d+:\d{2}:\d{2},\d{3} --> \d+:\d{2}:\d{2},\d{3}\n)\{\\an8\}')
 
 
+# Read an SRT timestamp as an integer number of milliseconds.
 def subtitle_millis(value):
     hours, minutes, rest = value.split(':')
     seconds, fraction = rest.split(',')
     return ((int(hours) * 60 + int(minutes)) * 60 + int(seconds)) * 1000 + int(fraction)
 
 
+# Trim generated caption inputs to the movie boundary without editing the source subtitles.
 def clip_generated_caption_cues(cues, limit):
+    # Format milliseconds in SRT syntax for each clipped cue.
     def clock(value):
         seconds, millis = divmod(value, 1000)
         minutes, seconds = divmod(seconds, 60)
@@ -1829,11 +1926,13 @@ def clip_generated_caption_cues(cues, limit):
     return '\n\n'.join(blocks) + '\n' if blocks else ''
 
 
+# Identify cues that explicitly request top placement.
 def top_subtitle_timings(cues):
     return {tuple(map(subtitle_millis, match[1].strip().split(' --> ')))
             for match in TOP_SUBTITLE_CUE.finditer(cues)}
 
 
+# Read reviewed cue colors while leaving unsupported styling decisions to verification.
 def reviewed_text_colors(cues):
     results = {}
     for block in TOP_SUBTITLE_CUE.sub(r'\1', cues).strip().split('\n\n'):
@@ -1861,6 +1960,7 @@ def reviewed_text_colors(cues):
     return results
 
 
+# Write reviewed cue positions and colors and check the resulting samples.
 def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=None, top_positions=None,
                                 video_size=None):
     movie = probe(path)
@@ -1933,6 +2033,7 @@ def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=No
     return width, height
 
 
+# Read timed-text payloads in presentation order for post-write comparison.
 def timed_text_samples(packets):
     # A two-byte zero-length sample has no text, position or style payload.
     # QuickTime muxers may regenerate these samples between nonempty cues.
@@ -1941,6 +2042,7 @@ def timed_text_samples(packets):
             for packet in packets if packet.get('data_hash') != empty]
 
 
+# Collect PGS packet boundaries and hashes for sidecar verification.
 def pgs_packet_info(path):
     data = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', 's',
                           '-show_packets', '-show_data_hash', 'sha256',
@@ -1952,6 +2054,7 @@ def pgs_packet_info(path):
     return packets
 
 
+# Compare exported bitmap packets and timing with their source before publishing.
 def verify_pgs_sidecar(path, packets):
     # A Matroska packet can contain several SUP segments. Verify each packet
     # after regrouping the original segment bytes and checking their PTS.
@@ -1977,6 +2080,7 @@ def verify_pgs_sidecar(path, packets):
             raise RuntimeError('The SUP contains unexpected extra segments.')
 
 
+# Export bitmap tracks separately with an index that identifies their origins and timing.
 def extract_pgs_sidecars(source, movie, tracks, folder):
     command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-copyts', '-i', str(source)]
     languages = source_title_languages(source, movie)
@@ -2018,6 +2122,7 @@ def extract_pgs_sidecars(source, movie, tracks, folder):
     return manifest
 
 
+# Collect the source crop margins without changing video geometry.
 def ask_pgs_crop():
     answer = dialog(
         'return text returned of (display dialog (item 1 of argv) default answer "" '
@@ -2033,6 +2138,7 @@ def ask_pgs_crop():
     return crop if any(crop) else None
 
 
+# Stage a bitmap companion only when its windows fit the cropped canvas.
 def prepare_cropped_pgs(folder, entry, crop, video, report):
     try:
         if video is None or video.get('sample_aspect_ratio') not in (None, '0:1', '1:1'):
@@ -2045,6 +2151,7 @@ def prepare_cropped_pgs(folder, entry, crop, video, report):
     return True
 
 
+# Write adjusted bitmap placement while keeping display sets and timing intact.
 def write_cropped_pgs(folder, entry, crop, size):
     if len(crop) != 4 or min(crop) < 0 or not any(crop):
         raise ValueError('Enter four nonnegative crop margins, with at least one nonzero margin.')
@@ -2076,6 +2183,7 @@ def write_cropped_pgs(folder, entry, crop, size):
     entry.update(crop_adjusted=target.name, crop_margins=list(crop))
 
 
+# Format integer milliseconds in the SRT timestamp syntax.
 def srt_timestamp(ticks):
     seconds, millis = divmod(round(Fraction(ticks, 90)), 1000)
     minutes, seconds = divmod(seconds, 60)
@@ -2083,6 +2191,7 @@ def srt_timestamp(ticks):
     return f'{hours:02}:{minutes:02}:{seconds:02},{millis:03}'
 
 
+# Turn reviewed cue geometry into timed text regions and keep the cue clock intact.
 def write_positioned_ttml(path, language, review, forced=False):
     namespace = 'http://www.w3.org/ns/ttml'
     parameter = namespace + '#parameter'
@@ -2149,6 +2258,7 @@ def write_positioned_ttml(path, language, review, forced=False):
     return count
 
 
+# Write a Matroska-compatible positioned text companion from reviewed cues.
 def write_positioned_ass(path, review):
     # Use a shared script canvas so cues from changing bitmap canvases scale alike.
     width, height = 1920, 1080
@@ -2165,6 +2275,7 @@ Style: Default,Arial,42,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
+    # Normalize timestamp values for this pass so arithmetic uses consistent units.
     def timestamp(ticks):
         seconds, centis = divmod(round(Fraction(ticks, 900)), 100)
         minutes, seconds = divmod(seconds, 60)
@@ -2203,6 +2314,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return len(events)
 
 
+# Use the reviewed geometry file to associate positions with OCR cues.
 def positioned_ttml_from_review(entry, sidecars, srt_path, review_path, crop):
     review = json.loads(Path(review_path).read_text(encoding='utf-8'))
     cues = {}
@@ -2245,6 +2357,7 @@ def positioned_ttml_from_review(entry, sidecars, srt_path, review_path, crop):
         entry['reviewed_ass'] = ass.name
 
 
+# Run local bitmap OCR and retain review information for cues that need attention.
 def draft_pgs_subtitles(sidecars, manifest, scratch):
     sources = Path(__file__).resolve().parent
     decoder = scratch / 'pgs-images'
@@ -2307,6 +2420,7 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
                 entry.update(positioned_draft=positioned.name, positioned_cues=count)
 
 
+# Publish verified bitmap companions alongside media and roll back newly staged artifacts on failure.
 def publish_pgs_export(media, destination, sidecars):
     folder = destination.with_name(destination.name + '.subtitles')
     folder.mkdir()
@@ -2324,6 +2438,7 @@ def publish_pgs_export(media, destination, sidecars):
         raise
 
 
+# Inspect an AC-3 frame for stereo playback instructions that a transcode could lose.
 def ac3_stereo_frame(header):
     # ATSC A/52 sections 5.3 and 5.4.
     bitrates = (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
@@ -2345,11 +2460,13 @@ def ac3_stereo_frame(header):
     return 2 * frame_words, status
 
 
+# Look for Enhanced AC-3 program metadata before classifying a stream as plain stereo.
 def eac3_stereo_mode(frame):
     # ATSC A/52 Annex E. Check independent stereo presentations only.
     data = int.from_bytes(frame, 'big')
     remaining_bits = len(frame) * 8
 
+    # Read the next field from the current bitstream position and advance the cursor.
     def read(width):
         nonlocal remaining_bits
         remaining_bits -= width
@@ -2393,6 +2510,7 @@ def eac3_stereo_mode(frame):
     return 'unknown'
 
 
+# Check the encoded stream rather than trusting a single packet or container tag.
 def scan_stereo_bitstream(source, stream):
     codec = stream.get('codec_name')
     if codec not in ('ac3', 'eac3', 'dts') or (codec == 'dts' and stream.get('profile') != 'DTS'):
@@ -2443,25 +2561,30 @@ def scan_stereo_bitstream(source, stream):
                     process.terminate()
 
 
+# Extract the IAMF presentation groups needed to verify spatial audio survives copying.
 def iamf_groups(movie):
     return [group for group in movie.get('stream_groups', [])
             if group.get('type', '').casefold().startswith('iamf')]
 
 
+# Find streams used by IAMF groups so companion selection avoids rendering them implicitly.
 def iamf_track_indices(movie):
     return {stream['index'] for group in iamf_groups(movie) for stream in group.get('streams', [])}
 
 
+# Recognize ambisonic channel layouts outside ordinary speaker-based audio.
 def is_ambisonic(stream):
     return 'ambisonic' in stream.get('channel_layout', '').casefold()
 
 
+# Identify tracks that need rendering before a conventional audio companion can be made.
 def needs_spatial_render(stream, iamf_tracks):
     return (stream['index'] in iamf_tracks or stream.get('codec_name') in {'iamf', 'mpegh_3d_audio'}
             or stream.get('codec_tag_string', '').casefold() in {'mha1', 'mha2', 'mhm1', 'mhm2'}
             or is_ambisonic(stream))
 
 
+# Recognize source codecs and profiles that can produce a lossless companion.
 def is_lossless_source(stream):
     if stream.get('codec_type') != 'audio':
         return False
@@ -2472,6 +2595,7 @@ def is_lossless_source(stream):
             or bool(re.fullmatch(r'pcm_[su](?:8|16|24|32)(?:le|be)?(?:_planar)?', codec)))
 
 
+# Detect object-based or spatial signals that channel count alone would miss.
 def is_spatial_audio(stream):
     tags = user_tags(stream)
     labels = ' '.join([tags.get('title', ''), tags.get('handler_name', ''), stream.get('profile') or ''])
@@ -2482,6 +2606,7 @@ def is_spatial_audio(stream):
                               r'360 reality audio|mpeg[- ]?h(?: 3d audio)?|dolby atmos|dts\s*:\s*x)\b', labels, re.I)))
 
 
+# Classify a replacement candidate by playback instructions it could lose.
 def audio_preservation_status(source, stream):
     if is_spatial_audio(stream):
         return 'spatial'
@@ -2528,6 +2653,7 @@ def audio_preservation_status(source, stream):
                 process.terminate()
 
 
+# Build the language and role key used to match companions without mixing separate programs.
 def audio_language_and_role(track):
     roles = ('comment', 'visual_impaired', 'hearing_impaired', 'dub', 'descriptions', 'karaoke', 'clean_effects')
     tags = user_tags(track)
@@ -2541,6 +2667,7 @@ def audio_language_and_role(track):
     return tags.get('language', 'und'), track_roles
 
 
+# Read validated language aliases for titles, preserving native display names.
 @lru_cache(maxsize=1)
 def load_language_names(path):
     names = {}
@@ -2561,6 +2688,7 @@ def load_language_names(path):
     return names
 
 
+# Resolve macOS ICU functions used to name BCP 47 subtags.
 @lru_cache(maxsize=1)
 def locale_display_functions():
     try:
@@ -2576,6 +2704,7 @@ def locale_display_functions():
     return functions
 
 
+# Get a local display name for one script, region or variant.
 def localized_subtag(kind, value, locale):
     function = locale_display_functions().get(kind)
     if not function:
@@ -2591,6 +2720,7 @@ def localized_subtag(kind, value, locale):
     return name if name.casefold() != value else None
 
 
+# Build a human-readable track label from its known language and qualifiers.
 @lru_cache(maxsize=256)
 def language_display_name(language):
     code = (language or 'und').casefold().replace('_', '-')
@@ -2686,6 +2816,7 @@ def source_title_languages(path, movie):
     return {}
 
 
+# Determine whether a title-only Matroska edit can use the native editor.
 def mkv_title_edit_tools(source, movie, extension, aac_actions, alac_tracks):
     if (extension != '.mkv' or any(aac_actions.values()) or alac_tracks
             or 'matroska' not in movie['format']['format_name'].split(',')
@@ -2698,16 +2829,19 @@ def mkv_title_edit_tools(source, movie, extension, aac_actions, alac_tracks):
         return None
 
 
+# Capture a file identity and timestamps for a last-minute replacement check.
 def file_revision(path):
     info = path.lstat()
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink
 
 
+# Require a writable regular file without symbolic or additional hard links.
 def can_replace_source(path):
     return (not path.is_symlink() and path.is_file() and path.stat().st_nlink == 1
             and os.access(path, os.W_OK) and os.access(path.parent, os.W_OK))
 
 
+# Check the source container before offering to keep the original file path.
 def same_container(movie, extension):
     formats = movie['format']['format_name'].split(',')
     if extension == '.mkv':
@@ -2718,12 +2852,14 @@ def same_container(movie, extension):
     return extension == ('.mov' if quicktime else '.mp4')
 
 
+# Install a verified staged file only after confirming the source revision.
 def replace_verified_source(staged, source, revision):
     if not can_replace_source(source) or file_revision(source) != revision:
         raise RuntimeError('The source changed during verification. The staged file was discarded.')
     os.replace(staged, source)
 
 
+# Stage track title changes in the MP4 index and verify the media payload before swapping.
 def edit_mp4_titles(source, before, revision, auto_titles=True):
     if file_revision(source) != revision:
         raise RuntimeError('The source changed after it was opened.')
@@ -2767,6 +2903,7 @@ def edit_mp4_titles(source, before, revision, auto_titles=True):
 
 def edit_mkv_titles(source, before, revision, merge_tool, edit_tool, auto_titles=True):
     """Verify a staged metadata edit before putting it at the original path."""
+    # Read Matroska container and track properties while excluding the path being probed.
     def identify(path):
         result = json.loads(run(merge_tool, '-J', str(path)))
         result.pop('file_name', None)
@@ -2842,10 +2979,12 @@ def edit_mkv_titles(source, before, revision, merge_tool, edit_tool, auto_titles
     return f'Updated track titles in {source.name}.'
 
 
+# Exclude attached still images from video operations.
 def is_motion_video(stream):
     return stream['codec_type'] == 'video' and not stream.get('disposition', {}).get('attached_pic')
 
 
+# Classify display resolution using both edges so ordinary cinema crops keep their tier.
 def video_resolution_label(width, height):
     # Recognize widescreen crops by their width and portrait video by its short edge.
     width, height = max(width, height), min(width, height)
@@ -2860,6 +2999,7 @@ def video_resolution_label(width, height):
     return f'{height}p'
 
 
+# Build a title from the picture resolution and verified HDR formats.
 def video_track_title(stream, frames):
     width, height = stream.get('width', 0), stream.get('height', 0)
     if not width or not height:
@@ -2908,6 +3048,7 @@ def sample_video_frames(path, index, count, timeout=None):
     return json.loads(output).get('frames', [])
 
 
+# Limit an external probe so it cannot block inspection indefinitely.
 def run_with_timeout(*args, timeout=None):
     result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
     if result.returncode:
@@ -2915,6 +3056,7 @@ def run_with_timeout(*args, timeout=None):
     return result.stdout
 
 
+# Inspect each playable video stream before generating its proposed title.
 def video_track_titles(path, movie):
     titles = {}
     for stream in movie['streams']:
@@ -2961,10 +3103,12 @@ def analyze_movie_hdr(path, movie):
     return results
 
 
+# Make labels readable while preserving established codec and regional spellings.
 def title_case_track_label(label):
     minor_words = {'a', 'an', 'and', 'at', 'by', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'with',
                    'da', 'das', 'de', 'del', 'do', 'dos', 'du', 'et', 'y'}
 
+    # Uppercase the first letter without changing established spellings in the rest of the label.
     def capitalize(match):
         word = match[0]
         if word.startswith('[') or not word.islower():
@@ -2976,6 +3120,7 @@ def title_case_track_label(label):
     return re.sub(r"\[[^\]]*\]|\w[\w\u0300-\u036f’']*", capitalize, label)
 
 
+# Name the speaker arrangement where the channel count alone is ambiguous.
 def audio_title_layout(stream):
     layout = stream.get('channel_layout')
     if layout == 'stereo':
@@ -2989,6 +3134,7 @@ def audio_title_layout(stream):
     return layout or f'{stream.get("channels", "?")} channels'
 
 
+# Generate a track label while preserving the language, format and playback role.
 def auto_track_title(source, stream, encoded_codec, extended_language=None):
     language, roles = audio_language_and_role(source)
     tags = user_tags(source)
@@ -3039,6 +3185,7 @@ def auto_track_title(source, stream, encoded_codec, extended_language=None):
     return ' · '.join(title_case_track_label(part) for part in parts)
 
 
+# Classify codecs by their role in a QuickTime fallback relationship.
 def audio_fallback_kind(track):
     codec = track.get('codec_name')
     profile = (track.get('profile') or '').casefold()
@@ -3049,6 +3196,7 @@ def audio_fallback_kind(track):
     return codec
 
 
+# Map verified companion choices to fallback links and retain supported existing references.
 def plan_mp4_fallbacks(source, before, planned, streams, confirm, languages=None):
     audio = {i: stream for i, stream in enumerate(streams) if stream['codec_type'] == 'audio'}
     originals = {track['index']: i for i, (track, codec, replace) in enumerate(planned)
@@ -3129,6 +3277,7 @@ def plan_mp4_fallbacks(source, before, planned, streams, confirm, languages=None
     return links, bool(links or existing)
 
 
+# Ask the user to confirm that suggested fallback pairs contain the same mix.
 def confirm_existing_fallbacks(links, streams):
     choices = '\n'.join(f'Track {left + 1} → Track {right + 1} '
                         f'({audio_fallback_kind(streams[left])} → {audio_fallback_kind(streams[right])})'
@@ -3139,6 +3288,7 @@ def confirm_existing_fallbacks(links, streams):
                   f'Link these suggested fallback pairs only if they contain the same mix.\n\n{choices}') == 'Link Suggested'
 
 
+# Translate supported stream roles into native QuickTime characteristic tags.
 def quicktime_track_characteristics(track, authored=()):
     values = set(authored)
     kind = track['codec_type']
@@ -3171,6 +3321,7 @@ def quicktime_track_characteristics(track, authored=()):
     return values
 
 
+# Write links and characteristics to a staged index, then verify the fast-start copy.
 def finish_mp4_fallbacks(partial, links, faststart, track_characteristics, update_progress=None,
                          track_metadata=None):
     staged = probe(partial)
@@ -3204,6 +3355,7 @@ def finish_mp4_fallbacks(partial, links, faststart, track_characteristics, updat
     optimized.replace(partial)
 
 
+# Pick the highest-priority audio track within the original language and role.
 def default_audio_index(planned, iamf_tracks):
     originals = [(index, stream) for index, (stream, codec, replace) in enumerate(planned)
                  if stream['codec_type'] == 'audio' and (not codec or replace)]
@@ -3219,6 +3371,7 @@ def default_audio_index(planned, iamf_tracks):
                                        entry[1].get('disposition', {}).get('default', 0)))[0]
 
 
+# Return plausible same-program candidates for explicit ALAC replacement review.
 def alac_replacement_pairs(movie):
     audio = [stream for stream in movie['streams'] if stream['codec_type'] == 'audio']
     spatial_groups = iamf_track_indices(movie)
@@ -3232,12 +3385,14 @@ def alac_replacement_pairs(movie):
             and all(old.get(key) == donor.get(key) for key in ('channel_layout', 'channels', 'sample_rate'))]
 
 
+# Limit Pro Logic II companion creation to source tracks with known speaker layouts.
 def matrix_source(stream, iamf_tracks):
     return (is_lossless_source(stream) and stream.get('channels', 0) > 2 and stream.get('channel_layout')
             and stream.get('sample_rate') in {'32000', '44100', '48000'}
             and not needs_spatial_render(stream, iamf_tracks))
 
 
+# Normalize equivalent language codes so related subtitles stay together.
 @lru_cache(maxsize=1)
 def subtitle_language_aliases():
     names = load_language_names(Path(__file__).with_name('language-names.txt'))
@@ -3245,6 +3400,7 @@ def subtitle_language_aliases():
     return {code: short[name] for code, name in names.items() if len(code) == 3 and name in short}
 
 
+# Prefer an extended tag to a legacy language code when available.
 def subtitle_language_code(track, extended):
     tags = user_tags(track)
     code = (extended.get(track['index']) or tags.get('language_ietf') or tags.get('language')
@@ -3253,6 +3409,7 @@ def subtitle_language_code(track, extended):
     return subtitle_language_aliases().get(base, base) + separator + suffix
 
 
+# Choose the original audio language used to order subtitle and caption tracks.
 def original_audio_language(movie, extended):
     audio = [track for track in movie['streams'] if track['codec_type'] == 'audio']
     original = next((track for track in audio if track.get('disposition', {}).get('original')), None)
@@ -3261,6 +3418,7 @@ def original_audio_language(movie, extended):
     return subtitle_language_code(selected, extended).split('-')[0] if selected else 'und'
 
 
+# Order subtitle tracks by language, role and format without changing their contents.
 def subtitle_priority(track, original_language, extended, written=None):
     code = subtitle_language_code(track, extended)
     flags = track.get('disposition', {})
@@ -3273,11 +3431,13 @@ def subtitle_priority(track, original_language, extended, written=None):
     return (not is_original, '' if is_original else code, role, caption, code)
 
 
+# Reorder subtitle track headers without moving samples or rewriting track references.
 def order_quicktime_subtitles(path, original_language, extended, origins, report):
     movie = probe(path)
     chapters = chapter_index_streams(path, movie)
     tracks = [track for track in movie['streams'] if track['index'] not in chapters
               and (track['codec_type'] == 'subtitle' or track.get('codec_tag_string') in {'c608', 'c708'})]
+    # Generate a stable priority key while preserving order among equivalent tracks.
     def order_key(track):
         return subtitle_priority(origins.get(int(track['id'], 0), track), original_language, extended, track)
     current = [int(track['id'], 0) for track in tracks]
@@ -3294,6 +3454,7 @@ def order_quicktime_subtitles(path, original_language, extended, origins, report
         raise RuntimeError('Could not verify the subtitle and caption track order.')
 
 
+# Order audio companions by preservation and channel count within the planned output.
 def sort_planned_audio(planned, targets):
     positions = [index for index, (track, _, _) in enumerate(planned) if track['codec_type'] == 'audio']
     groups = {}
@@ -3301,6 +3462,7 @@ def sort_planned_audio(planned, targets):
         role = audio_language_and_role(planned[index][0])
         groups.setdefault(role, len(groups))
 
+    # Rank the eligible candidates by source quality and their suitability for this companion.
     def priority(index):
         track, encoded, _ = planned[index]
         codec = encoded or track['codec_name']
@@ -3317,6 +3479,7 @@ def sort_planned_audio(planned, targets):
     }
 
 
+# Check the language, role and format parameters of a possible AAC companion.
 def aac_companion_matches(track, streams, target):
     # Match the layout the encoder actually writes after a label change,
     # while keeping a lower-channel mix separate from the original.
@@ -3326,6 +3489,7 @@ def aac_companion_matches(track, streams, target):
     return possible_audio_matches(candidate, streams, 'aac')
 
 
+# Find plausible equivalent tracks for review without assuming they contain the same mix.
 def possible_audio_matches(track, streams, codec):
     layout = track.get('channel_layout')
     if not layout:
@@ -3339,14 +3503,17 @@ def possible_audio_matches(track, streams, codec):
 AAC_ENCODER_NAMES = {'libfdk_aac': 'Fraunhofer FDK AAC', 'aac_at': 'Apple AudioToolbox AAC'}
 
 
+# Read the selected AAC backend from the app’s worker environment.
 def preferred_aac_encoder():
     return 'aac_at' if os.environ.get('MEEDYA_AAC_ENCODER') == 'aac_at' else 'libfdk_aac'
 
 
+# Return the preferred available AAC encoder and its supported layouts.
 def selected_aac_encoder():
     return available_aac_encoder(preferred_aac_encoder(), fdk_vbr_mode())
 
 
+# Locate a usable AAC backend and check its advertised encoder capabilities.
 @lru_cache(maxsize=10)
 def available_aac_encoder(preferred, mode):
     failures = []
@@ -3364,6 +3531,7 @@ def available_aac_encoder(preferred, mode):
     raise RuntimeError('No usable AAC encoder. ' + ' '.join(failures))
 
 
+# Build arguments for the chosen AAC backend and quality mode.
 def aac_encoder_args(encoder, stream, mode):
     args = (f'-c:{stream}', encoder)
     if encoder == 'libfdk_aac':
@@ -3371,6 +3539,7 @@ def aac_encoder_args(encoder, stream, mode):
     return args + (f'-aac_at_mode:{stream}', 'vbr', f'-q:{stream}', '9')
 
 
+# Normalize the encoder’s published channel layout options.
 def encoder_layouts(encoder, ffmpeg=None):
     help_text = run(ffmpeg or tool('ffmpeg'), '-hide_banner', '-h', f'encoder={encoder}')
     if f'Encoder {encoder} [' not in help_text:
@@ -3379,6 +3548,7 @@ def encoder_layouts(encoder, ffmpeg=None):
     return set(match.group(1).split()) if match else set()
 
 
+# Select the highest supported AAC sample rate within the allowed source limits.
 @lru_cache(maxsize=32)
 def highest_aac_rate(ffmpeg, encoder, maximum, layout, sample_format, mode):
     rates = (96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050,
@@ -3396,17 +3566,20 @@ def highest_aac_rate(ffmpeg, encoder, maximum, layout, sample_format, mode):
     return None
 
 
+# Check whether the current toolchain can decode a source codec.
 @lru_cache(maxsize=8)
 def has_ffmpeg_decoder(codec):
     decoders = run(tool('ffmpeg'), '-hide_banner', '-decoders')
     return bool(re.search(rf'^\s*A[.A-Z]+\s+{re.escape(codec)}(?:\s|$)', decoders, re.M))
 
 
+# Choose a target AAC rate that respects source and encoder limits.
 def aac_rate(maximum, layout, sample_format):
     ffmpeg, encoder, _ = selected_aac_encoder()
     return highest_aac_rate(ffmpeg, encoder, maximum, layout, sample_format, fdk_vbr_mode())
 
 
+# Plan companion rate, layout and depth and identify changes requiring approval.
 def companion_parameters(track, codec, layouts):
     layout = track.get('channel_layout')
     if not layout:
@@ -3493,6 +3666,7 @@ def companion_parameters(track, codec, layouts):
             'apple_encoder': apple_encoder}, None
 
 
+# Offer ALAC companions with explicit approval for any playback parameter change.
 def choose_alac(source, output_extension, approved_audio_changes=None, codec='alac'):
     movie = probe(source)
     streams = [stream for stream in movie['streams'] if stream['codec_type'] == 'audio']
@@ -3541,6 +3715,7 @@ def choose_alac(source, output_extension, approved_audio_changes=None, codec='al
     return tracks
 
 
+# Offer AAC fallback creation while retaining sources with special playback instructions.
 def choose_aac(source, output_extension='.mp4', approved_audio_changes=None):
     output_format = output_extension[1:].upper()
     movie = probe(source)
@@ -3630,6 +3805,7 @@ def choose_aac(source, output_extension='.mp4', approved_audio_changes=None):
 
 
 
+# Pass dialog text as arguments so filenames and metadata are never interpolated into AppleScript.
 def dialog(script, *values):
     command = ['/usr/bin/osascript', '-e', 'on run argv', '-e', script,
                '-e', 'end run', *map(str, values)]
@@ -3671,6 +3847,7 @@ end run
 '''
 
 
+# Close only the Terminal window associated with this launch session.
 def close_launch_terminal(log_path):
     if os.environ.get('TERM_PROGRAM') != 'Apple_Terminal' or not sys.stdout.isatty():
         return
@@ -3685,6 +3862,7 @@ def close_launch_terminal(log_path):
         LOG.exception('Unable to schedule Terminal window closure')
 
 
+# Offer to reveal the verified output or continue into the library workflow.
 def confirm_completion(title, message, folder, log_path, package_source=None):
     progress(message)
     buttons = '{"Done", "Open Output Folder", "Tag and Package"}' if package_source else '{"Done", "Open Output Folder"}'
@@ -3703,6 +3881,7 @@ def confirm_completion(title, message, folder, log_path, package_source=None):
     close_launch_terminal(log_path)
 
 
+# Treat unavailable optional encoders as missing capabilities rather than fatal errors.
 def optional_encoder_layouts(encoder, label):
     try:
         layouts = selected_aac_encoder()[2] if encoder == 'aac' else encoder_layouts(encoder)
@@ -3726,6 +3905,7 @@ GST_DIRECTORIES = ('/opt/homebrew/bin', '/usr/local/bin',
                    '/Library/Frameworks/GStreamer.framework/Versions/1.0/bin')
 
 
+# Find a GStreamer launcher with the plugins needed for the selected caption formats.
 def find_cea_gstreamer(formats=(708, 608), additional=()):
     directories = dict.fromkeys((*GST_DIRECTORIES, *os.get_exec_path()))
     for directory in directories:
@@ -3777,6 +3957,7 @@ def find_hdr_tools(names=('dovi_tool', 'hdr10plus_tool')):
     return found
 
 
+# Run an approved Homebrew installation in Terminal and wait for its result.
 def install_homebrew_in_terminal():
     # Homebrew's installer needs an interactive terminal for administrator authentication.
     with tempfile.TemporaryDirectory(prefix='meedya-homebrew-') as folder:
@@ -3804,6 +3985,7 @@ def install_homebrew_in_terminal():
             raise RuntimeError('Homebrew installation did not complete. Check the installer Terminal window.')
 
 
+# Verify the selected caption toolchain and offer setup when appropriate.
 def ensure_cea_gstreamer(formats=(708, 608)):
     if find_cea_gstreamer(formats):
         return True
@@ -3825,6 +4007,7 @@ def ensure_cea_gstreamer(formats=(708, 608)):
     return True
 
 
+# Ask before installing Homebrew and return its executable only when available.
 def offer_homebrew(reason):
     directories = tuple(dict.fromkeys(('/opt/homebrew/bin', '/usr/local/bin', *os.get_exec_path())))
     if brew := find_tool('brew', directories):
@@ -3858,6 +4041,7 @@ def offer_homebrew(reason):
     return brew
 
 
+# Run the requested Homebrew formula setup after user approval.
 def install_brew_formula(brew, formula, action='install'):
     progress(f'Homebrew: {action} {formula}…')
     result = subprocess.run((brew, action, formula), stdin=subprocess.DEVNULL,
@@ -3867,6 +4051,7 @@ def install_brew_formula(brew, formula, action='install'):
                            'Check the preceding output.')
 
 
+# Check the native Matroska tools and offer installation if missing.
 def setup_mkvtoolnix():
     try:
         paths = [tool(name) for name in ('mkvmerge', 'mkvpropedit', 'mkvextract')]
@@ -3884,6 +4069,7 @@ def setup_mkvtoolnix():
     progress(f'MKVToolNix: {", ".join(paths)}')
 
 
+# Check MediaInfo’s local version and offer installation only if needed.
 def setup_mediainfo():
     try:
         path = tool('mediainfo')
@@ -3905,6 +4091,7 @@ def setup_mediainfo():
     progress(f'MediaInfo: {path} ({version.splitlines()[-1]})')
 
 
+# Verify the required media tools and report optional tool availability.
 def check_dependencies(offer_install=True):
     found = {}
     for name in ('ffmpeg', 'ffprobe'):
@@ -3943,6 +4130,7 @@ def check_dependencies(offer_install=True):
     return True
 
 
+# Check whether native FLAC compaction can be built for the current Mac.
 def flac_removal_tools():
     try:
         run('/usr/bin/xcrun', '--find', 'clang')
@@ -3961,6 +4149,7 @@ def flac_removal_tools():
         return choice
 
 
+# Format a numbered track and chapter inventory for the app transcript.
 def describe(movie):
     lines = []
     for stream in movie['streams']:
@@ -3973,6 +4162,7 @@ def describe(movie):
     return '\n'.join(lines)
 
 
+# Choose a compatible SDR or HDR source and generate accurate Jellyfin preview sheets.
 def generate_preview(media, folder, info):
     videos = [s for s in info['streams'] if s['codec_type'] == 'video'
               and not s.get('disposition', {}).get('attached_pic')]
@@ -4002,6 +4192,7 @@ def generate_preview(media, folder, info):
     return trickplay.generate(media, primary, folder, tool('ffmpeg'), probe, duration, hdr_transfer=transfer)
 
 
+# Remove an approved FLAC track and compare hashes for all retained streams.
 def remove_verified_flac(target, track_id):
     staged = target.with_name('.compacted.mp4')
     old = probe(target)
@@ -4017,6 +4208,7 @@ def remove_verified_flac(target, track_id):
     staged.replace(target)
 
 
+# Check that Fast Start retains both caption and audio fallback relationships.
 def finish_caption_faststart(captioned, destination):
     with tempfile.TemporaryDirectory(dir=destination.parent) as workspace:
         optimized = Path(workspace) / 'faststart.mp4'
@@ -4032,6 +4224,7 @@ def finish_caption_faststart(captioned, destination):
         optimized.replace(destination)
 
 
+# Reattach preserved caption samples and map native references to the new track IDs.
 def restore_caption_tracks(source, partial, planned, tracks, captions, source_hash, title_languages=None):
     before = packet_hashes(partial)
     with source.open('rb') as media:
@@ -4078,6 +4271,7 @@ def restore_caption_tracks(source, partial, planned, tracks, captions, source_ha
     return dict(zip(new_ids, captions))
 
 
+# Keep generated captions inside the movie timeline, including encoder-generated clears.
 def encode_bounded_cea(launcher, path, workspace, rate, formats, movie_end):
     cues = path.read_text(encoding='utf-8-sig')
     limit = int(movie_end * 1000)
@@ -4105,6 +4299,7 @@ def encode_bounded_cea(launcher, path, workspace, rate, formats, movie_end):
     raise RuntimeError(f'Generated CEA for {path.name} still extends beyond the movie end.')
 
 
+# Validate, attach and verify authored or generated caption tracks in a staged copy.
 def attach_caption_files(source, destination, inputs, languages=None, caption_sources=None,
                          cea_formats=(708, 608), subtitle_origins=None):
     source, destination = Path(source), Path(destination)
@@ -4233,6 +4428,7 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
     return f'Attached and verified {len(new_ids)} caption tracks.\n{destination}'
 
 
+# Collect caption sources and languages before creating a separate captioned export.
 def caption_attachment_ui(source, log_path):
     inputs = []
     languages = {}
@@ -4273,6 +4469,7 @@ def caption_attachment_ui(source, log_path):
         confirm_completion('Verified captions', message, Path(path).parent, log_path)
 
 
+# Show numbered catalog candidates so duplicate names remain selectable.
 def choose_catalog_result(prompt, rows, confirm="Use Match"):
     if not rows:
         dialog('display dialog (item 1 of argv) buttons {"OK"}', 'No matching catalog entries were found.')
@@ -4286,6 +4483,7 @@ def choose_catalog_result(prompt, rows, confirm="Use Match"):
     return labels.index(selected) if selected in labels else None
 
 
+# Keep the episode identity consistent with a confirmed filename match.
 def apply_filename_episode(record, episode):
     if not episode:
         return
@@ -4301,6 +4499,7 @@ def apply_filename_episode(record, episode):
                 record['title'] = episode['title']
 
 
+# Build a provider query from the confirmed title and episode identity.
 def catalog_search_phrase(prompt, default):
     answer = dialog('return text returned of (display dialog (item 1 of argv) '
                     'default answer (item 2 of argv) buttons {"Skip", "Search"} '
@@ -4308,6 +4507,7 @@ def catalog_search_phrase(prompt, default):
     return (answer or '').strip()
 
 
+# Handle one provider failure without treating it as a verified catalog match.
 def catalog_lookup_failed(provider, error, retry=False, interactive=True):
     # Catalog errors may include request or response data. Record the failure
     # class, safe status information and call sites without logging that data.
@@ -4335,6 +4535,7 @@ def catalog_lookup_failed(provider, error, retry=False, interactive=True):
               'The package will use the metadata available from other sources.'))
 
 
+# Merge a reviewed Apple catalog match into the library record.
 def apply_apple_match(record, entry):
     episode = record['type'] == 'episode'
     for key, value in (('title', entry.get('trackName')),
@@ -4368,6 +4569,7 @@ def apply_apple_match(record, entry):
             artwork.setdefault('poster', entry['artworkUrl100'])
 
 
+# Offer Apple episode matches only after checking season and episode identity.
 def choose_apple_episode(entries, show, season, number):
     selection = choose_catalog_result(f'Check the title and show against {show} S{season:02}E{number:02}.', [
         f'{entry["trackName"]} · {entry.get("showName") or entry.get("collectionName") or ""} '
@@ -4388,10 +4590,12 @@ tmdb_credential = ''
 imdb_directory = ''
 
 
+# Read the TMDB credential already supplied to the worker.
 def tmdb_token():
     return tmdb_credential or os.getenv('TMDB_READ_TOKEN', '').strip()
 
 
+# Resolve the configured local IMDb datasets without contacting a remote API.
 def imdb_dataset(name):
     directory = (Path(imdb_directory).expanduser() if imdb_directory else
                  Path.home() / 'Library/Application Support/MacRemuxHelper')
@@ -4399,6 +4603,7 @@ def imdb_dataset(name):
     return next((path for path in candidates if path.is_file()), None)
 
 
+# Display TheTVDB matches and include the required attribution in the prompt.
 def choose_tvdb_result(prompt, rows):
     if not rows:
         return choose_catalog_result(prompt, rows)
@@ -4412,6 +4617,7 @@ def choose_tvdb_result(prompt, rows):
         run('/usr/bin/open', 'https://thetvdb.com/')
 
 
+# Record TheTVDB’s source attribution in the exported metadata.
 def record_tvdb_credit(record):
     record.setdefault('attributions', {})['tvdb'] = {
         'label': 'Metadata provided by TheTVDB', 'url': 'https://thetvdb.com/',
@@ -4419,6 +4625,7 @@ def record_tvdb_credit(record):
     progress('Metadata provided by TheTVDB · https://thetvdb.com/')
 
 
+# Fill descriptive fields and IDs from the selected local IMDb record.
 def apply_imdb_match(record, title, year, identifier, series=None):
     record.setdefault('ids', {})['imdb'] = identifier
     record.setdefault('sources', {})['imdb'] = f'https://www.imdb.com/title/{identifier}/'
@@ -4430,6 +4637,7 @@ def apply_imdb_match(record, title, year, identifier, series=None):
             record['date'] = year
 
 
+# Resolve an episode using the local series and episode datasets.
 def lookup_imdb_episode(record, show, season, number):
     basics, episodes = imdb_dataset('basics'), imdb_dataset('episode')
     if not basics or not episodes:
@@ -4443,6 +4651,7 @@ def lookup_imdb_episode(record, show, season, number):
         apply_imdb_match(record, entry['name'], entry['year'], entry['id'], entry['series_id'])
 
 
+# Merge TMDB episode and series metadata without dropping the episode identity.
 def apply_tmdb_episode(record, show, entry):
     record.setdefault('ids', {}).update(tmdb=str(entry['id']), tmdb_series=str(show['id']))
     record.setdefault('sources', {})['tmdb'] = (
@@ -4456,6 +4665,7 @@ def apply_tmdb_episode(record, show, entry):
             record[key] = value
 
 
+# Match the show first, then fetch the requested season and episode.
 def lookup_tmdb_episode(record, show, season, number):
     token = tmdb_token()
     entries = library.tmdb_series(token, show)
@@ -4469,6 +4679,7 @@ def lookup_tmdb_episode(record, show, season, number):
             apply_tmdb_episode(record, series, episode)
 
 
+# Merge a confirmed TheTVDB movie and record its attribution.
 def apply_tvdb_movie(record, entry):
     identifier = str(entry['tvdb_id'])
     record.setdefault('ids', {})['tvdb'] = identifier
@@ -4482,6 +4693,7 @@ def apply_tvdb_movie(record, entry):
             record['plot'] = entry['overview']
 
 
+# Merge a confirmed TMDB movie, including available regional ratings.
 def apply_tmdb_movie(record, entry):
     record.setdefault('ids', {})['tmdb'] = str(entry['id'])
     imdb = entry.get('external_ids', {}).get('imdb_id') or ''
@@ -4499,6 +4711,7 @@ def apply_tmdb_movie(record, entry):
             record.setdefault('catalog_artwork', {})[role] = 'https://image.tmdb.org/t/p/w1280' + image
 
 
+# Match a TV series before applying a confirmed episode record.
 def lookup_tvdb_episode(record, phrase, season, number):
     key, pin = tvdb_credentials
     if not key:
@@ -4519,6 +4732,7 @@ def lookup_tvdb_episode(record, phrase, season, number):
     apply_tvdb_match(record, show, entries[selection])
 
 
+# Apply the selected TheTVDB episode and retain series and episode IDs separately.
 def apply_tvdb_match(record, show, entry):
     record.setdefault('ids', {}).update(tvdb=str(entry['id']), tvdb_series=str(show['tvdb_id']))
     record.setdefault('sources', {})['tvdb'] = f'https://thetvdb.com/dereferrer/episode/{entry["id"]}'
@@ -4529,6 +4743,7 @@ def apply_tvdb_match(record, show, entry):
             record[key] = value
 
 
+# Run the interactive episode-provider workflow and merge confirmed results.
 def lookup_episode_metadata(record, allow_manual_id):
     choices = ['Apple TV']
     prompt = 'Choose which catalog to search. Add an API key in the app’s Catalogs settings to enable TheTVDB.'
@@ -4592,12 +4807,14 @@ def lookup_episode_metadata(record, allow_manual_id):
         apply_apple_match(record, apple)
 
 
+# Normalize title comparisons without exposing fuzzy results as exact matches.
 def catalog_identity(value):
     if not isinstance(value, str):
         return ''
     return re.sub(r'[\W_]+', '', value.casefold().replace('&', 'and'))
 
 
+# Return a batch match only when the verified candidate is unambiguous.
 def unique_batch_match(provider, entries, id_field):
     matches = {str(entry[id_field]): entry for entry in entries if entry.get(id_field)}
     if len(matches) == 1:
@@ -4607,11 +4824,13 @@ def unique_batch_match(provider, entries, id_field):
     return None
 
 
+# Emit a per-file metadata warning while allowing the remux to continue.
 def batch_metadata_warning(source, reason):
     progress(f'Metadata warning: {source.name!r}: {reason} '
              'Continuing with existing and filename metadata.')
 
 
+# Try the configured fallback providers without prompting the queue user.
 def batch_episode_fallback(record, show, season, number, title_matches):
     token = tmdb_token()
     if token:
@@ -4640,6 +4859,7 @@ def batch_episode_fallback(record, show, season, number, title_matches):
     return False
 
 
+# Apply only unique title-and-year movie matches from configured providers.
 def batch_movie_fallback(record, title, year):
     token = tmdb_token()
     if token:
@@ -4681,6 +4901,7 @@ def batch_movie_fallback(record, title, year):
     return False
 
 
+# Resolve optional catalog metadata without dialogs or unchecked guesses.
 def lookup_batch_metadata(record, source, episode_hint):
     errors = (OSError, ValueError, TypeError, KeyError)
     matched = False
@@ -4692,6 +4913,7 @@ def lookup_batch_metadata(record, source, episode_hint):
         title = episode_hint['title'] if episode_hint else None
         if title == f'S{season:02}E{number:02}':
             title = None
+        # Check that this candidate’s normalized title matches an accepted search identity.
         def title_matches(candidate):
             return not title or catalog_identity(title) == catalog_identity(candidate)
         apple = None
@@ -4755,6 +4977,7 @@ def lookup_batch_metadata(record, source, episode_hint):
         batch_metadata_warning(source, 'No automatic catalog match was applied.')
 
 
+# Filter Apple results by the requested movie identity before offering candidates.
 def apple_movie_results(phrase, year='', by_title=False):
     if not phrase:
         return []
@@ -4767,6 +4990,7 @@ def apple_movie_results(phrase, year='', by_title=False):
     return sorted(dated, key=lambda entry: catalog_identity(entry.get('trackName')) != catalog_identity(title))
 
 
+# Run interactive catalog lookup and apply only user-reviewed matches.
 def lookup_library_metadata(record, allow_manual_id=False, source=None):
     if record['type'] == 'episode':
         return lookup_episode_metadata(record, allow_manual_id)
@@ -4883,6 +5107,7 @@ def lookup_library_metadata(record, allow_manual_id=False, source=None):
             catalog_lookup_failed(provider, error, retry=True)
 
 
+# Allow a reviewed provider ID after validating its format.
 def enter_catalog_id(record, provider, pattern):
     previous = str(record.get('ids', {}).get(provider, ''))
     value = dialog('return text returned of (display dialog (item 1 of argv) '
@@ -4899,6 +5124,7 @@ def enter_catalog_id(record, provider, pattern):
     return True
 
 
+# Resolve the native tools required to read and verify MKV tags.
 def matroska_package_tools():
     try:
         return tool('mkvpropedit'), tool('mkvextract'), packet_hashes
@@ -4906,6 +5132,7 @@ def matroska_package_tools():
         raise RuntimeError('Install MKVToolNix to write and verify native MKV tags.') from error
 
 
+# Run catalog lookup and artwork selection before saving a verified library package.
 def library_ui(source, log_path, *, metadata_only=False):
     matroska_tools = matroska_package_tools() if source.suffix.lower() == '.mkv' else None
     record = library.from_embedded(source, probe, matroska_tools[1] if matroska_tools else None)
@@ -5038,10 +5265,12 @@ def library_ui(source, log_path, *, metadata_only=False):
                        output, log_path)
 
 
+# Locate the legacy Advanced preset within the app’s support directory.
 def remux_preset_path():
     return Path.home() / 'Library/Application Support/MacRemuxHelper/remux-preset.json'
 
 
+# Validate the saved preset and accept both legacy and current caption formats.
 def read_remux_preset():
     try:
         data = json.loads(remux_preset_path().read_text(encoding='utf-8'))
@@ -5061,6 +5290,7 @@ def read_remux_preset():
     return None
 
 
+# Write a reusable Advanced preset for a subsequent interactive remux.
 def save_remux_preset(data):
     destination = remux_preset_path()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -5070,6 +5300,7 @@ def save_remux_preset(data):
         staged.replace(destination)
 
 
+# Run the Terminal or Advanced workflow, applying selected options to one file.
 def main(source_path=None):
     log_path, log_handler = start_run_log()
     progress(f'Run log: {log_path}')
@@ -5329,28 +5560,17 @@ def main(source_path=None):
             if preset:
                 cea_companions = preset['cea_companions']
             else:
-                captions = dialog('return button returned of (display dialog (item 1 of argv) '
-                                  'buttons {"Cancel", "Timed Text Only", "Also Add CEA"} '
-                                  'default button "Timed Text Only" cancel button "Cancel")',
-                                  'Also create separate CEA-708 and CEA-608 tracks from the timed text? '
-                                  'This requires GStreamer. CEA uses standard placement and does not carry the '
-                                  'bitmap cue positions or sampled colours. The timed-text track still keeps its '
-                                  'reviewed placement and styles.')
-                if captions is None:
+                cea_companions = choose_cea_formats(embedded=False)
+                if cea_companions is None:
                     return
-                cea_companions = captions == 'Also Add CEA'
         if extension == '.mkv' and not replacing and embedded_cea_video(movie) is not None and any(
                 stream.get('codec_name') in EMBEDDED_CEA_TEXT for stream in movie['streams']):
             if preset:
                 cea_companions = preset['cea_companions']
             elif embedded_caption_capability(source, movie) != 'embedded-cea':
-                choices = [(), (608,), (708,), (608, 708)]
-                selected = choose_catalog_result(
-                    'Generate embedded CEA from the text subtitles? Existing embedded CEA is checked across the full video.',
-                    ['Keep Subtitles Only', 'Embed CEA-608', 'Embed CEA-708', 'Embed Both'], confirm='Continue')
-                if selected is None:
+                cea_companions = choose_cea_formats(embedded=True)
+                if cea_companions is None:
                     return
-                cea_companions = choices[selected]
         if cea_companions and extension in QUICKTIME_EXTENSIONS:
             try:
                 ready = ensure_cea_gstreamer((708, 608) if cea_companions is True else cea_companions)
@@ -5435,6 +5655,7 @@ def main(source_path=None):
         close_run_log(log_handler)
 
 
+# Ask how to handle text tracks that cannot be safely embedded.
 def confirm_text_subtitle_sidecars(entries):
     details = '\n'.join(f'Track {entry["source_stream_index"] + 1} ({entry["language"]})'
                         for entry in entries)
@@ -5446,6 +5667,7 @@ def confirm_text_subtitle_sidecars(entries):
     return choice == 'Save with Sidecars'
 
 
+# Ask permission for standard placement only after it passes verification.
 def confirm_standard_subtitle_placement(stream):
     tags = user_tags(stream)
     label = tags.get('title') or tags.get('language', 'und')
@@ -5458,6 +5680,7 @@ def confirm_standard_subtitle_placement(stream):
     return choice == 'Use Standard Placement'
 
 
+# Use a single verified JPEG or PNG source for QuickTime cover art.
 def cover_for_quicktime_package(source, movie):
     pictures = [stream for stream in movie['streams'] if stream.get('disposition', {}).get('attached_pic')]
     if len(pictures) != 1:
@@ -5478,6 +5701,7 @@ def cover_for_quicktime_package(source, movie):
     return candidate if candidate.startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')) else None
 
 
+# Recheck the source revision and call the bundled system Trash helper.
 def trash_original(source, revision):
     if not can_replace_source(source) or file_revision(source) != revision:
         raise RuntimeError('The source changed or is no longer eligible to move to Trash.')
@@ -5487,6 +5711,7 @@ def trash_original(source, revision):
     return Path(run(str(helper), str(source)).rstrip('\n'))
 
 
+# Publish the verified replacement without overwriting a file that appears at the same path.
 def trash_original_and_publish(staged, source, revision):
     trashed = trash_original(source, revision)
     try:
@@ -5500,6 +5725,7 @@ def trash_original_and_publish(staged, source, revision):
         raise RuntimeError(f'Could not publish the replacement. The original is in Trash at {trashed}.')
 
 
+# Treat a trickplay failure as optional and remove its incomplete staged assets.
 def queued_preview(media, folder, info):
     try:
         return generate_preview(media, folder, info)
@@ -5513,6 +5739,7 @@ def queued_preview(media, folder, info):
 EMBEDDED_CEA_TEXT = {'subrip', 'ass', 'ssa'}
 
 
+# Select an eligible AVC or HEVC video track with a supported frame rate.
 def embedded_cea_video(movie):
     tracks = [stream for stream in movie['streams'] if is_motion_video(stream)]
     if len(tracks) != 1 or tracks[0].get('codec_name') not in embedded_captions.VIDEO_TYPES:
@@ -5528,6 +5755,7 @@ def embedded_cea_video(movie):
     return video
 
 
+# Insert verified CEA data into copied picture access units before publishing the MKV.
 def embed_mkv_captions(partial, tracks, stage, formats, report):
     before = probe(partial)
     video = embedded_cea_video(before)
@@ -5652,6 +5880,7 @@ def packet_times(path, index):
                   for packet in data.get('packets', [])]
 
 
+# Compare packet timing in rational seconds so different time bases can still match.
 def same_presentation_times(first, second):
     (base_a, packets_a), (base_b, packets_b) = first, second
     if len(packets_a) != len(packets_b):
@@ -5712,11 +5941,13 @@ def run_pipeline(first, second):
                 raise command_failure(command[0], status, errors.read())
 
 
+# Read the Dolby Vision decoder configuration from an FFprobe stream.
 def dovi_side_data(stream):
     return next((item for item in stream.get('side_data_list', [])
                  if item.get('side_data_type') == DOVI_SIDE_DATA), None)
 
 
+# Normalize side data other than Dolby Vision for preservation checks.
 def non_dovi_side_data_key(stream):
     return side_data_key([comparable_side_data(item) for item in significant_side_data(stream)
                           if item.get('side_data_type') != DOVI_SIDE_DATA])
@@ -5775,7 +6006,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     index, track = stream['index'], stream['index'] + 1
     split, converted = folder / 'split.mp4', folder / 'converted.mp4'
     ffmpeg = tool('ffmpeg')
-    report(f'Staging video track {track} for HDR changes ({hdr_metadata.describe_ops(ops)})…')
+    report(f'Staging video track {track} for HDR changes ({hdr_metadata.describe_ops(ops, analysis)})…')
     run(ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-i', str(source), '-map', f'0:{index}',
         '-map_metadata', '-1', '-map_chapters', '-1', '-c', 'copy', '-avoid_negative_ts', 'disabled',
         '-strict', 'unofficial', '-f', 'mp4', '-n', str(split))
@@ -5840,6 +6071,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     transform_ops = {'strip_dolby_vision': ops['strip_dolby_vision'], 'strip_hdr10plus': ops['strip_hdr10plus']}
     totals = {'rpu_removed': 0, 'el_removed': 0, 'hdr10plus_removed': 0}
 
+    # Apply the requested HDR edits to one sample and accumulate verification counters.
     def transform(k, sample):
         if ops['generate']:
             nals = hdr_metadata.split_nals(sample, length_size)
@@ -5878,6 +6110,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
             'result': hdr_metadata.predicted_result(analysis, ops), 'record': record}
 
 
+# Check bounded video windows for in-band captions during queue inspection.
 def embedded_caption_capability(path, movie):
     if not any(is_motion_video(stream) for stream in movie['streams']):
         return None
@@ -5903,6 +6136,7 @@ def embedded_caption_capability(path, movie):
     return 'cea-scan-unavailable'
 
 
+# Report supported options and blockers before the user adds a file to the queue.
 def queue_inspection(movie, path=None):
     streams = movie['streams']
     capabilities = {'subtitle' if stream.get('codec_tag_string') in {'c608', 'c708'}
@@ -5954,6 +6188,7 @@ def queue_inspection(movie, path=None):
             'tracks': describe(movie).splitlines(), 'videoHdr': hdr_streams}
 
 
+# Choose eligible lossless sources without rendering spatial tracks implicitly.
 def queued_lossless_companions(movie, codec, report, languages=None):
     streams = movie['streams']
     spatial = iamf_track_indices(movie)
@@ -5986,6 +6221,7 @@ def queued_lossless_companions(movie, codec, report, languages=None):
     return tracks
 
 
+# Rank lossless candidates by source detail for one language and role.
 def alac_source_priority(track):
     codec = track['codec_name']
     if codec == 'dts':
@@ -5995,6 +6231,7 @@ def alac_source_priority(track):
     return {'truehd': 0, 'flac': 3}.get(codec, 5)
 
 
+# Group similar tracks so automatic companions are not duplicated.
 def companion_source_group(track, languages=None):
     _, roles = audio_language_and_role(track)
     language = subtitle_language_code(track, languages or {})
@@ -6011,6 +6248,7 @@ def companion_source_group(track, languages=None):
     return language, roles, separate
 
 
+# Choose one eligible AAC source per group and retain approved parameter changes.
 def queued_aac_companions(movie, layouts, allow_changes, report, languages=None):
     streams = movie['streams']
     spatial = iamf_track_indices(movie)
@@ -6049,6 +6287,7 @@ def queued_aac_companions(movie, layouts, allow_changes, report, languages=None)
     return selected
 
 
+# Describe optional alternate ALAC sources for file-specific review.
 def alac_source_groups(movie, candidates, languages=None):
     by_language_and_role = {}
     for track in movie['streams']:
@@ -6077,6 +6316,7 @@ def alac_source_groups(movie, candidates, languages=None):
     return groups
 
 
+# Validate user overrides against the current tracks before selecting donors.
 def choose_queued_alac_sources(movie, candidates, overrides, report, languages=None):
     groups = alac_source_groups(movie, candidates, languages)
     if not isinstance(overrides, dict) or overrides.keys() - {group['id'] for group in groups}:
@@ -6094,9 +6334,14 @@ def choose_queued_alac_sources(movie, candidates, overrides, report, languages=N
     return selected
 
 
+# Execute one saved queue job, publish verified output and report progress to Swift.
 def run_native_job(job, batch=False):
     log_path, handler = start_run_log()
     progress(f'Run log: {log_path}')
+    # Emit structured statistics separately from the text transcript.
+    def statistics(phase, fields=None):
+        print('MEEDYA_STATISTICS=' + json.dumps({'phase': phase, 'fields': fields or {}}), flush=True)
+
     stage_name = 'Preparing the remux job'
     try:
         source = Path(job['source']).absolute()
@@ -6106,9 +6351,11 @@ def run_native_job(job, batch=False):
             progress('Run Queue mode: each file checks metadata independently without prompts.')
         progress(f'Job options: {json.dumps(job, ensure_ascii=False)}')
         stage_name = 'Checking dependencies'
+        statistics(stage_name)
         if not check_dependencies(offer_install=not batch):
             raise RuntimeError('FFmpeg and FFprobe are required to run this job.')
         stage_name = 'Inspecting the input and checking compatibility'
+        statistics(stage_name)
         movie = probe(source)
         overwrite = bool(job.get('overwrite') and source.suffix.lower() == extension
                          and same_container(movie, extension))
@@ -6143,6 +6390,7 @@ def run_native_job(job, batch=False):
                 hdr_ops[stream_index] = ops
         if hdr_ops:
             stage_name = 'Checking HDR conversion tools'
+            statistics(stage_name)
             needed = set().union(*(hdr_metadata.required_tools(ops) for ops in hdr_ops.values()))
             try:
                 available = find_hdr_tools() if batch or not needed else ensure_hdr_tools(needed, True)
@@ -6156,6 +6404,7 @@ def run_native_job(job, batch=False):
                              f'{", ".join(sorted(missing))} not installed.')
                     del hdr_ops[stream_index]
             stage_name = 'Inspecting the input and checking compatibility'
+            statistics(stage_name)
         selected_cea = job.get('cea_formats', (708, 608) if job.get('cea') else ())
         cea_requested = selected_cea if include else ()
         audio, approved = {}, {}
@@ -6184,9 +6433,11 @@ def run_native_job(job, batch=False):
                 audio[index] = 'add'
                 if target['changes']:
                     approved[(index, 'aac')] = target
+        # Send one machine-readable progress fraction to the app.
         def fraction(value):
             print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)
         stage_name = 'Preparing tracks and staging files'
+        statistics(stage_name)
         with tempfile.TemporaryDirectory(prefix='.meedya-job-', dir=destination.parent) as folder:
             stage = Path(folder)
             drafts, positions = {}, {}
@@ -6248,6 +6499,7 @@ def run_native_job(job, batch=False):
             target = (work / f'{destination.stem} - remux{extension}' if overwrite
                       else work / destination.name if package else destination)
             stage_name = 'Remuxing and verifying tracks'
+            statistics(stage_name)
             message = remux(source, target, progress, aac_actions=audio, approved_audio_changes=approved,
                             alac_tracks=lossless.get('alac'), flac_tracks=lossless.get('flac'),
                             auto_titles=job['titles'], pgs_sidecars=bool(quicktime and include and bitmap),
@@ -6256,10 +6508,11 @@ def run_native_job(job, batch=False):
                             update_progress=fraction, bitmap_ocr_results=bitmap_results, package_cover=package_cover,
                             sort_tracks=True, confirm_standard_placement=(
                                 None if batch else confirm_standard_subtitle_placement),
-                            hdr_conversions=hdr_ops or None)
+                            hdr_conversions=hdr_ops or None, report_statistics=statistics)
             fraction(0.9)
             if package:
                 stage_name = 'Preparing library metadata and artwork'
+                statistics(stage_name)
                 record_source = source if same_container(movie, source.suffix.lower()) else target
                 mkv_extract = find_tool('mkvextract', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
                 record = library.from_embedded(record_source, probe, mkv_extract)
@@ -6306,6 +6559,7 @@ def run_native_job(job, batch=False):
                 output = stage / 'package'
                 progress('Writing and verifying the library package…')
                 stage_name = 'Writing and verifying the library package'
+                statistics(stage_name)
                 library.package(target, output, record, probe, artwork,
                                 preview=queued_preview if job.get('trickplay') else None,
                                 faststart=tool('qt-faststart') if quicktime else None,
@@ -6314,10 +6568,12 @@ def run_native_job(job, batch=False):
                                 update_progress=fraction)
                 publish = (lambda media: trash_original_and_publish(media, source, revision)) if overwrite else None
                 stage_name = 'Publishing the verified library package'
+                statistics(stage_name)
                 library.publish_flat_package(output, destination.parent, destination.name, publish)
                 progress(f'Tagged media and sidecars saved beside each other: {destination}')
             elif overwrite:
                 stage_name = 'Replacing the original with the verified remux'
+                statistics(stage_name)
                 sidecars = target.with_name(target.name + '.subtitles')
                 final_sidecars = destination.with_name(destination.name + '.subtitles')
                 if sidecars.is_dir():
@@ -6353,6 +6609,7 @@ def run_native_job(job, batch=False):
         close_run_log(handler)
 
 
+# Collect properties that must agree before clips can share an output track.
 def join_track_signature(track):
     fields = ('codec_type', 'codec_name', 'profile', 'extradata_hash', 'width', 'height',
               'sample_aspect_ratio', 'display_aspect_ratio', 'pix_fmt', 'color_range', 'color_space',
@@ -6367,6 +6624,7 @@ def join_track_signature(track):
     return signature
 
 
+# Match tracks across clips even if their container order is different.
 def align_join_tracks(source, movie, baseline):
     tracks = movie['streams']
     signatures = [join_track_signature(track) for track in tracks]
@@ -6393,6 +6651,7 @@ def align_join_tracks(source, movie, baseline):
     return dict(movie, streams=aligned)
 
 
+# Read timing, payload hashes and padding used to verify a join.
 def scan_join_packets(path, consume):
     command = (tool('ffprobe'), '-v', 'error', '-show_packets', '-show_data_hash', 'sha256',
                '-show_entries', 'packet=stream_index,pts_time,duration_time,data_hash,flags:'
@@ -6416,6 +6675,7 @@ def scan_join_packets(path, consume):
                 raise command_failure(command[0], status, errors.read())
 
 
+# Check the order and timing of all copied packets at clip boundaries.
 def verify_join_packets(sources, output, movies, scratch):
     from contextlib import ExitStack
 
@@ -6430,6 +6690,7 @@ def verify_join_packets(sources, output, movies, scratch):
             indices = {track['index']: i for i, track in enumerate(movie['streams'])}
             started = set()
 
+            # Record copied packet hashes and timings, requiring each joined video segment to start at a keyframe.
             def record(index, packet):
                 slot = indices[index]
                 if slot not in started and streams[slot]['codec_type'] == 'video' and 'K' not in packet.get('flags', ''):
@@ -6447,6 +6708,7 @@ def verify_join_packets(sources, output, movies, scratch):
             record_file.seek(0)
         indices = {track['index']: i for i, track in enumerate(probe(output)['streams'])}
 
+        # Compare each joined packet with the next recorded source packet for that track.
         def compare(index, packet):
             slot = indices[index]
             record_line = records[slot].readline()
@@ -6479,6 +6741,7 @@ def verify_join_packets(sources, output, movies, scratch):
     return offsets
 
 
+# Stage a copy-only Matroska append before checking the joined output.
 def append_join_clips(sources, output, mkvmerge, movies):
     first_tracks = movies[0]['streams']
     if mkvmerge:
@@ -6524,7 +6787,9 @@ def append_join_clips(sources, output, mkvmerge, movies):
         *dispositions, *vendor_tags, str(output))
 
 
+# Restore chapter identities and offsets for the joined clip timeline.
 def restore_join_chapters(output, expected):
+    # Protect text before inserting it into the output subtitle representation.
     def escape(value):
         return re.sub(r'([\\=;#\n])', r'\\\1', value)
 
@@ -6543,6 +6808,7 @@ def restore_join_chapters(output, expected):
     revised.replace(output)
 
 
+# Verify tracks, packets and chapters before publishing the join.
 def verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=False):
     movie = probe(output)
     if [join_track_signature(track) for track in movie['streams']] != baseline:
@@ -6564,6 +6830,7 @@ def verify_join_output(sources, output, movies, baseline, scratch, restore_chapt
         raise ValueError('Joining changed or lost source chapter metadata or chapter times.')
 
 
+# Dispatch a standalone verified join from the native app.
 def run_join_job(job):
     log_path, handler = start_run_log()
     progress(f'Run log: {log_path}')
@@ -6639,7 +6906,400 @@ def run_join_job(job):
         close_run_log(handler)
 
 
-def run_metadata_job(path):
+METADATA_FIELDS = {
+    'title': 'File title', 'date': 'Release date', 'plot': 'Description', 'genres': 'Genres',
+    'director': 'Director', 'studio': 'Studio', 'cast': 'Cast', 'screenwriters': 'Writers',
+    'producers': 'Producers', 'certification': 'Library rating label',
+    'artist': 'Artist', 'composer': 'Composer', 'copyright': 'Copyright', 'comment': 'Comment',
+}
+EPISODE_METADATA_FIELDS = {'show': 'Show title', 'season': 'Season', 'episode': 'Episode', 'network': 'Network'}
+METADATA_LIST_FIELDS = {'genres', 'cast', 'screenwriters', 'producers'}
+
+
+TRACK_PROPERTY_LABELS = {
+    'language': 'Language code', 'enabled': 'Enabled', 'default': 'Default track', 'forced': 'Forced display',
+    'hearing_impaired': 'Hearing impaired', 'visual_impaired': 'Visual impaired',
+    'descriptions': 'Text descriptions', 'comment': 'Commentary', 'original': 'Original language',
+    'main': 'Main program content', 'auxiliary': 'Auxiliary content', 'describes_video': 'Describes video',
+    'dialogue': 'Enhances speech intelligibility', 'dubbed': 'Dubbed translation',
+    'voice_over': 'Voice-over translation', 'translated': 'Language translation',
+    'transcribes': 'Transcribes dialogue', 'describes_sound': 'Describes music and sound',
+    'forced_only': 'Forced subtitles only (media tag)', 'group': 'Alternate group',
+    'volume': 'Track volume (dB)', 'fallback': 'Audio fallback', 'subtitles': 'Associated subtitles',
+    'track_description': 'Track description', 'track_comment': 'Track comment',
+}
+
+
+# Read native editable track fields and preserve the relationship between UI rows and container IDs.
+def track_editor_state(path, movie, tracks):
+    tracks = [track for track in tracks if track['editable']]
+    matroska = path.suffix.lower() == '.mkv'
+    streams = {str(stream['index']): stream for stream in movie['streams']}
+    extended = {} if matroska else source_title_languages(path, movie)
+    if matroska:
+        identify = tool('mkvmerge')
+        native = library.mkv_track_properties(path, identify)
+        extract = tool('mkvextract')
+        mkv_text = library.matroska_track_text(library.matroska_tags(path, extract))
+        media = [stream for stream in movie['streams']
+                 if stream['codec_type'] != 'attachment' and not stream.get('disposition', {}).get('attached_pic')]
+        types = {'video': 'video', 'audio': 'audio', 'subtitles': 'subtitle', 'buttons': 'data'}
+        if [types.get(item['type']) for item in native] != [stream['codec_type'] for stream in media]:
+            raise ValueError('Could not match Matroska tracks for editing.')
+        keys = {str(stream['index']): index for index, stream in enumerate(media)}
+    else:
+        identify, extract, mkv_text = None, None, {}
+        native = library.mp4_track_properties(path)
+        keys = {key: int(streams[key]['id'], 0) for key in (track['id'] for track in tracks)}
+    track_ids = {native_id: key for key, native_id in keys.items()}
+    for track in tracks:
+        key = track['id']
+        stream = streams[key]
+        kind = track['mediaKind']
+        language = extended.get(stream['index']) or user_tags(stream).get('language') or 'und'
+        props = {'language': language}
+        if matroska:
+            values = native[keys[key]]['properties']
+            props['language'] = values.get('language_ietf') or values.get('language') or language
+            props.update({flag: bool(values.get(name, flag in {'default', 'enabled'}))
+                          for flag, name in library.MKV_EDITABLE_FLAGS.items()
+                          if flag not in {'forced', 'descriptions'} or kind == 'subtitle'})
+            for field, name in library.MKV_TRACK_TEXT_TAGS.items():
+                candidates = mkv_text.get((values['uid'], name), [])
+                if len(candidates) <= 1:
+                    props[field] = candidates[0][1].findtext('String', '') if candidates else ''
+        else:
+            values = native[keys[key]]
+            props.update(enabled=values['enabled'], group=str(values['group']))
+            allowed = ['main', 'auxiliary', 'original']
+            if kind == 'audio':
+                allowed += ['describes_video', 'dialogue', 'dubbed', 'voice_over', 'translated']
+                gain = values['volume'] / 256
+                props['volume'] = f'{20 * math.log10(gain):.4f}'.rstrip('0').rstrip('.') if gain > 0 else '-inf'
+                for label, atom in library.MP4_EDITABLE_REFERENCES.items():
+                    refs = [data for name, data in values['references'] if name == atom]
+                    if not refs or len(refs) == 1 and len(refs[0]) == 4 and int.from_bytes(refs[0], 'big') in track_ids:
+                        props[label] = track_ids[int.from_bytes(refs[0], 'big')] if refs else ''
+            if kind == 'subtitle':
+                allowed += ['transcribes', 'describes_sound', 'forced_only']
+            for label in allowed:
+                tag = library.MP4_EDITABLE_CHARACTERISTICS[label]
+                props[label] = tag in values['tags'] or (label == 'original'
+                               and library.LEGACY_ORIGINAL_TRACK_TAG in values['tags'])
+        track['options'] = [{'id': key, 'label': TRACK_PROPERTY_LABELS[key],
+                             'kind': 'flag' if isinstance(value, bool) else
+                             'reference' if key in library.MP4_EDITABLE_REFERENCES else 'text',
+                             'value': ('1' if value else '0') if isinstance(value, bool) else value}
+                            for key, value in props.items()]
+    return keys, native, identify, extract
+
+
+# Matroska can report the ISO 639-2 bibliographic spelling for a legacy field.
+ISO_639_TERMINOLOGIC = dict(zip(
+    'alb arm baq bur chi cze dut fre geo ger gre ice mac mao may per rum slo tib wel'.split(),
+    'sqi hye eus mya zho ces nld fra kat deu ell isl mkd mri msa fas ron slk bod cym'.split(),
+))
+
+
+# Validate a language tag and derive the ISO code needed for native headers.
+def editor_language(value):
+    if not re.fullmatch(r'[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,12}', value):
+        raise ValueError('Enter a language code such as eng, en-US or und.')
+    base = value.split('-')[0].lower()
+    icu = ctypes.CDLL('/usr/lib/libicucore.A.dylib')
+    iso3 = icu.uloc_getISO3Language
+    iso3.argtypes = [ctypes.c_char_p]
+    iso3.restype = ctypes.c_char_p
+    legacy = iso3(base.encode('ascii')).decode('ascii') or base
+    if len(legacy) != 3:
+        raise ValueError('Use a recognised language code or a three-letter ISO code.')
+    return value, ISO_639_TERMINOLOGIC.get(legacy, legacy)
+
+
+# Validate typed changes, then create a readback check for the staged file.
+def prepare_track_property_edits(document, requested, state):
+    by_id = {track['id']: track for track in document['tracks'] if track.get('editable', True)}
+    keys, native, identify, extract = state
+    current = {key: {option['id']: option['value'] for option in track['options']} for key, track in by_id.items()}
+    final = deepcopy(current)
+    changes = {}
+    for track_id, values in requested.items():
+        if track_id not in current or not isinstance(values, dict):
+            raise ValueError('Select a track shown in the editor.')
+        change = {}
+        for key, value in values.items():
+            if key not in current[track_id] or not isinstance(value, str):
+                raise ValueError('Only track properties shown in the editor may be changed.')
+            value = value.strip()
+            if value == current[track_id][key]:
+                continue
+            kind = next(option['kind'] for option in by_id[track_id]['options'] if option['id'] == key)
+            if kind == 'flag':
+                if value not in {'0', '1'}:
+                    raise ValueError('Track flags must be on or off.')
+                parsed = value == '1'
+            elif key == 'language':
+                parsed = editor_language(value)
+            elif key in library.MKV_TRACK_TEXT_TAGS:
+                if any(ord(char) < 32 and char not in '\r\n\t' for char in value):
+                    raise ValueError('Track tags cannot include control characters.')
+                parsed = native[keys[track_id]]['properties']['uid'], value
+            elif key == 'group':
+                if not re.fullmatch(r'[0-9]{1,5}', value) or int(value) > 32767:
+                    raise ValueError('Enter an alternate group between 0 and 32767.')
+                parsed = int(value)
+                value = str(parsed)
+            elif key == 'volume':
+                if value == '-inf':
+                    parsed = 0
+                else:
+                    db = float(value)
+                    if not math.isfinite(db) or not -48 <= db <= 6.02:
+                        raise ValueError('Enter a volume from −48 to +6.02 dB, or -inf to mute.')
+                    parsed = round(256 * 10 ** (db / 20))
+            else:
+                target_kind = 'audio' if key == 'fallback' else 'subtitle'
+                if value and (value == track_id or by_id.get(value, {}).get('mediaKind') != target_kind):
+                    raise ValueError('Choose a different track of the appropriate type.')
+                parsed = keys[value] if value else None
+            final[track_id][key] = value
+            change[key] = parsed
+        if change:
+            changes[int(track_id)] = change
+
+    for kind in ('video', 'audio'):
+        candidates = [key for key, track in by_id.items() if track['mediaKind'] == kind]
+        if (any(current[key].get('enabled') == '1' for key in candidates)
+                and not any(final[key].get('enabled') == '1' for key in candidates)):
+            raise ValueError(f'Keep at least one {kind} track enabled.')
+    for key, values in final.items():
+        target = values.get('fallback')
+        edits = changes.get(int(key), {})
+        if 'group' in edits and edits['group'] and any(
+                item.get('group') == values['group'] and by_id[other]['mediaKind'] != by_id[key]['mediaKind']
+                for other, item in final.items()):
+            raise ValueError('An alternate group must contain tracks of the same media type.')
+        if target and ({'fallback', 'language', 'group', 'enabled'} & edits.keys()
+                       or {'language', 'group', 'enabled'} & changes.get(int(target), {}).keys()):
+            other = final[target]
+            if values.get('group', '0') == '0' or values['group'] != other['group']:
+                raise ValueError('Audio fallback tracks must share a nonzero alternate group.')
+            source_lang, target_lang = (editor_language(item['language'])[1] for item in (values, other))
+            if source_lang != target_lang or by_id[key]['codec'] == by_id[target]['codec']:
+                raise ValueError('Choose a fallback with the same language and a different codec.')
+        if 'fallback' not in edits:
+            continue
+        seen = {key}
+        while target:
+            if target in seen:
+                raise ValueError('Audio fallback links cannot form a loop.')
+            seen.add(target)
+            target = final[target].get('fallback')
+
+    # Validate native properties on the staged output before allowing publication.
+    def verify(path):
+        if identify:
+            output = library.mkv_track_properties(path, identify)
+            if len(output) != len(native):
+                raise ValueError('Matroska track count changed.')
+            written_text = library.matroska_track_text(library.matroska_tags(path, extract))
+            for key, index in keys.items():
+                before, after = (item[index]['properties'] for item in (native, output))
+                edits = changes.get(int(key), {})
+                for flag, name in library.MKV_EDITABLE_FLAGS.items():
+                    expected = edits.get(flag, before.get(name, flag in {'default', 'enabled'}))
+                    if after.get(name, flag in {'default', 'enabled'}) != expected:
+                        raise ValueError(f'Matroska {flag} flag readback failed.')
+                for field, name in library.MKV_TRACK_TEXT_TAGS.items():
+                    if field in edits:
+                        uid, expected = edits[field]
+                        actual_text = [simple.findtext('String') for _, simple in written_text.get((uid, name), [])]
+                        if actual_text != ([expected] if expected else []):
+                            raise ValueError('Matroska track tag readback failed.')
+                for field in ('language', 'language_ietf'):
+                    actual = after.get(field)
+                    if 'language' in edits:
+                        if not actual:
+                            raise ValueError('Matroska language readback failed.')
+                        requested, legacy = edits['language']
+                        actual_code, actual_legacy = editor_language(actual)
+                        if actual_legacy != legacy or (
+                                field == 'language_ietf'
+                                and actual_code.partition('-')[2].casefold() != requested.partition('-')[2].casefold()):
+                            raise ValueError('Matroska language readback failed.')
+                    elif before.get(field) != actual:
+                        raise ValueError('An unedited Matroska language changed.')
+        else:
+            output = library.mp4_track_properties(path)
+            expected = deepcopy(native)
+            for key, edits in changes.items():
+                track = expected[keys[str(key)]]
+                for field, value in edits.items():
+                    if field in {'enabled', 'group', 'volume'}:
+                        track[field] = value
+                    elif field == 'language':
+                        language, legacy = value
+                        media = bytearray(dict(track['language_boxes'])[b'mdhd'])
+                        packed = sum((ord(char) - 96) << shift for char, shift in zip(legacy, (10, 5, 0)))
+                        offset = 32 if media[0] else 20
+                        media[offset:offset + 2] = packed.to_bytes(2, 'big')
+                        track['language_boxes'] = [(b'mdhd', bytes(media)),
+                                                   (b'elng', bytes(4) + language.encode('ascii') + b'\0')]
+                    elif field in library.MP4_EDITABLE_CHARACTERISTICS:
+                        tags = track['tags']
+                        tag = library.MP4_EDITABLE_CHARACTERISTICS[field]
+                        tags.discard(tag)
+                        if field == 'original':
+                            tags.discard(library.LEGACY_ORIGINAL_TRACK_TAG)
+                        if value:
+                            tags.add(tag)
+                    else:
+                        atom = library.MP4_EDITABLE_REFERENCES[field]
+                        refs = track['references']
+                        refs[:] = [(key, data) for key, data in refs if key != atom]
+                        if value is not None:
+                            refs.append((atom, value.to_bytes(4, 'big')))
+            if output != expected:
+                raise ValueError('MP4 track flags, language, tags or references did not verify.')
+    return changes, verify
+
+
+# Describe editable fields and visible tracks, including protected technical tracks.
+def metadata_editor_document(source, movie, record):
+    labels = dict(METADATA_FIELDS)
+    if record['type'] == 'episode':
+        labels.update(EPISODE_METADATA_FIELDS)
+    fields = []
+    for key, label in labels.items():
+        value = record.get(key)
+        if isinstance(value, list):
+            value = '\n'.join(value)
+        fields.append({'id': key, 'label': label, 'value': '' if value is None else str(value),
+                       'multiline': key in METADATA_LIST_FIELDS or key == 'plot'})
+    if any(stream['codec_type'] == 'video' and stream.get('width') and stream.get('height')
+           and not stream.get('disposition', {}).get('attached_pic') for stream in movie['streams']):
+        resolution = library.dimensions(movie)
+        automatic = library.video_quality_code({}, resolution)
+        current = record.get('video_quality_tag', 'automatic')
+        if source.suffix.lower() != '.mkv':
+            native = library.read_apple_tags(source).get(b'hdvd')
+            if type(native) is int and 0 <= native <= 255:
+                current = record['video_quality_tag'] = native
+        choices = [{'id': 'automatic', 'label': f'Automatic ({library.VIDEO_QUALITY_TAGS[automatic]})'},
+                   {'id': 'none', 'label': 'No tag'}]
+        choices.extend({'id': str(code), 'label': label} for code, label in library.VIDEO_QUALITY_TAGS.items())
+        if type(current) is int and current not in library.VIDEO_QUALITY_TAGS:
+            choices.append({'id': str(current), 'label': f'Existing value ({current})'})
+        fields.insert(1, {'id': 'video_quality_tag', 'label': 'Video quality tag',
+                          'value': 'none' if current is None else str(current), 'multiline': False,
+                          'choices': choices})
+    chapters = chapter_index_streams(source, movie)
+    tracks = []
+    for stream in movie['streams']:
+        kind = stream['codec_type']
+        caption = stream.get('codec_tag_string') in {'c608', 'c708'}
+        cover = bool(stream.get('disposition', {}).get('attached_pic'))
+        chapter = stream['index'] in chapters
+        editable = not (cover or chapter) and (kind in {'video', 'audio', 'subtitle'} or caption)
+        tags = user_tags(stream)
+        name = (tags.get('title') or tags.get('filename') if source.suffix.lower() == '.mkv'
+                else tags.get('name') or tags.get('handler_name'))
+        label = 'Cover Art' if cover else 'Chapter Data' if chapter else 'Caption' if caption else kind.title()
+        tracks.append({'id': str(stream['index']), 'title': name or '', 'codec': stream.get('codec_name', ''),
+                       'mediaKind': 'subtitle' if caption else kind, 'options': [], 'editable': editable,
+                       'label': f'Track {stream["index"] + 1} · {label} · '
+                                f'{stream.get("codec_name", "unknown")} · {tags.get("language", "und")}'})
+    return {'revision': list(file_revision(source)), 'kind': record['type'], 'fields': fields, 'tracks': tracks}
+
+
+# Verify descriptive and track edits before packaging or replacing the source.
+def save_metadata_editor(source, record, document, changes, log_path, matroska_tools, state=None):
+    if changes.get('revision') != document['revision']:
+        raise ValueError('The source changed while editing. Close the editor and reopen the file.')
+    field_values = {field['id']: field['value'] for field in document['fields']}
+    original_titles = {track['id']: track['title'] for track in document['tracks'] if track['editable']}
+    edited_fields = set()
+    for key, value in changes['fields'].items():
+        if key not in field_values or not isinstance(value, str) or '\0' in value:
+            raise ValueError('Only the fields shown in the editor may be changed.')
+        if value == field_values[key]:
+            continue
+        value = value.strip()
+        if key == 'video_quality_tag':
+            if value == 'automatic':
+                record.pop(key, None)
+            elif value == 'none':
+                record[key] = None
+            elif value in {str(code) for code in library.VIDEO_QUALITY_TAGS}:
+                record[key] = int(value)
+            else:
+                raise ValueError('Choose a supported video quality tag.')
+            edited_fields.add(key)
+            continue
+        if key in {'title', 'show'} and not value:
+            raise ValueError('Enter a nonempty title.')
+        if key in {'season', 'episode'}:
+            if not re.fullmatch(r'[0-9]{1,4}', value):
+                raise ValueError('Season and episode numbers must be between 0 and 9999.')
+            value = int(value)
+        elif key in METADATA_LIST_FIELDS:
+            value = [entry.strip() for entry in value.splitlines() if entry.strip()]
+        record[key] = value
+        edited_fields.add(key)
+
+    track_names = {}
+    for key, value in changes['tracks'].items():
+        if key not in original_titles or not isinstance(value, str) or '\0' in value:
+            raise ValueError('Only the track titles shown in the editor may be changed.')
+        if value != original_titles[key]:
+            value = value.strip()
+            if not value or '\n' in value or '\r' in value:
+                raise ValueError('Enter a nonempty, single-line track title.')
+            track_names[int(key)] = value
+    requested = changes.get('trackProperties', {})
+    track_properties, verify_properties = prepare_track_property_edits(document, requested, state) if requested else ({}, None)
+    if not edited_fields and not track_names and not track_properties:
+        raise ValueError('Change a metadata field or track property before saving.')
+
+    replace_original = changes.get('replaceOriginal') is True
+    if replace_original and not can_replace_source(source):
+        raise ValueError('This file is not eligible for replacement. Save a tagged copy instead.')
+    faststart = None
+    if not matroska_tools and library.movie_layout(source)['fast_start']:
+        faststart = tool('qt-faststart')
+    revision = tuple(document['revision'])
+    if file_revision(source) != revision:
+        raise ValueError('The source changed while editing. Close the editor and reopen the file.')
+
+    # Stage the requested metadata edits, selecting artwork only for a separate package.
+    def write(output):
+        progress('Writing and verifying the edited metadata…')
+        artwork = None if replace_original else library.local_artwork(source)
+        return library.package(source, output, record, probe, artwork, faststart=faststart,
+                               matroska_tools=matroska_tools, track_names=track_names, edited_fields=edited_fields,
+                               track_properties=track_properties, verify_track_properties=verify_properties,
+                               media_only=replace_original)
+
+    if replace_original:
+        with tempfile.TemporaryDirectory(prefix='.meedya-metadata-', dir=source.parent) as folder:
+            staged = Path(folder) / 'edited'
+            write(staged)
+            trash_original_and_publish(staged / source.name, source, revision)
+        progress(f'Replaced {source.name}. The original is in Trash.')
+        return
+
+    destination = Path(changes['destination'])
+    if not destination.is_absolute() or not destination.is_dir():
+        raise ValueError('Choose an existing destination folder.')
+    output = destination / (source.stem + ' - library package')
+    res = write(output)
+    progress(f'Saved tagged copy and sidecars: {output}')
+    confirm_completion('Library package saved', f'{res["quality"]} · {res["width"]} × {res["height"]}\n{output}',
+                       output, log_path)
+
+
+# Route inspect, local edit or catalog lookup requests and keep diagnostics scoped to the job.
+def run_metadata_job(path, mode="--metadata", edits=None):
     log_path, handler = start_run_log()
     try:
         progress(f'Run log: {log_path}')
@@ -6647,7 +7307,25 @@ def run_metadata_job(path):
         if source.suffix.lower() not in {'.mkv', '.mp4', '.mov'} or not source.is_file():
             raise ValueError('Choose an existing MKV, MP4 or MOV file.')
         progress(f'Reading metadata: {source.name}')
-        library_ui(source, log_path, metadata_only=True)
+        if mode == '--metadata':
+            library_ui(source, log_path, metadata_only=True)
+        else:
+            replace_allowed = can_replace_source(source)
+            if mode == '--metadata-edit' and edits.get('replaceOriginal') is True and not replace_allowed:
+                raise ValueError('This file is not eligible for replacement. Save a tagged copy instead.')
+            source = source.resolve(strict=True)
+            matroska = matroska_package_tools() if source.suffix.lower() == '.mkv' else None
+            movie = probe(source)
+            record = library.from_embedded(source, lambda _: movie, matroska[1] if matroska else None)
+            if record['type'] == 'episode':
+                apply_filename_episode(record, library.episode_from_filename(source))
+            document = metadata_editor_document(source, movie, record)
+            document['replaceAllowed'] = replace_allowed
+            state = track_editor_state(source, movie, document['tracks'])
+            if mode == '--metadata-inspect':
+                print('MEEDYA_METADATA=' + json.dumps(document), flush=True)
+            else:
+                save_metadata_editor(source, record, document, edits, log_path, matroska, state)
     except Exception as error:
         report_failure('Looking up metadata or saving tags', error)
         raise SystemExit(1)
@@ -6655,8 +7333,10 @@ def run_metadata_job(path):
         close_run_log(handler)
 
 
+# Read worker settings from standard input and route the requested operation.
 def dispatch():
     global tvdb_credentials, tmdb_credential, imdb_directory
+    settings = {}
     if sys.argv[1:2] == ['--settings-input']:
         del sys.argv[1]
         settings = json.load(sys.stdin)
@@ -6677,8 +7357,9 @@ def dispatch():
                 setup()
             except (OSError, RuntimeError) as error:
                 progress(f'{name} setup did not complete: {error}')
-    elif len(sys.argv) == 3 and sys.argv[1] == '--metadata':
-        run_metadata_job(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] in {'--metadata', '--metadata-inspect', '--metadata-edit'}:
+        edits = json.loads(settings['metadataEdits']) if sys.argv[1] == '--metadata-edit' else None
+        run_metadata_job(sys.argv[2], sys.argv[1], edits)
     elif len(sys.argv) == 3 and sys.argv[1] == '--join':
         run_join_job(json.loads(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] in ('--inspect', '--queue-inspect'):

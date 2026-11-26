@@ -1,10 +1,15 @@
 #!/bin/zsh
+# Build, sign and publish a local MeedyaMuxer app or Apple silicon release archive.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
 set -eu
 
+# Resolve source paths relative to this script so Finder and Terminal launches agree.
 repo=${0:A:h}
 sources="$repo/src"
 default_destination="$repo/build/MeedyaMuxer.app"
 release_destination="$repo/build/release/MeedyaMuxer.app"
+# Local builds can reuse a private FDK build. Release archives use external FFmpeg.
 release_build=false
 if [[ "${1:-}" == --release ]]; then
     if (( $# != 1 )); then
@@ -20,6 +25,7 @@ else
     fi
     destination=${1:-"$default_destination"}
 fi
+# Only the two conventional locations allow replacing an existing app.
 destination=${destination:a}
 install_mode=new
 if [[ "$destination" == "$default_destination" ||
@@ -32,12 +38,14 @@ if [[ "$destination" != *.app || -L "$destination" ||
     exit 1
 fi
 
+# Create the stage beside the destination so publication can use a same-volume replace.
 scratch=$(mktemp -d "${destination:h}/.mac-remux-build.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 bundle="$scratch/${destination:t}"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 hdr_notices="$bundle/Contents/Resources/HDR Tool Notices"
 mkdir -p "$hdr_notices"
+# Bundle only HDR executables whose runtime libraries are supplied by macOS.
 for hdr_tool in dovi_tool hdr10plus_tool; do
     if ! hdr_prefix=$(brew --prefix "$hdr_tool") ||
        [[ ! -x "$hdr_prefix/bin/$hdr_tool" || ! -s "$hdr_prefix/LICENSE" ]]; then
@@ -58,6 +66,7 @@ for hdr_tool in dovi_tool hdr10plus_tool; do
     /usr/bin/codesign --force --sign - "$hdr_binary"
     "$hdr_binary" --version
 done
+# Prefer the explicit staging payload, then reuse the packaged MediaInfo binary and notice.
 mediainfo_stage=${MEEDYA_MEDIAINFO_BUILD:-}
 if [[ -n "$mediainfo_stage" ]]; then
     mediainfo_binary="$mediainfo_stage/mediainfo"
@@ -82,6 +91,7 @@ mkdir -p "$bundle/Contents/Resources/MediaInfo Notices"
 cp "$mediainfo_notice" "$bundle/Contents/Resources/MediaInfo Notices/License.html"
 /usr/bin/codesign --force --sign - "$mediainfo_target"
 "$mediainfo_target" --version
+# Keep the FDK-enabled binary and its licences in the local build only.
 if [[ "$release_build" == false ]]; then
     fdk_build=${MEEDYA_FDK_BUILD:-}
     if [[ -n "$fdk_build" ]]; then
@@ -107,6 +117,7 @@ if [[ "$release_build" == false ]]; then
     cp "$fdk_binary" "$bundle/Contents/MacOS/ffmpeg-fdk"
     cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
 fi
+# Copy the worker and its helper scripts into the app’s resource directory.
 cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
     "$bundle/Contents/Resources/"
 if ! command -v rsvg-convert >/dev/null; then
@@ -117,6 +128,7 @@ icon_source="$sources/MeedyaMuxer.svg"
 /usr/bin/python3 "$sources/build_app_icon.py" "$icon_source" "$bundle/Contents/Resources/MeedyaMuxer.icns"
 cp "$icon_source" "$bundle/Contents/Resources/"
 rsvg-convert -w 192 "$sources/TMDB-Approved.svg" -o "$bundle/Contents/Resources/TMDB-Approved.png"
+# Use a UTC timestamp so the app title and logs identify the exact build.
 build_id=$(/bin/date -u +%Y%m%d-%H%M%S)
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -130,13 +142,14 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>31</string>
-    <key>CFBundleShortVersionString</key><string>0.6.7</string>
+    <key>CFBundleShortVersionString</key><string>0.6.18</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
 PLIST
+# Build the Swift UI and the separately invoked system Trash helper.
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
@@ -149,8 +162,10 @@ PLIST
 if [[ "$release_build" == false ]]; then
     /usr/bin/codesign --force --sign - "$bundle/Contents/MacOS/ffmpeg-fdk"
 fi
+# Sign the complete bundle after adding its helper executables and resources.
 /usr/bin/codesign --sign - "$bundle"
 /usr/bin/codesign --verify --deep --strict "$bundle"
+# Use the signed-bundle publication helper after verification succeeds.
 cp "$sources/InstallApp.swift" "$scratch/main.swift"
 /usr/bin/xcrun swiftc -swift-version 5 -module-cache-path "$scratch/cache" \
     "$scratch/main.swift" "$sources/AppIdentity.swift" -o "$scratch/install-app"

@@ -1,3 +1,6 @@
+# Check HDR worker staging, timing and payload verification independently of external encoders.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
 """Tests for the HDR staging helpers in remux_helper that need no FFmpeg or HDR tools."""
 import sys
 import tempfile
@@ -12,6 +15,7 @@ import remux_helper as worker  # noqa: E402
 from test_hdr_metadata import HDR10PLUS_MESSAGE, MASTERING_MESSAGE, build_mp4, nal, sei  # noqa: E402
 
 
+# Compare presentation times across differing rational clocks.
 class PacketTimingTests(unittest.TestCase):
     def test_same_times_across_time_bases(self):
         a = (Fraction(1, 1000), [(0, 0, 41, 'K'), (42, 42, 41, '_')])
@@ -26,6 +30,7 @@ class PacketTimingTests(unittest.TestCase):
         self.assertFalse(worker.same_presentation_times(a, (a[0], [(None, 0, 1, ''), (42, 42, 1, '')])))
 
 
+# Check native signaling normalization and staged-track verification.
 class SideDataTests(unittest.TestCase):
     def test_order_does_not_matter(self):
         one = [{'side_data_type': 'A', 'x': 1}, {'side_data_type': 'B', 'x': 2}]
@@ -58,6 +63,7 @@ class SideDataTests(unittest.TestCase):
         self.assertEqual(hdr.record_fields(hdr.dovi_record(7, 6, 6, el=True))['el_present_flag'], 1)
 
 
+# Check that per-sample verification catches unexpected HDR or video changes.
 class ConvertedSampleTests(unittest.TestCase):
     OFF = {'generate': None, 'strip_dolby_vision': False, 'strip_hdr10plus': False}
 

@@ -1,3 +1,7 @@
+# Author standalone captions and edit positioned text and bitmap companions in staged files.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+# Reference: https://developer.apple.com/documentation/quicktime-file-format/track_reference_type_atom
+
 """Attach authored QuickTime caption samples without re-encoding the movie."""
 from fractions import Fraction
 from html import escape
@@ -11,22 +15,27 @@ import subprocess
 from library_metadata import atoms, box, encode_boxes, find_boxes, mp4_track_header
 
 
+# Parse reviewed cue text into runs with the attributes needed by caption exports.
 class ReviewedCaption(HTMLParser):
+    # Initialize parser state before receiving events from the input document.
     def __init__(self):
         super().__init__()
         self.stack = []
         self.lines = [[]]
 
+    # Capture the start of a supported element and retain its attributes for subsequent text.
     def handle_starttag(self, tag, attrs):
         if tag in {'i', 'u', 'b', 'font'}:
             self.stack.append((tag, dict(attrs)))
 
+    # Close the active formatting context so it does not leak into the next text span.
     def handle_endtag(self, tag):
         for index in range(len(self.stack) - 1, -1, -1):
             if self.stack[index][0] == tag:
                 del self.stack[index]
                 break
 
+    # Append the decoded text using the formatting context active at this position.
     def handle_data(self, data):
         for index, text in enumerate(data.split('\n')):
             if index:
@@ -46,6 +55,7 @@ def lrc_subrip(source, limit_ms):
     offset = 0
     lines = {}
 
+    # Convert the captured timestamp components into a uniform millisecond clock.
     def milliseconds(match):
         minutes, seconds, fraction = match.groups()
         return (int(minutes) * 60 + int(seconds)) * 1000 + int((fraction or '').ljust(3, '0'))
@@ -75,6 +85,7 @@ def lrc_subrip(source, limit_ms):
             if words not in entries:
                 entries.append(words)
 
+    # Normalize timestamp values for this pass so arithmetic uses consistent units.
     def timestamp(value):
         seconds, millis = divmod(value, 1000)
         minutes, seconds = divmod(seconds, 60)
@@ -148,6 +159,7 @@ def reframe_pgs(source, crop):
                     object_id, = struct.unpack_from('>H', object_data)
                     objects[object_id] = struct.unpack_from('>HH', object_data, 7)
 
+            # Translate the bitmap position and reject any rectangle that crosses the new canvas.
             def translate(x, y, w, h):
                 x, y = x - left, y - top
                 if not (0 <= x < x + w <= width and 0 <= y < y + h <= height):
@@ -194,6 +206,7 @@ def reframe_pgs(source, crop):
             raise ValueError('A PGS display set is missing its end segment.')
 
 
+# Build temporary CEA donor tracks with the GStreamer pipeline for the selected formats.
 def encode_srt(launcher, source, folder, frame_rate, formats=(708, 608)):
     supported = {Fraction(rate) for rate in ('24000/1001', '24', '25', '30000/1001', '30',
                                               '50', '60000/1001', '60')}
@@ -227,6 +240,7 @@ def encode_srt(launcher, source, folder, frame_rate, formats=(708, 608)):
     return outputs
 
 
+# Read the unfragmented movie index and locate the donor media boxes.
 def movie_index(file):
     boxes = list(find_boxes(file, 0, file.seek(0, 2)))
     movies = [entry for entry in boxes if entry[0] == b'moov']
@@ -237,12 +251,14 @@ def movie_index(file):
     return offset, list(atoms(file.read(size - header))), [entry for entry in boxes if entry[0] == b'mdat']
 
 
+# Read the movie clock from the appropriate version of the header.
 def scale(header):
     if header[0] not in (0, 1):
         raise ValueError('Unsupported movie header version.')
     return struct.unpack_from('>I', header, 20 if header[0] == 1 else 12)[0]
 
 
+# Return the ordered caption track IDs referenced by each video track.
 def linked_captions(movie):
     result = {}
     for kind, payload in movie:
@@ -256,6 +272,7 @@ def linked_captions(movie):
     return result
 
 
+# Convert edit durations between movie clocks without rewriting media timestamps.
 def rescale_edits(payload, ratio):
     parts = list(atoms(payload))
     for index, (key, data) in enumerate(parts):
@@ -277,6 +294,7 @@ def rescale_edits(payload, ratio):
     return encode_boxes(parts)
 
 
+# Update caption chunk addresses while preserving the rest of the sample table.
 def relocate_chunks(payload, path, positions):
     children = list(atoms(payload))
     matched = False
@@ -301,6 +319,7 @@ def relocate_chunks(payload, path, positions):
     return encode_boxes(children)
 
 
+# Assign a destination track ID, alternate group and language to the donor header.
 def author_track(track, new_id, ratio, positions, language, group, preserve=False):
     updated = []
     for key, data in atoms(track):
@@ -346,6 +365,7 @@ def author_track(track, new_id, ratio, positions, language, group, preserve=Fals
     return encode_boxes(updated)
 
 
+# Expand sample-to-chunk runs into byte ranges needed when copying caption media.
 def caption_chunks(track):
     table = track
     for key in (b'mdia', b'minf', b'stbl'):
@@ -452,6 +472,7 @@ def attach(path, donors, video_ids, subtitle_ids=(), preserved_links=None):
     return [track_id for track_id, _ in added]
 
 
+# Split timed-text text bytes from optional modifier boxes.
 def tx3g_layout(sample):
     if len(sample) < 2:
         raise ValueError('Truncated timed-text sample.')
@@ -461,6 +482,7 @@ def tx3g_layout(sample):
     return sample[:end], list(atoms(sample[end:]))
 
 
+# Update style records for reviewed colored text ranges.
 def apply_text_colors(text, boxes, colors, default_style):
     record = struct.Struct('>HHHBB4s')
     styles = next((data for key, data in boxes if key == b'styl'), b'\0\0')
@@ -486,6 +508,7 @@ def apply_text_colors(text, boxes, colors, default_style):
         (b'styl', len(runs).to_bytes(2, 'big') + b''.join(runs))]
 
 
+# Apply positions and styles to timed-text payloads while recording offsets.
 def position_samples(file, table, positions, destination_offset, positioned, default_box):
     entries = list(atoms(table))
     fields = dict(entries)

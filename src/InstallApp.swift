@@ -1,3 +1,6 @@
+// Publish a staged, signed application bundle using macOS file replacement.
+// Copyright © 2026 MWBM Partners. All rights reserved.
+
 import AppKit
 import Darwin
 
@@ -5,6 +8,7 @@ let source = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let destination = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
 let replace = CommandLine.arguments[3] == "replace"
 
+/// Report why signed app publication could not continue and exit unsuccessfully.
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(1)

@@ -1,3 +1,6 @@
+# Inspect HDR and edit HEVC HDR metadata without re-encoding the picture.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
 """HDR analysis and Dolby Vision / HDR10+ conversion rules for copied HEVC video.
 
 Pure logic: standard library only, importable without FFmpeg or the HDR tools.
@@ -30,6 +33,7 @@ GENERATE_SOURCES = (None, 'hdr10plus', 'hdr10')
 
 # ---------------------------------------------------------------- analysis
 
+# Parse rational metadata without silently treating invalid data as a genuine zero.
 def _fraction(value):
     try:
         return Fraction(value)
@@ -37,6 +41,7 @@ def _fraction(value):
         return None
 
 
+# Normalize optional numeric side data from FFprobe.
 def _int(value):
     try:
         return int(value)
@@ -44,6 +49,7 @@ def _int(value):
         return None
 
 
+# Search both stream and sampled frame metadata for the requested side-data type.
 def _side_items(stream, frames):
     for item in stream.get('side_data_list', []):
         yield 'stream', item
@@ -52,6 +58,7 @@ def _side_items(stream, frames):
             yield 'frames', item
 
 
+# Derive bit depth when FFprobe exposes it through pixel format rather than a numeric field.
 def _bit_depth(stream):
     depth = _int(stream.get('bits_per_raw_sample'))
     if depth:
@@ -122,6 +129,7 @@ def analyze_stream(stream, frames, scan_complete):
     return analysis
 
 
+# Describe the detected profile and base compatibility for inspection.
 def dolby_vision_label(dolby_vision):
     if not dolby_vision or dolby_vision.get('profile') is None:
         return 'Dolby Vision (profile unknown)'
@@ -134,6 +142,7 @@ def dolby_vision_label(dolby_vision):
     return label
 
 
+# Combine detected formats into a short track description.
 def summary_text(analysis):
     names = {'hdr10plus': 'HDR10+', 'hdr10': 'HDR10', 'pq': 'PQ HDR (no mastering metadata)',
              'hlg': 'HLG', 'sdr': 'SDR'}
@@ -186,6 +195,7 @@ def eligibility(analysis, blocker=None):
     complete = analysis.get('scan') == 'frames'
     eligible = set()
 
+    # Record a supported operation or the reason it should be disabled.
     def decide(action, ok, reason):
         if ok:
             eligible.add(action)
@@ -231,13 +241,16 @@ def normalize_ops(item):
     return ops
 
 
+# Tell callers whether the requested operations require any HDR rewrite.
 def ops_active(ops):
     return bool(ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'])
 
 
+# Require every requested action to be eligible for the inspected stream.
 def validate_ops(analysis, ops, blocker=None):
     eligible, reasons = eligibility(analysis, blocker)
 
+    # Reject a requested operation with the stream’s actual eligibility reason.
     def require(action):
         if action not in eligible:
             raise ValueError(f'{analysis.get("summary", "Video")}: {reasons.get(action, "not eligible")}'
@@ -255,10 +268,12 @@ def validate_ops(analysis, ops, blocker=None):
         require('strip-hdr10plus')
 
 
+# Return external tools only for operations that generate Dolby Vision.
 def required_tools(ops):
     return {'hdr10plus': {'hdr10plus_tool', 'dovi_tool'}, 'hdr10': {'dovi_tool'}}.get(ops['generate'], set())
 
 
+# Describe which formats should remain after the requested operations.
 def predicted_result(analysis, ops):
     formats = list(analysis['formats'])
     dolby_vision = analysis['dolby_vision']
@@ -280,7 +295,7 @@ def title_variants(result):
     formats = result['formats']
     variants = []
     if 'dolby-vision' in formats:
-        variants.append('Generated Dolby Vision' if result.get('generated_from') else 'Dolby Vision')
+        variants.append('Dolby Vision')
     if 'hdr10plus' in formats:
         variants.append('HDR10+')
     elif 'hdr10' in formats or 'pq' in formats:
@@ -290,10 +305,16 @@ def title_variants(result):
     return variants
 
 
-def describe_ops(ops):
+# Format requested changes and state which HDR formats the output is expected to retain.
+def describe_ops(ops, analysis=None):
     parts = []
     if ops['generate']:
         parts.append('Dolby Vision 8.1 from ' + ('HDR10+' if ops['generate'] == 'hdr10plus' else 'HDR10'))
+    if ops['strip_dolby_vision'] and analysis is not None:
+        if ops['strip_hdr10plus']:
+            return 'Remove Dolby Vision and HDR10+ (Keep HDR10 Base)'
+        kept = 'HDR10+' if 'hdr10plus' in analysis['formats'] else 'HDR10 Base'
+        return f'Remove Dolby Vision (Keep {kept})'
     if ops['strip_dolby_vision']:
         parts.append('remove Dolby Vision')
     if ops['strip_hdr10plus']:
@@ -320,6 +341,7 @@ def pq_code(nits):
     return round(4095 * ((c1 + c2 * y) / (1 + c3 * y)) ** m2)
 
 
+# Select a codec level compatible with the picture size and frame rate.
 def dovi_level(width, height, fps):
     rate = Fraction(fps)
     pixels = width * height * rate
@@ -345,15 +367,18 @@ def record_fields(record):
             'bl_present_flag': flags & 1}
 
 
+# Choose the appropriate sample-entry child box for the Dolby Vision profile.
 def dovi_box_type(record):
     profile = int.from_bytes(record[2:4], 'big') >> 9
     return b'dvcC' if profile <= 7 else (b'dvvC' if profile <= 10 else b'dvwC')
 
 
+# Encode the selected Dolby Vision configuration as a sample-entry child.
 def dovi_box(record):
     return box(dovi_box_type(record), record)
 
 
+# Build a native record from existing FFprobe Dolby Vision fields.
 def record_from_side_data(item):
     return dovi_record(
         item['dv_profile'], item['dv_level'], item.get('dv_bl_signal_compatibility_id', 0),
@@ -385,6 +410,7 @@ def generator_config(analysis, frame_count, source, profile='8.1'):
 
 # ---------------------------------------------------------------- NAL and SEI editing
 
+# Decode length-prefixed HEVC NAL boundaries without touching compressed payload bytes.
 def split_nals(sample, length_size):
     nals, offset = [], 0
     while offset < len(sample):
@@ -399,27 +425,33 @@ def split_nals(sample, length_size):
     return nals
 
 
+# Reassemble edited NAL units using the destination’s existing length size.
 def join_nals(nals, length_size):
     return b''.join(len(nal).to_bytes(length_size, 'big') + nal for nal in nals)
 
 
+# Extract the HEVC NAL unit type from the header.
 def nal_type(nal):
     return (nal[0] >> 1) & 63
 
 
+# Reapply HEVC emulation prevention after changing the SEI payload.
 def escape_rbsp(rbsp):
     return re.sub(rb'\x00\x00(?=[\x00-\x03])', b'\x00\x00\x03', rbsp)
 
 
+# Encode a size or type value in the extended SEI integer representation.
 def _number(value):
     return b'\xff' * (value // 255) + bytes((value % 255,))
 
 
+# Reassemble a SEI NAL while preserving unrelated messages.
 def encode_sei_nal(header, messages):
     rbsp = b''.join(_number(kind) + _number(len(payload)) + payload for kind, payload in messages)
     return header + escape_rbsp(rbsp + b'\x80')
 
 
+# Recognize the registered ITU-T payload that carries HDR10+.
 def _is_hdr10plus(kind, payload):
     return kind == 4 and payload.startswith(HDR10PLUS_T35)
 
@@ -436,6 +468,7 @@ def remove_hdr10plus(nal):
     return (encode_sei_nal(nal[:2], kept) if kept else None), removed
 
 
+# Return detected HDR10+ payloads for byte-level comparison.
 def hdr10plus_payloads(nals):
     return [payload for nal in nals if nal_type(nal) == PREFIX_SEI
             for kind, payload in split_sei(nal, 2) if _is_hdr10plus(kind, payload)]
@@ -525,16 +558,19 @@ def presentation_ranks(pts_list):
 
 # ---------------------------------------------------------------- MP4 video sample rewrite
 
+# Identify the single video track whose copied samples are being staged.
 def _is_video_track(children):
     media = dict(atoms(children[b'mdia'])) if b'mdia' in children else {}
     return media.get(b'hdlr', b'')[8:12] == b'vide'
 
 
+# Find the native sample tables required for a verified rewrite.
 def _sample_table(children):
     media = dict(atoms(children[b'mdia']))
     return dict(atoms(dict(atoms(media[b'minf']))[b'stbl']))
 
 
+# Replace children along the requested box path while copying unrelated boxes.
 def _edit_path(payload, path, change):
     result = []
     for kind, data in atoms(payload):
@@ -651,6 +687,7 @@ def rewrite_mp4_samples(source, destination, transform, record, progress=None):
         out.seek(end)
         count = len(new_sizes)
 
+        # Rebuild this sample table while remapping the offsets for the rewritten media.
         def rebuild_table(stbl):
             children = []
             for kind, data in atoms(stbl):

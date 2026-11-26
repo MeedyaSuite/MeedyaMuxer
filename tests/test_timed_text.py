@@ -1,3 +1,6 @@
+# Check cue overlap and placement handling in verified timed-text exports.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
 """Subtitle overlap regression tests. Run with PYTHONPATH=src python3 -m unittest discover -s tests."""
 import json
 from pathlib import Path
@@ -13,6 +16,7 @@ OVERLAP = (
 )
 
 
+# Exercise text, cue timing and supported placement during remux.
 class TimedTextTests(unittest.TestCase):
     def test_serialization_keeps_the_active_text_between_boundaries(self):
         expected = (
@@ -81,3 +85,20 @@ class TimedTextTests(unittest.TestCase):
                     manifest = accepted.with_name(accepted.name + '.subtitles') / 'manifest.json'
                     entry, = json.loads(manifest.read_text(encoding='utf-8'))
                     self.assertEqual(entry['embedded_placement'], 'standard')
+
+
+# Check Advanced defaults and separate selection for both caption standards.
+class CaptionDefaultsTests(unittest.TestCase):
+    def test_independent_advanced_caption_defaults(self):
+        from unittest.mock import patch
+        import os
+        from remux_helper import choose_cea_formats
+
+        for default, picked, expected in [('608', 'CEA-608', [608]),
+                                          ('708', 'CEA-708', [708]),
+                                          ('608,708', 'CEA-608,CEA-708', [608, 708]),
+                                          ('', '', []), ('', 'CANCEL', None)]:
+            with self.subTest(default=default), patch.dict(os.environ, {'MEEDYA_CEA_DEFAULTS': default}):
+                with patch('remux_helper.dialog', return_value=picked) as dialog:
+                    self.assertEqual(choose_cea_formats(embedded=False), expected)
+                    self.assertEqual(dialog.call_args.args[2], ','.join(f'CEA-{code}' for code in default.split(',') if code))

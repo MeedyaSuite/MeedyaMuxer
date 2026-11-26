@@ -1,3 +1,6 @@
+# Exercise automatic AAC and ALAC companion planning for realistic source groups.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
 """Regression tests for automatic audio companion source selection."""
 from pathlib import Path
 import sys
@@ -14,6 +17,7 @@ def audio(index, codec, channels=6, layout='5.1(side)', language='eng', title=''
             'tags': {'language': language, 'title': title}}
 
 
+# Regression coverage for source grouping and audio companion selection.
 class CompanionTests(unittest.TestCase):
     def plan(self, *streams, layouts=('5.1', '7.1', 'stereo')):
         def parameters(stream, codec, supported):

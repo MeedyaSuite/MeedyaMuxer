@@ -1,3 +1,6 @@
+# Check tone mapping and output format in the trickplay pipeline.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
 """Checks for SDR trickplay generated from HDR sources."""
 from pathlib import Path
 import subprocess
@@ -9,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import remux_helper as worker
 
 
+# Verify trickplay command and SDR output behavior.
 class TrickplayTests(unittest.TestCase):
     def test_hdr_highlights_survive_sdr_conversion(self):
         ffmpeg = worker.tool('ffmpeg')

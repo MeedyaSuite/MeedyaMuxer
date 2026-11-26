@@ -1,3 +1,7 @@
+# Compare and restore native stereo and track relationship signals during remuxing.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+# Reference: https://developer.apple.com/documentation/quicktime-file-format/track_atom
+
 """Container and codec checks for copied stereoscopic video."""
 from pathlib import Path
 
@@ -9,11 +13,13 @@ STEREO_BOXES = {b'st3d', b'vexu', b'sv3d', b'mvcC', b'mvcD', b'lhvC', b'hvcE'}
 VIDEO_REFERENCES = {b'vdep', b'dpnd', b'scal', b'sbas'}
 
 
+# Normalize native stereo arrangement metadata from a probed stream.
 def stereo_mode(stream):
     return next((value for key, value in stream.get('tags', {}).items()
                  if key.casefold() == 'stereo_mode'), None)
 
 
+# Recognize video whose decoder configuration contains multiple views.
 def is_multiview(stream):
     views = str(stream.get('view_ids_available', '')).split(',')
     return (len(views) > 1 or stream.get('codec_tag_string') in {'mvc1', 'mvc2', 'dva1', 'dvh1'}
@@ -21,11 +27,13 @@ def is_multiview(stream):
             or stream.get('disposition', {}).get('multilayer', 0))
 
 
+# Collect stereoscopic side data that needs to survive the remux.
 def stereo_data(stream):
     return next((item for item in stream.get('side_data_list', [])
                  if item.get('side_data_type') == 'Stereo 3D'), None)
 
 
+# Read native QuickTime video boxes and relationships before copying a track.
 def mp4_video_signals(path):
     with Path(path).open('rb') as file:
         _, _, movie = mp4_movie_index(file)
@@ -49,7 +57,9 @@ def mp4_video_signals(path):
     return signals
 
 
+# Walk bounded EBML elements to inspect Matroska track metadata.
 def ebml_children(file, end):
+    # Read an EBML variable-width integer and return the decoded value with its length.
     def vint(first, identifier):
         if len(first) != 1 or first[0] == 0:
             raise ValueError('Invalid Matroska element header.')
@@ -125,6 +135,7 @@ def normalized_hevc_configuration(data):
     return bytes(result) if offset == len(data) else data
 
 
+# Identify the basic stereo arrangement that can be represented in an MP4 output.
 def plain_mp4_stereo_mode(signal):
     entries, references = signal
     if references or not entries:
@@ -141,6 +152,7 @@ def plain_mp4_stereo_mode(signal):
     return modes[0] if len(set(modes)) == 1 else None
 
 
+# Translate retained video references to their new IDs after a mux.
 def mapped_references(references, ids):
     mapped = []
     for kind, data in references:
@@ -155,6 +167,7 @@ def mapped_references(references, ids):
 
 def restore_mp4_video_signals(path, signals, ids):
     """Restore native descriptors in a staged tail index, retaining media offsets."""
+    # Walk the native box hierarchy while checking for the requested video signals.
     def visit(payload, children, change):
         result = []
         for kind, data in atoms(payload):
@@ -178,6 +191,7 @@ def restore_mp4_video_signals(path, signals, ids):
                 continue
             entries, references = lookup.pop(track_id)
 
+            # Restore stereo boxes inside each verified sample description.
             def descriptions(data):
                 current = list(atoms(data[8:]))
                 if len(current) != len(entries):

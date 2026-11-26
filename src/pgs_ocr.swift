@@ -1,8 +1,12 @@
+// Use Apple Vision to read subtitle images and report recognized text and colors.
+// Copyright © 2026 MWBM Partners. All rights reserved.
+
 import Foundation
 import Vision
 import ImageIO
 import CoreGraphics
 
+/// Estimate subtitle foreground color from the recognized image region.
 func foregroundColor(_ image: CGImage, in bounds: CGRect) -> String? {
     let width = image.width
     let height = image.height

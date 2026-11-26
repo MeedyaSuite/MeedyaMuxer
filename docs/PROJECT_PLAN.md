@@ -537,3 +537,53 @@ Separate input files, Batch Defaults, per-file edits and Queued Jobs. Show which
 3. Check the catalog and folder dialogs in the signed app, then complete independent review before landing.
 
 Local v0.6.7 build 20261124-221743 passed the 80-test suite. Synthetic MP4, MOV and MKV worker runs with a simulated catalog response verified embedded tags, NFO sidecars, packet hashes, chapters and original file hashes. Search cancellation wrote no package. The signed app and extracted ZIP passed signature verification. [Catalog #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12)
+
+
+## Queue activity tab
+
+The Queue tab shows waiting jobs and their saved settings above the currently running job. The current job shows its phase, overall progress and elapsed time, plus FFmpeg speed relative to playback time, media time and muxed bytes. The worker clears these readings on stage changes and the app clears them on job changes. Verify the native layout and queue handoff in a live run before landing. [Queue #16](https://github.com/MeedyaSuite/MacRemuxHelper/issues/16)
+
+
+## Metadata editor and HDR track titles
+
+Use format-only titles after every HDR conversion. Keep generation details in the conversion options and log. In Metadata, keep catalog lookup and add read-only viewing with an explicit Edit action. The editor uses native container tags for descriptive fields and track names, saves a separate verified copy, and rejects changes to technical fields and stale sources. Native editor interaction and independent review are pending. [Catalog and metadata #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12) · [HDR #20](https://github.com/MeedyaSuite/MacRemuxHelper/issues/20)
+
+
+## Native track properties in the metadata editor
+
+Expose MP4/MOV track language, enablement, characteristics, alternate group, volume and native fallback and subtitle links. Expose MKV track language, selection and accessibility flags, and descriptive track tags. Offer the original audio language as an explicit suggestion for video tracks with an unset language. Validate cross-track links and keep at least one currently enabled audio and video track enabled. Verify the staged copies with native metadata readback. Synthetic MKV, MP4 and MOV exports passed flag and link readback and packet hash comparison. Live window and player behavior remain to be checked. [Metadata #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12)
+
+
+## Replace a file from the metadata editor
+
+Make same-name replacement the primary Save Changes action and offer Export Library Package separately. Verify staging, retain the source revision check, and use the remux Trash helper. Keep existing sidecars in place. The signed worker passed a synthetic MP4 replacement with a simulated Trash move, preserving the original bytes, packet hashes and existing sidecar. A real system Trash attempt was denied by the test environment and left the source at its original path. Verify the native confirmation and an actual Trash move on a writable test file from the app. [Metadata #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12)
+
+
+## File selection across workflow tabs
+
+All four tabs accept dropped MKV, MP4 and MOV files and offer a file picker. Metadata accepts one file, Joining preserves drop order, and Queue stages files in the shared Remuxing list before the user explicitly queues them. A Swift item-provider fixture verified the four routes, rejected Metadata inputs, clip order and queue staging. The Finder gesture remains to be checked in the native window.
+
+
+## Inline metadata editor and video quality tag
+
+Show the metadata reader and editor in the Metadata tab. Use both dimensions of the primary moving video for the automatic SD, 720p, 1080p and 4K tiers. Support an explicit override and tag removal. Use the native MP4/MOV `hdvd` field and a descriptive MKV `VIDEO_QUALITY` tag. Synthetic exports passed tag readback and packet comparison in all three containers. The primary 3840 × 1600 Chosen S06E01 video qualifies as 4K. Its visible Subler title corruption was reproduced with Subler’s importer reading UTF-8 legacy track-name bytes as MacRoman. A trial `tnam` field did not correct that import, so this change preserves the original title encoding. Live editor and independent review remain open.
+
+
+## MediaInfo properties tab and track language picker
+
+Use bundled MediaInfo to show the default and full text reports. Accept a single file via drop or picker and support copying the report. Tab order is Remuxing, Joining, Queue, Properties, Metadata. Queue continues to list remux work, including tagging enabled inside a remux job. Joining and standalone Metadata are separate workflows. The track editor offers searchable language names, regional variants and custom tags. The Swift fixture verified both report modes on Chosen S06E01, Properties drop routing and language data. Native UI interaction remains open.
+
+
+## Automatic metadata loading and track navigation
+
+Load metadata on selection and drop, without accessing catalog credentials for local inspection or editing. List all tracks in the sidebar and show technical tracks read-only. Use Save Changes for same-path replacement after confirmation, then reload the verified file. Keep the optional package export separate.
+
+
+## Credits and Metadata resizing
+
+Keep the required TMDB notice fully readable in Credits. Let the Metadata details use the available split-pane width. The native Swift layout fixture verified notice wrapping and field growth between 630- and 1,050-point windows. [TMDB attribution](https://developer.themoviedb.org/docs/faq)
+
+
+## HDR removal wording and subtitle defaults
+
+Distinguish removing Dolby Vision from removing HDR10+ in per-track options, batch options, queue summaries and the worker log. A full-length Chosen hybrid passed both verified video staging paths. Store CEA-608 and CEA-708 defaults independently for new batches and use them to preselect Advanced choices. Keep captions eligible by container and respect saved presets and queued snapshots. Settings also offers the subtitle retention default for new batches.

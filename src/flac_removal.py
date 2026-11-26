@@ -1,3 +1,6 @@
+# Coordinate the native byte compactor and MP4 index rewrite for verified FLAC removal.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
 from array import array
 import ctypes as c
 from pathlib import Path
@@ -9,20 +12,25 @@ import library_metadata as m
 
 u64, length = c.c_uint64, c.c_size_t
 p64, p32 = c.POINTER(u64), c.POINTER(c.c_uint32)
+# Expose an array buffer to the native compactor without copying its elements.
 def pointer(values):
     cls = u64 if values.typecode == 'Q' else c.c_uint32
     return (cls*len(values)).from_buffer(values)
+# Read a big-endian offset or size table into a native array.
 def numbers(raw,offset,typecode):
     values = array(typecode)
     values.frombytes(raw[offset:])
     values.byteswap()
     return values
+# Read the track ID at the header offset defined by its version.
 def track_id(track):
     h = dict(m.atoms(track))[b'tkhd']
     return struct.unpack_from('>I',h,20 if h[0] else 12)[0]
+# Re-encode a box list with one child payload replaced.
 def replace(payload,key,value):
     return m.encode_boxes((k,value if k==key else v) for k,v in m.atoms(payload))
 
+# Build the native byte-range helper in a temporary directory and compact the staged MP4.
 def remove(source, dest, removed_id, compiler):
     with tempfile.TemporaryDirectory(prefix='mp4-offset-tool-', dir=dest.parent) as scratch:
         build = Path(scratch) / 'compact.dylib'
@@ -31,6 +39,7 @@ def remove(source, dest, removed_id, compiler):
         _remove(source, dest, removed_id, c.CDLL(str(build)))
 
 
+# Remove only confirmed FLAC byte ranges and shift every retained chunk offset.
 def _remove(source, dest, removed_id, lib):
     lib.ranges.argtypes = (p64, length, p32, length, p32, u64, u64, p64, p64)
     lib.shift_offsets.argtypes = (p64,length,p64,p64,p64,length,u64)
@@ -70,6 +79,7 @@ def _remove(source, dest, removed_id, lib):
         removed=array('Q',[0])*(len(offsets)+1)
         assert lib.ranges(pointer(offsets),len(offsets),pointer(sizes),len(sizes),pointer(chunks),media_start+media_header,stop,pointer(ends),pointer(removed))==0
         reduction=len(flac)+8
+        # Patch one retained track’s chunk offsets and reject references to the removed track.
         def adjust(body):
             tr=dict(m.atoms(body))
             if b'tref' in tr:

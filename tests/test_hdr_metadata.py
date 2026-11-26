@@ -1,3 +1,6 @@
+# Exercise HDR classification, sample rewriting and native index verification with synthetic fixtures.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
 import hashlib
 import struct
 import sys
@@ -36,6 +39,7 @@ def analyze(stream, frames=(), complete=True):
     return hdr.analyze_stream(stream, list(frames), complete)
 
 
+# Verify how stream and frame evidence contributes to an HDR classification.
 class ClassificationTests(unittest.TestCase):
     def test_sdr(self):
         a = analyze(video(transfer='bt709', color_primaries='bt709'))
@@ -103,6 +107,7 @@ def eligible(stream, frames=(), movie=None, complete=True, mkv_signal=None):
     return hdr.eligibility(a, blocker), a, blocker
 
 
+# Exercise safe HDR operations and their disabled reasons.
 class EligibilityTests(unittest.TestCase):
     def test_hdr10plus_source(self):
         (ok, reasons), _, _ = eligible(video([MASTERING, LIGHT]), [{'side_data_list': [HDR10PLUS]}])
@@ -179,6 +184,7 @@ class EligibilityTests(unittest.TestCase):
         self.assertEqual(ok, {'dv-from-hdr10'})
 
 
+# Verify HDR job request validation and tool requirements.
 class OperationTests(unittest.TestCase):
     def test_normalize(self):
         ops = hdr.normalize_ops({'stream': 0, 'generate_dolby_vision': 'hdr10plus'})
@@ -211,6 +217,7 @@ class OperationTests(unittest.TestCase):
         self.assertTrue(hdr.ops_active(make('hdr10')))
 
 
+# Check both displayed HDR formats and operation descriptions.
 class TitleTests(unittest.TestCase):
     def ops(self, **k):
         return {'generate': None, 'strip_dolby_vision': False, 'strip_hdr10plus': False, **k}
@@ -218,7 +225,7 @@ class TitleTests(unittest.TestCase):
     def test_generated_from_hdr10plus(self):
         a = analyze(video([MASTERING, LIGHT]), [{'side_data_list': [HDR10PLUS]}])
         result = hdr.predicted_result(a, self.ops(generate='hdr10plus'))
-        self.assertEqual(hdr.title_variants(result), ['Generated Dolby Vision', 'HDR10+'])
+        self.assertEqual(hdr.title_variants(result), ['Dolby Vision', 'HDR10+'])
         self.assertEqual(hdr.describe_ops(self.ops(generate='hdr10plus', strip_hdr10plus=True)),
                          'Dolby Vision 8.1 from HDR10+ · remove HDR10+')
 
@@ -227,6 +234,17 @@ class TitleTests(unittest.TestCase):
         result = hdr.predicted_result(a, self.ops(strip_dolby_vision=True))
         self.assertEqual(hdr.title_variants(result), ['HDR'])
         self.assertIsNone(result['dolby_vision'])
+
+    def test_dolby_vision_removal_names_the_retained_hdr(self):
+        hybrid = analyze(video([dovi(), MASTERING]), [{'side_data_list': [HDR10PLUS]}])
+        static = analyze(video([dovi(), MASTERING]))
+        strip_dv = self.ops(strip_dolby_vision=True)
+        strip_both = self.ops(strip_dolby_vision=True, strip_hdr10plus=True)
+        self.assertEqual(hdr.describe_ops(strip_dv, hybrid), 'Remove Dolby Vision (Keep HDR10+)')
+        self.assertEqual(hdr.describe_ops(strip_dv, static), 'Remove Dolby Vision (Keep HDR10 Base)')
+        self.assertEqual(hdr.describe_ops(strip_both, hybrid), 'Remove Dolby Vision and HDR10+ (Keep HDR10 Base)')
+        self.assertEqual(hdr.predicted_result(hybrid, strip_dv)['formats'], ['hdr10plus', 'hdr10'])
+        self.assertEqual(hdr.predicted_result(hybrid, strip_both)['formats'], ['hdr10'])
 
     def test_strip_hdr10plus_from_dolby_vision(self):
         a = analyze(video([dovi(), MASTERING]), [{'side_data_list': [HDR10PLUS]}])
@@ -254,6 +272,7 @@ MASTERING_MESSAGE = (137, bytes(range(24)))
 CAPTION_MESSAGE = (4, b'\xb5\x00\x31GA94\x03abc')
 
 
+# Check numerical conversions used in Dolby Vision metadata.
 class NumberTests(unittest.TestCase):
     def test_pq_codes(self):
         self.assertEqual(hdr.pq_code(10000), 4095)
@@ -300,6 +319,7 @@ class NumberTests(unittest.TestCase):
             hdr.generator_config(analyze(video()), 1, 'hdr10')
 
 
+# Check HEVC NAL and SEI parsing against controlled payloads.
 class NalTests(unittest.TestCase):
     def test_split_join(self):
         nals = [nal(32), nal(1, b'\x00' * 7), nal(39)]
@@ -340,6 +360,7 @@ class NalTests(unittest.TestCase):
         self.assertEqual(hdr.hdr10plus_payloads([only, nal(1), plain]), [HDR10PLUS_MESSAGE[1]])
 
 
+# Check that HDR edits retain unrelated NAL payloads.
 class SampleTransformTests(unittest.TestCase):
     OFF = {'generate': None, 'strip_dolby_vision': False, 'strip_hdr10plus': False}
 
@@ -443,6 +464,7 @@ def sample_nals(k):
     return hdr.join_nals([nal(1, bytes([k]) * (k + 2))], 4)
 
 
+# Exercise native MP4 index and sample rewriting.
 class Mp4Tests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()

@@ -1,7 +1,11 @@
+// Present the macOS workflows and coordinate the separate verification worker.
+// Copyright © 2026 MWBM Partners. All rights reserved.
+
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Defines the preference keys shared by batch naming controls and the Advanced worker.
 private enum TrackTitleDefaults {
     static let video = "renameVideoTitles"
     static let audio = "renameAudioTitles"
@@ -15,6 +19,41 @@ private enum TrackTitleDefaults {
     }
 }
 
+/// Stores new-batch subtitle retention and independent caption-generation defaults.
+private enum SubtitleDefaults {
+    static let keep = "keepSubtitlesByDefault"
+    static let cea608 = "createCEA608ByDefault"
+    static let cea708 = "createCEA708ByDefault"
+
+    static var keepsSubtitles: Bool { UserDefaults.standard.object(forKey: keep) as? Bool ?? true }
+
+    static var captionFormats: [Int] {
+        [(cea608, 608), (cea708, 708)].compactMap { UserDefaults.standard.bool(forKey: $0.0) ? $0.1 : nil }
+    }
+}
+
+/// Lets the user set the starting subtitle and caption choices for new work.
+private struct SubtitleSettings: View {
+    @AppStorage(SubtitleDefaults.keep) private var keep = true
+    @AppStorage(SubtitleDefaults.cea608) private var cea608 = false
+    @AppStorage(SubtitleDefaults.cea708) private var cea708 = false
+
+    var body: some View {
+        Form {
+            Toggle("Keep subtitles and captions in new batches", isOn: $keep)
+            Toggle("Create CEA-608 when supported", isOn: $cea608)
+            Toggle("Create CEA-708 when supported", isOn: $cea708)
+            Text("CEA choices apply to new batches and preselect eligible formats in Advanced. MP4 and MOV use separate tracks. MKV embeds captions in compatible video. Saved presets and per-file choices take precedence.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+}
+
+/// Stores the preferred AAC encoder and exposes its adjustable quality mode.
 private struct AudioSettings: View {
     static let encoderKey = "preferredAACEncoder"
     static let vbrKey = "fdkAACVBRMode"
@@ -44,6 +83,25 @@ private struct AudioSettings: View {
     }
 }
 
+/// Stores opt-in defaults for source handling after a verified export.
+private struct RemuxSettings: View {
+    static let trashSourceKey = "trashSourceAfterExportByDefault"
+    @AppStorage(Self.trashSourceKey) private var trashSource = false
+
+    var body: some View {
+        Form {
+            Toggle("Move Source to Trash After Export", isOn: $trashSource)
+            Text("Applies to new batches. The app moves the source to Trash after it publishes a verified export. Same-format replacement has its own option.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+}
+
+/// Lets the user select which track roles receive generated names by default.
 private struct TrackTitleSettings: View {
     @AppStorage(TrackTitleDefaults.video) private var video = false
     @AppStorage(TrackTitleDefaults.audio) private var audio = false
@@ -75,10 +133,13 @@ private let appVersion: String = {
     return build.map { "v\(version) · build \($0)" } ?? "v\(version)"
 }()
 
+/// Carries the resolved options for one file to the worker.
 private struct RemuxJob: Encodable {
     let source: String
+    /// The reserved output path is resolved before the job joins the queue.
     let destination: String
     let subtitles: Bool
+    /// Stores only the CEA formats compatible with the selected source and output.
     let cea_formats: [Int]
     let aac: Bool
     let lossless_codecs: [String]
@@ -91,9 +152,11 @@ private struct RemuxJob: Encodable {
     let lookup: Bool
     let trickplay: Bool
     let catalog_artwork: Bool
+    /// Stores one operation record per eligible video stream.
     let hdr_streams: [HDRStreamJob]
 }
 
+/// Identifies the video stream and the exact HDR operations planned for it.
 private struct HDRStreamJob: Encodable {
     let stream: Int
     let generate_dolby_vision: String?
@@ -101,6 +164,7 @@ private struct HDRStreamJob: Encodable {
     let strip_hdr10plus: Bool
 }
 
+/// Holds editable HDR selections independently from the inspection that validates them.
 private struct HDRChoices: Equatable {
     var dolbyVisionFromHDR10Plus = false
     var dolbyVisionFromHDR10 = false
@@ -108,19 +172,35 @@ private struct HDRChoices: Equatable {
     var removeHDR10Plus = false
 }
 
+/// Carries the worker’s per-video HDR summary, supported actions and blockers.
 private struct VideoHDRInspection: Decodable {
     let stream: Int
     let track: Int
     let summary: String
+    /// Contains worker-validated operation names, while reasons describes the unavailable ones.
     let eligible: Set<String>
     let reasons: [String: String]
 }
 
+/// Names the retained HDR format when the inspected tracks agree on the result.
+private func dolbyVisionRemovalLabel(for videos: [VideoHDRInspection], alsoRemovingHDR10Plus: Bool) -> String {
+    let eligible = videos.filter { $0.eligible.contains("strip-dv") }
+    guard !eligible.isEmpty else { return "Remove Dolby Vision" }
+    if alsoRemovingHDR10Plus || eligible.allSatisfy({ !$0.eligible.contains("strip-hdr10plus") }) {
+        return "Remove Dolby Vision (Keep HDR10 Base)"
+    }
+    if eligible.allSatisfy({ $0.eligible.contains("strip-hdr10plus") }) {
+        return "Remove Dolby Vision (Keep HDR10+)"
+    }
+    return "Remove Dolby Vision"
+}
+
+/// Holds batch defaults or a file-specific override until a job is prepared.
 private struct QueueOptions {
     var format = "MP4"
-    var includeSubtitles = true
-    var cea608 = false
-    var cea708 = false
+    var includeSubtitles = SubtitleDefaults.keepsSubtitles
+    var cea608 = SubtitleDefaults.captionFormats.contains(608)
+    var cea708 = SubtitleDefaults.captionFormats.contains(708)
     var aac = true {
         didSet {
             if aac && !oldValue { audioChanges = true }
@@ -131,7 +211,7 @@ private struct QueueOptions {
     var audioChanges = true
     var package = true
     var overwrite = true
-    var trashSourceAfterExport = false
+    var trashSourceAfterExport = UserDefaults.standard.bool(forKey: RemuxSettings.trashSourceKey)
     var lookup = true
     var trickplay = true
     var catalogArtwork = true
@@ -141,6 +221,7 @@ private struct QueueOptions {
     var hdr = HDRChoices()
     var hdrByStream: [Int: HDRChoices] = [:]
 
+    /// Intersect requested HDR changes with each track’s verified eligibility.
     func hdrJobs(for info: QueueInspection) -> [HDRStreamJob] {
         info.videoHdr.compactMap { video in
             let choices = hdrByStream[video.stream] ?? hdr
@@ -155,19 +236,27 @@ private struct QueueOptions {
         }
     }
 
+    /// Describe the HDR changes stored for this file, including retained formats.
     func hdrLabels(for info: QueueInspection) -> [String] {
         var labels: [String] = []
         for job in hdrJobs(for: info) {
             var parts: [String] = []
             if job.generate_dolby_vision == "hdr10plus" { parts.append("DV 8.1 from HDR10+") }
             if job.generate_dolby_vision == "hdr10" { parts.append("DV 8.1 from HDR10") }
-            if job.strip_dolby_vision { parts.append("Remove DV") }
-            if job.strip_hdr10plus { parts.append("Remove HDR10+") }
+            if job.strip_dolby_vision && job.strip_hdr10plus {
+                parts.append("Remove Dolby Vision and HDR10+ (Keep HDR10 Base)")
+            } else if job.strip_dolby_vision {
+                parts.append(dolbyVisionRemovalLabel(for: info.videoHdr.filter { $0.stream == job.stream },
+                                                    alsoRemovingHDR10Plus: false))
+            } else if job.strip_hdr10plus {
+                parts.append("Remove HDR10+ Metadata")
+            }
             for part in parts where !labels.contains(part) { labels.append(part) }
         }
         return labels
     }
 
+    /// Explain why a requested Dolby Vision generation will be skipped for this file.
     func skippedDolbyVisionNote(for info: QueueInspection) -> String? {
         let embeddedCEA = format == "MKV" && includeSubtitles && (cea608 || cea708)
             && info.capabilities.contains("mkv-cea-source")
@@ -192,6 +281,7 @@ private struct QueueOptions {
         return "Add Dolby Vision skipped\(tracks). \(detail)"
     }
 
+    /// Return the selected companion codecs supported by this container and source.
     func losslessCodecs(for capabilities: Set<String>) -> [String] {
         [(addALAC, "alac"), (format == "MKV" && addFLAC, "flac")]
             .compactMap { enabled, codec in
@@ -200,6 +290,7 @@ private struct QueueOptions {
     }
 }
 
+/// Lists the eligible lossless donors for one language and audio role.
 private struct ALACSourceGroup: Decodable, Identifiable {
     struct Track: Decodable, Identifiable {
         let id: Int
@@ -211,6 +302,7 @@ private struct ALACSourceGroup: Decodable, Identifiable {
     let choices: [Track]
 }
 
+/// Decodes the worker’s safe options and blockers for a source file.
 private struct QueueInspection: Decodable {
     let capabilities: Set<String>
     let formatErrors: [String: [String: String]]
@@ -219,17 +311,21 @@ private struct QueueInspection: Decodable {
     let alacSourceGroups: [ALACSourceGroup]?
     let videoHdr: [VideoHDRInspection]
 
+    /// Return the current container blocker, allowing subtitle retention to change eligibility.
     func blocker(for options: QueueOptions) -> String? {
         formatErrors[options.format]?[options.includeSubtitles ? "keep" : "omit"]
     }
 }
 
+/// Shows independent HDR operations and explains disabled choices.
 private struct HDRToggles: View {
     @Binding var choices: HDRChoices
     let available: (String) -> Bool
     let reason: (String) -> String?
+    let videos: [VideoHDRInspection]
     var showsApplicableChecksOnly = false
 
+    /// Bind a toggle without carrying an inapplicable selection into the per-track display.
     private func checked(_ key: WritableKeyPath<HDRChoices, Bool>, _ action: String) -> Binding<Bool> {
         Binding(get: { choices[keyPath: key] && (!showsApplicableChecksOnly || available(action)) },
                 set: { choices[keyPath: key] = $0 })
@@ -239,25 +335,28 @@ private struct HDRToggles: View {
         VStack(alignment: .leading, spacing: 5) {
             Toggle("Add Dolby Vision 8.1 from HDR10+", isOn: checked(\.dolbyVisionFromHDR10Plus, "dv-from-hdr10plus"))
                 .disabled(!available("dv-from-hdr10plus"))
-                .help(reason("dv-from-hdr10plus") ?? "Generate Dolby Vision Profile 8.1 metadata from HDR10+ and keep HDR10+. The video is not re-encoded. Needs dovi_tool and hdr10plus_tool. The track title says Generated Dolby Vision.")
+                .help(reason("dv-from-hdr10plus") ?? "Generate Dolby Vision Profile 8.1 metadata from HDR10+ and keep HDR10+. The video is not re-encoded. Needs dovi_tool and hdr10plus_tool.")
             Toggle("Add Dolby Vision 8.1 from HDR10", isOn: checked(\.dolbyVisionFromHDR10, "dv-from-hdr10"))
                 .disabled(!available("dv-from-hdr10"))
-                .help(reason("dv-from-hdr10") ?? "Generate Dolby Vision Profile 8.1 metadata from static HDR10 values. The video is not re-encoded. Needs dovi_tool. The track title says Generated Dolby Vision.")
-            Toggle("Remove Dolby Vision (Keep HDR10 Base)", isOn: $choices.removeDolbyVision)
+                .help(reason("dv-from-hdr10") ?? "Generate Dolby Vision Profile 8.1 metadata from static HDR10 values. The video is not re-encoded. Needs dovi_tool.")
+            Toggle(dolbyVisionRemovalLabel(for: videos, alsoRemovingHDR10Plus: choices.removeHDR10Plus),
+                   isOn: checked(\.removeDolbyVision, "strip-dv"))
                 .disabled(!available("strip-dv"))
-                .help(reason("strip-dv") ?? "Remove Dolby Vision metadata and keep the HDR10 base layer. Profile 7 enhancement layers are discarded.")
-            Toggle("Remove HDR10+ Metadata", isOn: $choices.removeHDR10Plus)
+                .help(reason("strip-dv") ?? "Keeps the HDR10 base and any HDR10+ metadata. To keep only the HDR10 base, also select Remove HDR10+ Metadata. Dolby Vision Profile 7 enhancement layers are discarded.")
+            Toggle("Remove HDR10+ Metadata", isOn: checked(\.removeHDR10Plus, "strip-hdr10plus"))
                 .disabled(!available("strip-hdr10plus"))
-                .help(reason("strip-hdr10plus") ?? "Remove HDR10+ dynamic metadata and keep the HDR10 base.")
+                .help(reason("strip-hdr10plus") ?? "Keeps the HDR10 base and any Dolby Vision metadata unless you also select Remove Dolby Vision.")
         }
     }
 }
 
+/// Shares the remux options between batch defaults and the per-file editor.
 private struct QueueOptionControls: View {
     @Binding var options: QueueOptions
     let mediaTypes: Set<String>
     let sameFormat: Bool
     var showsHDR = true
+    var hdrVideos: [VideoHDRInspection] = []
 
     private var hdrUnavailableReason: String? {
         options.format == "MKV" && options.includeSubtitles && (options.cea608 || options.cea708)
@@ -332,7 +431,7 @@ private struct QueueOptionControls: View {
                         .padding(.top, 4)
                     HDRToggles(choices: $options.hdr,
                                available: { mediaTypes.contains("hdr-" + $0) },
-                               reason: { _ in nil })
+                               reason: { _ in nil }, videos: hdrVideos)
                         .disabled(hdrUnavailableReason != nil)
                     if let note = hdrUnavailableReason {
                         Text(note).font(.caption).foregroundStyle(.secondary)
@@ -386,10 +485,12 @@ private struct QueueOptionControls: View {
     }
 }
 
+/// Formats worker failures and keeps longer reports in a diagnostic log.
 private enum WorkerDiagnostics {
     static let folder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Logs/MacRemuxHelper", isDirectory: true)
 
+    /// Distinguish a signal from a nonzero process exit when reporting a worker failure.
     static func termination(_ worker: Process) -> String {
         if worker.terminationReason == .uncaughtSignal {
             let number = worker.terminationStatus
@@ -399,11 +500,13 @@ private enum WorkerDiagnostics {
         return "Worker exited with status \(worker.terminationStatus)."
     }
 
+    /// Turn a platform error into a concise reason for the Run Log.
     static func reason(_ error: Error) -> String {
         let error = error as NSError
         return "\(error.domain) code \(error.code): \(error.localizedDescription)"
     }
 
+    /// Record detailed worker output and return a short reference for the app transcript.
     static func record(_ operation: String, reason: String, output: String = "") -> String {
         let detail = "\(operation) failed. \(reason)"
         let captured = output.isEmpty ? "" : "\n\nRecent worker output:\n\(output.suffix(32_000))"
@@ -427,6 +530,7 @@ private enum WorkerDiagnostics {
     }
 }
 
+/// Keeps an immutable snapshot of a job’s arguments and destination reservation.
 private struct QueuedRemux: Identifiable {
     let id = UUID()
     let source: URL
@@ -438,21 +542,126 @@ private struct QueuedRemux: Identifiable {
     var name: String { source.lastPathComponent }
 }
 
+/// Tracks completed jobs and the current fraction across a queue run.
 private struct QueueRunProgress {
+    /// Includes waiting jobs in the overall fraction only for an explicit queue run.
     let includesWaitingJobs: Bool
     var completed = 0
     var currentFraction = 0.0
 
+    /// Compute the aggregate progress with equal weight per job.
     func fraction(unfinished: Int) -> Double {
         let total = completed + unfinished
         return total == 0 ? 0 : (Double(completed) + currentFraction) / Double(total)
     }
 }
 
-private enum WorkflowTab {
-    case remuxing, joining, metadata
+/// Carries a read-only metadata snapshot and the source revision to validate edits against.
+private struct MetadataDocument: Decodable, Identifiable {
+    struct Choice: Decodable, Identifiable {
+        let id: String
+        let label: String
+    }
+
+    struct Field: Decodable, Identifiable {
+        let id: String
+        let label: String
+        let value: String
+        let multiline: Bool
+        let choices: [Choice]?
+    }
+
+    struct TrackOption: Decodable, Identifiable {
+        let id: String
+        let label: String
+        let kind: String
+        let value: String
+    }
+
+    struct Track: Decodable, Identifiable {
+        let id: String
+        let label: String
+        let title: String
+        let codec: String
+        let mediaKind: String
+        let editable: Bool
+        let options: [TrackOption]
+    }
+
+    var id: [UInt64] { revision }
+    /// Identifies the inspected source so a stale draft cannot replace a different file.
+    let revision: [UInt64]
+    /// Reflects the worker’s file eligibility check before the user confirms replacement.
+    let replaceAllowed: Bool
+    let kind: String
+    let fields: [Field]
+    let tracks: [Track]
 }
 
+/// Sends only the changed metadata and the confirmed publication choice to the worker.
+private struct MetadataEdits: Encodable {
+    let revision: [UInt64]
+    let fields: [String: String]
+    let tracks: [String: String]
+    let trackProperties: [String: [String: String]]
+    let destination: String?
+    let replaceOriginal: Bool
+}
+
+/// Decodes stage-specific FFmpeg metrics without mixing them with the transcript.
+private struct JobStatistics: Decodable {
+    /// Labels the current worker phase independently from its progress fraction.
+    let phase: String
+    let fields: [String: String]
+
+    /// Interprets FFmpeg’s speed as a multiple of real-time playback.
+    var speed: Double? {
+        guard let value = fields["speed"], value.hasSuffix("x") else { return nil }
+        return Double(value.dropLast())
+    }
+    /// Reads the staged mux byte count when FFmpeg reports it.
+    var outputBytes: Int64? { fields["total_size"].flatMap(Int64.init) }
+    /// Converts FFmpeg’s reported timestamp from microseconds to seconds.
+    var mediaSeconds: Int? {
+        fields["out_time_us"].flatMap(Int.init).map { $0 / 1_000_000 }
+    }
+}
+
+/// Selects the bundled MediaInfo tool’s default or expanded text output.
+private enum MediaInfoDetail: String, CaseIterable {
+    case standard = "Standard", full = "Full"
+
+    /// Run the bundled MediaInfo executable and return its report or an actionable read error.
+    func report(executable: URL, source: URL) throws -> String {
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "The app bundle is missing MediaInfo."])
+        }
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = executable
+        process.arguments = (self == .full ? ["--Full"] : []) + [source.path]
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        try? output.fileHandleForWriting.close()
+        let report = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        if process.terminationStatus != 0 || report.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let reason = report.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw CocoaError(.fileReadUnknown, userInfo: [
+                NSLocalizedDescriptionKey: reason.isEmpty ? "MediaInfo returned no report for this file." : reason
+            ])
+        }
+        return report
+    }
+}
+
+/// Identifies the destination for file selection and drag-and-drop.
+private enum WorkflowTab {
+    case remuxing, joining, queue, properties, metadata
+}
+
+/// Coordinates the native queues, file selection, worker processes and results on the main actor.
 @MainActor
 final class Workflow: ObservableObject {
     static let shared = Workflow()
@@ -460,6 +669,14 @@ final class Workflow: ObservableObject {
     @Published fileprivate var tab: WorkflowTab = .remuxing
     @Published fileprivate var metadataSource: URL?
     @Published fileprivate var metadataStatus = ""
+    @Published fileprivate var metadataDocument: MetadataDocument?
+    // Keep the draft here so switching tabs does not discard unsaved edits.
+    fileprivate var metadataDraft = MetadataDraft()
+    @Published fileprivate var propertiesSource: URL?
+    @Published fileprivate var propertiesDetail: MediaInfoDetail = .standard
+    @Published fileprivate var propertiesReport = ""
+    @Published fileprivate var propertiesStatus = ""
+    @Published private(set) fileprivate var readingProperties = false
     @Published fileprivate var joinFormat = "mkv"
     @Published fileprivate var joinSources: [URL] = []
     @Published fileprivate var joinSelection: URL?
@@ -476,9 +693,15 @@ final class Workflow: ObservableObject {
     @Published private(set) var transcript = ""
     @Published var followLog = true
     @Published private(set) var sources: [URL] = []
+    // Waiting jobs keep their prepared destinations and settings even when defaults change.
     @Published private(set) fileprivate var pendingJobs: [QueuedRemux] = []
     @Published private(set) fileprivate var activeJob: QueuedRemux?
+    @Published private(set) fileprivate var jobStatistics: JobStatistics?
+    @Published private(set) fileprivate var jobStartedAt: ContinuousClock.Instant?
+    @Published private(set) fileprivate var jobFraction = 0.0
+    @Published private(set) fileprivate var queueResult = ""
     private var queueProgress: QueueRunProgress?
+    // Reservations prevent two prepared jobs from claiming the same output path.
     private var reservedDestinations: Set<String> = []
     @Published private(set) fileprivate var inspections: [URL: QueueInspection] = [:]
     @Published fileprivate var logHeight: CGFloat = 130
@@ -512,6 +735,7 @@ final class Workflow: ObservableObject {
         !running && !inspecting && sources.count == 1 && runnable.count == 1
     }
 
+    /// Return alternate ALAC donors only when the current options can use them.
     fileprivate func alacGroups(for source: URL) -> [ALACSourceGroup] {
         let selected = overrides[source] ?? options
         guard selected.addALAC, selected.format != "MKV",
@@ -519,6 +743,7 @@ final class Workflow: ObservableObject {
         return inspection.alacSourceGroups ?? []
     }
 
+    /// Describe one file’s effective choices and compatibility limits before queueing.
     func queueSummary(for source: URL) -> String {
         guard let info = inspections[source] else {
             return inspectionFailures.contains(source) ? "Inspection failed" : "Inspecting…"
@@ -557,11 +782,13 @@ final class Workflow: ObservableObject {
         return choices.joined(separator: " · ")
     }
 
+    /// Identify an inapplicable per-file HDR generation choice.
     func hdrApplicability(for source: URL) -> String? {
         guard let inspection = inspections[source] else { return nil }
         return (overrides[source] ?? options).skippedDolbyVisionNote(for: inspection)
     }
 
+    /// Open a native picker and remember the last directory containing an accepted file.
     private func selectMedia(multiple: Bool) -> [URL] {
         let picker = NSOpenPanel()
         picker.title = "Choose MKV, MP4 or MOV files"
@@ -574,20 +801,38 @@ final class Workflow: ObservableObject {
             picker.directoryURL = URL(fileURLWithPath: path, isDirectory: true)
         }
         guard picker.runModal() == .OK else { return [] }
-        let files = picker.urls.filter { ["mkv", "mp4", "mov"].contains($0.pathExtension.lowercased()) }
+        let files = picker.urls.filter(isSupportedMedia)
         if let last = files.last {
             defaults.set(last.deletingLastPathComponent().path, forKey: key)
         }
         return files
     }
 
+    /// Stage picker selections for inspection before allowing them into the queue.
     func addFiles() {
         guard !loadingDrop else { return }
         enqueue(selectMedia(multiple: true))
     }
 
+    /// Load Finder item providers in order and route the results to the active workflow.
     func dropFiles(_ providers: [NSItemProvider]) -> Bool {
-        guard !inspecting, !loadingDrop else { return false }
+        let target = tab
+        guard !loadingDrop else { return false }
+        guard target == .properties || (target == .joining ? !joining : !inspecting) else { return false }
+        if target == .properties {
+            guard !readingProperties else { return false }
+            guard providers.count == 1 else {
+                propertiesStatus = "Drop one file at a time."
+                return false
+            }
+        }
+        if target == .metadata {
+            guard !running, !joining, !metadataDraft.editing else { return false }
+            guard providers.count == 1 else {
+                metadataStatus = "Drop one media file at a time."
+                return false
+            }
+        }
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         guard !fileProviders.isEmpty else { return false }
         loadingDrop = true
@@ -604,19 +849,43 @@ final class Workflow: ObservableObject {
                 }
             }
         }
+        // Apply the loaded URLs in their received order even if the providers finish out of order.
         group.notify(queue: .main) {
             self.loadingDrop = false
-            self.enqueue(files.keys.sorted().compactMap { files[$0] }, fromDrop: true)
+            let dropped = files.keys.sorted().compactMap { files[$0] }
+            if target == .properties {
+                guard let source = dropped.first else {
+                    self.propertiesStatus = "Could not read the dropped file."
+                    return
+                }
+                self.inspectProperties(source)
+            } else if target == .metadata {
+                guard !self.running, !self.inspecting, !self.joining, !self.metadataDraft.editing else { return }
+                guard let source = dropped.first, self.isSupportedMedia(source) else {
+                    self.metadataStatus = "Drop a single MKV, MP4 or MOV file."
+                    return
+                }
+                self.setMetadataSource(source)
+            } else if target == .joining {
+                guard !self.joining else { return }
+                self.appendJoinClips(dropped)
+            } else {
+                self.enqueue(dropped, fromDrop: true)
+            }
         }
         return true
     }
 
+    /// Allow the remux and Metadata workflows to accept regular MKV, MP4 or MOV inputs.
+    private func isSupportedMedia(_ url: URL) -> Bool {
+        url.isFileURL && ["mkv", "mp4", "mov"].contains(url.pathExtension.lowercased()) &&
+            (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true
+    }
+
+    /// Deduplicate source selections and apply saved defaults only when starting an empty batch.
     private func enqueue(_ files: [URL], fromDrop: Bool = false) {
         guard !inspecting else { return }
-        let supported = files.filter {
-            $0.isFileURL && ["mkv", "mp4", "mov"].contains($0.pathExtension.lowercased()) &&
-                (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true
-        }
+        let supported = files.filter(isSupportedMedia)
         var queued = Set(sources.map { $0.standardizedFileURL })
         let added = supported.filter { queued.insert($0.standardizedFileURL).inserted }
         if fromDrop, let last = added.last {
@@ -630,15 +899,22 @@ final class Workflow: ObservableObject {
             options.renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
             options.renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
             options.renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
+            options.includeSubtitles = SubtitleDefaults.keepsSubtitles
+            let captionFormats = SubtitleDefaults.captionFormats
+            options.cea608 = captionFormats.contains(608)
+            options.cea708 = captionFormats.contains(708)
+            options.trashSourceAfterExport = UserDefaults.standard.bool(forKey: RemuxSettings.trashSourceKey)
         }
         sources.append(contentsOf: added)
         inspect(added)
     }
 
+    /// Retry the sources whose initial inspection failed.
     func retryInspection() {
         inspect(inspectionFailures)
     }
 
+    /// Probe source files off the main actor and retain diagnostics for unrecognized files.
     private func inspect(_ files: [URL]) {
         guard let script = engine else {
             inspectionFailures.append(contentsOf: files.filter { !inspectionFailures.contains($0) })
@@ -706,6 +982,7 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// Clear staged inputs and overrides while keeping jobs already queued.
     func clear() {
         sources.removeAll()
         inspections.removeAll()
@@ -717,6 +994,7 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// Remove one staged file without discarding options for other files.
     func removeSource(_ source: URL) {
         guard !inspecting else { return }
         removeSources([source])
@@ -731,6 +1009,7 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// Discard staging and inspection data belonging to removed inputs.
     private func removeSources(_ removed: Set<URL>) {
         sources.removeAll { removed.contains($0) }
         inspectionFailures.removeAll { removed.contains($0) }
@@ -741,6 +1020,7 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// Remove a waiting job and release the reserved destination path.
     func removePendingJob(_ id: UUID) {
         guard !running else { return }
         guard let index = pendingJobs.firstIndex(where: { $0.id == id }) else { return }
@@ -748,6 +1028,7 @@ final class Workflow: ObservableObject {
         if pendingJobs.isEmpty && sources.isEmpty { status = "Add MKV, MP4 or MOV files to begin." }
     }
 
+    /// Reveal the folder containing worker and diagnostic logs.
     func openLogs() {
         let folder = WorkerDiagnostics.folder
         do {
@@ -758,6 +1039,7 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// Reveal the folders where successful output files were published.
     func openOutput() {
         for folder in lastOutputFolders {
             NSWorkspace.shared.open(folder)
@@ -768,6 +1050,7 @@ final class Workflow: ObservableObject {
         Bundle.main.url(forResource: "remux_helper", withExtension: "py")
     }
 
+    /// Open the interactive worker for one selected input.
     func advanced() {
         guard !running, let script = engine else { return }
         let selected = sources.count == 1 ? sources : selectMedia(multiple: false)
@@ -783,15 +1066,133 @@ final class Workflow: ObservableObject {
         }
     }
 
-    func chooseMetadataSource() {
-        guard !running, !inspecting, !joining,
-              let source = selectMedia(multiple: false).first else { return }
-        metadataSource = source
-        metadataStatus = ""
+    /// Let the user select one local file for MediaInfo inspection.
+    func choosePropertiesSource() {
+        guard !readingProperties, !loadingDrop else { return }
+        let picker = NSOpenPanel()
+        picker.title = "Choose a file to inspect"
+        picker.canChooseDirectories = false
+        picker.allowsMultipleSelection = false
+        picker.directoryURL = propertiesSource?.deletingLastPathComponent()
+        guard picker.runModal() == .OK, let source = picker.url else { return }
+        inspectProperties(source)
     }
 
-    func searchAndTag() {
+    /// Run MediaInfo off the main actor and publish the completed report.
+    fileprivate func inspectProperties(_ source: URL) {
+        guard !readingProperties else { return }
+        guard source.isFileURL, (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            propertiesStatus = "Choose a regular media file."
+            return
+        }
+        propertiesSource = source
+        propertiesReport = ""
+        propertiesStatus = ""
+        readingProperties = true
+        let detail = propertiesDetail
+        let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mediainfo")
+        Task {
+            do {
+                propertiesReport = try await Task.detached(priority: .userInitiated) {
+                    try detail.report(executable: executable, source: source)
+                }.value
+            } catch {
+                propertiesStatus = error.localizedDescription
+            }
+            readingProperties = false
+        }
+    }
+
+    /// Select one eligible Metadata input through the native picker.
+    func chooseMetadataSource() {
+        guard !running, !inspecting, !joining, !loadingDrop,
+              let source = selectMedia(multiple: false).first else { return }
+        setMetadataSource(source)
+    }
+
+    /// Set the selected file and immediately start reading its embedded metadata.
+    private func setMetadataSource(_ source: URL) {
+        metadataSource = source
+        viewMetadata()
+    }
+
+    /// Read local file and track tags without loading catalog credentials.
+    func viewMetadata(afterSave message: String = "") {
+        guard !running, !inspecting, !joining, !loadingDrop, let source = metadataSource else { return }
+        metadataDocument = nil
+        guard let script = engine else {
+            metadataStatus = "Could not read metadata. The app bundle is missing its worker."
+            return
+        }
+        running = true
+        if message.isEmpty { transcript = "" }
+        metadataStatus = "Reading metadata…"
+        Task {
+            var document: MetadataDocument?
+            let success = await run(script, arguments: ["--metadata-inspect", source.path],
+                                    name: source.lastPathComponent, metadata: { document = $0 },
+                                    useCatalogSettings: false) { _ in }
+            metadataStatus = success && document != nil ? message : "Could not read metadata. See the Run Log."
+            if !message.isEmpty && (!success || document == nil) { metadataStatus = message + " " + metadataStatus }
+            metadataDraft = MetadataDraft()
+            metadataDocument = success ? document : nil
+            running = false
+        }
+    }
+
+    /// Confirm same-path replacement or choose a package destination before invoking the verified editor.
+    fileprivate func saveMetadata(_ document: MetadataDocument, fields: [String: String], tracks: [String: String],
+                                  trackProperties: [String: [String: String]], replaceOriginal: Bool) {
         guard !running, !inspecting, !joining, let script = engine, let source = metadataSource else { return }
+        let destination: String?
+        if replaceOriginal {
+            guard document.replaceAllowed else { return }
+            let confirmation = NSAlert()
+            confirmation.messageText = "Replace the original file?"
+            confirmation.informativeText = "Save the verified edits at the current path for \(source.lastPathComponent). The original will move to the system Trash. Existing sidecars will stay as they are."
+            confirmation.alertStyle = .warning
+            confirmation.addButton(withTitle: "Cancel")
+            confirmation.addButton(withTitle: "Replace Original").hasDestructiveAction = true
+            guard confirmation.runModal() == .alertSecondButtonReturn else { return }
+            destination = nil
+        } else {
+            let picker = NSOpenPanel()
+            picker.title = "Choose where to save the tagged copy"
+            picker.canChooseFiles = false
+            picker.canChooseDirectories = true
+            picker.canCreateDirectories = true
+            picker.directoryURL = source.deletingLastPathComponent()
+            guard picker.runModal() == .OK, let folder = picker.url else { return }
+            destination = folder.path
+        }
+        let edits = MetadataEdits(revision: document.revision, fields: fields, tracks: tracks,
+                                  trackProperties: trackProperties, destination: destination, replaceOriginal: replaceOriginal)
+        guard let data = try? JSONEncoder().encode(edits) else {
+            metadataStatus = "Could not prepare the metadata changes."
+            return
+        }
+        running = true
+        transcript = ""
+        metadataStatus = replaceOriginal ? "Verifying edits before replacing the original…" : "Exporting a verified library package…"
+        Task {
+            let success = await run(script, arguments: ["--metadata-edit", source.path],
+                                    name: source.lastPathComponent, metadataEdits: String(decoding: data, as: UTF8.self),
+                                    useCatalogSettings: false) { _ in }
+            running = false
+            if success && replaceOriginal {
+                viewMetadata(afterSave: "Edits saved at the original path. The previous file is in Trash.")
+            } else if success {
+                metadataDraft.resetEdits()
+                metadataStatus = "Library package exported. The original file is unchanged."
+            } else {
+                metadataStatus = "Could not save the edits. See the Run Log below."
+            }
+        }
+    }
+
+    /// Run standalone catalog lookup and report whether its package was saved.
+    func searchAndTag() {
+        guard !running, !inspecting, !joining, !loadingDrop, let script = engine, let source = metadataSource else { return }
         running = true
         transcript = ""
         metadataStatus = "Looking up metadata for \(source.lastPathComponent)…"
@@ -802,6 +1203,7 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// Choose a new output folder without creating a queued job.
     func chooseOutputFolder() {
         let picker = NSOpenPanel()
         picker.title = "Choose an output folder"
@@ -813,6 +1215,7 @@ final class Workflow: ObservableObject {
         outputFolder = folder
     }
 
+    /// Resolve file overrides, reserve unique destinations and snapshot the verified worker inputs.
     private func prepareJobs(_ ready: [URL]) -> [QueuedRemux] {
         guard !ready.isEmpty, !inspecting else { return [] }
         if !useSourceFolder && outputFolder == nil {
@@ -823,6 +1226,7 @@ final class Workflow: ObservableObject {
             guard let info = inspections[source] else { return nil }
             let selected = overrides[source] ?? options
             let sourceFolder = source.deletingLastPathComponent()
+            // Use one publication path for an original so replacement and post-export Trash are mutually exclusive.
             let replacesOriginal = selected.overwrite && info.container == selected.format
             let trashesSource = selected.trashSourceAfterExport && !replacesOriginal
             let sourceKey = source.standardizedFileURL
@@ -889,15 +1293,18 @@ final class Workflow: ObservableObject {
         return jobs
     }
 
+    /// Queue every staged source that passed inspection and compatibility checks.
     func addToQueue() {
         appendToQueue(runnable)
     }
 
+    /// Queue one staged source after confirming it is ready.
     func addFileToQueue(_ source: URL) {
         guard runnable.contains(source) else { return }
         appendToQueue([source])
     }
 
+    /// Append prepared jobs and update progress when a queue is already running.
     private func appendToQueue(_ ready: [URL]) {
         let jobs = prepareJobs(ready)
         guard !jobs.isEmpty else { return }
@@ -911,6 +1318,7 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// Refresh the visual progress, Dock badge and current job label.
     private func updateQueueProgress() {
         guard let progress = queueProgress else { return }
         let waiting = progress.includesWaitingJobs ? pendingJobs.count : 0
@@ -923,6 +1331,7 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// Locate the bundled worker or report the packaging error.
     private func jobEngine() -> URL? {
         guard let script = engine else {
             status = "The app bundle is missing its remux engine."
@@ -932,6 +1341,7 @@ final class Workflow: ObservableObject {
         return script
     }
 
+    /// Reuse a successful dependency check for later jobs in this session.
     private func checkTools(_ script: URL) async -> Bool {
         if toolsChecked { return true }
         let success = await run(script, arguments: ["--setup-tools"], name: "Tool setup") { _ in }
@@ -939,6 +1349,7 @@ final class Workflow: ObservableObject {
         return success
     }
 
+    /// Run dependency setup explicitly without beginning a remux.
     func setupTools() {
         guard !running, !inspecting, let script = jobEngine() else { return }
         inspecting = true
@@ -951,36 +1362,48 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// Select an ordered group of clips through the native file picker.
     func addJoinClips() {
-        for clip in selectMedia(multiple: true) where !joinSources.contains(clip) {
-            joinSources.append(clip)
-        }
+        guard !joining, !loadingDrop else { return }
+        appendJoinClips(selectMedia(multiple: true))
+    }
+
+    /// Append supported clips in received order while ignoring duplicates.
+    private func appendJoinClips(_ clips: [URL]) {
+        var existing = Set(joinSources.map(\.standardizedFileURL))
+        let added = clips.filter { isSupportedMedia($0) && existing.insert($0.standardizedFileURL).inserted }
+        joinSources.append(contentsOf: added)
         if joinSelection == nil { joinSelection = joinSources.first }
     }
 
+    /// Keep the selected clip’s destination index inside the join list.
     func canMoveJoinClip(by offset: Int) -> Bool {
         guard let selected = joinSelection, let index = joinSources.firstIndex(of: selected) else { return false }
         return joinSources.indices.contains(index + offset)
     }
 
+    /// Move the selected clip without changing its identity.
     func moveJoinClip(by offset: Int) {
         guard canMoveJoinClip(by: offset), let selected = joinSelection,
               let index = joinSources.firstIndex(of: selected) else { return }
         joinSources.swapAt(index, index + offset)
     }
 
+    /// Remove the selected clip and update the list selection.
     func removeJoinClip() {
         guard let selected = joinSelection, let index = joinSources.firstIndex(of: selected) else { return }
         joinSources.remove(at: index)
         joinSelection = joinSources.isEmpty ? nil : joinSources[min(index, joinSources.count - 1)]
     }
 
+    /// Stage the verified joined output as a new Remuxing input.
     func useJoinedFile() {
         guard !inspecting, let joinedFile else { return }
         tab = .remuxing
         enqueue([joinedFile])
     }
 
+    /// Choose a destination and run the verified joining worker.
     func joinClips() {
         guard !running, !inspecting, !joinSources.isEmpty, let script = jobEngine() else { return }
         let panel = NSSavePanel()
@@ -1016,21 +1439,25 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// Prepare and run the single ready input independently of waiting queue jobs.
     func remuxNow() {
         guard canRemuxNow, let script = jobEngine(),
               let job = prepareJobs(runnable).first else { return }
         startRun(script, first: job)
     }
 
+    /// Start a sequential run of the waiting remux jobs.
     func runQueue() {
         guard !running, !pendingJobs.isEmpty, let script = jobEngine() else { return }
         startRun(script)
     }
 
+    /// Dispatch prepared jobs and reset per-job statistics at each transition.
     private func startRun(_ script: URL, first: QueuedRemux? = nil) {
         let includesWaiting = first == nil
         running = true
         activeJob = first
+        queueResult = ""
         queueProgress = QueueRunProgress(includesWaitingJobs: includesWaiting)
         progressLabel = includesWaiting ? "Queue Progress" : "Remux Progress"
         lastOutputFolders = []
@@ -1043,11 +1470,17 @@ final class Workflow: ObservableObject {
                 let job = next ?? pendingJobs.removeFirst()
                 next = nil
                 activeJob = job
+                jobStartedAt = .now
+                jobFraction = 0
+                jobStatistics = nil
                 updateQueueProgress()
                 let arguments = includesWaiting ? ["--batch"] + job.arguments : job.arguments
-                let success = await run(script, arguments: arguments, name: job.name) { fraction in
+                let success = await run(script, arguments: arguments, name: job.name, statistics: {
+                    self.jobStatistics = $0
+                }) { fraction in
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
                     self.queueProgress?.currentFraction = min(1, max(progress.currentFraction, fraction))
+                    self.jobFraction = self.queueProgress?.currentFraction ?? 0
                     self.updateQueueProgress()
                 }
                 if success {
@@ -1056,6 +1489,8 @@ final class Workflow: ObservableObject {
                     failures += 1
                 }
                 activeJob = nil
+                jobStartedAt = nil
+                jobStatistics = nil
                 queueProgress?.completed += 1
                 queueProgress?.currentFraction = 0
                 updateQueueProgress()
@@ -1063,7 +1498,8 @@ final class Workflow: ObservableObject {
             let count = queueProgress?.completed ?? 0
             NSApplication.shared.dockTile.badgeLabel = nil
             if includesWaiting {
-                status = failures > 0 ? "\(failures) of \(count) jobs failed. See the log." : "Finished \(count) job(s)."
+                queueResult = failures > 0 ? "\(failures) of \(count) jobs failed. See the log." : "Finished \(count) job(s)."
+                status = queueResult
             } else {
                 status = failures > 0 ? "Remux failed. See the log." : "Remux finished."
             }
@@ -1073,26 +1509,22 @@ final class Workflow: ObservableObject {
         }
     }
 
-    private func run(_ script: URL, arguments: [String], name: String, update: (Double) -> Void) async -> Bool {
+    /// Start the Python worker, pass credentials through a pipe and parse structured results separately from log output.
+    private func run(_ script: URL, arguments: [String], name: String, statistics: ((JobStatistics) -> Void)? = nil,
+                     metadata: ((MetadataDocument) -> Void)? = nil, metadataEdits: String? = nil,
+                     useCatalogSettings: Bool = true, update: (Double) -> Void) async -> Bool {
         let worker = Process()
         let pipe = Pipe()
         worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, "--settings-input"] + arguments
         let settingsPipe = Pipe()
-        let credentials: TVDBCredentials
-        do {
-            credentials = try TVDBCredentials.load()
-        } catch {
-            transcript.append(WorkerDiagnostics.record("Reading TheTVDB settings from Keychain",
-                                                        reason: WorkerDiagnostics.reason(error)) + "\n")
-            credentials = TVDBCredentials()
-        }
         var environment = ProcessInfo.processInfo.environment
         environment["MEEDYA_AAC_ENCODER"] = UserDefaults.standard.string(forKey: AudioSettings.encoderKey)
             ?? "libfdk_aac"
         let vbrMode = UserDefaults.standard.integer(forKey: AudioSettings.vbrKey)
         environment["MEEDYA_FDK_VBR"] = String((1...5).contains(vbrMode) ? vbrMode : 3)
         environment["MEEDYA_TITLE_DEFAULTS"] = TrackTitleDefaults.selected
+        environment["MEEDYA_CEA_DEFAULTS"] = SubtitleDefaults.captionFormats.map(String.init).joined(separator: ",")
         environment["MEEDYA_APP_VERSION"] = appVersion
         worker.environment = environment
         worker.currentDirectoryURL = script.deletingLastPathComponent()
@@ -1102,20 +1534,30 @@ final class Workflow: ObservableObject {
         var workerOutput = ""
         var stage = "Launching the worker"
         do {
-            var tmdb = ""
-            do {
-                tmdb = try TVDBCredentials.load(account: "TMDB").key
-            } catch {
-                transcript.append(WorkerDiagnostics.record("Reading TMDB settings from Keychain",
-                                                            reason: WorkerDiagnostics.reason(error)) + "\n")
+            var workerSettings = ["key": "", "pin": ""]
+            if useCatalogSettings {
+                do {
+                    let credentials = try TVDBCredentials.load()
+                    workerSettings["key"] = credentials.key
+                    workerSettings["pin"] = credentials.pin
+                } catch {
+                    transcript.append(WorkerDiagnostics.record("Reading TheTVDB settings from Keychain",
+                                                                reason: WorkerDiagnostics.reason(error)) + "\n")
+                }
+                do {
+                    workerSettings["tmdb"] = try TVDBCredentials.load(account: "TMDB").key
+                } catch {
+                    transcript.append(WorkerDiagnostics.record("Reading TMDB settings from Keychain",
+                                                                reason: WorkerDiagnostics.reason(error)) + "\n")
+                }
+                workerSettings["imdbDirectory"] = UserDefaults.standard.string(forKey: "imdbDatasetDirectory") ?? ""
             }
-            let settings = try JSONEncoder().encode([
-                "key": credentials.key, "pin": credentials.pin, "tmdb": tmdb,
-                "imdbDirectory": UserDefaults.standard.string(forKey: "imdbDatasetDirectory") ?? "",
-            ])
+            workerSettings["metadataEdits"] = metadataEdits
+            let settings = try JSONEncoder().encode(workerSettings)
             try worker.run()
             stage = "Sending app settings to the worker"
             try? pipe.fileHandleForWriting.close()
+            // The app writes settings only. Closing its read end lets worker exit produce a broken pipe if needed.
             try? settingsPipe.fileHandleForReading.close()
             do {
                 defer { try? settingsPipe.fileHandleForWriting.close() }
@@ -1125,6 +1567,18 @@ final class Workflow: ObservableObject {
             for try await line in pipe.fileHandleForReading.bytes.lines {
                 if line.hasPrefix("MEEDYA_PROGRESS="), let fraction = Double(line.dropFirst(16)) {
                     update(fraction)
+                } else if line.hasPrefix("MEEDYA_STATISTICS=") {
+                    if let statistics, let value = try? JSONDecoder().decode(
+                        JobStatistics.self, from: Data(line.dropFirst("MEEDYA_STATISTICS=".count).utf8)
+                    ) {
+                        statistics(value)
+                    }
+                } else if line.hasPrefix("MEEDYA_METADATA=") {
+                    if let metadata {
+                        metadata(try JSONDecoder().decode(
+                            MetadataDocument.self, from: Data(line.dropFirst("MEEDYA_METADATA=".count).utf8)
+                        ))
+                    }
                 } else {
                     workerOutput.append(line + "\n")
                     if workerOutput.count > 40_000 { workerOutput = String(workerOutput.suffix(32_000)) }
@@ -1150,8 +1604,10 @@ final class Workflow: ObservableObject {
     }
 }
 
+/// Handles app termination while work is running.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Ask before quitting with a worker operation still running.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard Workflow.shared.running else { return .terminateNow }
         let alert = NSAlert()
@@ -1162,6 +1618,397 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// Keeps uncommitted descriptive and track changes independent of the original snapshot.
+private final class MetadataDraft: ObservableObject {
+    @Published var editing = false
+    @Published var fields: [String: String] = [:]
+    @Published var tracks: [String: String] = [:]
+    @Published var trackProperties: [String: [String: String]] = [:]
+    @Published var selectedTrack: String? = "file"
+
+    /// Return to the original document without changing the selected track.
+    func resetEdits() {
+        fields = [:]
+        tracks = [:]
+        trackProperties = [:]
+        editing = false
+    }
+
+    var hasEdits: Bool { !fields.isEmpty || !tracks.isEmpty || !trackProperties.isEmpty }
+}
+
+/// Pairs a language tag with a localized label for the searchable picker.
+private struct TrackLanguage: Identifiable {
+    var id: String { code }
+    let code: String
+    let name: String
+
+    /// Combines system language names and bundled regional variants for display and search.
+    static let choices: [TrackLanguage] = {
+        var codes = Set(Locale.LanguageCode.isoLanguageCodes.map(\.identifier))
+        if let resource = Bundle.main.url(forResource: "language-names", withExtension: "txt"),
+           let names = try? String(contentsOf: resource, encoding: .utf8) {
+            for line in names.split(whereSeparator: \.isNewline) where !line.hasPrefix("#") {
+                let aliases = line.prefix(while: { $0 != "=" }).split(separator: ",")
+                for alias in aliases {
+                    let code = alias.trimmingCharacters(in: .whitespaces)
+                    if code.contains("-"),
+                       code.range(of: #"^[a-z]{2,3}(?:-[a-z0-9]{1,8})+$"#, options: .regularExpression) != nil {
+                        codes.insert(code)
+                    }
+                }
+            }
+        }
+        codes.remove("und")
+        return codes.compactMap { code -> TrackLanguage? in
+            let name = displayName(for: code)
+            return name == code ? nil : TrackLanguage(code: code, name: name)
+        }
+        .sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? ($0.code.count, $0.code) < ($1.code.count, $1.code) : order == .orderedAscending
+        }
+    }()
+
+    /// Look up a localized language or region name while preserving unknown custom tags.
+    static func displayName(for code: String) -> String {
+        if code == "und" || code.isEmpty { return "Undetermined" }
+        let locale = Locale.current
+        if code.contains("-") {
+            return locale.localizedString(forIdentifier: code.replacingOccurrences(of: "-", with: "_")) ?? code
+        }
+        return locale.localizedString(forLanguageCode: code) ?? code
+    }
+}
+
+/// Keeps the search and custom code fields scoped to one picker.
+private final class TrackLanguagePickerState: ObservableObject {
+    @Published var showing = false
+    @Published var query = ""
+    @Published var custom = false
+    @Published var code = ""
+}
+
+/// Lets the user select an existing language name or enter a custom code.
+private struct TrackLanguagePicker: View {
+    @Binding var selection: String
+    @StateObject private var state = TrackLanguagePickerState()
+
+    /// Commit the selected code to the metadata draft and dismiss the picker.
+    private func choose(_ code: String) {
+        selection = code
+        state.showing = false
+    }
+
+    var body: some View {
+        LabeledContent("Language") {
+            Button {
+                state.query = ""
+                state.custom = false
+                state.showing = true
+            } label: {
+                HStack {
+                    Text(TrackLanguage.displayName(for: selection))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                }
+            }
+            .accessibilityValue(selection)
+            .popover(isPresented: $state.showing, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if state.custom {
+                        TextField("Custom language code", text: $state.code, prompt: Text("e.g. en-GB"))
+                            .onSubmit { if !state.code.isEmpty { choose(state.code) } }
+                        HStack {
+                            Button("Back") { state.custom = false }
+                            Spacer()
+                            Button("Use Code") { choose(state.code) }
+                                .disabled(state.code.isEmpty)
+                        }
+                    } else {
+                        TextField("Search languages", text: $state.query, prompt: Text("Name or code"))
+                        let query = state.query.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let choices = query.isEmpty ? TrackLanguage.choices : TrackLanguage.choices.filter {
+                            $0.name.localizedStandardContains(query) || $0.code.localizedCaseInsensitiveContains(query)
+                        }
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                languageRow("Undetermined", code: "und")
+                                ForEach(choices) { item in languageRow(item.name, code: item.code) }
+                            }
+                        }
+                        .frame(height: 245)
+                        Button("Custom Code…") {
+                            state.code = selection
+                            state.custom = true
+                        }
+                    }
+                }
+                .padding(12)
+                .frame(width: 340)
+            }
+        }
+    }
+
+    /// Show a language name alongside its exact stored code and selection state.
+    private func languageRow(_ name: String, code: String) -> some View {
+        Button {
+            choose(code)
+        } label: {
+            HStack {
+                Text(name).lineLimit(1)
+                Spacer()
+                Text(code).foregroundStyle(.secondary).monospaced()
+                if selection.caseInsensitiveCompare(code) == .orderedSame {
+                    Image(systemName: "checkmark").accessibilityLabel("Selected")
+                }
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Keeps metadata labels aligned while allowing values and controls to expand.
+private struct MetadataFieldLayout: LabeledContentStyle {
+    /// Give the label its own wrapping column and the value the remaining width.
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            configuration.label
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 132, alignment: .leading)
+            configuration.content
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// Presents the file snapshot and track settings without changing playback-critical fields.
+private struct MetadataEditor: View {
+    @ObservedObject var workflow: Workflow
+    let document: MetadataDocument
+    @ObservedObject var draft: MetadataDraft
+
+    /// Bind displayed values to the draft and drop entries that are restored to their original value.
+    private func value(_ key: String, _ original: String, _ changes: Binding<[String: String]>) -> Binding<String> {
+        Binding(get: { changes.wrappedValue[key] ?? original }, set: { value in
+            changes.wrappedValue[key] = value == original ? nil : value
+        })
+    }
+
+    /// Resolve or update a track property against the read-only snapshot and current draft.
+    private func trackValue(_ track: MetadataDocument.Track, _ key: String) -> String {
+        draft.trackProperties[track.id]?[key] ?? track.options.first { $0.id == key }?.value ?? ""
+    }
+
+    /// Resolve or update a track property against the read-only snapshot and current draft.
+    private func trackValue(_ track: MetadataDocument.Track, _ option: MetadataDocument.TrackOption) -> Binding<String> {
+        Binding(get: { trackValue(track, option.id) }, set: { value in
+            var changes = draft.trackProperties[track.id] ?? [:]
+            changes[option.id] = value == option.value ? nil : value
+            draft.trackProperties[track.id] = changes.isEmpty ? nil : changes
+        })
+    }
+
+    /// Suggests a language only when every original audio track agrees on one known tag.
+    private var originalAudioLanguage: String? {
+        let languages = document.tracks.filter {
+            $0.mediaKind == "audio" && trackValue($0, "original") == "1"
+        }.map { trackValue($0, "language").trimmingCharacters(in: .whitespaces).lowercased() }
+        let known = Set(languages)
+        guard known.count == 1, let language = known.first,
+              !["", "und", "mul", "zxx", "mis"].contains(language.split(separator: "-").first.map(String.init) ?? "") else {
+            return nil
+        }
+        return language
+    }
+
+    /// Identify a track by its numbered description and current display title.
+    private func trackLabel(_ track: MetadataDocument.Track) -> String {
+        let title = draft.tracks[track.id] ?? track.title
+        return title.isEmpty ? track.label : "\(track.label) — \(title)"
+    }
+
+    /// Limit fallback and subtitle choices to other compatible visible tracks.
+    private func referenceOptions(_ track: MetadataDocument.Track, _ option: MetadataDocument.TrackOption)
+    -> [MetadataDocument.Track] {
+        let kind = option.id == "fallback" ? "audio" : "subtitle"
+        return document.tracks.filter {
+            $0.id != track.id && $0.editable && $0.mediaKind == kind &&
+            (kind != "audio" || $0.codec != track.codec || $0.id == trackValue(track, option.id))
+        }
+    }
+
+    /// Render the appropriate control for each permitted native track property.
+    @ViewBuilder
+    private func trackField(_ track: MetadataDocument.Track, _ option: MetadataDocument.TrackOption) -> some View {
+        let setting = trackValue(track, option)
+        if draft.editing {
+            switch option.kind {
+            case "flag":
+                Toggle(option.label, isOn: Binding(get: { setting.wrappedValue == "1" },
+                                                    set: { setting.wrappedValue = $0 ? "1" : "0" }))
+            case "reference":
+                LabeledContent(option.label) {
+                    Picker(option.label, selection: setting) {
+                        Text("None").tag("")
+                        ForEach(referenceOptions(track, option)) { other in Text(trackLabel(other)).tag(other.id) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity)
+                }
+                .help(option.id == "fallback" ? "Choose another encoding of the same audio mix." :
+                    "Choose the subtitle track associated with this audio.")
+            case "text" where option.id == "language":
+                TrackLanguagePicker(selection: setting)
+                if track.mediaKind == "video",
+                   ["", "und"].contains(setting.wrappedValue.lowercased()), let language = originalAudioLanguage {
+                    Button("Use Original Audio Language (\(language))") { setting.wrappedValue = language }
+                }
+            default:
+                LabeledContent(option.label) {
+                    TextField(option.label, text: setting).labelsHidden()
+                }
+            }
+        } else {
+            let value = setting.wrappedValue
+            LabeledContent(option.label) {
+                switch option.kind {
+                case "flag":
+                    Text(value == "1" ? "Yes" : "No")
+                case "reference":
+                    Text(document.tracks.first { $0.id == value }.map(trackLabel) ?? "None")
+                case "text" where option.id == "language":
+                    Text("\(TrackLanguage.displayName(for: value)) (\(value))")
+                default:
+                    Text(value.isEmpty ? "—" : value)
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(workflow.metadataSource?.lastPathComponent ?? "Metadata")
+                .font(.headline)
+                .textSelection(.enabled)
+            HSplitView {
+                List(selection: $draft.selectedTrack) {
+                    Label("File Metadata", systemImage: "tag").tag("file")
+                    Section("Tracks (\(document.tracks.count))") {
+                        ForEach(document.tracks) { track in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.label).font(.caption)
+                                let title = draft.tracks[track.id] ?? track.title
+                                if !title.isEmpty { Text(title).lineLimit(2) }
+                            }
+                            .tag(track.id)
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                }
+                .frame(minWidth: 175, idealWidth: 235)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let track = document.tracks.first(where: { $0.id == draft.selectedTrack }) {
+                            Text(track.label).font(.headline)
+                            LabeledContent("Track title") {
+                                if draft.editing && track.editable {
+                                    TextField("Track title", text: value(track.id, track.title, $draft.tracks))
+                                        .labelsHidden()
+                                } else {
+                                    Text(track.title.isEmpty ? "—" : track.title).textSelection(.enabled)
+                                }
+                            }
+                            if !track.editable {
+                                Text("This track is read-only.").foregroundStyle(.secondary)
+                            }
+                            ForEach(track.options) { trackField(track, $0) }
+                        } else {
+                            Text(document.kind == "episode" ? "Episode" : "Movie").font(.headline)
+                            ForEach(document.fields) { field in
+                                LabeledContent(field.label) {
+                                    if draft.editing {
+                                        let text = value(field.id, field.value, $draft.fields)
+                                        if let choices = field.choices {
+                                            Picker(field.label, selection: text) {
+                                                ForEach(choices) { choice in Text(choice.label).tag(choice.id) }
+                                            }
+                                            .labelsHidden()
+                                            .frame(maxWidth: .infinity)
+                                        } else if field.multiline {
+                                            TextEditor(text: text)
+                                                .frame(minHeight: field.id == "plot" ? 82 : 48)
+                                                .accessibilityLabel(field.label)
+                                        } else {
+                                            TextField(field.label, text: text).labelsHidden()
+                                        }
+                                    } else {
+                                        let text = field.choices?.first { $0.id == field.value }?.label ?? field.value
+                                        Text(text.isEmpty ? "—" : text)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .labeledContentStyle(MetadataFieldLayout())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                }
+                .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .disabled(workflow.running)
+            if draft.editing {
+                Text("Enter one genre or credit per line. File title is the embedded title.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if !workflow.metadataStatus.isEmpty {
+                Text(workflow.metadataStatus).font(.caption)
+            }
+            if workflow.metadataStatus.hasPrefix("Could not") {
+                DisclosureGroup("Run Log") {
+                    RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
+                        .frame(height: 120)
+                }
+            }
+            HStack {
+                if draft.editing {
+                    Button("Cancel", action: draft.resetEdits).keyboardShortcut(.cancelAction)
+                    Spacer()
+                    Button("Export Library Package…") {
+                        workflow.saveMetadata(document, fields: draft.fields, tracks: draft.tracks,
+                                              trackProperties: draft.trackProperties, replaceOriginal: false)
+                    }
+                    .disabled(!draft.hasEdits)
+                    Button("Save Changes…") {
+                        workflow.saveMetadata(document, fields: draft.fields, tracks: draft.tracks,
+                                              trackProperties: draft.trackProperties, replaceOriginal: true)
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!draft.hasEdits || !document.replaceAllowed)
+                    .help(document.replaceAllowed ? "Save at the original path and move the old version to Trash."
+                          : "This file cannot be replaced. Export a library package instead.")
+                } else {
+                    Button("Choose File…", action: workflow.chooseMetadataSource)
+                    Button("Look Up & Tag…", action: workflow.searchAndTag)
+                    Spacer()
+                    Button("Edit") { draft.editing = true }.keyboardShortcut(.defaultAction)
+                }
+            }
+            .disabled(workflow.running)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Edits one file’s override without changing the batch defaults.
 private struct QueueFileEditor: View {
     let source: URL
     let inspection: QueueInspection
@@ -1202,7 +2049,7 @@ private struct QueueFileEditor: View {
                                             get: { options.hdrByStream[video.stream] ?? options.hdr },
                                             set: { options.hdrByStream[video.stream] = $0 }),
                                         available: { video.eligible.contains($0) },
-                                        reason: { video.reasons[$0] },
+                                        reason: { video.reasons[$0] }, videos: [video],
                                         showsApplicableChecksOnly: true)
                                         .padding(.leading, 16)
                                 }
@@ -1232,11 +2079,13 @@ private struct QueueFileEditor: View {
     }
 }
 
+/// Identifies which file owns the open options sheet.
 private struct QueueEditorSelection: Identifiable {
     let source: URL
     var id: URL { source }
 }
 
+/// Shows selectable worker output and follows new entries when enabled.
 private struct RemuxLogPane: View {
     let transcript: String
     @Binding var follow: Bool
@@ -1272,14 +2121,17 @@ private struct RemuxLogPane: View {
     }
 }
 
+/// Carries destination-control height to the Run Log layout.
 private struct DestinationHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
 
+    /// Use the latest reported height from the destination controls.
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
     }
 }
 
+/// Defines the main workflow window and macOS Settings scene.
 @main
 struct MacRemuxHelperApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
@@ -1447,7 +2299,9 @@ struct MacRemuxHelperApp: App {
                                 .foregroundStyle(.secondary)
                         }
                         QueueOptionControls(options: $workflow.options, mediaTypes: workflow.mediaTypes,
-                                            sameFormat: workflow.hasSameFormat)
+                                            sameFormat: workflow.hasSameFormat,
+                                            hdrVideos: workflow.sources.filter { workflow.overrides[$0] == nil }
+                                                .flatMap { workflow.inspections[$0]?.videoHdr ?? [] })
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } label: {
@@ -1498,7 +2352,8 @@ struct MacRemuxHelperApp: App {
         .padding(.vertical, 9)
     }
 
-    private var pendingQueue: some View {
+    /// Show waiting jobs with each job’s saved settings and removal action.
+    private func pendingQueue(expanded: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Queued Jobs · \(workflow.pendingJobs.count) waiting")
                 .font(.headline)
@@ -1527,13 +2382,14 @@ struct MacRemuxHelperApp: App {
                     }
                 }
             }
-            .frame(height: workflow.pendingJobs.count == 1 ? 31 : 66)
+            .frame(height: expanded ? nil : workflow.pendingJobs.count == 1 ? 31 : 66)
             .accessibilityLabel("Waiting jobs")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
     }
 
+    /// Apply the shared appearance and sizing to the main workflow action.
     @ViewBuilder
     private func primaryWorkflowButton(_ button: Button<Text>) -> some View {
         #if compiler(>=6.2)
@@ -1581,8 +2437,14 @@ struct MacRemuxHelperApp: App {
             }
             .overlay {
                 if workflow.joinSources.isEmpty {
-                    Text("Add MKV, MP4 or MOV clips to join in order.")
+                    Text("Drop MKV, MP4 or MOV clips here, or click Add Clips.")
                         .foregroundStyle(.secondary)
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                if workflow.dropTargeted && !workflow.joining {
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 2)
                         .allowsHitTesting(false)
                 }
             }
@@ -1613,9 +2475,79 @@ struct MacRemuxHelperApp: App {
         .padding(16)
     }
 
-    private var metadataPane: some View {
+    /// Shows the selected MediaInfo report with its original labels and selectable text.
+    private var propertiesPane: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Search movie and TV catalogs for an existing MKV, MP4 or MOV. Review the match before saving a tagged copy and library sidecars. The original stays in place.")
+            HStack {
+                Button("Choose File…", action: workflow.choosePropertiesSource)
+                Picker("Detail", selection: Binding(get: { workflow.propertiesDetail }, set: { detail in
+                    workflow.propertiesDetail = detail
+                    if let source = workflow.propertiesSource {
+                        workflow.inspectProperties(source)
+                    }
+                })) {
+                    ForEach(MediaInfoDetail.allCases, id: \.self) { detail in
+                        Text(detail.rawValue).tag(detail)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 150)
+                Spacer()
+                Button("Copy Report") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(workflow.propertiesReport, forType: .string)
+                }
+                .disabled(workflow.propertiesReport.isEmpty)
+            }
+            .disabled(workflow.readingProperties)
+            if let source = workflow.propertiesSource {
+                Text(source.lastPathComponent)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(source.path)
+            }
+            if workflow.readingProperties {
+                ProgressView("Reading file with MediaInfo…")
+            } else if !workflow.propertiesStatus.isEmpty {
+                Text(workflow.propertiesStatus).foregroundStyle(.secondary).textSelection(.enabled)
+            } else if workflow.propertiesReport.isEmpty {
+                Text("Drop a media file here to see its MediaInfo report.")
+                    .foregroundStyle(.secondary)
+            }
+            ScrollView([.horizontal, .vertical]) {
+                Text(workflow.propertiesReport)
+                    .font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(workflow.dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
+            .accessibilityLabel("MediaInfo report")
+        }
+        .padding(16)
+    }
+
+    @ViewBuilder
+    /// Shows the file picker or its loaded viewer inside the assigned tab.
+    private var metadataPane: some View {
+        if let document = workflow.metadataDocument {
+            MetadataEditor(workflow: workflow, document: document, draft: workflow.metadataDraft)
+        } else {
+            metadataFilePane
+        }
+    }
+
+    private var metadataFilePane: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Drop one MKV, MP4 or MOV file here to view, edit or look up metadata.")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(workflow.dropTargeted ? Color.accentColor.opacity(0.15) : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
                 .fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .top, spacing: 12) {
                 Button("Choose File…", action: workflow.chooseMetadataSource)
@@ -1630,8 +2562,10 @@ struct MacRemuxHelperApp: App {
                     .textSelection(.enabled)
                 }
                 Spacer()
-                primaryWorkflowButton(Button("Look Up & Tag…", action: workflow.searchAndTag))
-                    .disabled(workflow.running || workflow.inspecting || workflow.joining || workflow.metadataSource == nil)
+                if workflow.metadataSource != nil && !workflow.running {
+                    Button("Retry Metadata") { workflow.viewMetadata() }
+                        .disabled(workflow.inspecting || workflow.joining)
+                }
             }
             if !workflow.metadataStatus.isEmpty {
                 Text(workflow.metadataStatus).font(.caption)
@@ -1643,17 +2577,108 @@ struct MacRemuxHelperApp: App {
         .padding(16)
     }
 
+    /// Align a live metric with its label and keep changing digits stable.
+    private func stat(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(value).monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Format elapsed or media time consistently for queue statistics.
+    private func formatJobTime(_ seconds: Int) -> String {
+        Duration.seconds(seconds).formatted(.time(pattern: .hourMinuteSecond))
+    }
+
+    /// Keeps waiting jobs above a separate view of the active job’s statistics.
+    private var queuePane: some View {
+        VSplitView {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Button("Add Files…", action: workflow.addFiles)
+                        .disabled(workflow.inspecting)
+                    Button("Queue Ready Files", action: workflow.addToQueue)
+                        .disabled(workflow.inspecting || workflow.runnable.isEmpty)
+                    Spacer()
+                    primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
+                        .disabled(workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                if workflow.sources.isEmpty {
+                    Text("Drop files here or click Add Files.").foregroundStyle(.secondary)
+                        .font(.caption)
+                        .padding(.horizontal, 16)
+                } else {
+                    Text("\(workflow.sources.count) input(s) · \(workflow.runnable.count) ready. Queue uses the settings in Remuxing.")
+                        .foregroundStyle(.secondary)
+                        .font(.caption)
+                        .padding(.horizontal, 16)
+                    if workflow.runnable.count != workflow.sources.count && !workflow.inspecting {
+                        Button("Review Inputs in Remuxing") { workflow.tab = .remuxing }
+                            .buttonStyle(.link)
+                            .padding(.horizontal, 16)
+                    }
+                }
+                if !workflow.pendingJobs.isEmpty {
+                    pendingQueue(expanded: true)
+                } else {
+                    Text("No jobs waiting.").foregroundStyle(.secondary).padding(.horizontal, 16)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 130, maxHeight: .infinity)
+            .background(workflow.dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Current Job").font(.headline)
+                    if let job = workflow.activeJob, let started = workflow.jobStartedAt {
+                        Text(job.name).fontWeight(.medium).textSelection(.enabled)
+                        Text(workflow.jobStatistics?.phase ?? "Starting worker…")
+                            .foregroundStyle(.secondary)
+                        ProgressView(value: workflow.jobFraction)
+                            .accessibilityLabel("Current job progress")
+                        let metrics = workflow.jobStatistics
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            HStack(alignment: .top, spacing: 12) {
+                                stat("Progress", workflow.jobFraction.formatted(.percent.precision(.fractionLength(0))))
+                                stat("Elapsed", formatJobTime(Int(started.duration(to: .now).components.seconds)))
+                                stat("Processing speed", metrics?.speed.flatMap { speed in
+                                    speed.isFinite && speed > 0 ? speed.formatted(.number.precision(.fractionLength(0...2))) + "×" : nil
+                                } ?? "—")
+                                .help("FFmpeg processing speed relative to playback time")
+                                stat("FFmpeg media time", metrics?.mediaSeconds.flatMap { $0 >= 0 ? formatJobTime($0) : nil } ?? "—")
+                                stat("Muxed data", metrics?.outputBytes.flatMap {
+                                    $0 >= 0 ? ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) : nil
+                                } ?? "—")
+                            }
+                        }
+                    } else {
+                        Text(workflow.queueResult.isEmpty ? "No remux job is running." : workflow.queueResult)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minHeight: 160)
+        }
+    }
+
     var body: some Scene {
         Window(appTitle, id: "main") {
             VStack(spacing: 0) {
                 Picker("Workflow", selection: $workflow.tab) {
                     Text("Remuxing").tag(WorkflowTab.remuxing)
                     Text("Joining").tag(WorkflowTab.joining)
+                    Text("Queue").tag(WorkflowTab.queue)
+                    Text("Properties").tag(WorkflowTab.properties)
                     Text("Metadata").tag(WorkflowTab.metadata)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 360)
+                .frame(maxWidth: 560)
                 .padding(.vertical, 8)
                 Divider()
                 switch workflow.tab {
@@ -1661,6 +2686,10 @@ struct MacRemuxHelperApp: App {
                     joiningPane
                 case .metadata:
                     metadataPane
+                case .queue:
+                    queuePane
+                case .properties:
+                    propertiesPane
                 case .remuxing:
                     queueToolbar
                         .padding(.horizontal, 16)
@@ -1679,7 +2708,7 @@ struct MacRemuxHelperApp: App {
                             .frame(minHeight: 0, maxHeight: .infinity)
                             if !workflow.pendingJobs.isEmpty {
                                 Divider()
-                                pendingQueue
+                                pendingQueue()
                             }
                             ZStack {
                                 Divider()
@@ -1732,7 +2761,7 @@ struct MacRemuxHelperApp: App {
                     .padding(.vertical, 5)
             }
             .frame(minWidth: 580, minHeight: 500, alignment: .topLeading)
-            .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: { workflow.tab == .remuxing && workflow.dropFiles($0) })
+            .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: workflow.dropFiles)
             .sheet(item: $workflow.editor) { selection in
                 if let inspection = workflow.inspections[selection.source] {
                     QueueFileEditor(source: selection.source, inspection: inspection,
@@ -1745,7 +2774,9 @@ struct MacRemuxHelperApp: App {
         .defaultSize(width: 760, height: 620)
         Settings {
             TabView {
+                RemuxSettings().tabItem { Label("Remuxing", systemImage: "arrow.triangle.swap") }
                 TrackTitleSettings().tabItem { Label("Track Titles", systemImage: "tag") }
+                SubtitleSettings().tabItem { Label("Subtitles", systemImage: "captions.bubble") }
                 AudioSettings().tabItem { Label("Audio", systemImage: "waveform") }
                 CatalogSettings().tabItem { Label("Catalogs", systemImage: "tv") }
                 CatalogCredits().tabItem { Label("Credits", systemImage: "info.circle") }

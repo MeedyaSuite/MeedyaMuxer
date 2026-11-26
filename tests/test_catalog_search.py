@@ -1,3 +1,6 @@
+# Check filename-derived searches, provider identities and batch catalog fallback.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
 """Checks for filename-first Apple catalog lookup."""
 from pathlib import Path
 import sys
@@ -10,6 +13,7 @@ import library_metadata as library
 import remux_helper as worker
 
 
+# Regression coverage for catalog matching with stable local responses.
 class CatalogSearchTests(unittest.TestCase):
     def test_filename_terms(self):
         self.assertEqual(library.movie_search_terms('The Matrix (1999) - BDrip-2160p'), ('The Matrix', '1999'))

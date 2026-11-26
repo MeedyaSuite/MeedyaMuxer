@@ -1,3 +1,6 @@
+# Generate SDR JPEG contact sheets and report their layout for the library manifest.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
 """Generate media-adjacent Jellyfin 320px JPEG preview sheets."""
 import math
 from pathlib import Path
@@ -8,6 +11,7 @@ WIDTH = 320
 GRID = 10
 
 
+# Write Jellyfin preview sheets from the chosen stream and tone-map HDR where needed.
 def generate(source, stream, folder, ffmpeg, probe, duration, hdr_transfer=None):
     tile_dir = Path(folder) / f'{WIDTH} - {GRID}x{GRID}'
     tile_dir.mkdir(parents=True)

@@ -1,3 +1,6 @@
+# Encode and verify in-band captions in copied AVC and HEVC access units.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
 """Write in-band CEA to copied AVC/HEVC and verify the video access units."""
 from collections import defaultdict
 from fractions import Fraction
@@ -17,6 +20,7 @@ A53_CAPTION = b'\xb5\x00\x31GA94\x03'
 DIRECTV_CAPTION = b'\xb5\x00\x2f\x03'
 
 
+# Decode the extended numeric fields used in SEI payload headers.
 def number(data, offset):
     value = 0
     while offset < len(data):
@@ -28,6 +32,7 @@ def number(data, offset):
     raise ValueError('Incomplete video SEI header.')
 
 
+# Split SEI payloads so embedded caption messages can be checked independently.
 def split_sei(unit, header):
     rbsp = re.sub(rb'(?<=\x00\x00)\x03(?=[\x00-\x03])', b'', unit[header:])
     offset = 0
@@ -40,6 +45,7 @@ def split_sei(unit, header):
         offset += size
 
 
+# Read picture NAL units using the stream’s stored length size.
 def split_access_unit(packet, codec, length_size):
     _, parameter_types, sei_types = VIDEO_TYPES[codec]
     parameter_sets, retained, caption_data = [], [], []
@@ -71,6 +77,7 @@ def split_access_unit(packet, codec, length_size):
     return parameter_sets, retained, caption_data
 
 
+# Read one declared block and reject a truncated input.
 def read_block(file, position, size, digest):
     file.seek(position)
     first = file.read(1)
@@ -86,7 +93,9 @@ def read_block(file, position, size, digest):
     return packet
 
 
+# Recover the codec parameter sets used to verify copied video.
 def configuration_parameter_sets(codec, extradata):
+    # Consume only complete NAL units and reject an access unit that ends in a partial payload.
     def take_units(offset, count, selected, output):
         for _ in range(count):
             size = int.from_bytes(extradata[offset:offset + 2], 'big')
@@ -111,6 +120,7 @@ def configuration_parameter_sets(codec, extradata):
     return result
 
 
+# Compare picture payloads independently of caption SEI changes.
 def video_signature(ffprobe, path, index, codec, extradata):
     offset = 4 if codec == 'h264' else 21
     if len(extradata) <= offset + 1 or extradata[0] != 1:
@@ -212,6 +222,7 @@ def reference_packets(reference):
             raise ValueError('The generated caption buffers are missing timestamps.')
 
 
+# Verify inserted services and bound their timing against the encoder reference.
 def verify_captions(reference, inserted, rate, expected):
     generated = caption_events(reference_packets(reference))
     actual = caption_events(inserted)
@@ -233,6 +244,7 @@ def verify_captions(reference, inserted, rate, expected):
     return maximum
 
 
+# Generate in-band caption payloads for the requested format and source tracks.
 def encode(launcher, video, inputs, output, reference, codec, rate, formats, extradata):
     parser = 'h264' if codec == 'h264' else 'h265'
     rate = f'{rate.numerator}/{rate.denominator}'

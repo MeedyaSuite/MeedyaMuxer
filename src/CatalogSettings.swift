@@ -1,11 +1,16 @@
+// Present catalog settings and credits, and store provider credentials in the macOS Keychain.
+// Copyright © 2026 MWBM Partners. All rights reserved.
+
 import AppKit
 import Security
 import SwiftUI
 
+/// Stores catalog secrets in the macOS Keychain and separates them by provider account.
 struct TVDBCredentials: Codable {
     var key = ""
     var pin = ""
 
+    /// Describe the service and account for a generic-password Keychain lookup.
     private static func query(_ account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
@@ -15,6 +20,7 @@ struct TVDBCredentials: Codable {
         ]
     }
 
+    /// Read stored catalog settings without placing secrets in preferences.
     static func load(account: String = "TheTVDB") throws -> Self {
         var request = query(account)
         request[kSecReturnData as String] = true
@@ -27,6 +33,7 @@ struct TVDBCredentials: Codable {
         return try JSONDecoder().decode(Self.self, from: data)
     }
 
+    /// Update the account’s Keychain item, or remove it when settings are cleared.
     func save(account: String = "TheTVDB") throws {
         let query = Self.query(account)
         let trimmed = Self(key: key.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -45,6 +52,7 @@ struct TVDBCredentials: Codable {
         }
     }
 
+    /// Translate a failed Keychain status into a caller-visible error.
     private static func check(_ status: OSStatus) throws {
         if status != errSecSuccess {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
@@ -52,6 +60,7 @@ struct TVDBCredentials: Codable {
     }
 }
 
+/// Bridges catalog preferences and Keychain operations to the Settings form.
 @MainActor
 private final class CatalogSettingsModel: ObservableObject {
     @Published var credentials = TVDBCredentials()
@@ -61,6 +70,7 @@ private final class CatalogSettingsModel: ObservableObject {
     @Published private(set) var tmdbLoaded = false
     @Published private(set) var tmdbStatus = ""
 
+    /// Load the TMDB credential into the temporary Settings model.
     func loadTMDB() {
         guard !tmdbLoaded else { return }
         do {
@@ -71,6 +81,7 @@ private final class CatalogSettingsModel: ObservableObject {
         }
     }
 
+    /// Save or clear the TMDB credential through its own Keychain account.
     func saveTMDB() {
         do {
             try tmdb.save(account: "TMDB")
@@ -81,6 +92,7 @@ private final class CatalogSettingsModel: ObservableObject {
         }
     }
 
+    /// Read TheTVDB’s Keychain settings into the temporary form model.
     func load() {
         guard !loaded else { return }
         do {
@@ -92,6 +104,7 @@ private final class CatalogSettingsModel: ObservableObject {
         }
     }
 
+    /// Validate and save the provider settings from the form.
     func save() {
         do {
             try credentials.save()
@@ -104,6 +117,7 @@ private final class CatalogSettingsModel: ObservableObject {
     }
 }
 
+/// Presents provider configuration and the local IMDb dataset location.
 struct CatalogSettings: View {
     @StateObject private var model = CatalogSettingsModel()
     @AppStorage("imdbDatasetDirectory") private var imdbDirectory = ""
@@ -150,6 +164,7 @@ struct CatalogSettings: View {
     }
 }
 
+/// Displays catalog attribution, including the complete required TMDB notice.
 struct CatalogCredits: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -163,6 +178,9 @@ struct CatalogCredits: View {
                 }
             }
             Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Link("IMDb non-commercial datasets", destination: URL(string: "https://developer.imdb.com/non-commercial-datasets/")!)
         }
         .padding(20)

@@ -1,3 +1,6 @@
+// Decode PGS display rectangles to PNG images for the local subtitle OCR pipeline.
+// Copyright © 2026 MWBM Partners. All rights reserved.
+
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/mathematics.h>
@@ -6,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Render the decoded PGS rectangles into a PNG and report the image bounds for OCR.
 static int write_image(const char *dir, unsigned int frame, AVSubtitle *sub) {
     int x=65535,y=65535,right=0,bottom=0;
     for (unsigned i=0;i<sub->num_rects;i++) {
@@ -58,6 +62,7 @@ static int write_image(const char *dir, unsigned int frame, AVSubtitle *sub) {
     return 0;
 }
 
+// Read the staged subtitle stream, decode display events and export only images with visible rectangles.
 int main(int argc,char **argv) {
     if(argc!=3) return 2;
     AVFormatContext *fmt=NULL;
