@@ -1,5 +1,7 @@
 # Handoff
 
+- **VLC caption report.** On local `main` at `28fec79`, The Chosen S06E04 MP4 from v0.6.6 rendered English CEA-608 at 00:24 in VLC 3.0.24 with default configuration and memory video output. The regular macOS window report and truncation of long CEA-608 lines remain open. Source and export were read only. [Caption acceptance #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11)
+
 - **Metadata tab in review.** Local `main` at `25a2f42` has working-tree changes. Signed v0.6.7 build `20261124-221743` is in `build/release/MeedyaMuxer.app` and the arm64 ZIP. Metadata searches catalogs and saves a same-container tagged copy and sidecars. Synthetic MP4, MOV and MKV worker runs verified tags, packet hashes, chapters and unchanged sources. Cancellation and all 80 existing tests passed. Continue with live tab and catalog dialog checks and independent review. [Metadata plan](PROJECT_PLAN.md#metadata-tab) · [Catalog #12](https://github.com/MeedyaSuite/MacRemuxHelper/issues/12)
 
 - **Queue scope in review.** Queue changes from v0.6.6 build `20261124-221011` are included in the current build. Batch defaults, file overrides and queued job snapshots are labelled separately. An already-Dolby-Vision file shows why generation is skipped while the batch default remains selected. A Swift workflow fixture passed. Check the live layout next. [Queue #16](https://github.com/MeedyaSuite/MacRemuxHelper/issues/16)

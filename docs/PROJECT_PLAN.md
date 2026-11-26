@@ -142,6 +142,8 @@ Six original PGS tracks from the archived film source passed image-data and time
 
 The 60-cue Spanish fixture also passed positioned TTML and foreground-colour readback. A generated SRT passed a complete GStreamer encode and MP4 attachment with both caption tracks. The CEA-608 cue decoded, the CEA-708 and CEA-608 packet hashes and ordered video references matched, and copied video packets stayed unchanged. Separate archived SCC and CEA-708 MOV inputs also passed together. Full target-player and native 708 render checks remain open.
 
+A v0.6.6 export of The Chosen S06E04 was reported blank when English CEA-608 was selected in the macOS VLC window. FFmpeg decoded the track from about 00:23. VLC 3.0.24 rendered the first cue around 00:24 using the playback library with default configuration and memory video output. Controls with captions off and English timed text produced different frames as expected. The first CEA-608 line was cut at 32 characters compared with the MKV's English SRT. The normal VLC window and long-line handling remain open. [Caption acceptance #11](https://github.com/MeedyaSuite/MacRemuxHelper/issues/11)
+
 A two-cue positioned tx3g export passed text, timing, style and placement readback, preserved the forced subtitle role and copied video packets, and restored Fast Start. A missing position stopped publication. Live player rendering is pending.
 
 Reviewed MP4 subtitle spans passed italic, underline and RGB readback at millisecond timestamps. The crop-margin option passed interior translation and edge clamping. TTML accepts reviewed line underlining. PGS crop adjustment writes a separate verified SUP and keeps the original. VobSub and DVB-SUB bitmap repositioning remains open.
