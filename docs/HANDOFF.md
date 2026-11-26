@@ -1,6 +1,8 @@
 # Handoff
 
-- **Commenting pass.** Local `main` at `61e9705` has working-tree changes. Added project ownership headers and comments across the worker, Swift app, native helpers, scripts and tests. Comparison to the pre-pass snapshot verified comment-only source edits, with identical Python syntax trees. All 96 tests, shell and C syntax checks, and an isolated signed release build passed. The per-executable-line annotation required by B1 and independent review remain open. The regular release bundle stays v0.6.18.
+- **Swift port paused before implementation.** The local `port/swift` branch is in `../MacRemuxHelper-swift-port` at `61e9705`. It is clean. Start work there when the owner resumes the port. Existing working-tree changes stay on `main`.
+
+- **Commenting pass.** Local `main` at `61e9705` has working-tree changes. Added project ownership headers and comments across the worker, Swift app, native helpers, scripts and tests. Comparison to the pre-pass snapshot verified comment-only source edits, with identical Python syntax trees. All 96 tests, shell and C syntax checks, and an isolated signed release build passed. The per-executable-line annotation required by B1 and independent review remain open. The signed v0.6.18 comments build `20261126-185231` is in `build/release/`. The app and extracted ZIP signatures passed, and the bundled Python worker and metadata module matched source byte for byte.
 
 - **Remux Trash preference.** Local `main` at `61e9705` has working-tree changes. Signed v0.6.18 build `20261126-184006` is in `build/release/`. Settings → Remuxing offers an opt-in Trash default for new batches. A Swift fixture verified fresh defaults, queued snapshots and separation from same-format replacement. All 96 tests and both signature checks passed. The fixture did not move files to Trash.
 
