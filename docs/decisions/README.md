@@ -47,3 +47,11 @@ machine-detectable:
 | [D-002](002-joining-never-re-encodes-video-and-limits-audio-loss.md) | 2026-11-29 | Joining never re-encodes video, and converts audio only with approval and least loss | in force |
 | [D-003](003-join-conversion-settings-apply-only-to-mismatched-joins.md) | 2026-11-29 | Special Dolby conversion settings apply only to joins with mismatched tracks | in force |
 | [D-004](004-new-functionality-raises-the-minor-version.md) | 2026-11-29 | A build that adds functionality raises the minor version | in force |
+| [D-005](005-convert-towards-the-majority-audio-format.md) | 2026-11-29 | Convert towards the majority audio format and warn before converting lossy audio | in force |
+| [D-006](006-copy-dolby-settings-and-research-range-compression.md) | 2026-11-29 | Keep Dolby settings on converted clips and look for a way to add range compression | in force |
+| [D-007](007-dolby-bit-rates.md) | 2026-11-29 | Converted Dolby Digital uses 640 kb/s and Dolby Digital Plus 768 | in force |
+| [D-008](008-unproducible-formats-default-to-pcm.md) | 2026-11-29 | When the majority format cannot be made, default to PCM and offer other clips | in force |
+| [D-009](009-bit-rates-for-other-formats.md) | 2026-11-29 | Other converted formats use the highest practical bit rate | in force |
+| [D-010](010-joins-and-remuxes-keep-chapters.md) | 2026-11-29 | Joins and remuxes keep chapters, and name the stretches without them | in force |
+| [D-011](011-clip-ranges-by-time-or-frame.md) | 2026-11-29 | Clip ranges are chosen by time or frame and default to the whole clip | in force |
+| [D-012](012-protect-auro-3d.md) | 2026-11-29 | Auro-3D is passed through and protected | in force |

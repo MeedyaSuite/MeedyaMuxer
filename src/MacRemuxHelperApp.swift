@@ -702,6 +702,8 @@ final class Workflow: ObservableObject {
     @Published fileprivate var joinSources: [URL] = []
     @Published fileprivate var joinSelection: URL?
     @Published fileprivate var joinRanges: [URL: JoinRange] = [:]
+    @Published fileprivate var joinUnit = "time"
+    @Published fileprivate var joinAuro: Set<URL> = []
     @Published fileprivate var joinedFile: URL?
     @Published fileprivate var joining = false
 
@@ -1416,6 +1418,7 @@ final class Workflow: ObservableObject {
         guard let selected = joinSelection, let index = joinSources.firstIndex(of: selected) else { return }
         joinSources.remove(at: index)
         joinRanges[selected] = nil
+        joinAuro.remove(selected)
         joinSelection = joinSources.isEmpty ? nil : joinSources[min(index, joinSources.count - 1)]
     }
 
@@ -1439,9 +1442,10 @@ final class Workflow: ObservableObject {
         let sources = joinSources
         let trims = sources.map { clip -> [String: String] in
             let range = joinRanges[clip] ?? JoinRange()
-            return ["start": range.start, "end": range.end]
+            return ["start": range.start, "end": range.end, "unit": joinUnit]
         }
-        var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims]
+        var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
+                                      "auro": sources.map { joinAuro.contains($0) }]
         guard let checkJSON = jsonString(options) else { return }
         running = true
         joining = true
@@ -2497,6 +2501,17 @@ struct MacRemuxHelperApp: App {
                 set: { workflow.joinRanges[clip, default: JoinRange()][keyPath: field] = $0 })
     }
 
+    private func joinAuroChoice(_ clip: URL) -> Binding<Bool> {
+        Binding(get: { workflow.joinAuro.contains(clip) },
+                set: { if $0 { workflow.joinAuro.insert(clip) } else { workflow.joinAuro.remove(clip) } })
+    }
+
+    /// Changing between time and frame entry clears typed values, which would otherwise change meaning.
+    private var joinUnitChoice: Binding<String> {
+        Binding(get: { workflow.joinUnit },
+                set: { if $0 != workflow.joinUnit { workflow.joinRanges = [:] }; workflow.joinUnit = $0 })
+    }
+
     private var joiningPane: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -2526,15 +2541,20 @@ struct MacRemuxHelperApp: App {
                                 .truncationMode(.middle)
                         }
                         Spacer()
-                        TextField("Start", text: joinTime(clip, \.start), prompt: Text("Start"))
+                        Toggle("Auro-3D", isOn: joinAuroChoice(clip))
+                            .toggleStyle(.checkbox)
+                            .help("Tick if this clip's audio is Auro-3D, so it is never converted in a way that destroys it")
+                        TextField("Start", text: joinTime(clip, \.start),
+                                  prompt: Text(workflow.joinUnit == "frames" ? "1" : "0:00:00.000"))
                             .labelsHidden()
-                            .frame(width: 90)
-                            .accessibilityLabel("Start time for \(clip.lastPathComponent)")
+                            .frame(width: 100)
+                            .accessibilityLabel("Start for \(clip.lastPathComponent)")
                         Text("to").foregroundStyle(.secondary)
-                        TextField("End", text: joinTime(clip, \.end), prompt: Text("End"))
+                        TextField("End", text: joinTime(clip, \.end),
+                                  prompt: Text(workflow.joinUnit == "frames" ? "Last frame" : "End of clip"))
                             .labelsHidden()
-                            .frame(width: 90)
-                            .accessibilityLabel("End time for \(clip.lastPathComponent)")
+                            .frame(width: 100)
+                            .accessibilityLabel("End for \(clip.lastPathComponent)")
                     }
                     .disabled(workflow.joining)
                     .tag(clip)
@@ -2553,8 +2573,20 @@ struct MacRemuxHelperApp: App {
                         .allowsHitTesting(false)
                 }
             }
-            Text("Leave Start and End blank to use a whole clip. Enter seconds, mm:ss or hh:mm:ss. "
-                 + "Cuts move outwards to the nearest video keyframe, usually within a second.")
+            HStack {
+                Picker("Start and end by", selection: joinUnitChoice) {
+                    Text("Time").tag("time")
+                    Text("Frame").tag("frames")
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 260)
+                .disabled(workflow.joining)
+                Spacer()
+            }
+            Text("Blank uses the very start and very end of a clip. "
+                 + (workflow.joinUnit == "frames" ? "Frames count from 1, and the end frame is included. "
+                                                  : "Enter seconds, mm:ss or hh:mm:ss, to the millisecond. ")
+                 + "Cuts move outwards to the nearest video keyframe so video is never re-encoded.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Picker("Output", selection: $workflow.joinFormat) {

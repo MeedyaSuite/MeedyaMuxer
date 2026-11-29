@@ -99,7 +99,7 @@ def mkv_video_signals(path):
                     values, video = {}, {}
                     file.seek(start)
                     for kind, start, end in ebml_children(file, end):
-                        if kind in (0x83, 0x6624, 0x6de7):
+                        if kind in (0x83, 0x6624):
                             values[kind] = file.read(end - start)
                         elif kind == 0xe0:
                             file.seek(start)
@@ -110,7 +110,7 @@ def mkv_video_signals(path):
                     if int.from_bytes(values.get(0x83, b''), 'big') == 1:
                         if video.get(0x53b8) == 0:
                             del video[0x53b8]
-                        result.append((video, tuple((key, values[key]) for key in (0x6624, 0x6de7) if key in values)))
+                        result.append((video, tuple((key, values[key]) for key in (0x6624,) if key in values)))
                 return result
     return []
 

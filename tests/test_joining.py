@@ -125,14 +125,41 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(worker.join_track_signature(audio('ac3', None)),
                          worker.join_track_signature(audio('ac3')))
 
-    def test_offers_conversion_for_audio_only_differences(self):
-        sources = [Path('a.mkv'), Path('b.mkv')]
-        movies = [clip(audio('pcm_s16le', None)), clip(audio('ac3', bit_rate='224000'))]
-        result = worker.check_join_clips(sources, movies, [Fraction(35), Fraction(5000)])
-        self.assertFalse(result['ready'])
-        self.assertEqual([option['reference'] for option in result['options']], [worker.LOSSLESS_AUDIO, 1])
+    def check(self, first, second, lengths=(35, 5000), names=('a.mkv', 'b.mkv')):
+        return worker.check_join_clips([Path(n) for n in names], [clip(first), clip(second)],
+                                       [Fraction(v) for v in lengths])
+
+    def test_recommends_the_majority_format_for_a_lossless_clip(self):
+        result = self.check(audio('pcm_s16le', None), audio('ac3', bit_rate='224000'))
+        self.assertEqual([option['reference'] for option in result['options']][0], 1)
         self.assertEqual([option['recommended'] for option in result['options']], [True, False])
-        self.assertIn('640 kbit/s', result['options'][1]['detail'])
+        self.assertIn('640 kbit/s', result['options'][0]['detail'])
+
+    def test_lossy_conversion_is_offered_only_as_convert_anyway(self):
+        result = self.check(audio('aac'), audio('ac3'))
+        self.assertEqual(result['options'][0]['reference'], worker.LOSSLESS_AUDIO)
+        self.assertTrue(result['options'][0]['recommended'])
+        self.assertIn('Convert anyway: match b.mkv', [option['label'] for option in result['options']])
+
+    def test_unproducible_majority_defaults_to_pcm_and_offers_the_other_clip(self):
+        result = self.check(audio('ac3'), audio('truehd'))
+        self.assertEqual([option['reference'] for option in result['options']], [worker.LOSSLESS_AUDIO, 0])
+
+    def test_majority_counts_all_clips_in_a_format(self):
+        names = [Path(n) for n in ('a.mkv', 'b.mkv', 'c.mkv')]
+        movies = [clip(audio('pcm_s24le')), clip(audio('ac3')), clip(audio('pcm_s24le'))]
+        result = worker.check_join_clips(names, movies, [Fraction(60), Fraction(100), Fraction(60)])
+        self.assertIn(result['options'][0]['reference'], (0, 2))
+
+    def test_auro_audio_only_becomes_24_bit_pcm(self):
+        marked = audio('flac', tags={'language': 'eng', 'title': 'Auro-3D 9.1'})
+        marked['tags'] = {'language': 'eng', 'title': 'Auro-3D 9.1'}
+        result = self.check(marked, audio('ac3'))
+        self.assertEqual([option['reference'] for option in result['options']], [worker.LOSSLESS_AUDIO])
+        ticked = audio('flac')
+        ticked['auro'] = True
+        self.assertEqual([o['reference'] for o in self.check(ticked, audio('ac3'))['options']],
+                         [worker.LOSSLESS_AUDIO])
 
     def test_lossless_plan_keeps_lossy_decodes_in_24_bits(self):
         sources = [Path('a.mkv'), Path('b.mkv')]
@@ -173,20 +200,64 @@ class MatchingTests(unittest.TestCase):
             self.assertEqual(result['options'], [])
             self.assertTrue(result['differences'])
 
-    def test_reads_dialogue_level(self):
+    def test_reads_fixed_dolby_settings(self):
         # AC-3, stereo: sync, CRC, rate, bsid 8, bsmod 0, acmod 2, dsurmod 0, lfe 0, dialnorm 27.
         bits = '0000101101110111' + '0' * 16 + '00010100' + '01000' + '000' + '010' + '00' + '0' + '11011'
         frame = int(bits.ljust(64, '0'), 2).to_bytes(8, 'big')
-        self.assertEqual(worker.ac3_dialnorm(frame, 'ac3'), -27)
-        self.assertIsNone(worker.ac3_dialnorm(b'\x00' * 8, 'ac3'))
+        self.assertEqual(worker.dolby_settings(frame + bytes(8), 'ac3')['dialnorm'], -27)
+        full = ('0000101101110111' + '0' * 16 + '00010100' + '01000' + '000' + '010' + '00' + '0' + '11011'
+                + '0' + '0' + '1' + '11001' + '10' + '0' + '1')
+        found = worker.dolby_settings(int(full.ljust(128, '0'), 2).to_bytes(16, 'big'), 'ac3')
+        self.assertEqual(found, {'dsur_mode': 0, 'dialnorm': -27, 'mixing_level': 105, 'room_type': 2,
+                                 'copyright': 0, 'original': 1})
+        self.assertEqual(worker.dolby_settings(b'\x00' * 16, 'ac3'), {})
+
+
+class FrameTests(unittest.TestCase):
+    def test_frame_numbers_count_displayed_pictures_from_one(self):
+        start, end = worker.frame_range_times(video(), worker.FrameNumber(5), worker.FrameNumber(7))
+        self.assertEqual((start, end), (Fraction(4, 25), Fraction(7, 25)))
+        self.assertEqual(worker.frame_range_times(video(), None, worker.FrameNumber(10)), (None, None))
+        with self.assertRaises(ValueError):
+            worker.frame_range_times(video(), None, worker.FrameNumber(11))
+
+    def test_job_reads_frames_and_rejects_zero(self):
+        [(start, end)] = worker.join_job_trims({'trims': [{'unit': 'frames', 'start': '1', 'end': '9'}]}, 1)
+        self.assertEqual((start, end), (None, 9))
+        with self.assertRaises(ValueError):
+            worker.join_job_trims({'trims': [{'unit': 'frames', 'start': '0'}]}, 1)
 
 
 class OutputTests(unittest.TestCase):
-    def test_names_the_stretch_before_the_first_chapter(self):
-        [(chapter, shift)] = worker.opening_chapter({'start_time': '0.04'}, Fraction(35))
-        self.assertEqual((chapter['start_time'], Fraction(chapter['end_time']), shift),
-                         ('0', Fraction('35.04'), 0))
-        self.assertEqual(worker.opening_chapter({'start_time': '0.04'}, Fraction(0)), [])
+    def test_clips_without_chapters_are_named_by_position(self):
+        chaptered = {'chapters': [{'start_time': '0', 'end_time': '10', 'tags': {'title': 'One'}}]}
+        movies = [{}, chaptered, {}, {}]
+        shifts = {0: Fraction(0), 1: Fraction(5), 2: Fraction(15), 3: Fraction(20)}
+        bounds = {i: (shifts[i], shifts[i] + size) for i, size in enumerate((5, 10, 5, 5))}
+        plan = worker.join_chapter_plan(movies, shifts, bounds)
+        self.assertEqual([c['tags']['title'] for c, _ in plan], ['Opening', 'One', 'Part 3', 'Closing'])
+        self.assertEqual(worker.join_chapter_plan([{}, {}], shifts, bounds), [])
+
+    def test_added_language_code_is_not_treated_as_a_change(self):
+        parse = worker.ElementTree.fromstring
+        intended = parse('<C><ChapterLanguage>eng</ChapterLanguage></C>')
+        written = parse('<C><ChapterLanguage>eng</ChapterLanguage><ChapLanguageIETF>en</ChapLanguageIETF></C>')
+        self.assertEqual(worker.chapter_text_values(written, intended),
+                         worker.chapter_text_values(intended, intended))
+        changed = parse('<C><ChapterLanguage>und</ChapterLanguage></C>')
+        self.assertNotEqual(worker.chapter_text_values(changed, intended),
+                            worker.chapter_text_values(intended, intended))
+
+    def test_refuses_chapter_structures_it_would_flatten(self):
+        parse = worker.ElementTree.fromstring
+        plain = '<Chapters><EditionEntry><ChapterAtom/></EditionEntry></Chapters>'
+        self.assertEqual(worker.unjoinable_chapters(parse(plain)), [])
+        for document in (
+                '<Chapters><EditionEntry/><EditionEntry/></Chapters>',
+                '<Chapters><EditionEntry><ChapterAtom><ChapterAtom/></ChapterAtom></EditionEntry></Chapters>',
+                '<Chapters><EditionEntry><EditionFlagOrdered>1</EditionFlagOrdered></EditionEntry></Chapters>',
+                '<Chapters><EditionEntry><ChapterAtom><ChapterSegmentUID/></ChapterAtom></EditionEntry></Chapters>'):
+            self.assertTrue(worker.unjoinable_chapters(parse(document)), document)
 
     def test_statistics_are_ignored_and_disc_identifier_kept(self):
         tags = worker.user_tags({'tags': {'BPS-eng': '1', 'DURATION-eng': '2', 'SOURCE_ID-eng': 'x', 'title': 't'}})
