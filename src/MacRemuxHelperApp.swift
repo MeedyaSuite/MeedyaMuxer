@@ -313,7 +313,9 @@ private struct JoinRange: Equatable {
 private struct JoinCheck: Decodable {
     struct Option: Decodable {
         let reference: Int
-        let label: String
+        let title: String
+        let summary: String
+        let button: String
         let detail: String
         let recommended: Bool
     }
@@ -345,6 +347,62 @@ private struct JoinCheck: Decodable {
     let pairing: Pairing?
     let askSpeakers: Bool?
     let notices: [String]?
+}
+
+/// One radio button per audio choice, with an action button that names the selected one.
+@MainActor
+private final class ConversionPrompt: NSObject {
+    let alert = NSAlert()
+    private let choices: [JoinCheck.Option]
+    private var radios: [NSButton] = []
+    private var action = NSButton()
+
+    var selected: JoinCheck.Option { choices[radios.firstIndex { $0.state == .on } ?? 0] }
+
+    init(_ choices: [JoinCheck.Option]) {
+        self.choices = choices
+        super.init()
+        let width: CGFloat = 460
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        for choice in choices {
+            let radio = NSButton(radioButtonWithTitle: choice.title + (choice.recommended ? "  (Recommended)" : ""),
+                                 target: self, action: #selector(choose))
+            radio.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+            radio.lineBreakMode = .byWordWrapping
+            radio.cell?.wraps = true
+            radio.widthAnchor.constraint(equalToConstant: width).isActive = true
+            radios.append(radio)
+            let text = NSTextField(wrappingLabelWithString: choice.summary + "\n" + choice.detail)
+            text.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            text.textColor = .secondaryLabelColor
+            text.preferredMaxLayoutWidth = width - 22
+            text.widthAnchor.constraint(equalToConstant: width - 22).isActive = true
+            let indented = NSStackView(views: [text])
+            indented.edgeInsets = NSEdgeInsets(top: 0, left: 22, bottom: 12, right: 0)
+            // Radio buttons act as one group only when they share a superview.
+            stack.addArrangedSubview(radio)
+            stack.addArrangedSubview(indented)
+        }
+        stack.setFrameSize(stack.fittingSize)
+        radios.first?.state = .on
+        alert.messageText = "Choose how to join the audio"
+        alert.informativeText = "The audio formats differ. Video is never re-encoded and your original files "
+            + "are not changed."
+        alert.accessoryView = stack
+        action = alert.addButton(withTitle: "")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        choose()
+    }
+
+    @objc private func choose() {
+        action.title = selected.button
+        // Return approves only the least-loss choice.
+        action.keyEquivalent = selected.recommended ? "\r" : ""
+        alert.layout()
+    }
 }
 
 /// Decodes the worker’s safe options and blockers for a source file.
@@ -672,6 +730,31 @@ private struct JobStatistics: Decodable {
     }
 }
 
+/// Which whole-file measurements the Properties tab makes. Remembered between launches.
+private struct AnalysisChoices: Equatable {
+    var scan = true
+    var loudness = false
+    var picture = false
+
+    var stages: String {
+        [(scan, "scan"), (loudness, "loudness"), (picture, "picture")].filter { $0.0 }.map { $0.1 }
+            .joined(separator: ",")
+    }
+
+    static var saved: AnalysisChoices {
+        let store = UserDefaults.standard
+        return AnalysisChoices(scan: store.object(forKey: "propertiesScan") as? Bool ?? true,
+                               loudness: store.bool(forKey: "propertiesLoudness"),
+                               picture: store.bool(forKey: "propertiesPicture"))
+    }
+
+    func save() {
+        UserDefaults.standard.set(scan, forKey: "propertiesScan")
+        UserDefaults.standard.set(loudness, forKey: "propertiesLoudness")
+        UserDefaults.standard.set(picture, forKey: "propertiesPicture")
+    }
+}
+
 /// Selects the bundled MediaInfo tool’s default or expanded text output.
 private enum MediaInfoDetail: String, CaseIterable {
     case standard = "Standard", full = "Full"
@@ -722,6 +805,17 @@ final class Workflow: ObservableObject {
     @Published fileprivate var propertiesReport = ""
     @Published fileprivate var propertiesStatus = ""
     @Published private(set) fileprivate var readingProperties = false
+    @Published fileprivate var analysisSections: [String] = []
+    @Published fileprivate var analysisStatus = ""
+    private var analysisProcess: Process?
+    private var analysisRun = 0
+    private var analysisKey = ""
+    @Published fileprivate var analysisChoices = AnalysisChoices.saved {
+        didSet {
+            analysisChoices.save()
+            if let source = propertiesSource { analyseProperties(source) }
+        }
+    }
     @Published fileprivate var joinFormat = "mkv"
     @Published fileprivate var joinSources: [URL] = []
     @Published fileprivate var joinSelection: URL?
@@ -1126,6 +1220,76 @@ final class Workflow: ObservableObject {
         inspectProperties(source)
     }
 
+    /// Measure the whole file in the background, replacing any earlier measurement.
+    fileprivate func analyseProperties(_ source: URL, again: Bool = false) {
+        let stages = analysisChoices.stages
+        let key = source.path + "\n" + stages
+        // Switching the report detail must not repeat a measurement already made.
+        guard again || key != analysisKey else { return }
+        stopAnalysis()
+        analysisKey = key
+        analysisSections = []
+        guard !stages.isEmpty else { return }
+        guard let script = engine?.deletingLastPathComponent().appendingPathComponent("media_analysis.py") else {
+            analysisStatus = "The app bundle is missing the file analysis."
+            return
+        }
+        analysisRun += 1
+        let current = analysisRun
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-B", "-u", script.path, source.path, stages]
+        process.standardOutput = output
+        process.standardError = output
+        analysisStatus = "Starting the whole-file analysis…"
+        do {
+            try process.run()
+        } catch {
+            analysisStatus = "The analysis could not start: \(error.localizedDescription)"
+            return
+        }
+        try? output.fileHandleForWriting.close()
+        analysisProcess = process
+        Task {
+            var problem = ""
+            do {
+                for try await line in output.fileHandleForReading.bytes.lines {
+                    // Output from a replaced or stopped measurement is ignored.
+                    guard current == analysisRun else { return }
+                    if line.hasPrefix("MEEDYA_ANALYSIS_STATUS=") {
+                        analysisStatus = String(line.dropFirst("MEEDYA_ANALYSIS_STATUS=".count))
+                    } else if line.hasPrefix("MEEDYA_ANALYSIS="),
+                              let text = try? JSONDecoder().decode(
+                                String.self, from: Data(line.dropFirst("MEEDYA_ANALYSIS=".count).utf8)) {
+                        analysisSections.append(text)
+                    } else {
+                        problem = line
+                    }
+                }
+            } catch {
+                problem = error.localizedDescription
+            }
+            guard current == analysisRun else { return }
+            process.waitUntilExit()
+            analysisStatus = process.terminationStatus == 0 ? "" : "The analysis failed. \(problem)"
+            analysisProcess = nil
+        }
+    }
+
+    /// Stop the current measurement and the tool it is running.
+    fileprivate func stopAnalysis(by user: Bool = false) {
+        analysisRun += 1
+        analysisProcess?.terminate()
+        analysisProcess = nil
+        analysisStatus = user ? "Analysis stopped." : ""
+    }
+
+    var analysing: Bool { analysisProcess != nil }
+
+    /// Let the app delegate end a measurement before quitting.
+    func stopMeasuring() { stopAnalysis() }
+
     /// Run MediaInfo off the main actor and publish the completed report.
     fileprivate func inspectProperties(_ source: URL) {
         guard !readingProperties else { return }
@@ -1136,6 +1300,7 @@ final class Workflow: ObservableObject {
         propertiesSource = source
         propertiesReport = ""
         propertiesStatus = ""
+        analyseProperties(source)
         readingProperties = true
         let detail = propertiesDetail
         let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mediainfo")
@@ -1626,22 +1791,11 @@ final class Workflow: ObservableObject {
         return String(data: data, encoding: .utf8)
     }
 
-    /// Ask which clip's audio format to match. Nothing is converted without this approval.
+    /// Ask how to make the audio match. Nothing is converted without this approval.
     private func chooseAudioConversion(_ choices: [JoinCheck.Option]) -> Int? {
-        let alert = NSAlert()
-        alert.messageText = "These clips need an audio change before joining"
-        alert.informativeText = choices.map { choice in
-            "\(choice.label)\(choice.recommended ? " (recommended)" : "")\n\(choice.detail)"
-        }.joined(separator: "\n\n")
-            + "\n\nVideo is never re-encoded. Only the listed audio changes, and your original files are not modified."
-        for choice in choices {
-            let button = alert.addButton(withTitle: choice.label)
-            // Return approves only the least-loss choice.
-            if !choice.recommended { button.keyEquivalent = "" }
-        }
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-        let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-        return choices.indices.contains(index) ? choices[index].reference : nil
+        let prompt = ConversionPrompt(choices)
+        guard prompt.alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return prompt.selected.reference
     }
 
     /// Prepare and run the single ready input independently of waiting queue jobs.
@@ -1821,7 +1975,10 @@ final class Workflow: ObservableObject {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Ask before quitting with a worker operation still running.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard Workflow.shared.running else { return .terminateNow }
+        guard Workflow.shared.running else {
+            Workflow.shared.stopMeasuring()
+            return .terminateNow
+        }
         let alert = NSAlert()
         alert.messageText = "A workflow is still open"
         alert.informativeText = "Finish the operation or cancel its current prompt before quitting."
@@ -2755,11 +2912,26 @@ struct MacRemuxHelperApp: App {
                 Spacer()
                 Button("Copy Report") {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(workflow.propertiesReport, forType: .string)
+                    NSPasteboard.general.setString(propertiesText, forType: .string)
                 }
-                .disabled(workflow.propertiesReport.isEmpty)
+                .disabled(propertiesText.isEmpty)
             }
             .disabled(workflow.readingProperties)
+            HStack {
+                Text("Measure whole file:")
+                Toggle("Bit rates, timing and Dolby settings", isOn: $workflow.analysisChoices.scan)
+                Toggle("Loudness and peaks", isOn: $workflow.analysisChoices.loudness)
+                    .help("Decodes the audio, so it takes longer")
+                Toggle("Picture check", isOn: $workflow.analysisChoices.picture)
+                    .help("Decodes the video, so it takes longer")
+                Spacer()
+                if workflow.analysing {
+                    Button("Stop") { workflow.stopAnalysis(by: true) }
+                } else if let source = workflow.propertiesSource, !workflow.analysisChoices.stages.isEmpty {
+                    Button("Measure Again") { workflow.analyseProperties(source, again: true) }
+                }
+            }
+            .toggleStyle(.checkbox)
             if let source = workflow.propertiesSource {
                 Text(source.lastPathComponent)
                     .font(.headline)
@@ -2775,8 +2947,14 @@ struct MacRemuxHelperApp: App {
                 Text("Drop a media file here to see its MediaInfo report.")
                     .foregroundStyle(.secondary)
             }
+            if !workflow.analysisStatus.isEmpty {
+                HStack {
+                    if workflow.analysing { ProgressView().controlSize(.small) }
+                    Text(workflow.analysisStatus).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
             ScrollView([.horizontal, .vertical]) {
-                Text(workflow.propertiesReport)
+                Text(propertiesText)
                     .font(.system(.body, design: .monospaced))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: true, vertical: true)
@@ -2785,9 +2963,14 @@ struct MacRemuxHelperApp: App {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(workflow.dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
-            .accessibilityLabel("MediaInfo report")
+            .accessibilityLabel("Media report")
         }
         .padding(16)
+    }
+
+    /// The MediaInfo report followed by whatever the whole-file analysis has finished.
+    private var propertiesText: String {
+        ([workflow.propertiesReport] + workflow.analysisSections).filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     @ViewBuilder

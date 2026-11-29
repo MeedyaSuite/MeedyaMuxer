@@ -268,6 +268,36 @@ class PairingTests(unittest.TestCase):
         rows = worker.suggest_layout([short, full], [Fraction(1), Fraction(9)])
         self.assertEqual([row['cells'] for row in rows], [[1, 1], [1, 2], [1, 1]])
 
+    def test_unnamed_surround_pcm_counts_as_the_standard_layout(self):
+        surround = audio('pcm_s24le', 'unknown', 6)
+        self.assertEqual(worker.speaker_filter(audio('pcm_s16le'), surround, 'keep'), 'pan=5.1|FL=FL|FR=FR')
+        self.assertIn('channelmap=channel_layout=5.1', worker.speaker_filter(surround, audio('ac3'), 'mix'))
+
+    def test_swapped_titles_ask_for_pairing(self):
+        def movie(*titles):
+            result = self.movie(*[('audio', 'eng', ())] * len(titles))
+            for track, title in zip(result['streams'][1:], titles):
+                track['tags']['title'] = title
+            return result
+        movies = [movie('Main', 'Alternate'), movie('Alternate', 'Main')]
+        self.assertTrue(worker.needs_pairing(movies))
+        rows = worker.suggest_layout(movies, [Fraction(9), Fraction(1)])
+        self.assertEqual([row['cells'] for row in rows], [[1, 2], [2, 1]])
+
+    def test_each_clips_main_chapter_set_joins_the_main_set(self):
+        parse = worker.ElementTree.fromstring
+        def tree(default):
+            return parse('<Chapters>' + ''.join(
+                f'<EditionEntry><EditionFlagDefault>{int(name == default)}</EditionFlagDefault><ChapterAtom>'
+                '<ChapterTimeStart>00:00:00</ChapterTimeStart><ChapterTimeEnd>00:00:04</ChapterTimeEnd>'
+                f'<ChapterDisplay><ChapterString>{name}</ChapterString></ChapterDisplay></ChapterAtom></EditionEntry>'
+                for name in ('A', 'B')) + '</Chapters>')
+        document = worker.joined_edition_document(
+            [tree('A'), tree('B')], [(Fraction(0), None)] * 2, [Fraction(0), Fraction(4)],
+            [(Fraction(0), Fraction(4)), (Fraction(4), Fraction(8))])
+        main = worker.plain_chapter_document(document)
+        self.assertEqual([node.text for node in main.iter('ChapterString')], ['A', 'B'])
+
     def test_silence_is_not_a_second_lossy_round(self):
         silent = dict(audio('ac3'), generated=True)
         self.assertFalse(worker.adds_second_loss(silent, audio('ac3')))

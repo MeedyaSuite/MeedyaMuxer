@@ -61,3 +61,5 @@ machine-detectable:
 | [D-016](016-speaker-layout-choice.md) | 2026-11-29 | Keep speakers by default, with upmix or downmix offered | in force |
 | [D-017](017-suggest-track-pairing-and-confirm.md) | 2026-11-29 | Track pairing is suggested and the user confirms it | in force |
 | [D-018](018-spatial-audio-stays-on-its-own-track.md) | 2026-11-29 | Spatial audio stays untouched on its own track | in force |
+| [D-019](019-main-chapter-sets-combine-together.md) | 2026-11-29 | Each clip's main chapter set joins the main set | in force |
+| [D-020](020-properties-measures-the-whole-file.md) | 2026-11-29 | The Properties tab measures the whole file | in force |

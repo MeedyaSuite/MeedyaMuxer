@@ -445,6 +445,14 @@ Built 29 November 2026. Also fixed: the app could not remux a MakeMKV DVD rip be
 
 Built 29 November 2026. Joining pairs differing tracks in a table, fills missing audio and subtitle tracks, offers Keep Speakers or Upmix/Downmix, and keeps chapter sets and nested chapters. FFmpeg's upmix returns sound 2,048 samples late; the app pads and trims to cancel it. Fixed faults also present in v0.7.0: MP4/MOV rejected Dolby audio starting a few milliseconds in; MOV lost the commentary mark and some languages; MP4/MOV rejected surround PCM without named speakers (now labelled standard 5.1 or 7.1, channel order unchanged). Tested on small generated clips and the DVD pair (MKV). Known limit: in a joined file, a Dolby encoder lead-in skip in the middle of the track is not carried into MP4 or MOV, leaving about 10 ms of extra audio data at that seam. Not done: playback, the new dialogs in the running app, real surround, picture-subtitle or spatial samples.
 
+An independent Opus review then found: unnamed surround PCM could not be paired with fewer speakers; MP4 joins could keep a clip's non-main chapter set (D-019); paired joins dropped regional language codes; look-alike tracks were paired without review; longer-delayed Dolby audio still failed in MP4/MOV; MP4 text subtitles failed only after the check. All are fixed or refused early in build 36 and rechecked on the review's cases, but not re-reviewed. Build 36 also replaces the audio choice prompt with titled radio buttons and one action button. Still open: regional codes in MP4/MOV output, and MP4/MOV clips with chapters ([#43](https://github.com/MeedyaSuite/MacRemuxHelper/issues/43)).
+
+### Whole-file figures on Properties (v0.10.0)
+
+[Properties measurements #50](https://github.com/MeedyaSuite/MacRemuxHelper/issues/50) · Decision D-020
+
+Built 29 November 2026. A packet scan (bit rates, timing, Dolby settings), a loudness pass and a picture check, shown under the MediaInfo report. Run on a 91-minute MPEG-2 DVD rip: first-frame `compr` and `dynrng` matched MediaInfo and proved to be the film's highest values. Not done: use in the running app, Dolby Digital Plus, HDR and high-resolution samples, independent review.
+
 ## Publish locally built GitHub releases
 
 Use a separate local archive build to preserve the FDK-enabled developer build. Version 0.5.0 marks the Joining workflow. Build with `./BuildApp.command --release`, verify the extracted signature and version, exercise the worker and AAC availability check, then publish the matching version from the approved pushed commit. The archive uses external FFmpeg and excludes the local FDK-enabled binary. See the [release instructions](../README.md#build-and-publish-a-github-release).

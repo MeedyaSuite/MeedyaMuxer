@@ -220,9 +220,16 @@ def write_delayed_aac_edits(path, edits):
             if not edit or edit[0] not in (0, 1):
                 raise ValueError('The AAC track has no supported edit list.')
             fmt = '>Qqi' if edit[0] else '>Iii'
-            if int.from_bytes(edit[4:8], 'big') != 1 or len(edit) != 8 + struct.calcsize(fmt):
+            count, size = int.from_bytes(edit[4:8], 'big'), struct.calcsize(fmt)
+            if count not in (1, 2) or len(edit) != 8 + count * size:
                 raise ValueError('The AAC track has a complex edit list.')
-            duration, media_time, rate = struct.unpack_from(fmt, edit, 8)
+            entries = [struct.unpack_from(fmt, edit, 8 + n * size) for n in range(count)]
+            # A longer delay is already written as an empty edit followed by the media.
+            if count == 2 and entries[0][1] != -1:
+                raise ValueError('The AAC track has a complex edit list.')
+            duration, media_time, rate = entries[-1]
+            if count == 2:
+                duration += entries[0][0]
             gap = round(delay * movie_scale)
             # For a new AAC encode FFmpeg folded the positive delay into
             # its priming edit. Recover the pre-delay media skip from that edit.
