@@ -302,6 +302,27 @@ private struct ALACSourceGroup: Decodable, Identifiable {
     let choices: [Track]
 }
 
+
+/// Optional start and end times typed for one Joining clip.
+private struct JoinRange: Equatable {
+    var start = ""
+    var end = ""
+}
+
+/// The worker's comparison of the Joining clips.
+private struct JoinCheck: Decodable {
+    struct Option: Decodable {
+        let reference: Int
+        let label: String
+        let detail: String
+        let recommended: Bool
+    }
+
+    let ready: Bool
+    let differences: [String]
+    let options: [Option]
+}
+
 /// Decodes the worker’s safe options and blockers for a source file.
 private struct QueueInspection: Decodable {
     let capabilities: Set<String>
@@ -680,6 +701,7 @@ final class Workflow: ObservableObject {
     @Published fileprivate var joinFormat = "mkv"
     @Published fileprivate var joinSources: [URL] = []
     @Published fileprivate var joinSelection: URL?
+    @Published fileprivate var joinRanges: [URL: JoinRange] = [:]
     @Published fileprivate var joinedFile: URL?
     @Published fileprivate var joining = false
 
@@ -1393,6 +1415,7 @@ final class Workflow: ObservableObject {
     func removeJoinClip() {
         guard let selected = joinSelection, let index = joinSources.firstIndex(of: selected) else { return }
         joinSources.remove(at: index)
+        joinRanges[selected] = nil
         joinSelection = joinSources.isEmpty ? nil : joinSources[min(index, joinSources.count - 1)]
     }
 
@@ -1413,9 +1436,13 @@ final class Workflow: ObservableObject {
         panel.nameFieldStringValue = "Joined Clips.\(format)"
         panel.directoryURL = joinSources.first?.deletingLastPathComponent()
         guard panel.runModal() == .OK, let output = panel.url else { return }
-        let options = ["sources": joinSources.map(\.path), "destination": output.path] as [String: Any]
-        guard let data = try? JSONSerialization.data(withJSONObject: options),
-              let json = String(data: data, encoding: .utf8) else { return }
+        let sources = joinSources
+        let trims = sources.map { clip -> [String: String] in
+            let range = joinRanges[clip] ?? JoinRange()
+            return ["start": range.start, "end": range.end]
+        }
+        var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims]
+        guard let checkJSON = jsonString(options) else { return }
         running = true
         joining = true
         joinedFile = nil
@@ -1429,6 +1456,38 @@ final class Workflow: ObservableObject {
                 running = false
                 return
             }
+            status = "Comparing clips…"
+            var check: JoinCheck?
+            let checked = await run(script, arguments: ["--join-check", checkJSON], name: output.lastPathComponent,
+                                    joinCheck: { check = $0 }) { _ in }
+            guard checked, let check else {
+                status = "The clips could not be compared. See the Run Log."
+                joining = false
+                running = false
+                return
+            }
+            if !check.ready {
+                guard !check.options.isEmpty else {
+                    transcript.append("These clips cannot be joined:\n" + check.differences.joined(separator: "\n") + "\n")
+                    status = "These clips cannot be joined. See the Run Log."
+                    joining = false
+                    running = false
+                    return
+                }
+                guard let reference = chooseAudioConversion(check.options) else {
+                    status = "Joining cancelled. Nothing was written."
+                    joining = false
+                    running = false
+                    return
+                }
+                options["convertAudioTo"] = reference
+            }
+            guard let json = jsonString(options) else {
+                joining = false
+                running = false
+                return
+            }
+            status = "Joining clips…"
             let success = await run(script, arguments: ["--join", json], name: output.lastPathComponent) { fraction in
                 if fraction.isFinite { self.progressValue = min(1, max(self.progressValue, fraction)) }
             }
@@ -1437,6 +1496,29 @@ final class Workflow: ObservableObject {
             joining = false
             running = false
         }
+    }
+
+    private func jsonString(_ object: [String: Any]) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Ask which clip's audio format to match. Nothing is converted without this approval.
+    private func chooseAudioConversion(_ choices: [JoinCheck.Option]) -> Int? {
+        let alert = NSAlert()
+        alert.messageText = "These clips need an audio change before joining"
+        alert.informativeText = choices.map { choice in
+            "\(choice.label)\(choice.recommended ? " (recommended)" : "")\n\(choice.detail)"
+        }.joined(separator: "\n\n")
+            + "\n\nVideo is never re-encoded. Only the listed audio changes, and your original files are not modified."
+        for choice in choices {
+            let button = alert.addButton(withTitle: choice.label)
+            // Return approves only the least-loss choice.
+            if !choice.recommended { button.keyEquivalent = "" }
+        }
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        return choices.indices.contains(index) ? choices[index].reference : nil
     }
 
     /// Prepare and run the single ready input independently of waiting queue jobs.
@@ -1512,7 +1594,8 @@ final class Workflow: ObservableObject {
     /// Start the Python worker, pass credentials through a pipe and parse structured results separately from log output.
     private func run(_ script: URL, arguments: [String], name: String, statistics: ((JobStatistics) -> Void)? = nil,
                      metadata: ((MetadataDocument) -> Void)? = nil, metadataEdits: String? = nil,
-                     useCatalogSettings: Bool = true, update: (Double) -> Void) async -> Bool {
+                     useCatalogSettings: Bool = true, joinCheck: ((JoinCheck) -> Void)? = nil,
+                     update: (Double) -> Void) async -> Bool {
         let worker = Process()
         let pipe = Pipe()
         worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -1572,6 +1655,12 @@ final class Workflow: ObservableObject {
                         JobStatistics.self, from: Data(line.dropFirst("MEEDYA_STATISTICS=".count).utf8)
                     ) {
                         statistics(value)
+                    }
+                } else if line.hasPrefix("MEEDYA_JOIN_CHECK=") {
+                    if let joinCheck {
+                        joinCheck(try JSONDecoder().decode(
+                            JoinCheck.self, from: Data(line.dropFirst("MEEDYA_JOIN_CHECK=".count).utf8)
+                        ))
                     }
                 } else if line.hasPrefix("MEEDYA_METADATA=") {
                     if let metadata {
@@ -2403,6 +2492,11 @@ struct MacRemuxHelperApp: App {
         #endif
     }
 
+    private func joinTime(_ clip: URL, _ field: WritableKeyPath<JoinRange, String>) -> Binding<String> {
+        Binding(get: { (workflow.joinRanges[clip] ?? JoinRange())[keyPath: field] },
+                set: { workflow.joinRanges[clip, default: JoinRange()][keyPath: field] = $0 })
+    }
+
     private var joiningPane: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -2431,7 +2525,18 @@ struct MacRemuxHelperApp: App {
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 .truncationMode(.middle)
                         }
+                        Spacer()
+                        TextField("Start", text: joinTime(clip, \.start), prompt: Text("Start"))
+                            .labelsHidden()
+                            .frame(width: 90)
+                            .accessibilityLabel("Start time for \(clip.lastPathComponent)")
+                        Text("to").foregroundStyle(.secondary)
+                        TextField("End", text: joinTime(clip, \.end), prompt: Text("End"))
+                            .labelsHidden()
+                            .frame(width: 90)
+                            .accessibilityLabel("End time for \(clip.lastPathComponent)")
                     }
+                    .disabled(workflow.joining)
                     .tag(clip)
                 }
             }
@@ -2448,6 +2553,9 @@ struct MacRemuxHelperApp: App {
                         .allowsHitTesting(false)
                 }
             }
+            Text("Leave Start and End blank to use a whole clip. Enter seconds, mm:ss or hh:mm:ss. "
+                 + "Cuts move outwards to the nearest video keyframe, usually within a second.")
+                .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Picker("Output", selection: $workflow.joinFormat) {
                     Text("MKV").tag("mkv")

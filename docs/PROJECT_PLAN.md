@@ -425,6 +425,14 @@ Choose the container before saving. Stage and verify the append in MKV, then run
 
 Local v0.4.19 recovered the mixed MOV/MKV/MP4 AC-3 boundary packet through the FFmpeg fallback. Keep #22 open through independent review and player playback. Gapped chapter timing can still block MP4/MOV export. Dynamic picture and audio changes remain in #23.
 
+### Clip sections and approved audio conversion (v0.7.0)
+
+[Sections #34](https://github.com/MeedyaSuite/MacRemuxHelper/issues/34) · [Audio conversion and MPEG-2 rule #33](https://github.com/MeedyaSuite/MacRemuxHelper/issues/33) · [Chapter offset #32](https://github.com/MeedyaSuite/MacRemuxHelper/issues/32) · [Loudness choice #35](https://github.com/MeedyaSuite/MacRemuxHelper/issues/35) · [Decisions](decisions/README.md)
+
+Built 29 November 2026. Joining accepts a start and end per clip and cuts by packet copy at video keyframes. A mismatch in audio alone offers lossless PCM (recommended) or matching one clip, with Dolby at 640 kbit/s; nothing converts without approval. A difference only in the declared MPEG-2 bit rate is accepted. Fixed along the way: chapters 5 ms late after audio with encoder lead-in, MP4/MOV rejection of the default video flag, of the start offset with reordered pictures, of MakeMKV statistics tags and of regrouped PCM.
+
+Tested on a DVD-sourced MPEG-2 576i pair (35 s and 90 min): MKV, MP4 and MOV published with both conversion choices, and the lossless audio of both clips matched the sources sample for sample. An independent Opus review found that the first lossless MP4 and MOV outputs had audio a few tens of milliseconds early after the seam although they passed verification; silence filling and a PCM continuity check fixed it. A re-review then found that the first filling method dropped opening audio from clips not starting at zero and left small internal gaps; it was replaced, retested on those cases and the full pair, and that last replacement has not been re-reviewed. Known gap: the seam check does not catch a video-only hole where a clip's audio runs well past its video. Not yet done: on-screen playback, use of the new controls in the running app, H.264 and HEVC sections (including keyframes that are not full refresh points), picture subtitles, and frame-accurate picking of cut times.
+
 ## Publish locally built GitHub releases
 
 Use a separate local archive build to preserve the FDK-enabled developer build. Version 0.5.0 marks the Joining workflow. Build with `./BuildApp.command --release`, verify the extracted signature and version, exercise the worker and AAC availability check, then publish the matching version from the approved pushed commit. The archive uses external FFmpeg and excludes the local FDK-enabled binary. See the [release instructions](../README.md#build-and-publish-a-github-release).

@@ -13,7 +13,7 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 
 - Launch from a local macOS app bundle with a SwiftUI file picker, progress display and access to run logs. Keep the existing workflow prompts and verification engine available through both launchers.
 
-- Join ordered compatible MKV, MP4 and MOV clips without re-encoding. Export one verified MKV, MP4 or MOV and offer a handoff to Remuxing for further editing or packaging.
+- Join ordered MKV, MP4 and MOV clips, optionally using only a section of each, without ever re-encoding video. When only audio formats differ, convert that audio after explicit approval, defaulting to the choice with the least loss. Export one verified MKV, MP4 or MOV and offer a handoff to Remuxing for further editing or packaging. Decisions: [register](decisions/README.md).
 - Remux MKV, MP4 or MOV into any of those containers when tracks are compatible. Copy the original tracks by default and offer an optional AAC-LC companion for non-AAC audio.
 - Offer a separate nondefault ALAC companion for recognized lossless sources. Verify decoded PCM and preserve the original, including its object audio and playback metadata.
 - Preserve companion audio parameters wherever supported. Show the best supported alternative without increasing source rate, bit depth or channel count. Add a labelled downmix only after confirmation.
@@ -58,7 +58,7 @@ A remux matches the selected container and retains copied compressed packets, tr
 
 An HDR conversion rewrites only the HEVC metadata. Packet timing, picture data and every other track stay identical, and the output must carry exactly the HDR signalling that was requested. Otherwise nothing is published.
 
-A join preserves compressed packets in the selected clip order, within-clip sync and chapter metadata. Publish only after verification passes. Support for changes to picture geometry or audio layout across a seam requires codec, container and player evidence.
+A join preserves compressed video packets, and audio packets it was not asked to convert, in the selected clip order, with within-clip sync and chapter metadata. A lossless conversion must match the decoded source samples. Publish only after verification passes. Support for changes to picture geometry or audio layout across a seam requires codec, container and player evidence.
 
 Keep routine copy, compatibility audio and library packaging easy to use. Broader conversion, authoring and renderer work belongs in MeedyaConverter unless the owner accepts a specific interim change.
 

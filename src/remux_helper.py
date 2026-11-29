@@ -209,6 +209,12 @@ def packet_hashes(path):
     return {index: digest.hexdigest() for index, digest in hashes.items()}
 
 
+# Hash a stream's copied bytes without regard to where its packets are divided.
+def copied_stream_hash(path, index):
+    return run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-i', str(path),
+               '-map', f'0:{index}', '-c', 'copy', '-f', 'md5', 'pipe:1').strip()
+
+
 # Hash decoded PCM so equivalent lossless encodings can be compared.
 def decoded_pcm_hash(path, index, codec='pcm_s32le', audio_filter=None, decoder=None):
     filters = ('-af', audio_filter) if audio_filter else ()
@@ -220,12 +226,21 @@ def decoded_pcm_hash(path, index, codec='pcm_s32le', audio_filter=None, decoder=
     return digest
 
 
+# MakeMKV and MKVToolNix write track statistics with a language suffix, such as BPS-eng.
+LOCALISED_STATISTIC = re.compile(
+    r'(?:bps|duration|number_of_frames|number_of_bytes|_statistics_\w+)-[a-z]{3}', re.I)
+STATISTIC_TAG = re.compile(
+    r'(?:bps|duration|number_of_frames|number_of_bytes|_statistics_\w+?)(?:-[a-z]{3})?', re.I)
+
+
 # Normalize tag keys while excluding values that muxers regenerate.
 def user_tags(data):
     generated = {'encoder', 'duration', 'bps', 'number_of_frames', 'number_of_bytes',
                  '_statistics_writing_app', '_statistics_writing_date_utc', '_statistics_tags',
                  'major_brand', 'minor_version', 'compatible_brands'}
-    return {k.lower(): v for k, v in data.get('tags', {}).items() if k.lower() not in generated}
+    # MakeMKV's SOURCE_ID-eng is the same disc track identifier that QuickTime output keeps as source_id.
+    return {re.sub(r'^source_id-[a-z]{3}$', 'source_id', k.lower()): v for k, v in data.get('tags', {}).items()
+            if k.lower() not in generated and not LOCALISED_STATISTIC.fullmatch(k)}
 
 
 # Drop routine default service information before comparing playback metadata.
@@ -309,6 +324,10 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
             raise RuntimeError(f'{prefix} changed its side data list. '
                                f'Expected {original_side_data!r}, found {written_side_data!r}.')
         for field in properties + ('disposition',):
+            if field == 'channel_layout' and source.get(field) in (None, 'unknown'):
+                # Matroska PCM often records only a channel count. Naming plain mono or stereo changes nothing.
+                if output.get(field) == {1: 'mono', 2: 'stereo'}.get(source.get('channels')):
+                    continue
             if source.get(field) != output.get(field):
                 raise RuntimeError(f'{prefix} changed its {field.replace("_", " ")}.')
         tags = user_tags(output)
@@ -373,6 +392,27 @@ def verify_track_offset(source, output):
     tolerance = max(Fraction(source['time_base']), Fraction(output['time_base'])) + Fraction(1, 1000000)
     if abs(Fraction(start) - Fraction(written)) > tolerance:
         raise RuntimeError(f'Track {source["index"] + 1} start offset changed from {start} to {written} seconds.')
+
+
+# Read the earliest displayed time from the opening packets. Reordered pictures can be
+# stored after the first one, and containers differ in which of the two they report as the start.
+def earliest_presentation_time(path, index):
+    output = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-read_intervals', '%+#64',
+                 '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', str(path))
+    times = [Fraction(value) for value in re.findall(r'^-?\d+\.\d+', output, re.M)]
+    return str(min(times)) if times else None
+
+
+# Check a video start offset by displayed time when the two containers report it differently.
+def verify_video_offset(source_path, source, output_path, output):
+    try:
+        verify_track_offset(source, output)
+    except RuntimeError as error:
+        starts = (earliest_presentation_time(source_path, source['index']),
+                  earliest_presentation_time(output_path, output['index']))
+        if None in starts:
+            raise error
+        verify_track_offset(dict(source, start_time=starts[0]), dict(output, start_time=starts[1]))
 
 
 QUICKTIME_EXTENSIONS = {'.mp4', '.mov'}
@@ -619,6 +659,15 @@ def verify_contiguous_audio(path, stream):
             finally:
                 if process.poll() is None:
                     process.terminate()
+
+
+# MP4 and MOV store PCM as one unbroken run of samples, so a gap or overlap would move later audio.
+def require_continuous_pcm(path, stream):
+    try:
+        verify_contiguous_audio(path, stream)
+    except ValueError as error:
+        raise ValueError(f'Track {stream["index"] + 1} PCM audio has a gap or overlap that MP4 and MOV '
+                         'cannot keep. Choose MKV output.') from error
 
 
 # Write Apple-encoded ALAC into a temporary file for separate PCM verification.
@@ -1362,6 +1411,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             update_progress(0.75)
         else:
             run(*command, '-f', muxer, '-n', str(partial))
+        videos = [stream for stream in expected['streams'] if is_motion_video(stream)]
+        # The MP4 muxer enables the first video track when none is marked default. A disabled
+        # video track would not play, so that change is expected.
+        if extension in QUICKTIME_EXTENSIONS and videos and not any(s['disposition']['default'] for s in videos):
+            videos[0]['disposition']['default'] = 1
         subtitles = [stream for stream in expected['streams'] if stream['codec_type'] == 'subtitle']
         # The MP4 muxer enables the first subtitle when none is explicitly enabled.
         if extension in QUICKTIME_EXTENSIONS and subtitles and not any(s['disposition']['default'] for s in subtitles):
@@ -1448,7 +1502,13 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if not subtitle_cues_match(source_cues, written_cues):
                     raise RuntimeError(f'Track {original["index"] + 1} changed subtitle text or cue timing.')
                 continue
-            verify_track_offset(original, written)
+            if (extension in QUICKTIME_EXTENSIONS and not codec
+                    and str(original.get('codec_name', '')).startswith('pcm_')):
+                require_continuous_pcm(source, original)
+            if is_motion_video(original):
+                verify_video_offset(source, original, partial, written)
+            else:
+                verify_track_offset(original, written)
             if codec and targets[index].get('matrix'):
                 frame_samples = 1536 if codec == 'ac3' else 1024
                 duration_error = abs(verify_contiguous_audio(source, original) -
@@ -1476,6 +1536,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if hdr_staged[original['index']]['digest'] != output_hash.get(written['index']):
                     raise RuntimeError(f'Video track {original["index"] + 1} changed after verified HDR staging.')
             elif source_hash.get(original['index']) != output_hash.get(written['index']):
+                # MP4 and MOV regroup PCM into different packets. The sample bytes must still match.
+                if (str(original.get('codec_name', '')).startswith('pcm_')
+                        and copied_stream_hash(source, original['index']) == copied_stream_hash(partial, written['index'])):
+                    continue
                 if original.get('codec_name') != 'mov_text' or written.get('codec_name') != 'mov_text':
                     raise RuntimeError(f'Track {original["index"] + 1} packet payload changed.')
                 if text_packets is None:
@@ -6616,12 +6680,584 @@ def join_track_signature(track):
               'color_transfer', 'color_primaries', 'channels', 'channel_layout', 'sample_rate',
               'bits_per_raw_sample')
     signature = {field: track.get(field) for field in fields}
+    if signature['codec_type'] == 'audio' and signature['channel_layout'] in (None, 'unknown'):
+        signature['channel_layout'] = {1: 'mono', 2: 'stereo'}.get(signature['channels'])
+    if track.get('join_setup_hash'):
+        signature['extradata_hash'] = track['join_setup_hash']
     signature['language'] = user_tags(track).get('language', 'und')
     signature['roles'] = tuple(role for role in
                                ('original', 'forced', 'hearing_impaired', 'visual_impaired',
                                 'descriptions', 'comment', 'dub')
                                if track.get('disposition', {}).get(role))
     return signature
+
+
+# Blank the declared bit rate in MPEG-2 setup data. It is a ceiling that differs between titles.
+def mpeg2_setup_without_bit_rate(data):
+    result = bytearray(data)
+    position = result.find(b'\x00\x00\x01\xb3')
+    if position < 0 or len(result) < position + 12:
+        return None
+    result[position + 8] = result[position + 9] = 0
+    result[position + 10] &= 0x3f
+    position = result.find(b'\x00\x00\x01\xb5', position)
+    if position >= 0 and len(result) >= position + 10 and result[position + 4] >> 4 == 1:
+        # Bits 19-30 of the sequence extension hold the high part of the same figure.
+        result[position + 6] &= 0xe0
+        result[position + 7] &= 0x01
+    return bytes(result)
+
+
+# Read hexadecimal dumps printed by FFprobe.
+def ffprobe_bytes(text):
+    rows = re.findall(r'^[0-9a-f]{8}: ((?:[0-9a-f]{2,4} )+)', text, re.M)
+    return bytes.fromhex(''.join(rows).replace(' ', ''))
+
+
+# Probe a clip for joining. MPEG-2 clips that repeat their sequence header inside the video
+# may differ in declared bit rate, because the decoder reads each clip's own header.
+def join_probe(path):
+    movie = probe(path)
+    for track in movie['streams']:
+        if track.get('codec_name') != 'mpeg2video':
+            continue
+        select = ('-v', 'error', '-select_streams', str(track['index']), '-show_data')
+        setup = mpeg2_setup_without_bit_rate(ffprobe_bytes(run(
+            tool('ffprobe'), *select, '-show_entries', 'stream=extradata', '-of', 'default=nw=1', str(path))))
+        first = ffprobe_bytes(run(tool('ffprobe'), *select, '-read_intervals', '%+#1',
+                                  '-show_entries', 'packet=data', '-of', 'default=nw=1', str(path)))
+        if setup and b'\x00\x00\x01\xb3' in first:
+            track['join_setup_hash'] = 'mpeg2:' + hashlib.sha256(setup).hexdigest()
+    return movie
+
+
+# Accept seconds, minutes:seconds or hours:minutes:seconds, with optional decimals.
+def parse_clip_time(value):
+    text = str(value or '').strip()
+    if not text:
+        return None
+    if not re.fullmatch(r'(?:(?:\d+:)?[0-5]?\d:[0-5]\d|\d+)(?:\.\d+)?', text):
+        raise ValueError(f'Could not read the time "{text}". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5.')
+    total = Fraction(0)
+    for part in text.split(':'):
+        total = total * 60 + Fraction(part)
+    return total
+
+
+def clip_time_label(value):
+    milliseconds = round(value * 1000)
+    hours, rest = divmod(milliseconds, 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    return f'{hours}:{minutes:02}:{rest // 1000:02}.{rest % 1000:03}'
+
+
+# Choose whole packets for a copy-only section. Cuts move outwards to video keyframes,
+# so the section always contains the requested range.
+def plan_clip_trim(packets, video_index, start, end, subtitles=()):
+    video = packets[video_index]
+    keys = [i for i, packet in enumerate(video) if packet['key']]
+    if not keys:
+        raise ValueError('The video has no keyframes to cut at.')
+    if (start is not None or end is not None) and not video[0]['key']:
+        raise ValueError('This clip does not begin on a video keyframe, so a section cannot be cut from it.')
+    origin = min(packet['pts'] for packet in video)
+    length = max(packet['pts'] + packet['duration'] for packet in video) - origin
+    if start is not None and end is not None and end <= start:
+        raise ValueError('The end time must be after the start time.')
+    if start is not None and start >= length:
+        raise ValueError(f'The start time is past the end of the clip ({clip_time_label(length)}).')
+    first = keys[0]
+    if start:
+        earlier = [i for i in keys if video[i]['pts'] <= origin + start + Fraction(1, 1000)]
+        first = earlier[-1] if earlier else keys[0]
+    stop = len(video)
+    if end is not None:
+        # Pictures stored after a keyframe can be shown before it, so measure what the section would hold.
+        covered, position = None, first
+        for key in (i for i in keys if i > first):
+            for packet in video[position:key]:
+                shown = packet['pts'] + packet['duration']
+                covered = shown if covered is None else max(covered, shown)
+            position = key
+            if covered >= origin + end - Fraction(1, 1000):
+                stop = key
+                break
+    begin = video[first]['pts'] if first != keys[0] else None
+    # Pictures shown before the first keyframe depend on frames that are being removed.
+    orphaned = {i for i in range(first, stop) if begin is not None and video[i]['pts'] < begin}
+    kept = {video_index: [i for i in range(first, stop) if i not in orphaned]}
+    from_time = video[first]['pts'] if begin is not None else origin
+    until = max(video[i]['pts'] + video[i]['duration'] for i in kept[video_index])
+    for index, track in packets.items():
+        if index == video_index:
+            continue
+        if index in subtitles:
+            cuts = ([from_time] if begin is not None else []) + ([until] if stop < len(video) else [])
+            for packet in track:
+                shown, hidden = packet['pts'], packet['pts'] + packet['duration']
+                if any(shown < cut - Fraction(1, 1000) and hidden > cut + Fraction(1, 1000) for cut in cuts):
+                    raise ValueError(f'A subtitle is on screen across the cut at {clip_time_label(shown - origin)} '
+                                     f'to {clip_time_label(hidden - origin)}. Move the Start or End time clear of it.')
+            kept[index] = [i for i, packet in enumerate(track)
+                           if (begin is None or packet['pts'] >= from_time - Fraction(1, 1000))
+                           and (stop == len(video) or packet['pts'] < until - Fraction(1, 1000))]
+            continue
+        kept[index] = [i for i, packet in enumerate(track)
+                       if (begin is None or packet['pts'] >= from_time)
+                       and (stop == len(video) or packet['pts'] + packet['duration'] / 2 < until)]
+    return kept, from_time - origin, until - origin
+
+
+# Express chosen packet numbers as an FFmpeg drop expression.
+def packet_drop_expression(kept):
+    if not kept:
+        return '1'
+    first, last = kept[0], kept[-1]
+    missing = sorted(set(range(first, last + 1)) - set(kept))
+    return '+'.join([f'lt(n\\,{first})', f'gt(n\\,{last})', *(f'eq(n\\,{i})' for i in missing)])
+
+
+# Collect what is needed to cut a clip and to prove the cut afterwards.
+def read_clip_packets(path):
+    packets = {}
+
+    def record(index, packet):
+        duration = packet.get('duration_time')
+        packets.setdefault(index, []).append({
+            'pts': Fraction(packet['pts_time']),
+            'duration': Fraction(duration) if duration not in (None, 'N/A') else Fraction(0),
+            'key': 'K' in packet.get('flags', ''), 'hash': packet['data_hash']})
+
+    scan_join_packets(path, record)
+    return packets
+
+
+# Confirm a staged clip holds exactly the chosen source packets with unchanged relative timing.
+def verify_staged_packets(expected, staged, output_indices):
+    actual = read_clip_packets(staged)
+    delta = None
+    for source_index, wanted in expected.items():
+        written = actual.get(output_indices[source_index], [])
+        if [p['hash'] for p in written] != [p['hash'] for p in wanted]:
+            raise ValueError(f'Preparing the clip changed the packets in track {source_index + 1}.')
+        for before, after in zip(wanted, written):
+            shift = after['pts'] - before['pts']
+            delta = shift if delta is None else delta
+            if abs(shift - delta) > Fraction(2, 1000):
+                raise ValueError(f'Preparing the clip changed timing or sync in track {source_index + 1}.')
+
+
+# Remove track statistics that stop being true once a clip is cut, converted or appended.
+def stale_statistic_options(tracks):
+    # QuickTime sample-entry vendor codes are structural, not Matroska track tags.
+    return [option for number, track in enumerate(tracks)
+            for key in ['vendor_id', *(k for k in track.get('tags', {}) if STATISTIC_TAG.fullmatch(k))]
+            for option in (f'-metadata:s:{number}', f'{key}=')]
+
+
+# Write the chosen section of one clip to a staged MKV without re-encoding.
+def trim_join_clip(source, movie, start, end, folder):
+    tracks = movie['streams']
+    if sum(map(is_motion_video, tracks)) != 1:
+        raise ValueError(f'{source.name} has more than one video track, so a section cannot be cut from it.')
+    if any(track.get('codec_name') in {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'} for track in tracks):
+        raise ValueError(f'{source.name} has picture subtitles. Cutting a section from it is not supported yet.')
+    packets = read_clip_packets(source)
+    video_index = next(track['index'] for track in tracks if is_motion_video(track))
+    for track in tracks:
+        packets.setdefault(track['index'], [])
+    kept, from_time, until = plan_clip_trim(
+        packets, video_index, start, end,
+        {track['index'] for track in tracks if track['codec_type'] == 'subtitle'})
+    progress(f'{source.name}: using {clip_time_label(from_time)} to {clip_time_label(until)} '
+             '(cuts move outwards to the nearest video keyframes).')
+    if any(track['codec_type'] == 'audio' and not kept[track['index']] for track in tracks):
+        raise ValueError(f'{source.name} has no audio in the chosen section.')
+    zero = min(p['pts'] for p in packets[video_index]) + from_time
+    folder.mkdir()
+    output = folder / f'{source.stem}.mkv'
+    chapters = []
+    for chapter in movie.get('chapters', []):
+        first = max(Fraction(chapter['start_time']), zero)
+        last = min(Fraction(chapter['end_time']), zero + until - from_time)
+        if last - first > Fraction(2, 1000):
+            chapters.append(dict(chapter, start_time=str(first - zero), end_time=str(last - zero)))
+    command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-copyts', '-i', str(source)]
+    mapping = [option for track in tracks for option in ('-map', f'0:{track["index"]}')]
+    filters = []
+    for number, track in enumerate(tracks):
+        drop = packet_drop_expression(kept[track['index']])
+        filters.extend((f'-bsf:{number}', f'noise=drop={drop},'
+                        f'setts=pts=PTS-({float(zero)})/TB:dts=DTS-({float(zero)})/TB'))
+    run(*command, *mapping, '-c', 'copy', '-map_chapters', '-1', '-avoid_negative_ts', 'disabled',
+        *filters, *stale_statistic_options(tracks), str(output))
+    if chapters:
+        restore_join_chapters(output, [(chapter, Fraction(0)) for chapter in chapters])
+    verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()},
+                          output, {track['index']: number for number, track in enumerate(tracks)})
+    result = join_probe(output)
+    if [join_track_signature(t) for t in result['streams']] != [join_track_signature(t) for t in tracks]:
+        raise ValueError(f'{source.name}: the chosen section has different track parameters.')
+    return output, result
+
+
+# Audio formats that can be produced to match another clip.
+JOIN_AUDIO_TARGETS = {'ac3': 'Dolby Digital', 'eac3': 'Dolby Digital Plus',
+                      'pcm_s16le': 'PCM 16-bit', 'pcm_s24le': 'PCM 24-bit'}
+
+
+# A lossless target avoids adding a second round of lossy compression to any clip.
+LOSSLESS_AUDIO = -1
+# Highest Dolby bit rate FFmpeg writes. Used so a lossy target loses as little as possible.
+JOIN_DOLBY_BIT_RATE = 640_000
+
+
+# Object audio cannot survive decoding, so it is never converted.
+def has_object_audio(track):
+    profile = str(track.get('profile', '')).lower()
+    return 'atmos' in profile or 'dts:x' in profile
+
+
+def join_audio_label(track):
+    codec = track.get('codec_name', 'unknown')
+    layout = join_track_signature(track)['channel_layout'] or f'{track.get("channels")} channels'
+    rate = int(track.get('bit_rate') or 0)
+    detail = f' {rate // 1000} kbit/s' if rate and not codec.startswith('pcm') else ''
+    return f'{JOIN_AUDIO_TARGETS.get(codec, codec.upper())} {layout}{detail}'
+
+
+# Compare one clip with the reference clip. Returns track pairs to convert and the blocking differences.
+def compare_join_clip(source, movie, reference):
+    conversions, blocking, used = [], [], set()
+    tracks, wanted = movie['streams'], reference['streams']
+    if len(tracks) != len(wanted):
+        return [], [f'{source.name} has {len(tracks)} tracks. The other clip has {len(wanted)}.']
+    signatures = {track['index']: join_track_signature(track) for track in tracks}
+    pending = []
+    for expected in wanted:
+        signature = join_track_signature(expected)
+        match = next((t for t in tracks if t['index'] not in used and signatures[t['index']] == signature), None)
+        if match:
+            used.add(match['index'])
+        else:
+            pending.append((expected, signature))
+    for expected, signature in pending:
+        kind = signature['codec_type']
+        candidates = [t for t in tracks if t['index'] not in used and all(
+            signatures[t['index']][key] == signature[key] for key in ('codec_type', 'language', 'roles'))]
+        if len(candidates) != 1:
+            blocking.append(f'{source.name} has no single {kind} track matching the other clip’s '
+                            f'{signature["language"]} track by language and role.')
+            continue
+        track = candidates[0]
+        used.add(track['index'])
+        differences = ', '.join(f'{key.replace("_", " ")} ({signatures[track["index"]][key]} → {value})'
+                                for key, value in signature.items()
+                                if signatures[track['index']][key] != value and key != 'extradata_hash')
+        differences = differences or 'codec setup data'
+        if kind != 'audio':
+            blocking.append(f'{source.name} {kind} differs: {differences}. Joining does not re-encode {kind}.')
+        elif expected.get('codec_name') not in JOIN_AUDIO_TARGETS or has_object_audio(expected):
+            blocking.append(f'{source.name} audio differs, and {join_audio_label(expected)} cannot be produced.')
+        elif expected.get('codec_name') in {'ac3', 'eac3'} and (expected.get('channels') or 0) > 6:
+            blocking.append(f'{source.name} audio differs, and Dolby audio above 5.1 cannot be produced.')
+        elif str(track.get('sample_rate')) != str(expected.get('sample_rate')):
+            blocking.append(f'{source.name} audio is {track.get("sample_rate")} Hz, not '
+                            f'{expected.get("sample_rate")} Hz. Joining does not resample.')
+        elif has_object_audio(track):
+            blocking.append(f'{source.name} has object audio ({track.get("profile")}), which conversion would discard.')
+        elif track.get('channels') != expected.get('channels'):
+            blocking.append(f'{source.name} audio has {track.get("channels")} channels, not '
+                            f'{expected.get("channels")}. Joining does not upmix or downmix.')
+        else:
+            conversions.append((track, expected))
+    return conversions, blocking
+
+
+# Plan one lossless PCM format for every audio track that differs between clips.
+def plan_lossless_audio(sources, movies, reference):
+    plans = [[] for _ in movies]
+    blocking = []
+    for expected in movies[reference]['streams']:
+        if expected['codec_type'] != 'audio':
+            continue
+        wanted = join_track_signature(expected)
+        found = []
+        for source, movie in zip(sources, movies):
+            matches = [t for t in movie['streams'] if all(
+                join_track_signature(t)[key] == wanted[key] for key in ('codec_type', 'language', 'roles'))]
+            if len(matches) != 1:
+                blocking.append(f'{source.name} has no single audio track matching the other clip’s '
+                                f'{wanted["language"]} track by language and role.')
+                break
+            found.append(matches[0])
+        if len(found) != len(movies):
+            continue
+        signatures = [join_track_signature(t) for t in found]
+        if all(signature == signatures[0] for signature in signatures):
+            continue
+        if len({str(t.get('sample_rate')) for t in found}) != 1:
+            blocking.append(f'The {wanted["language"]} audio tracks have different sample rates. '
+                            'Joining does not resample.')
+            continue
+        if len({t.get('channels') for t in found}) != 1:
+            blocking.append(f'The {wanted["language"]} audio tracks have different channel counts. '
+                            'Joining does not upmix or downmix.')
+            continue
+        if any(has_object_audio(t) for t in found):
+            blocking.append(f'The {wanted["language"]} audio includes object audio, which conversion would discard.')
+            continue
+        # Only sources already held in 16 bits fit in 16 bits without rounding.
+        deep = not all(t.get('codec_name') == 'pcm_s16le' for t in found)
+        target = dict(expected, codec_name=f'pcm_s{24 if deep else 16}le', profile=None, extradata_hash=None,
+                      bits_per_raw_sample=None, bit_rate=None, channel_layout=signatures[found.index(expected)]['channel_layout'],
+                      sample_rate=str(expected.get('sample_rate')))
+        for i, track in enumerate(found):
+            if any(str(track.get(key)) != target[key] for key in ('codec_name', 'sample_rate')):
+                plans[i].append((track, dict(target, index=track['index'])))
+    return plans, blocking
+
+
+# Describe the differences and the safe choices before anything is written.
+def check_join_clips(sources, movies, durations):
+    first = [join_track_signature(track) for track in movies[0]['streams']]
+    try:
+        for source, movie in zip(sources[1:], movies[1:]):
+            align_join_tracks(source, movie, first)
+        return {'ready': True, 'differences': [], 'options': []}
+    except ValueError:
+        pass
+    differences, options, seen = [], [], []
+    longest = max(range(len(movies)), key=lambda i: durations[i])
+    plans, blocked = plan_lossless_audio(sources, movies, longest)
+    # Offer conversion only when audio is the sole obstacle.
+    def without_audio(movie):
+        return dict(movie, streams=[t for t in movie['streams'] if t['codec_type'] != 'audio'])
+
+    other_blocks = [line for source, movie in zip(sources, movies)
+                    for line in compare_join_clip(source, without_audio(movie), without_audio(movies[longest]))[1]]
+    if any(plans) and not blocked and not other_blocks:
+        lines, added = [], 0
+        for i, conversions in enumerate(plans):
+            for track, target in conversions:
+                lines.append(f'{sources[i].name}: {join_audio_label(track)} → {join_audio_label(target)} '
+                             f'({clip_time_label(durations[i])})')
+                added += pcm_bytes(target, durations[i])
+        options.append({'reference': LOSSLESS_AUDIO, 'label': 'Convert to lossless PCM', 'recommended': True,
+                        'detail': '\n'.join(lines + [
+                            f'Adds no new lossy compression. Uncompressed audio needs about {added // 1_000_000} MB.',
+                            'PCM cannot carry the Dolby dialogue level, so players that apply it may play '
+                            'converted Dolby audio at a different volume.'])})
+    for reference in sorted(range(len(movies)), key=lambda i: -durations[i]):
+        changes, blocked = [], []
+        for i, (source, movie) in enumerate(zip(sources, movies)):
+            conversions, blocking = compare_join_clip(source, movie, movies[reference])
+            blocked.extend(blocking)
+            changes.extend((i, track, target) for track, target in conversions)
+        if blocked:
+            differences.extend(line for line in blocked if line not in differences)
+            continue
+        key = tuple(sorted((i, track['index']) for i, track, _ in changes))
+        if not changes or key in seen:
+            continue
+        # Rounding decoded lossy audio to 16 bits is always worse than the 24-bit lossless choice.
+        if any(target['codec_name'] == 'pcm_s16le' and track.get('codec_name') != 'pcm_s16le'
+               for _, track, target in changes):
+            continue
+        seen.append(key)
+        summary = []
+        for i, track, target in changes:
+            produced = dict(target, bit_rate=JOIN_DOLBY_BIT_RATE) if target['codec_name'] in {'ac3', 'eac3'} else target
+            summary.append(f'{sources[i].name}: {join_audio_label(track)} → {join_audio_label(produced)} '
+                           f'({clip_time_label(durations[i])} re-encoded)')
+        lossy = any(target['codec_name'] in {'ac3', 'eac3'} for _, _, target in changes)
+        if lossy:
+            summary.append('The re-encoded audio takes the matched clip’s Dolby dialogue level, which can change its '
+                           'volume on players that apply it.')
+        summary.append('Re-encodes only these clips, with some lossy compression. The other audio stays bit-for-bit.'
+                       if lossy else 'The other audio stays bit-for-bit.')
+        options.append({'reference': reference, 'label': f'Match {sources[reference].name}',
+                        'detail': '\n'.join(summary), 'recommended': not options})
+    if options:
+        differences = options[0]['detail'].split('\n')
+    return {'ready': False, 'differences': differences, 'options': options}
+
+
+def pcm_bytes(track, seconds):
+    width = 3 if track['codec_name'] == 'pcm_s24le' else 2
+    return int(int(track['sample_rate']) * int(track['channels']) * width * seconds)
+
+
+# Decode Dolby audio at full range. FFmpeg otherwise applies the stream's dynamic range compression.
+def full_range_decode_options(tracks):
+    return [option for track in tracks if track.get('codec_name') in {'ac3', 'eac3'}
+            for option in (f'-drc_scale:{track["index"]}', '0')]
+
+
+# Work out the silence needed so uncompressed audio covers its clip's video. Only relative
+# times are used, so a clip that does not start at zero is treated the same way.
+def pcm_fill_plan(video, audio_start, rate):
+    video_start = min(packet['pts'] for packet in video)
+    video_end = max(packet['pts'] + packet['duration'] for packet in video)
+    lead = max(0, round((audio_start - video_start) * rate))
+    total = round((video_end - min(video_start, audio_start)) * rate)
+    # These filters can only add samples.
+    return lead, (f'adelay={lead}S:all=1,apad=whole_len={max(total, 0)},'
+                  f'asetpts=PTS-({lead}/SR/TB)')
+
+
+# Read when the decoded audio begins. Decoders discard encoder lead-in, so this can be later than the first packet.
+def first_decoded_time(path, index):
+    output = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-read_intervals', '%+#4',
+                 '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'csv=p=0', str(path))
+    times = re.findall(r'^-?\d+\.\d+', output, re.M)
+    if not times:
+        raise ValueError(f'Track {index + 1} has no readable audio start time.')
+    return Fraction(times[0])
+
+
+# Stream one decoded audio track as raw samples.
+def decoded_samples(path, index, track, codec):
+    command = (tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin',
+               *full_range_decode_options([dict(track, index=index)]), '-i', str(path),
+               '-map', f'0:{index}', '-c:a', codec, '-f', codec.removeprefix('pcm_'), 'pipe:1')
+    with tempfile.TemporaryFile() as errors:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as process:
+            try:
+                while block := process.stdout.read(1 << 20):
+                    yield block
+            except BaseException:
+                process.terminate()
+                raise
+            if status := process.wait():
+                errors.seek(0)
+                raise command_failure(command[0], status, errors.read().decode(errors='replace'))
+
+
+# Prove the output is the untouched source samples with nothing but silence before and after.
+def verify_filled_samples(expected, written, lead_bytes):
+    original, length = hashlib.sha256(), 0
+    for block in expected:
+        original.update(block)
+        length += len(block)
+    copy, position, silent = hashlib.sha256(), 0, True
+    for block in written:
+        first = min(max(lead_bytes - position, 0), len(block))
+        last = min(max(lead_bytes + length - position, 0), len(block))
+        copy.update(block[first:last])
+        silent = silent and not any(block[:first]) and not any(block[last:])
+        position += len(block)
+    if not length or position < lead_bytes + length or not silent or copy.digest() != original.digest():
+        raise ValueError('The lossless audio does not match the decoded original.')
+
+
+# Read the dialogue level stored in the first Dolby Digital frame.
+def ac3_dialnorm(frame, codec):
+    if len(frame) < 8 or frame[:2] != b'\x0b\x77':
+        return None
+    bits = ''.join(f'{byte:08b}' for byte in frame[:8])
+    if codec == 'eac3':
+        position = 45
+    else:
+        mode = int(bits[48:51], 2)
+        position = 51 + (2 if mode & 1 and mode != 1 else 0) + (2 if mode & 4 else 0) + (2 if mode == 2 else 0) + 1
+    value = int(bits[position:position + 5], 2)
+    return -(value or 31)
+
+
+def read_dialnorm(path, track):
+    codec = track['codec_name']
+    result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map',
+                             f'0:{track["index"]}', '-frames:a', '1', '-c', 'copy', '-f', codec, 'pipe:1'),
+                            capture_output=True)
+    return None if result.returncode else ac3_dialnorm(result.stdout, codec)
+
+
+# Re-encode only the approved audio tracks of one clip and prove everything else was copied.
+def convert_join_audio(source, movie, conversions, reference_path, folder):
+    tracks = movie['streams']
+    folder.mkdir()
+    output = folder / f'{source.stem}.mkv'
+    command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n',
+               *full_range_decode_options([track for track, _ in conversions]), '-i', str(source)]
+    for track in tracks:
+        command.extend(('-map', f'0:{track["index"]}'))
+    command.extend(('-c', 'copy', '-map_chapters', '0'))
+    targets = {track['index']: target for track, target in conversions}
+    before = read_clip_packets(source)
+    video_index = next(track['index'] for track in tracks if is_motion_video(track))
+    fills, starts = {}, {}
+    for track, target in conversions:
+        index = track['index']
+        if str(track.get('sample_rate')) != str(target['sample_rate']):
+            raise ValueError(f'{source.name}: Joining does not change the audio sample rate.')
+        if not target['codec_name'].startswith('pcm_'):
+            continue
+        try:
+            verify_contiguous_audio(source, track)
+        except ValueError as error:
+            raise ValueError(f'{source.name}: track {index + 1} audio has a gap or overlap, so it cannot be '
+                             'converted to PCM without moving later audio.') from error
+        starts[index] = first_decoded_time(source, index)
+        fills[index] = pcm_fill_plan(before[video_index], starts[index], int(track['sample_rate']))
+    for number, track in enumerate(tracks):
+        flags = '+'.join(key for key, value in track.get('disposition', {}).items() if value)
+        command.extend((f'-disposition:{number}', flags or '0'))
+        target = targets.get(track['index'])
+        if not target:
+            continue
+        codec = target['codec_name']
+        layout = join_track_signature(target)['channel_layout']
+        command.extend((f'-c:{number}', codec, f'-ar:{number}', str(target['sample_rate']),
+                        f'-ac:{number}', str(target['channels'])))
+        if layout:
+            command.extend((f'-channel_layout:{number}', layout))
+        if track['index'] in fills:
+            command.extend((f'-filter:{number}', fills[track['index']][1]))
+        note = ''
+        if codec in {'ac3', 'eac3'}:
+            command.extend((f'-b:{number}', str(JOIN_DOLBY_BIT_RATE)))
+            if (level := read_dialnorm(reference_path, target)) is not None:
+                command.extend((f'-dialnorm:{number}', str(level)))
+                note = f', dialogue level {level}'
+        produced = dict(target, bit_rate=JOIN_DOLBY_BIT_RATE) if codec in {'ac3', 'eac3'} else target
+        progress(f'{source.name}: converting track {track["index"] + 1} from {join_audio_label(track)} '
+                 f'to {join_audio_label(produced)}{note}.')
+    run(*command, *stale_statistic_options(tracks), str(output))
+    positions = {track['index']: number for number, track in enumerate(tracks)}
+    verify_staged_packets({i: p for i, p in before.items() if i not in targets}, output, positions)
+    after = read_clip_packets(output)
+    result = join_probe(output)
+    for index, target in targets.items():
+        old, new = before[index], after.get(positions[index], [])
+        written = result['streams'][positions[index]]
+        if any(str(written.get(key)) != str(target.get(key)) for key in ('codec_name', 'channels', 'sample_rate')):
+            raise ValueError(f'{source.name}: the converted track does not have the approved format.')
+        # Encoders add up to a frame of lead-in and padding at each end.
+        if not new:
+            raise ValueError(f'{source.name}: the converted audio is empty.')
+        # Filled PCM is checked sample by sample below, and for an unbroken timeline.
+        edges = () if index in fills else (lambda p: p[0]['pts'], lambda p: p[-1]['pts'] + p[-1]['duration'])
+        for edge in edges:
+            if abs(edge(new) - edge(old)) > Fraction(50, 1000):
+                raise ValueError(f'{source.name}: the converted audio changed length or sync.')
+        run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-i', str(output),
+            '-map', f'0:{positions[index]}', '-f', 'null', '-')
+        original = next(track for track in tracks if track['index'] == index)
+        codec = target['codec_name']
+        if index in fills:
+            verify_contiguous_audio(output, written)
+            lead = fills[index][0]
+            # The filled track must start where the source audio or video started, whichever came first.
+            wanted = 0 if lead else starts[index] - min(p['pts'] for p in before[video_index])
+            found = (first_decoded_time(output, positions[index])
+                     - min(p['pts'] for p in after[positions[video_index]]))
+            if abs(wanted - found) > Fraction(2, 1000):
+                raise ValueError(f'{source.name}: the converted audio changed sync with the video.')
+            width = int(codec[5:7]) // 8 * int(target['channels'])
+            verify_filled_samples(decoded_samples(source, index, original, codec),
+                                  decoded_samples(output, positions[index], written, codec), lead * width)
+    return output, result
 
 
 # Match tracks across clips even if their container order is different.
@@ -6738,6 +7374,9 @@ def verify_join_packets(sources, output, movies, scratch):
     for i in range(1, len(sources)):
         if bounds[i][0] < bounds[i - 1][1] - tolerance:
             raise ValueError(f'Video or audio overlaps at the boundary from {sources[i - 1].name} to {sources[i].name}.')
+        if bounds[i][0] > bounds[i - 1][1] + Fraction(1, 10):
+            raise ValueError(f'The join leaves a gap between {sources[i - 1].name} and {sources[i].name}. '
+                             'A subtitle or other track may run past the end of the video.')
     return offsets
 
 
@@ -6759,12 +7398,10 @@ def append_join_clips(sources, output, mkvmerge, movies):
         return
 
     ffmpeg = tool('ffmpeg')
-    # QuickTime sample-entry vendor codes are structural, not Matroska track tags.
-    vendor_tags = [option for index in range(len(first_tracks))
-                   for option in (f'-metadata:s:{index}', 'vendor_id=')]
+    stale_tags = stale_statistic_options(first_tracks)
     if len(sources) == 1:
         run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-i', str(sources[0]),
-            '-map', '0', '-c', 'copy', *vendor_tags, str(output))
+            '-map', '0', '-c', 'copy', *stale_tags, str(output))
         return
     # Normalize container time bases before concatenation. Originals are verified
     # against the final append, including packets that a normalization might drop.
@@ -6784,7 +7421,7 @@ def append_join_clips(sources, output, mkvmerge, movies):
         dispositions.extend((f'-disposition:{index}', flags or '0'))
     run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-f', 'concat', '-safe', '1',
         '-auto_convert', '0', '-i', str(concat_list), '-map', '0', '-c', 'copy',
-        *dispositions, *vendor_tags, str(output))
+        *dispositions, *stale_tags, str(output))
 
 
 # Restore chapter identities and offsets for the joined clip timeline.
@@ -6808,26 +7445,84 @@ def restore_join_chapters(output, expected):
     revised.replace(output)
 
 
+# Name any stretch before the first chapter. MP4 and MOV cannot leave it without one.
+def opening_chapter(first, shift):
+    start = Fraction(first['start_time']) + shift
+    if start < 1:
+        return []
+    return [({'start_time': '0', 'end_time': str(start), 'tags': {'title': 'Opening'}}, Fraction(0))]
+
+
 # Verify tracks, packets and chapters before publishing the join.
-def verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=False):
-    movie = probe(output)
+def verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=0):
+    movie = join_probe(output)
     if [join_track_signature(track) for track in movie['streams']] != baseline:
         raise ValueError('The joined MKV has different track parameters or roles.')
     progress('Checking every packet, clip order and within-clip sync…')
     shifts = verify_join_packets(sources, output, movies, scratch)
     expected = [(chapter, shifts[i]) for i, item in enumerate(movies)
                 for chapter in item.get('chapters', [])]
-    if restore_chapters and expected:
+    if expected:
+        expected = opening_chapter(*expected[0]) + expected
+    written = movie.get('chapters', [])
+    matches = len(written) == len(expected) and not any(
+        user_tags(old) != user_tags(new)
+        or any(abs(Fraction(new[key]) - Fraction(old[key]) - shift) > Fraction(2, 1000)
+               for key in ('start_time', 'end_time'))
+        for (old, shift), new in zip(expected, written))
+    if restore_chapters and expected and (restore_chapters == 2 or not matches):
         progress('Copying chapter names and shifting chapter times to the joined timeline…')
         restore_join_chapters(output, expected)
-        return verify_join_output(sources, output, movies, baseline, scratch)
-    written = movie.get('chapters', [])
-    if len(written) != len(expected) or any(
-            user_tags(old) != user_tags(new)
-            or any(abs(Fraction(new[key]) - Fraction(old[key]) - shift) > Fraction(2, 1000)
-                   for key in ('start_time', 'end_time'))
-            for (old, shift), new in zip(expected, written)):
+        # The rewrite can move the start of the timeline, so measure the new file again.
+        return verify_join_output(sources, output, movies, baseline, scratch, restore_chapters - 1)
+    if not matches:
         raise ValueError('Joining changed or lost source chapter metadata or chapter times.')
+
+
+# Read the optional start and end time for each clip.
+def join_job_trims(job, count):
+    values = job.get('trims') or [{}] * count
+    if len(values) != count:
+        raise ValueError('The start and end times do not match the clip list.')
+    trims = []
+    for value in values:
+        start, end = parse_clip_time(value.get('start')), parse_clip_time(value.get('end'))
+        if end == 0:
+            raise ValueError('The end time must be after the start of the clip. Leave End blank to use the whole clip.')
+        trims.append((start or None, end))
+    return trims
+
+
+# Probe the inputs and refuse anything that cannot be part of a join.
+def read_join_inputs(sources):
+    movies = [join_probe(source) for source in sources]
+    for position, (source, movie) in enumerate(zip(sources, movies), 1):
+        progress(f'{position}. {source.name}')
+        tracks = movie['streams']
+        if not any(is_motion_video(track) for track in tracks) or any(
+                track['codec_type'] not in {'video', 'audio', 'subtitle'}
+                or track.get('disposition', {}).get('attached_pic') for track in tracks):
+            raise ValueError(f'{source.name} needs a video track and can only contain video, audio and subtitle tracks.')
+    return movies
+
+
+# Report whether the clips can be joined as they are, without writing any media.
+def run_join_check(job):
+    log_path, handler = start_run_log()
+    try:
+        sources = [Path(path).resolve(strict=True) for path in job['sources']]
+        trims = join_job_trims(job, len(sources))
+        movies = read_join_inputs(sources)
+        durations = []
+        for movie, (start, end) in zip(movies, trims):
+            length = Fraction(movie['format'].get('duration') or 0)
+            durations.append(max(Fraction(0), min(end if end is not None else length, length) - (start or 0)))
+        print('MEEDYA_JOIN_CHECK=' + json.dumps(check_join_clips(sources, movies, durations)), flush=True)
+    except Exception as error:
+        report_failure('Checking join inputs', error)
+        raise SystemExit(1)
+    finally:
+        close_run_log(handler)
 
 
 # Dispatch a standalone verified join from the native app.
@@ -6846,25 +7541,58 @@ def run_join_job(job):
         if len(set(sources)) != len(sources):
             raise ValueError('Each clip can appear once in the Joining list.')
         revisions = [file_revision(source) for source in sources]
-        movies = [probe(source) for source in sources]
-        baseline = [join_track_signature(track) for track in movies[0]['streams']]
-        for position, (source, movie) in enumerate(zip(sources, movies), 1):
-            progress(f'{position}. {source.name}')
-            tracks = movie['streams']
-            if not any(is_motion_video(track) for track in tracks) or any(
-                    track['codec_type'] not in {'video', 'audio', 'subtitle'}
-                    or track.get('disposition', {}).get('attached_pic') for track in tracks):
-                raise ValueError(f'{source.name} needs a video track and can only contain video, audio and subtitle tracks.')
-            movies[position - 1] = align_join_tracks(source, movie, baseline)
-        if extension in QUICKTIME_EXTENSIONS:
-            for source, movie in zip(sources, movies):
-                try:
-                    check_mux_compatibility(movie, extension)
-                except RuntimeError as error:
-                    raise ValueError(f'{source.name}: {error}') from error
-        stage_name = 'Appending clips without re-encoding'
+        trims = join_job_trims(job, len(sources))
+        movies = read_join_inputs(sources)
         with tempfile.TemporaryDirectory(prefix='.meedya-join-', dir=destination.parent) as folder:
             scratch = Path(folder)
+            reference = job.get('convertAudioTo')
+            staged_work = any(trim != (None, None) for trim in trims) or reference is not None
+            factor = (3 if extension == '.mkv' else 4) + staged_work
+            needed = factor * sum(source.stat().st_size for source in sources)
+            if reference == LOSSLESS_AUDIO:
+                # Allow for uncompressed audio in every staged copy.
+                needed += factor * sum(
+                    pcm_bytes(dict(track, codec_name='pcm_s24le'), Fraction(movie['format'].get('duration') or 0))
+                    for movie in movies for track in movie['streams'] if track['codec_type'] == 'audio')
+            if shutil.disk_usage(scratch).free < needed:
+                raise RuntimeError(f'Not enough free space beside the destination. About {needed // 1_000_000_000 + 1} '
+                                   'GB is needed while the join is staged and checked.')
+            staged = list(sources)
+            stage_name = 'Cutting the chosen sections'
+            for i, (start, end) in enumerate(trims):
+                if (start, end) != (None, None):
+                    staged[i], movies[i] = trim_join_clip(sources[i], movies[i], start, end, scratch / f'cut-{i}')
+            if reference is not None:
+                stage_name = 'Converting the approved audio'
+                if reference == LOSSLESS_AUDIO:
+                    longest = max(range(len(movies)),
+                                  key=lambda i: Fraction(movies[i]['format'].get('duration') or 0))
+                    plans, blocked = plan_lossless_audio(sources, movies, longest)
+                    reference_path = staged[longest]
+                else:
+                    if reference not in range(len(sources)):
+                        raise ValueError('The clip chosen as the audio format to match is not in the list.')
+                    compared = [compare_join_clip(sources[i], movie, movies[reference])
+                                for i, movie in enumerate(movies)]
+                    plans = [conversions for conversions, _ in compared]
+                    blocked = [line for _, lines in compared for line in lines]
+                    reference_path = staged[reference]
+                if blocked:
+                    raise ValueError(' '.join(blocked))
+                for i, conversions in enumerate(plans):
+                    if conversions:
+                        staged[i], movies[i] = convert_join_audio(
+                            staged[i], movies[i], conversions, reference_path, scratch / f'audio-{i}')
+            stage_name = 'Checking join inputs'
+            baseline = [join_track_signature(track) for track in movies[0]['streams']]
+            movies = [align_join_tracks(source, movie, baseline) for source, movie in zip(sources, movies)]
+            if extension in QUICKTIME_EXTENSIONS:
+                for source, movie in zip(sources, movies):
+                    try:
+                        check_mux_compatibility(movie, extension)
+                    except RuntimeError as error:
+                        raise ValueError(f'{source.name}: {error}') from error
+            stage_name = 'Appending clips without re-encoding'
             output = scratch / 'joined.mkv'
             reordered = any([track['index'] for track in movie['streams']] !=
                             sorted(track['index'] for track in movie['streams']) for movie in movies)
@@ -6872,15 +7600,15 @@ def run_join_job(job):
             if mkvmerge and not reordered:
                 try:
                     progress('Appending with MKVToolNix…')
-                    append_join_clips(sources, output, mkvmerge, movies)
-                    verify_join_output(sources, output, movies, baseline, scratch)
+                    append_join_clips(staged, output, mkvmerge, movies)
+                    verify_join_output(staged, output, movies, baseline, scratch)
                 except (OSError, RuntimeError, ValueError) as error:
                     progress(f'MKVToolNix join could not be verified: {error} Trying FFmpeg stream copy.')
                     output.unlink(missing_ok=True)
             if not output.exists():
                 progress('Appending with FFmpeg stream copy…')
-                append_join_clips(sources, output, None, movies)
-                verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=True)
+                append_join_clips(staged, output, None, movies)
+                verify_join_output(staged, output, movies, baseline, scratch, restore_chapters=2)
             if extension in QUICKTIME_EXTENSIONS:
                 stage_name = f'Exporting the verified join to {extension[1:].upper()}'
                 exported = scratch / destination.name
@@ -7362,6 +8090,8 @@ def dispatch():
         run_metadata_job(sys.argv[2], sys.argv[1], edits)
     elif len(sys.argv) == 3 and sys.argv[1] == '--join':
         run_join_job(json.loads(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == '--join-check':
+        run_join_check(json.loads(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] in ('--inspect', '--queue-inspect'):
         info = queue_inspection(probe(sys.argv[2]), sys.argv[2])
         print(json.dumps(info if sys.argv[1] == '--queue-inspect' else info['capabilities']))
