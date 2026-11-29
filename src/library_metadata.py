@@ -312,6 +312,44 @@ def write_mp4_characteristics(path, characteristics):
         file.truncate()
 
 
+# The standard role box that records commentary. FFmpeg reads it from MOV but writes it only to MP4.
+COMMENTARY_ROLE = b'kind', bytes(4) + b'urn:mpeg:dash:role:2011\0commentary\0'
+
+
+# Mark commentary tracks in an expandable staged movie index.
+def write_commentary_roles(path, ids):
+    with Path(path).open('r+b') as file:
+        offset, at_end, movie = mp4_movie_index(file)
+        if not at_end:
+            raise ValueError('Track roles require a staged tail movie index.')
+        found = set()
+        for index, (kind, payload) in enumerate(movie):
+            if kind != b'trak':
+                continue
+            track = list(atoms(payload))
+            track_id, _ = mp4_track_header(track)
+            if track_id not in ids:
+                continue
+            found.add(track_id)
+            users = [i for i, (child, _) in enumerate(track) if child == b'udta']
+            if len(users) > 1:
+                raise ValueError('Multiple MP4 track user data boxes.')
+            tags = list(atoms(track[users[0]][1])) if users else []
+            if COMMENTARY_ROLE not in tags:
+                tags.append(COMMENTARY_ROLE)
+            user = b'udta', encode_boxes(tags)
+            if users:
+                track[users[0]] = user
+            else:
+                track.append(user)
+            movie[index] = kind, encode_boxes(track)
+        if found != ids:
+            raise ValueError('Could not match the commentary tracks.')
+        file.seek(offset)
+        file.write(box(b'moov', encode_boxes(movie)))
+        file.truncate()
+
+
 # Replace the audio fallback references while preserving other track relationships.
 def write_mp4_fallbacks(path, links):
     # Editing a tail index leaves all existing media chunk offsets intact.

@@ -328,6 +328,10 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
                 # Matroska PCM often records only a channel count. Naming plain mono or stereo changes nothing.
                 if output.get(field) == {1: 'mono', 2: 'stereo'}.get(source.get('channels')):
                     continue
+                # MP4 and MOV must name surround PCM. The standard name keeps every channel in order.
+                if (str(source.get('codec_name', '')).startswith('pcm_')
+                        and output.get(field) == {6: '5.1', 8: '7.1'}.get(source.get('channels'))):
+                    continue
             if source.get(field) != output.get(field):
                 raise RuntimeError(f'{prefix} changed its {field.replace("_", " ")}.')
         tags = user_tags(output)
@@ -631,6 +635,30 @@ def delayed_aac_start(source, stream):
     return None
 
 
+# Dolby audio in MKV can open with lead-in samples that players skip, which makes the track
+# start a few milliseconds in. Return what MP4 and MOV need to keep that skip.
+def delayed_dolby_start(source, stream):
+    start = Fraction(stream.get('start_time') or '0')
+    if start <= 0:
+        return None
+    data = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
+                          '-read_intervals', '%+#1', '-show_packets',
+                          '-show_entries', 'packet=pts_time:packet_side_data=skip_samples',
+                          '-of', 'json', str(source)))
+    packets = data.get('packets', [])
+    if not packets:
+        return None
+    skipped = next((item['skip_samples'] for item in packets[0].get('side_data_list', ())
+                    if item.get('skip_samples')), None)
+    if not skipped:
+        return None
+    priming = Fraction(skipped, int(stream['sample_rate']))
+    # The skip must account for the whole offset. Any other delay is left for verification to report.
+    if abs(Fraction(packets[0].get('pts_time') or '0') + priming - start) > Fraction(2, 1000):
+        return None
+    return start, priming
+
+
 # Verify timing and boundaries of re-encoded audio before accepting a companion.
 def verify_contiguous_audio(path, stream):
     command = (tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
@@ -789,6 +817,16 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     if replace_revision is None and (destination.exists() or destination.is_symlink()):
         raise RuntimeError('That output already exists. Choose a new name.')
     before = probe(source)
+    plain_chapters = None
+    if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv') and (tools := matroska_chapter_tools()):
+        tree = read_matroska_chapters(source, tools[0])
+        if lines := left_out_of_plain_list(tree):
+            if not confirm_plain_chapters(lines, extension):
+                raise RuntimeError('Cancelled. MP4 and MOV would leave out ' + ', '.join(lines)
+                                   + '. Choose MKV to keep them.')
+            plain_chapters = plain_chapter_list(tree, Fraction(before['format'].get('duration') or 0))
+            before['chapters'] = plain_chapters
+            report('Keeping the main chapter list only. Left out: ' + ', '.join(lines) + '.')
     if replace_revision is not None and not same_container(before, extension):
         raise RuntimeError('Replacement requires the same input and output container.')
     cea_formats = (708, 608) if cea_companions is True else tuple(cea_companions or ())
@@ -828,6 +866,12 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     chapter_indices = chapter_index_streams(source, before)
     if chapter_indices:
         report(f'Rebuilding the QuickTime chapter index from {len(before["chapters"])} chapters.')
+    if extension in QUICKTIME_EXTENSIONS:
+        for stream in before['streams']:
+            if (str(stream.get('codec_name', '')).startswith('pcm_') and (stream.get('channels') or 0) in (6, 8)
+                    and stream.get('channel_layout') in (None, 'unknown')):
+                report(f'Track {stream["index"] + 1} does not name its speakers. It will be labelled as standard '
+                       f'{"5.1" if stream["channels"] == 6 else "7.1"} with the channel order unchanged.')
     excluded = {stream['index'] for stream in before['streams']
                 if exclude_subtitles and (stream['codec_type'] == 'subtitle'
                                           or stream.get('codec_tag_string') in {'c608', 'c708'})}
@@ -1139,7 +1183,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             hdr_inputs[index] = next_input + position
             command.extend(('-i', str(hdr_staged[index]['path'])))
         restore_dovi = extension in QUICKTIME_EXTENSIONS and bool(hdr_staged)
-        command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', '0', '-map_metadata', '0', '-c', 'copy'))
+        chapter_input = '0'
+        if plain_chapters is not None:
+            listing = Path(stage) / 'plain-chapters.ffmeta'
+            write_chapter_metadata(listing, [(chapter, Fraction(0)) for chapter in plain_chapters])
+            chapter_input = str(command.count('-i'))
+            command.extend(('-f', 'ffmetadata', '-i', str(listing)))
+        command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', chapter_input,
+                        '-map_metadata', '0', '-c', 'copy'))
         if extension in QUICKTIME_EXTENSIONS:
             # The selected muxer writes ftyp. Do not duplicate the source brand in mdta.
             for key in ('major_brand', 'minor_version', 'compatible_brands'):
@@ -1184,8 +1235,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             if codec is None and extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv'):
                 if stream.get('codec_name') == 'alac':
                     command.extend((f'-bsf:{index}', alac_final_packet_duration(source, stream)))
-                elif stream.get('codec_name') == 'aac':
-                    if start_edit := delayed_aac_start(source, stream):
+                elif stream.get('codec_name') in {'aac', 'ac3', 'eac3'}:
+                    find = delayed_aac_start if stream['codec_name'] == 'aac' else delayed_dolby_start
+                    if start_edit := find(source, stream):
                         audio_start_edits[index] = start_edit
             if codec == 'aac' and extension in QUICKTIME_EXTENSIONS:
                 delay = Fraction(stream.get('start_time') or '0')
@@ -1439,7 +1491,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                    if is_motion_video(original) and original.get('id')}
             stereo_video.restore_mp4_video_signals(partial, native_stereo, ids)
         if audio_start_edits:
-            report('Preserving positive AAC start offsets and encoder priming…')
+            report('Preserving positive audio start offsets and encoder lead-in…')
             staged = probe(partial)
             library.write_delayed_aac_edits(partial, {
                 int(staged['streams'][index]['id'], 0): edit for index, edit in audio_start_edits.items()
@@ -1454,7 +1506,12 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             report(f'Writing {len(links)} {extension[1:].upper()} fallback links and track characteristics…')
             finish_mp4_fallbacks(partial, links, faststart, track_characteristics,
                                  (lambda value: update_progress(0.75 + 0.05 * value)) if update_progress else None,
-                                 track_metadata=track_metadata)
+                                 track_metadata=track_metadata, commentary=[
+                                     stream['index'] for stream in expected['streams']
+                                     if extension == '.mov' and stream['disposition'].get('comment')],
+                                 languages={stream['index']: user_tags(stream).get('language', 'und')
+                                            for stream in expected['streams']
+                                            if extension == '.mov' and stream['codec_type'] != 'video'})
         colors = {len(planned) + i: ranges for i, (srt, _) in enumerate(reviewed_inputs)
                   if (ranges := reviewed_text_colors(subtitle_cues(srt, 0)))}
         converted_subrip = {index: prepared_text[stream['index']][1]
@@ -3399,7 +3456,7 @@ def quicktime_track_characteristics(track, authored=()):
 
 # Write links and characteristics to a staged index, then verify the fast-start copy.
 def finish_mp4_fallbacks(partial, links, faststart, track_characteristics, update_progress=None,
-                         track_metadata=None):
+                         track_metadata=None, commentary=(), languages=None):
     staged = probe(partial)
     ids = {stream['index']: int(stream['id'], 0) for stream in staged['streams'] if stream.get('id')}
     expected = {ids[owner]: ids[target] for owner, target in links.items()}
@@ -3414,6 +3471,14 @@ def finish_mp4_fallbacks(partial, links, faststart, track_characteristics, updat
             characteristics.setdefault(tag, set()).add(ids[index])
     if any(characteristics.values()):
         library.write_mp4_characteristics(partial, characteristics)
+    if commentary:
+        library.write_commentary_roles(partial, {ids[index] for index in commentary})
+    # FFmpeg stores some languages in MOV in an old form that cannot be read back.
+    written = {stream['index']: user_tags(stream).get('language') for stream in staged['streams']}
+    library.write_mp4_track_properties(partial, {
+        ids[index]: {'language': (subtitle_language_aliases().get(code, code), code)}
+        for index, code in (languages or {}).items()
+        if re.fullmatch(r'[a-z]{3}', code) and code != 'und' and written.get(index) != code})
     optimized = partial.parent / 'fallback-faststart.mp4'
     if update_progress:
         library.copy_with_progress([faststart, str(partial), str(optimized)], partial, optimized, update_progress)
@@ -6845,8 +6910,8 @@ def read_clip_packets(path):
 
 
 # Confirm a staged clip holds exactly the chosen source packets with unchanged relative timing.
-def verify_staged_packets(expected, staged, output_indices):
-    actual = read_clip_packets(staged)
+def verify_staged_packets(expected, staged, output_indices, actual=None):
+    actual = read_clip_packets(staged) if actual is None else actual
     delta = None
     for source_index, wanted in expected.items():
         written = actual.get(output_indices[source_index], [])
@@ -6913,6 +6978,7 @@ def trim_join_clip(source, movie, start, end, folder):
     if [join_track_signature(t) for t in result['streams']] != [join_track_signature(t) for t in tracks]:
         raise ValueError(f'{source.name}: the chosen section has different track parameters.')
     result['kept_chapter_ids'] = kept_ids
+    result['trim_window'] = (zero, until - from_time)
     return output, result
 
 
@@ -6941,9 +7007,9 @@ def is_auro_audio(track):
 
 # Say why a protected track cannot take a target format. Only unchanged 24-bit samples keep Auro-3D.
 def auro_blocker(source, track, target):
-    if not is_auro_audio(track):
+    if not is_auro_audio(track) or track.get('generated'):
         return None
-    if (is_lossless_source(track) and target['codec_name'] == 'pcm_s24le'
+    if (track.get('channels') == target.get('channels') and is_lossless_source(track) and target['codec_name'] == 'pcm_s24le'
             and str(track.get('sample_rate')) == str(target.get('sample_rate'))):
         return None
     return (f'{source.name} has Auro-3D audio, which survives only an untouched copy or '
@@ -6952,6 +7018,8 @@ def auro_blocker(source, track, target):
 
 # Conversion adds a second round of loss only when both the source and the target are lossy.
 def adds_second_loss(track, target):
+    if track.get('generated'):
+        return False
     return not target['codec_name'].startswith('pcm_') and not is_lossless_source(track)
 
 
@@ -6963,8 +7031,317 @@ def join_audio_label(track):
     return f'{JOIN_AUDIO_TARGETS.get(codec, codec.upper())} {layout}{detail}'
 
 
+# Speaker positions, used to decide whether one layout fits inside another.
+SPEAKERS = {
+    'mono': ('FC',), 'stereo': ('FL', 'FR'), '2.1': ('FL', 'FR', 'LFE'), '3.0': ('FL', 'FR', 'FC'),
+    '3.0(back)': ('FL', 'FR', 'BC'), '4.0': ('FL', 'FR', 'FC', 'BC'), 'quad': ('FL', 'FR', 'BL', 'BR'),
+    'quad(side)': ('FL', 'FR', 'SL', 'SR'), '3.1': ('FL', 'FR', 'FC', 'LFE'),
+    '5.0': ('FL', 'FR', 'FC', 'BL', 'BR'), '5.0(side)': ('FL', 'FR', 'FC', 'SL', 'SR'),
+    '4.1': ('FL', 'FR', 'FC', 'LFE', 'BC'), '5.1': ('FL', 'FR', 'FC', 'LFE', 'BL', 'BR'),
+    '5.1(side)': ('FL', 'FR', 'FC', 'LFE', 'SL', 'SR'),
+    '6.1': ('FL', 'FR', 'FC', 'LFE', 'BC', 'SL', 'SR'),
+    '7.1': ('FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'SL', 'SR'),
+}
+# FFmpeg's upmix filter returns sound this many samples late. Padding and trimming cancels it.
+SURROUND_DELAY = 2048
+
+
+def speaker_layout(track):
+    return join_track_signature(track)['channel_layout']
+
+
+# Where each of a clip's speakers goes inside a larger layout, or None when some have no place.
+def speaker_places(source, target):
+    have, want = SPEAKERS.get(source), SPEAKERS.get(target)
+    if not have or not want:
+        return None
+    if have == ('FC',):
+        return [('FC', 'c0')] if 'FC' in want else [('FL', 'c0'), ('FR', 'c0')]
+    places = []
+    for speaker in have:
+        # Side and back surrounds are the same pair when a layout has only one of them.
+        other = {'BL': 'SL', 'BR': 'SR', 'SL': 'BL', 'SR': 'BR'}.get(speaker)
+        place = speaker if speaker in want else other if other in want and other not in have else None
+        if not place:
+            return None
+        places.append((place, speaker))
+    return places
+
+
+# The filter that moves a track into the target's speakers. None means no speaker change is needed.
+# 'keep' places each speaker and leaves the rest silent. 'mix' upmixes or downmixes.
+def speaker_filter(source, target, mode):
+    old, new = speaker_layout(source), speaker_layout(target)
+    count, wanted = source.get('channels'), target.get('channels')
+    if count == wanted:
+        return None
+    if mode != 'mix':
+        places = speaker_places(old, new) if count < wanted else None
+        if places is None:
+            raise ValueError(f'{old or count} audio cannot be placed in {new or wanted} speakers unchanged. '
+                             'Choose Upmix or downmix.')
+        return f'pan={new}|' + '|'.join(f'{place}={origin}' for place, origin in places)
+    if old not in SPEAKERS or new not in SPEAKERS:
+        raise ValueError(f'The speaker layouts {old or count} and {new or wanted} cannot be mixed safely.')
+    if count > wanted or wanted <= 2:
+        return f'aresample=ochl={new}:rematrix_maxval=1.0'
+    before = ''
+    if count == 1:
+        before, old = 'aresample=ochl=stereo,', 'stereo'
+    return (f'{before}apad=pad_len={SURROUND_DELAY},surround=chl_in={old}:chl_out={new}:win_size=4096,'
+            f'atrim=start_sample={SURROUND_DELAY},asetpts=PTS-({SURROUND_DELAY}/SR/TB)')
+
+
+# Identify what a track is for, which decides the tracks it may continue.
+def track_purpose(track):
+    signature = join_track_signature(track)
+    return signature['codec_type'], signature['language'], signature['roles']
+
+
+def paired_tracks(movie):
+    return [track for track in movie['streams'] if track['codec_type'] in {'audio', 'subtitle'}]
+
+
+# Pairing needs the user's approval when clips do not hold one obvious partner for every track.
+def needs_pairing(movies):
+    lists = [sorted(map(repr, map(track_purpose, paired_tracks(movie)))) for movie in movies]
+    if any(one != lists[0] for one in lists):
+        return True
+    if len(set(lists[0])) == len(lists[0]):
+        return False
+    full = [[join_track_signature(t) for t in paired_tracks(movie)] for movie in movies]
+    return any(one != full[0] for one in full)
+
+
+# Suggest which track continues which: one column per clip, one row per output track.
+def suggest_layout(movies, durations):
+    tracks = [{t['index']: t for t in paired_tracks(movie)} for movie in movies]
+    order = sorted(range(len(movies)), key=lambda i: (-len(tracks[i]), -durations[i], i))
+    rows = []
+    for i in order:
+        unused = list(tracks[i])
+        # Exact purpose first, then a language left unstated on either side.
+        for loose in (False, True):
+            for row in rows:
+                if row['cells'][i] is not None:
+                    continue
+                kind, language, roles = row['purpose']
+
+                def fits(index):
+                    found = track_purpose(tracks[i][index])
+                    return found[0] == kind and found[2] == roles and (
+                        found[1] == language or loose and 'und' in (found[1], language))
+
+                matches = [index for index in unused if fits(index)]
+                if not matches:
+                    continue
+                channels = tracks[row['template'][0]][row['template'][1]].get('channels')
+                chosen = min(matches, key=lambda index: tracks[i][index].get('channels') != channels)
+                row['cells'][i] = chosen
+                unused.remove(chosen)
+        for index in unused:
+            row = {'type': tracks[i][index]['codec_type'], 'purpose': track_purpose(tracks[i][index]),
+                   'template': (i, index), 'cells': [None] * len(movies)}
+            row['cells'][i] = index
+            rows.append(row)
+    # A clip without its own track repeats its audio in that language, or its main track.
+    for row in rows:
+        if row['type'] != 'audio':
+            continue
+        for i, cell in enumerate(row['cells']):
+            audio = [t for t in tracks[i].values() if t['codec_type'] == 'audio']
+            if cell is not None or not audio:
+                continue
+            language = row['purpose'][1]
+            best = min(audio, key=lambda t: (
+                track_purpose(t)[1] != language, bool(track_purpose(t)[2]),
+                not t.get('disposition', {}).get('default'), t['index']))
+            row['cells'][i] = best['index']
+    rows.sort(key=lambda row: row['type'] != 'audio')
+    return rows
+
+
+def track_name(track):
+    title = user_tags(track).get('title', '')
+    language = user_tags(track).get('language', 'und')
+    detail = join_audio_label(track) if track['codec_type'] == 'audio' else track.get('codec_name', 'subtitle')
+    roles = ', '.join(role.replace('_', ' ') for role in join_track_signature(track)['roles'])
+    return ' · '.join(filter(None, (f'{track["index"] + 1}', language, detail, title, roles)))
+
+
+# Describe the suggested pairing for the app's table.
+def pairing_table(sources, movies, rows):
+    table = []
+    for row in rows:
+        i, index = row['template']
+        template = next(t for t in movies[i]['streams'] if t['index'] == index)
+        empty = 'Silence' if row['type'] == 'audio' else 'Empty track'
+        table.append({
+            'type': row['type'], 'label': track_name(template).split(' · ', 1)[1], 'template': [i, index],
+            'cells': [{'selected': -1 if cell is None else cell,
+                       'choices': [{'index': -1, 'label': empty}] + [
+                           {'index': t['index'], 'label': track_name(t)}
+                           for t in movie['streams'] if t['codec_type'] == row['type']]}
+                      for cell, movie in zip(row['cells'], movies)]})
+    return {'clips': [source.name for source in sources], 'rows': table}
+
+
+# Check the pairing the app sent back before anything is built from it.
+def read_layout(layout, movies):
+    rows = []
+    for item in layout:
+        i, index = item['template']
+        kind = item['type']
+        if kind not in {'audio', 'subtitle'} or i not in range(len(movies)) or len(item['cells']) != len(movies):
+            raise ValueError('The track pairing does not match the clip list.')
+        cells = [None if cell in (None, -1) else cell for cell in item['cells']]
+        for movie, cell in zip([*movies, movies[i]], [*cells, index]):
+            if cell is not None and not any(t['index'] == cell and t['codec_type'] == kind for t in movie['streams']):
+                raise ValueError('The track pairing names a track that does not exist.')
+        if all(cell is None for cell in cells):
+            raise ValueError('Each output track needs a source track in at least one clip.')
+        template = next(t for t in movies[i]['streams'] if t['index'] == index)
+        rows.append({'type': kind, 'purpose': track_purpose(template), 'template': (i, index), 'cells': cells})
+    rows.sort(key=lambda row: row['type'] != 'audio')
+    return rows
+
+
+# List every source track the pairing would not carry into the output.
+def unpaired_tracks(sources, movies, rows):
+    return [f'{source.name}: track {track_name(track)} is left out.'
+            for i, (source, movie) in enumerate(zip(sources, movies)) for track in paired_tracks(movie)
+            if track['index'] not in {row['cells'][i] for row in rows}]
+
+
+# Silence is made in the output track's own format where this app can write it, else in PCM.
+def silence_format(template):
+    if template.get('codec_name') in JOIN_AUDIO_TARGETS and not has_object_audio(template):
+        return template
+    return dict(template, codec_name='pcm_s24le', profile=None, bit_rate=None, bits_per_raw_sample=None,
+                extradata_hash=None)
+
+
+# Describe each clip as it will look once its tracks are in the output order.
+def planned_clip(movies, rows, number):
+    movie = movies[number]
+    streams = [dict(track) for track in movie['streams'] if track['codec_type'] == 'video']
+    for row in rows:
+        i, index = row['template']
+        template = next(t for t in movies[i]['streams'] if t['index'] == index)
+        cell = row['cells'][number]
+        if cell is None:
+            track = dict(silence_format(template) if row['type'] == 'audio' else template, generated=True)
+            track.pop('auro', None)
+        else:
+            track = dict(next(t for t in movie['streams'] if t['index'] == cell))
+        # Every clip's track takes the output track's language, title and purpose.
+        tags = {key: value for key, value in track.get('tags', {}).items()
+                if key.lower() not in {'language', 'title'}}
+        tags.update({key: value for key, value in template.get('tags', {}).items()
+                     if key.lower() in {'language', 'title'}})
+        track.update(tags=tags, disposition=dict(template.get('disposition', {})), source_index=cell)
+        streams.append(track)
+    for position, track in enumerate(streams):
+        track.update(index=position, slot=position)
+    return dict(movie, streams=streams)
+
+
+def mark_slots(movie):
+    for position, track in enumerate(movie['streams']):
+        track['slot'] = position
+    return movie
+
+
+# Write one clip with its tracks in the output order, adding silence and empty subtitle tracks.
+def arrange_join_clip(number, sources, staged, movies, rows, folder):
+    movie, source = movies[number], staged[number]
+    planned = planned_clip(movies, rows, number)
+    folder.mkdir()
+    output = folder / f'{sources[number].stem}.mkv'
+    before = read_clip_packets(source)
+    # A track can be empty, such as subtitles that all fall outside a chosen section.
+    for track in movie['streams']:
+        before.setdefault(track['index'], [])
+    video = next(t for t in movie['streams'] if is_motion_video(t))
+    start = min(p['pts'] for p in before[video['index']])
+    length = max(p['pts'] + p['duration'] for p in before[video['index']]) - start
+    command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(source)]
+    inputs, mapping, options = 1, [], []
+    copied = {}
+    videos = [t for t in movie['streams'] if t['codec_type'] == 'video']
+    for position, track in enumerate(planned['streams']):
+        row = None if position < len(videos) else rows[position - len(videos)]
+        cell = videos[position]['index'] if row is None else row['cells'][number]
+        options.extend((f'-c:{position}', 'copy'))
+        if cell is not None:
+            mapping.extend(('-map', f'0:{cell}'))
+            copied[position] = cell
+            original = next(t for t in movie['streams'] if t['index'] == cell)
+        else:
+            i, index = row['template']
+            original = next(t for t in movies[i]['streams'] if t['index'] == index)
+            if row['type'] == 'subtitle':
+                command.extend(('-i', str(staged[i])))
+                mapping.extend(('-map', f'{inputs}:{index}'))
+                options.extend((f'-bsf:{position}', 'noise=drop=1'))
+            else:
+                layout = speaker_layout(track) or f'{track["channels"]}c'
+                command.extend(('-itsoffset', str(float(start)), '-f', 'lavfi', '-t', str(float(length)), '-i',
+                                f'anullsrc=r={track["sample_rate"]}:cl={layout}'))
+                mapping.extend(('-map', f'{inputs}:a:0'))
+                options.extend((f'-c:{position}', track['codec_name']))
+                if rate := JOIN_DOLBY_BIT_RATES.get(track['codec_name']):
+                    options.extend((f'-b:{position}', str(rate)))
+                    for name, value in read_dolby_settings(staged[i], original).items():
+                        options.extend((f'-{name}:{position}', str(value)))
+            inputs += 1
+        flags = '+'.join(key for key, value in track.get('disposition', {}).items() if value)
+        options.extend((f'-disposition:{position}', flags or '0'))
+        for key in ('language', 'title'):
+            if row is not None:
+                options.extend((f'-metadata:s:{position}', f'{key}={user_tags(track).get(key, "")}'))
+    run(*command, *mapping, *options, '-map_metadata', '0', '-map_chapters', '0',
+        *stale_statistic_options(planned['streams']), str(output))
+    # A source track used twice is checked once for each place it was copied to.
+    expected = {}
+    for position, cell in copied.items():
+        expected.setdefault(cell, []).append(position)
+    after = read_clip_packets(output)
+    for turn in range(max(map(len, expected.values()))):
+        chosen = {cell: places[turn] for cell, places in expected.items() if turn < len(places)}
+        if turn:
+            chosen[video['index']] = expected[video['index']][0]
+        verify_staged_packets({cell: before[cell] for cell in chosen}, output, chosen, after)
+    result = mark_slots(join_probe(output))
+    if len(result['streams']) != len(planned['streams']):
+        raise ValueError(f'{sources[number].name}: the arranged clip has the wrong number of tracks.')
+    for wanted, written in zip(planned['streams'], result['streams']):
+        keys = ('codec_type', 'codec_name', 'language', 'roles') + (
+            ('channels', 'sample_rate') if wanted['codec_type'] == 'audio' else ())
+        old, new = join_track_signature(wanted), join_track_signature(written)
+        if any(old[key] != new[key] for key in keys):
+            raise ValueError(f'{sources[number].name}: an arranged track does not have the planned format or language.')
+        if wanted.get('generated'):
+            written['generated'] = True
+    result.update({key: movie[key] for key in ('kept_chapter_ids', 'trim_window') if key in movie})
+    return output, result
+
+
+# A track may continue only the track in the same output position once tracks have been paired.
+def same_slot(track, expected):
+    return expected.get('slot') is None or track.get('slot') == expected['slot']
+
+
+def speaker_blocker(source, track, target, mode):
+    try:
+        speaker_filter(track, target, mode)
+    except ValueError as error:
+        return f'{source.name}: {error}'
+    return None
+
+
 # Compare one clip with the reference clip. Returns track pairs to convert and the blocking differences.
-def compare_join_clip(source, movie, reference):
+def compare_join_clip(source, movie, reference, speakers='keep'):
     conversions, blocking, used = [], [], set()
     tracks, wanted = movie['streams'], reference['streams']
     if len(tracks) != len(wanted):
@@ -6973,14 +7350,15 @@ def compare_join_clip(source, movie, reference):
     pending = []
     for expected in wanted:
         signature = join_track_signature(expected)
-        match = next((t for t in tracks if t['index'] not in used and signatures[t['index']] == signature), None)
+        match = next((t for t in tracks if t['index'] not in used and signatures[t['index']] == signature
+                      and same_slot(t, expected)), None)
         if match:
             used.add(match['index'])
         else:
             pending.append((expected, signature))
     for expected, signature in pending:
         kind = signature['codec_type']
-        candidates = [t for t in tracks if t['index'] not in used and all(
+        candidates = [t for t in tracks if t['index'] not in used and same_slot(t, expected) and all(
             signatures[t['index']][key] == signature[key] for key in ('codec_type', 'language', 'roles'))]
         if len(candidates) != 1:
             blocking.append(f'{source.name} has no single {kind} track matching the other clip’s '
@@ -7003,10 +7381,7 @@ def compare_join_clip(source, movie, reference):
                             f'{expected.get("sample_rate")} Hz. Joining does not resample.')
         elif has_object_audio(track):
             blocking.append(f'{source.name} has object audio ({track.get("profile")}), which conversion would discard.')
-        elif track.get('channels') != expected.get('channels'):
-            blocking.append(f'{source.name} audio has {track.get("channels")} channels, not '
-                            f'{expected.get("channels")}. Joining does not upmix or downmix.')
-        elif blocker := auro_blocker(source, track, expected):
+        elif blocker := speaker_blocker(source, track, expected, speakers) or auro_blocker(source, track, expected):
             blocking.append(blocker)
         else:
             conversions.append((track, expected))
@@ -7014,7 +7389,7 @@ def compare_join_clip(source, movie, reference):
 
 
 # Plan one lossless PCM format for every audio track that differs between clips.
-def plan_lossless_audio(sources, movies, reference):
+def plan_lossless_audio(sources, movies, reference, speakers='keep'):
     plans = [[] for _ in movies]
     blocking = []
     for expected in movies[reference]['streams']:
@@ -7023,7 +7398,7 @@ def plan_lossless_audio(sources, movies, reference):
         wanted = join_track_signature(expected)
         found = []
         for source, movie in zip(sources, movies):
-            matches = [t for t in movie['streams'] if all(
+            matches = [t for t in movie['streams'] if same_slot(t, expected) and all(
                 join_track_signature(t)[key] == wanted[key] for key in ('codec_type', 'language', 'roles'))]
             if len(matches) != 1:
                 blocking.append(f'{source.name} has no single audio track matching the other clip’s '
@@ -7039,26 +7414,26 @@ def plan_lossless_audio(sources, movies, reference):
             blocking.append(f'The {wanted["language"]} audio tracks have different sample rates. '
                             'Joining does not resample.')
             continue
-        if len({t.get('channels') for t in found}) != 1:
-            blocking.append(f'The {wanted["language"]} audio tracks have different channel counts. '
-                            'Joining does not upmix or downmix.')
-            continue
-        if any(has_object_audio(t) for t in found):
+        if any(has_object_audio(t) for t in found if not t.get('generated')):
             blocking.append(f'The {wanted["language"]} audio includes object audio, which conversion would discard.')
             continue
         # Only sources already held in 16 bits fit in 16 bits without rounding.
-        deep = not all(t.get('codec_name') == 'pcm_s16le' for t in found)
-        target = dict(expected, codec_name=f'pcm_s{24 if deep else 16}le', profile=None, extradata_hash=None,
-                      bits_per_raw_sample=None, bit_rate=None, channel_layout=signatures[found.index(expected)]['channel_layout'],
+        deep = not all(t.get('codec_name') == 'pcm_s16le' for t in found if not t.get('generated'))
+        # Keeping speakers uses the largest layout, so nothing is squeezed. Mixing follows the majority.
+        shape = expected if speakers == 'mix' else max(found, key=lambda t: (t.get('channels') or 0, t is expected))
+        target = dict(expected, channels=shape.get('channels'), codec_name=f'pcm_s{24 if deep else 16}le', profile=None, extradata_hash=None,
+                      bits_per_raw_sample=None, bit_rate=None, channel_layout=speaker_layout(shape),
                       sample_rate=str(expected.get('sample_rate')))
         changing = [(i, track) for i, track in enumerate(found)
-                    if any(str(track.get(key)) != target[key] for key in ('codec_name', 'sample_rate'))]
-        if lines := [line for i, track in changing if (line := auro_blocker(sources[i], track, target))]:
+                    if any(str(track.get(key)) != str(target[key])
+                           for key in ('codec_name', 'sample_rate', 'channels'))]
+        if lines := [line for i, track in changing
+                     if (line := speaker_blocker(sources[i], track, target, speakers)
+                         or auro_blocker(sources[i], track, target))]:
             blocking.extend(lines)
             continue
-        for i, track in enumerate(found):
-            if any(str(track.get(key)) != target[key] for key in ('codec_name', 'sample_rate')):
-                plans[i].append((track, dict(target, index=track['index'])))
+        for i, track in changing:
+            plans[i].append((track, dict(target, index=track['index'])))
     return plans, blocking
 
 
@@ -7075,8 +7450,28 @@ def clips_by_format_coverage(movies, durations):
     return sorted(range(len(movies)), key=lambda i: (-totals[join_audio_format(movies[i])], -durations[i], i))
 
 
+def speaker_note(track, target, mode):
+    old, new = track.get('channels'), target.get('channels')
+    if old == new:
+        return ''
+    if mode != 'mix':
+        return ', placed in the matching speakers with the others silent'
+    return ', upmixed' if old < new else ', downmixed'
+
+
+# Say whether the speaker choice could change the result: one output track has differing speaker counts.
+def speakers_differ(movies):
+    counts = {}
+    for movie in movies:
+        for track in movie['streams']:
+            if track['codec_type'] == 'audio':
+                key = track.get('slot'), track_purpose(track)
+                counts.setdefault(key, set()).add(track.get('channels'))
+    return any(len(found) > 1 for found in counts.values())
+
+
 # Describe the differences and the safe choices before anything is written.
-def check_join_clips(sources, movies, durations):
+def check_join_clips(sources, movies, durations, speakers='keep'):
     first = [join_track_signature(track) for track in movies[0]['streams']]
     try:
         for source, movie in zip(sources[1:], movies[1:]):
@@ -7098,7 +7493,7 @@ def check_join_clips(sources, movies, durations):
     for reference in order:
         changes, blocked = [], []
         for i, (source, movie) in enumerate(zip(sources, movies)):
-            conversions, blocking = compare_join_clip(source, movie, movies[reference])
+            conversions, blocking = compare_join_clip(source, movie, movies[reference], speakers)
             blocked.extend(blocking)
             changes.extend((i, track, target) for track, target in conversions)
         if blocked:
@@ -7117,7 +7512,7 @@ def check_join_clips(sources, movies, durations):
             rate = JOIN_DOLBY_BIT_RATES.get(target['codec_name'])
             produced = dict(target, bit_rate=rate) if rate else target
             summary.append(f'{sources[i].name}: {join_audio_label(track)} → {join_audio_label(produced)} '
-                           f'({clip_time_label(durations[i])} re-encoded)')
+                           f'({clip_time_label(durations[i])} re-encoded{speaker_note(track, target, speakers)})')
         if any(target['codec_name'] in JOIN_DOLBY_BIT_RATES for _, _, target in changes):
             summary.append('Copies the matched clip’s fixed Dolby settings. Dynamic range instructions '
                            '(compr and dynrng) are not created for converted audio.')
@@ -7131,14 +7526,14 @@ def check_join_clips(sources, movies, durations):
         matches.append(option)
         if join_audio_format(movies[reference]) == join_audio_format(movies[majority]) and not warning:
             majority_option = option
-    plans, blocked = plan_lossless_audio(sources, movies, majority)
+    plans, blocked = plan_lossless_audio(sources, movies, majority, speakers)
     pcm_option = None
     if any(plans) and not blocked:
         lines, added = [], 0
         for i, conversions in enumerate(plans):
             for track, target in conversions:
                 lines.append(f'{sources[i].name}: {join_audio_label(track)} → {join_audio_label(target)} '
-                             f'({clip_time_label(durations[i])})')
+                             f'({clip_time_label(durations[i])}{speaker_note(track, target, speakers)})')
                 added += pcm_bytes(target, durations[i])
         pcm_option = {'reference': LOSSLESS_AUDIO, 'label': 'Convert to lossless PCM', 'recommended': False,
                       'detail': '\n'.join(lines + [
@@ -7156,7 +7551,8 @@ def check_join_clips(sources, movies, durations):
             best['recommended'] = True
             options.sort(key=lambda option: not option['recommended'])
         differences = options[0]['detail'].split('\n')
-    return {'ready': False, 'differences': differences, 'options': options}
+    return {'ready': False, 'differences': differences, 'options': options,
+            'askSpeakers': speakers_differ(movies)}
 
 
 def pcm_bytes(track, seconds):
@@ -7193,10 +7589,10 @@ def first_decoded_time(path, index):
 
 
 # Stream one decoded audio track as raw samples.
-def decoded_samples(path, index, track, codec):
+def decoded_samples(path, index, track, codec, filters=None):
     command = (tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin',
                *full_range_decode_options([dict(track, index=index)]), '-i', str(path),
-               '-map', f'0:{index}', '-c:a', codec, '-f', codec.removeprefix('pcm_'), 'pipe:1')
+               '-map', f'0:{index}', *(('-af', filters) if filters else ()), '-c:a', codec, '-f', codec.removeprefix('pcm_'), 'pipe:1')
     with tempfile.TemporaryFile() as errors:
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as process:
             try:
@@ -7278,7 +7674,7 @@ def read_dolby_settings(path, track):
 
 
 # Re-encode only the approved audio tracks of one clip and prove everything else was copied.
-def convert_join_audio(source, movie, conversions, reference_path, folder):
+def convert_join_audio(source, movie, conversions, reference_path, folder, speakers='keep'):
     tracks = movie['streams']
     folder.mkdir()
     output = folder / f'{source.stem}.mkv'
@@ -7290,9 +7686,10 @@ def convert_join_audio(source, movie, conversions, reference_path, folder):
     targets = {track['index']: target for track, target in conversions}
     before = read_clip_packets(source)
     video_index = next(track['index'] for track in tracks if is_motion_video(track))
-    fills, starts, wanted_settings = {}, {}, {}
+    fills, starts, wanted_settings, mixes = {}, {}, {}, {}
     for track, target in conversions:
         index = track['index']
+        mixes[index] = speaker_filter(track, target, speakers)
         if str(track.get('sample_rate')) != str(target['sample_rate']):
             raise ValueError(f'{source.name}: Joining does not change the audio sample rate.')
         if not target['codec_name'].startswith('pcm_'):
@@ -7316,8 +7713,9 @@ def convert_join_audio(source, movie, conversions, reference_path, folder):
                         f'-ac:{number}', str(target['channels'])))
         if layout:
             command.extend((f'-channel_layout:{number}', layout))
-        if track['index'] in fills:
-            command.extend((f'-filter:{number}', fills[track['index']][1]))
+        index = track['index']
+        if chain := [step for step in (mixes[index], fills[index][1] if index in fills else None) if step]:
+            command.extend((f'-filter:{number}', ','.join(chain)))
         note = ''
         rate = JOIN_DOLBY_BIT_RATES.get(codec)
         if rate:
@@ -7367,8 +7765,13 @@ def convert_join_audio(source, movie, conversions, reference_path, folder):
             if abs(wanted - found) > Fraction(2, 1000):
                 raise ValueError(f'{source.name}: the converted audio changed sync with the video.')
             width = int(codec[5:7]) // 8 * int(target['channels'])
-            verify_filled_samples(decoded_samples(source, index, original, codec),
+            verify_filled_samples(decoded_samples(source, index, original, codec, mixes[index]),
                                   decoded_samples(output, positions[index], written, codec), lead * width)
+    for position, track in enumerate(tracks):
+        for key in ('slot', 'generated'):
+            if key in track:
+                result['streams'][position][key] = track[key]
+    result.update({key: movie[key] for key in ('kept_chapter_ids', 'trim_window') if key in movie})
     return output, result
 
 
@@ -7383,6 +7786,9 @@ def align_join_tracks(source, movie, baseline):
     aligned = []
     for slot, expected in enumerate(baseline, 1):
         matches = [track for track, actual in zip(tracks, signatures) if actual == expected]
+        # Paired clips are already in output order, even when two tracks look alike.
+        if len(matches) > 1 and signatures[slot - 1] == expected:
+            matches = [tracks[slot - 1]]
         if not matches:
             closest = min(signatures, key=lambda actual: sum(
                 actual[field] != value for field, value in expected.items()))
@@ -7573,7 +7979,9 @@ def chapter_text_values(tree, intended):
     if next(intended.iter('ChapLanguageIETF'), None) is not None:
         tags.add('ChapLanguageIETF')
     # Compare chapter by chapter. MKVToolNix may write the fields inside a chapter in another order.
-    return [sorted((node.tag, (node.text or '').strip()) for node in atom.iter() if node.tag in tags)
+    # It also adds "undetermined" as the standard language code to chapters that have none.
+    return [sorted((node.tag, (node.text or '').strip()) for node in atom.iter() if node.tag in tags
+                   and (node.tag, (node.text or '').strip()) != ('ChapLanguageIETF', 'und'))
             for atom in (list(tree.iter('ChapterAtom')) or [tree])]
 
 
@@ -7587,15 +7995,11 @@ def write_matroska_chapters(path, root, tools, scratch):
         raise ValueError('The chapter names, languages or identifiers could not be verified.')
 
 
-# Name the chapter structures a join cannot yet carry. Flattening them would silently lose data.
+# Name the chapter structures a join cannot carry. Their meaning depends on one file's own timeline.
 def unjoinable_chapters(root):
     if root is None:
         return []
     found = []
-    if len(root.findall('EditionEntry')) > 1:
-        found.append('more than one chapter edition')
-    if root.find('EditionEntry/ChapterAtom//ChapterAtom') is not None:
-        found.append('nested chapters')
     if any((node.text or '').strip() == '1' for node in root.iter('EditionFlagOrdered')):
         found.append('ordered chapters')
     if any(next(root.iter(tag), None) is not None for tag in ('ChapterSegmentUID', 'ChapterTrack', 'ChapProcess')):
@@ -7603,14 +8007,228 @@ def unjoinable_chapters(root):
     return found
 
 
+# Read each MKV clip's own chapter document, refusing structures a join cannot carry.
 def check_joinable_chapters(sources):
     if not (tools := matroska_chapter_tools()):
-        return
+        return [None] * len(sources)
+    trees = []
     for source in sources:
-        if source.suffix.lower() == '.mkv':
-            if found := unjoinable_chapters(read_matroska_chapters(source, tools[0])):
-                raise ValueError(f'{source.name} has {" and ".join(found)}, which Joining cannot keep yet. '
-                                 'Nothing was written.')
+        tree = read_matroska_chapters(source, tools[0]) if source.suffix.lower() == '.mkv' else None
+        if found := unjoinable_chapters(tree):
+            raise ValueError(f'{source.name} has {" and ".join(found)}, which Joining cannot keep. '
+                             'Nothing was written.')
+        trees.append(tree)
+    return trees
+
+
+# Several chapter sets, or chapters inside chapters. FFmpeg cannot carry either.
+def has_chapter_structure(root):
+    return root is not None and (len(root.findall('EditionEntry')) > 1
+                                 or root.find('EditionEntry/ChapterAtom//ChapterAtom') is not None)
+
+
+def main_edition(root):
+    editions = root.findall('EditionEntry')
+    return next((e for e in editions if (e.findtext('EditionFlagDefault') or '').strip() == '1'), editions[0])
+
+
+def chapter_seconds(text):
+    return parse_clip_time(text)
+
+
+# Say what a single plain chapter list, as in MP4 and MOV, cannot hold.
+def left_out_of_plain_list(root):
+    if root is None:
+        return []
+    found = []
+    if extra := len(root.findall('EditionEntry')) - 1:
+        found.append(f'{extra} other chapter set(s)')
+    if root.findall('EditionEntry'):
+        main = main_edition(root)
+        if nested := len(list(main.iter('ChapterAtom'))) - len(main.findall('ChapterAtom')):
+            found.append(f'{nested} chapter(s) inside other chapters')
+        if (main.findtext('EditionFlagOrdered') or '').strip() == '1':
+            found.append('the ordered playback sequence')
+    if any(next(root.iter(tag), None) is not None for tag in ('ChapterSegmentUID', 'ChapterTrack', 'ChapProcess')):
+        found.append('chapter links to other files, tracks or commands')
+    return found
+
+
+# Keep only the top level of the main chapter set.
+def plain_chapter_document(root):
+    document = ElementTree.Element('Chapters')
+    source = main_edition(root)
+    edition = ElementTree.SubElement(document, 'EditionEntry')
+    edition.extend(deepcopy(node) for node in source if node.tag != 'ChapterAtom')
+    for original in source.findall('ChapterAtom'):
+        atom = deepcopy(original)
+        for child in atom.findall('ChapterAtom'):
+            atom.remove(child)
+        edition.append(atom)
+    return document
+
+
+# Describe the main set's top level the way FFprobe describes chapters.
+def plain_chapter_list(root, duration):
+    atoms = main_edition(root).findall('ChapterAtom')
+    chapters = []
+    for position, atom in enumerate(atoms):
+        start = chapter_seconds(atom.findtext('ChapterTimeStart'))
+        end = atom.findtext('ChapterTimeEnd')
+        if end:
+            end = chapter_seconds(end)
+        else:
+            end = (chapter_seconds(atoms[position + 1].findtext('ChapterTimeStart'))
+                   if position + 1 < len(atoms) else duration)
+        title = atom.findtext('ChapterDisplay/ChapterString')
+        chapters.append({'id': int(atom.findtext('ChapterUID') or position + 1), 'time_base': '1/1000000000',
+                         'start': round(start * 1_000_000_000), 'end': round(end * 1_000_000_000),
+                         'start_time': f'{float(start):.6f}', 'end_time': f'{float(end):.6f}',
+                         'tags': {'title': title} if title else {}})
+    return chapters
+
+
+# Move one level of chapters, and those inside them, onto the joined timeline.
+def shifted_atoms(atoms, offset, length, shift, limit):
+    moved = []
+    for position, atom in enumerate(atoms):
+        start = chapter_seconds(atom.findtext('ChapterTimeStart'))
+        end = atom.findtext('ChapterTimeEnd')
+        if end:
+            end = chapter_seconds(end)
+        elif position + 1 < len(atoms):
+            end = chapter_seconds(atoms[position + 1].findtext('ChapterTimeStart'))
+        else:
+            end = limit
+        first, last = max(start - offset, Fraction(0)), end - offset
+        if length is not None:
+            last = min(last, length)
+        if last - first <= Fraction(2, 1000):
+            continue
+        result = deepcopy(atom)
+        for child in result.findall('ChapterAtom'):
+            result.remove(child)
+        for tag, value in (('ChapterTimeStart', first + shift), ('ChapterTimeEnd', last + shift)):
+            element = result.find(tag)
+            if element is None:
+                element = ElementTree.SubElement(result, tag)
+            element.text = chapter_clock(value)
+        result.extend(shifted_atoms(atom.findall('ChapterAtom'), offset, length, shift, end))
+        moved.append(result)
+    return moved
+
+
+def added_atom(title, start, end):
+    atom = ElementTree.Element('ChapterAtom')
+    for tag, value in (('ChapterTimeStart', start), ('ChapterTimeEnd', end)):
+        ElementTree.SubElement(atom, tag).text = chapter_clock(value)
+    display = ElementTree.SubElement(atom, 'ChapterDisplay')
+    ElementTree.SubElement(display, 'ChapterString').text = title
+    ElementTree.SubElement(display, 'ChapterLanguage').text = 'und'
+    return atom
+
+
+# Combine chapter sets by position. A clip with fewer sets contributes its main set to the rest.
+# A window is the (start, length) taken from a trimmed clip, in the original clip's own time.
+def joined_edition_document(trees, windows, shifts, bounds):
+    count = max((len(tree.findall('EditionEntry')) for tree in trees if tree is not None), default=0)
+    document = ElementTree.Element('Chapters')
+    used, editions_used, default_used = set(), set(), False
+
+    def unique(element, tag, seen):
+        identifier = element.find(tag)
+        if identifier is None:
+            identifier = ElementTree.SubElement(element, tag)
+        value = int(identifier.text or 0)
+        while not value or value in seen:
+            value = int.from_bytes(os.urandom(7), 'big')
+        identifier.text = str(value)
+        seen.add(value)
+
+    for number in range(count):
+        edition = ElementTree.SubElement(document, 'EditionEntry')
+        header = next(tree.findall('EditionEntry')[number] for tree in trees
+                      if tree is not None and len(tree.findall('EditionEntry')) > number)
+        edition.extend(deepcopy(node) for node in header if node.tag != 'ChapterAtom')
+        unique(edition, 'EditionUID', editions_used)
+        flag = edition.find('EditionFlagDefault')
+        if flag is not None and (flag.text or '').strip() == '1':
+            if default_used:
+                flag.text = '0'
+            default_used = True
+        parts = []
+        for i, tree in enumerate(trees):
+            if tree is None or not tree.findall('EditionEntry'):
+                parts.append([])
+                continue
+            editions = tree.findall('EditionEntry')
+            chosen = editions[number] if number < len(editions) else main_edition(tree)
+            offset, length = windows[i]
+            shift = shifts[i]
+            parts.append(shifted_atoms(chosen.findall('ChapterAtom'), offset, length, shift,
+                                       offset + (length if length is not None else bounds[i][1] - shift)))
+        previous = Fraction(0)
+        for i, atoms in enumerate(parts):
+            if atoms:
+                start = chapter_seconds(atoms[0].findtext('ChapterTimeStart'))
+                if i == 0 and start >= 1:
+                    edition.append(added_atom('Opening', Fraction(0), start))
+            else:
+                start = max(bounds[i][0] if i else Fraction(0), previous)
+                if i + 1 == len(parts):
+                    name, end = 'Closing' if i else 'Opening', bounds[i][1]
+                else:
+                    name = 'Opening' if not i else f'Part {i + 1}'
+                    following = parts[i + 1]
+                    end = (chapter_seconds(following[0].findtext('ChapterTimeStart'))
+                           if following else bounds[i + 1][0])
+                atoms = [added_atom(name, start, end)]
+            for atom in atoms:
+                for inner in atom.iter('ChapterAtom'):
+                    unique(inner, 'ChapterUID', used)
+                edition.append(atom)
+            previous = chapter_seconds(atoms[-1].findtext('ChapterTimeEnd'))
+    return document
+
+
+# Everything a joined chapter document must keep, including which chapter sits inside which.
+def chapter_outline(root, intended):
+    ietf = next(intended.iter('ChapLanguageIETF'), None) is not None
+
+    def text(element, tag, default=''):
+        return (element.findtext(tag) or default).strip()
+
+    def atom(element):
+        times = tuple(round(chapter_seconds(text(element, tag, '0')) * 1000)
+                      for tag in ('ChapterTimeStart', 'ChapterTimeEnd'))
+        names = tuple(sorted(
+            (text(d, 'ChapterString'), text(d, 'ChapterLanguage', 'eng'),
+             text(d, 'ChapLanguageIETF').replace('und', '') if ietf else '')
+            for d in element.findall('ChapterDisplay')))
+        return (times, text(element, 'ChapterUID'), text(element, 'ChapterFlagHidden', '0'),
+                text(element, 'ChapterFlagEnabled', '1'), names,
+                tuple(map(atom, element.findall('ChapterAtom'))))
+
+    return [(text(edition, 'EditionUID'), text(edition, 'EditionFlagDefault', '0'),
+             text(edition, 'EditionFlagHidden', '0'),
+             tuple(sorted((node.findtext('EditionString') or '').strip()
+                          for node in edition.findall('EditionDisplay'))),
+             tuple(map(atom, edition.findall('ChapterAtom'))))
+            for edition in root.findall('EditionEntry')]
+
+
+def write_edition_document(path, document, tools, scratch):
+    write_matroska_chapters(path, document, tools, scratch)
+    if chapter_outline(read_matroska_chapters(path, tools[0]), document) != chapter_outline(document, document):
+        raise ValueError('The chapter sets or nested chapters could not be verified.')
+
+
+def confirm_plain_chapters(lines, extension):
+    message = (f'{extension[1:].upper()} holds one plain chapter list. These will be left out:\n\n'
+               + '\n'.join(lines) + '\n\nThe main chapter set\'s top level is kept. Continue?')
+    return dialog('return button returned of (display dialog (item 1 of argv) '
+                  'buttons {"Cancel", "Continue"} default button "Cancel" cancel button "Cancel")',
+                  message) == 'Continue'
 
 
 # Put the source's own chapter document back on a copied MKV, applying any approved renaming.
@@ -7683,23 +8301,27 @@ def joined_chapter_document(expected, written, sources, source_ids, movies, extr
 
 # Restore chapter identities and offsets for the joined clip timeline.
 def restore_join_chapters(output, expected):
-    # Protect text before inserting it into the output subtitle representation.
+    metadata = output.parent / 'joined-chapters.ffmeta'
+    write_chapter_metadata(metadata, expected)
+    revised = output.parent / 'with-chapters.mkv'
+    run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(output),
+        '-f', 'ffmetadata', '-i', str(metadata), '-map', '0', '-map_chapters', '1',
+        '-c', 'copy', str(revised))
+    revised.replace(output)
+
+
+# Write chapters in FFmpeg's metadata form, each moved by its own offset.
+def write_chapter_metadata(path, expected):
     def escape(value):
         return re.sub(r'([\\=;#\n])', r'\\\1', value)
 
-    metadata = output.parent / 'joined-chapters.ffmeta'
     lines = [';FFMETADATA1']
     for chapter, shift in expected:
         start, end = (round((Fraction(chapter[key]) + shift) * 1_000_000)
                       for key in ('start_time', 'end_time'))
         lines.extend(('[CHAPTER]', 'TIMEBASE=1/1000000', f'START={start}', f'END={end}'))
         lines.extend(f'{escape(key)}={escape(value)}' for key, value in user_tags(chapter).items())
-    metadata.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    revised = output.parent / 'with-chapters.mkv'
-    run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(output),
-        '-f', 'ffmetadata', '-i', str(metadata), '-map', '0', '-map_chapters', '1',
-        '-c', 'copy', str(revised))
-    revised.replace(output)
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
 # List every chapter the joined file should have. If any clip has chapters, a clip without
@@ -7735,12 +8357,14 @@ def added_chapter(title, start, end):
 
 
 # Verify tracks, packets and chapters before publishing the join.
-def verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=0):
+def verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=0, check_chapters=True):
     movie = join_probe(output)
     if [join_track_signature(track) for track in movie['streams']] != baseline:
         raise ValueError('The joined MKV has different track parameters or roles.')
     progress('Checking every packet, clip order and within-clip sync…')
     shifts, bounds = verify_join_packets(sources, output, movies, scratch)
+    if not check_chapters:
+        return shifts, bounds
     expected = join_chapter_plan(movies, shifts, bounds)
     written = movie.get('chapters', [])
     matches = len(written) == len(expected) and not any(
@@ -7835,6 +8459,22 @@ def read_join_inputs(sources):
     return movies
 
 
+def check_video_counts(sources, movies):
+    counts = [sum(t['codec_type'] == 'video' for t in movie['streams']) for movie in movies]
+    for source, count in zip(sources, counts):
+        if count != counts[0]:
+            raise ValueError(f'{source.name} has {count} video track(s). The first clip has {counts[0]}.')
+
+
+# Say what an MP4 or MOV output would leave out of any clip's chapters.
+def join_chapter_notices(job, sources, trees):
+    extension = Path(job.get('destination') or '').suffix.lower()
+    if extension not in QUICKTIME_EXTENSIONS:
+        return []
+    return [f'{source.name}: {extension[1:].upper()} leaves out {", ".join(lines)}.'
+            for source, tree in zip(sources, trees) if (lines := left_out_of_plain_list(tree))]
+
+
 # Report whether the clips can be joined as they are, without writing any media.
 def run_join_check(job):
     log_path, handler = start_run_log()
@@ -7842,8 +8482,9 @@ def run_join_check(job):
         sources = [Path(path).resolve(strict=True) for path in job['sources']]
         trims = join_job_trims(job, len(sources))
         movies = read_join_inputs(sources)
-        check_joinable_chapters(sources)
+        trees = check_joinable_chapters(sources)
         mark_auro_clips(job, movies)
+        notices = join_chapter_notices(job, sources, trees)
         durations = []
         for movie, (start, end) in zip(movies, trims):
             length = Fraction(movie['format'].get('duration') or 0)
@@ -7852,7 +8493,19 @@ def run_join_check(job):
                          if is_motion_video(t) and t.get('avg_frame_rate') not in (None, '0/0')), Fraction(25))
             start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in (start, end))
             durations.append(max(Fraction(0), min(end if end is not None else length, length) - (start or 0)))
-        print('MEEDYA_JOIN_CHECK=' + json.dumps(check_join_clips(sources, movies, durations)), flush=True)
+        result = {'ready': False, 'differences': [], 'options': []}
+        if job.get('layout') is None and needs_pairing(movies):
+            check_video_counts(sources, movies)
+            result['pairing'] = pairing_table(sources, movies, suggest_layout(movies, durations))
+        else:
+            if job.get('layout') is not None:
+                check_video_counts(sources, movies)
+                rows = read_layout(job['layout'], movies)
+                notices.extend(unpaired_tracks(sources, movies, rows))
+                movies = [planned_clip(movies, rows, i) for i in range(len(movies))]
+            result = check_join_clips(sources, movies, durations, job.get('speakers') or 'keep')
+        result['notices'] = notices
+        print('MEEDYA_JOIN_CHECK=' + json.dumps(result), flush=True)
     except Exception as error:
         report_failure('Checking join inputs', error)
         raise SystemExit(1)
@@ -7878,14 +8531,25 @@ def run_join_job(job):
         revisions = [file_revision(source) for source in sources]
         trims = join_job_trims(job, len(sources))
         movies = read_join_inputs(sources)
-        check_joinable_chapters(sources)
+        trees = check_joinable_chapters(sources)
+        layered = any(map(has_chapter_structure, trees))
+        if layered:
+            if join_chapter_notices(job, sources, trees) and not job.get('allowPlainChapters'):
+                raise ValueError('MP4 and MOV would leave out chapter information. Approve that or choose MKV.')
+            for source, movie, tree in zip(sources, movies, trees):
+                if tree is None and movie.get('chapters'):
+                    raise ValueError(f'{source.name} has chapters that cannot be combined with chapter sets.')
+        speakers = job.get('speakers') or 'keep'
         auro = mark_auro_clips(job, movies)
         source_ids = [[chapter.get('id', 0) for chapter in movie.get('chapters', [])] for movie in movies]
         with tempfile.TemporaryDirectory(prefix='.meedya-join-', dir=destination.parent) as folder:
             scratch = Path(folder)
             reference = job.get('convertAudioTo')
             staged_work = any(trim != (None, None) for trim in trims) or reference is not None
-            factor = (3 if extension == '.mkv' else 4) + staged_work
+            layout = job.get('layout')
+            if layout is None and needs_pairing(movies):
+                raise ValueError('These clips have different tracks. Approve how they are paired first.')
+            factor = (3 if extension == '.mkv' else 4) + staged_work + (layout is not None)
             needed = factor * sum(source.stat().st_size for source in sources)
             if reference == LOSSLESS_AUDIO:
                 # Allow for uncompressed audio in every staged copy.
@@ -7902,17 +8566,28 @@ def run_join_job(job):
                     staged[i], movies[i] = trim_join_clip(sources[i], movies[i], start, end, scratch / f'cut-{i}')
                     source_ids[i] = movies[i]['kept_chapter_ids']
                     mark_auro_tracks(movies[i], auro[i])
+            if layout is not None:
+                stage_name = 'Arranging the paired tracks'
+                check_video_counts(sources, movies)
+                rows = read_layout(layout, [movies[i] for i in range(len(movies))])
+                for line in unpaired_tracks(sources, movies, rows):
+                    progress(line)
+                arranged = [arrange_join_clip(i, sources, staged, movies, rows, scratch / f'tracks-{i}')
+                            for i in range(len(sources))]
+                staged, movies = [list(part) for part in zip(*arranged)]
+                for movie, ticked in zip(movies, auro):
+                    mark_auro_tracks(movie, ticked)
             if reference is not None:
                 stage_name = 'Converting the approved audio'
                 if reference == LOSSLESS_AUDIO:
                     majority = clips_by_format_coverage(
                         movies, [Fraction(movie['format'].get('duration') or 0) for movie in movies])[0]
-                    plans, blocked = plan_lossless_audio(sources, movies, majority)
+                    plans, blocked = plan_lossless_audio(sources, movies, majority, speakers)
                     reference_path = staged[majority]
                 else:
                     if reference not in range(len(sources)):
                         raise ValueError('The clip chosen as the audio format to match is not in the list.')
-                    compared = [compare_join_clip(sources[i], movie, movies[reference])
+                    compared = [compare_join_clip(sources[i], movie, movies[reference], speakers)
                                 for i, movie in enumerate(movies)]
                     plans = [conversions for conversions, _ in compared]
                     blocked = [line for _, lines in compared for line in lines]
@@ -7922,7 +8597,7 @@ def run_join_job(job):
                 for i, conversions in enumerate(plans):
                     if conversions:
                         staged[i], movies[i] = convert_join_audio(
-                            staged[i], movies[i], conversions, reference_path, scratch / f'audio-{i}')
+                            staged[i], movies[i], conversions, reference_path, scratch / f'audio-{i}', speakers)
                         mark_auro_tracks(movies[i], auro[i])
             stage_name = 'Checking join inputs'
             baseline = [join_track_signature(track) for track in movies[0]['streams']]
@@ -7942,14 +8617,28 @@ def run_join_job(job):
                 try:
                     progress('Appending with MKVToolNix…')
                     append_join_clips(staged, output, mkvmerge, movies)
-                    chapters = verify_join_output(staged, output, movies, baseline, scratch)
+                    verified = verify_join_output(staged, output, movies, baseline, scratch,
+                                                  check_chapters=not layered)
                 except (OSError, RuntimeError, ValueError) as error:
                     progress(f'MKVToolNix join could not be verified: {error} Trying FFmpeg stream copy.')
                     output.unlink(missing_ok=True)
             if not output.exists():
                 progress('Appending with FFmpeg stream copy…')
                 append_join_clips(staged, output, None, movies)
-                chapters = verify_join_output(staged, output, movies, baseline, scratch, restore_chapters=2)
+                verified = verify_join_output(staged, output, movies, baseline, scratch,
+                                              restore_chapters=0 if layered else 2, check_chapters=not layered)
+            chapters = [] if layered else verified
+            if layered:
+                stage_name = 'Combining chapter sets'
+                progress('Combining chapter sets and nested chapters on the joined timeline…')
+                shifts, bounds = verified
+                windows = [movie.get('trim_window', (Fraction(0), None)) for movie in movies]
+                tools = matroska_chapter_tools()
+                document = joined_edition_document(trees, windows, shifts, bounds)
+                if extension in QUICKTIME_EXTENSIONS:
+                    document = plain_chapter_document(document)
+                write_edition_document(output, document, tools, scratch)
+                verify_join_output(staged, output, movies, baseline, scratch, check_chapters=False)
             if extension == '.mkv' and chapters:
                 if tools := matroska_chapter_tools():
                     progress('Keeping each source’s chapter languages, identifiers and flags…')

@@ -55,3 +55,9 @@ machine-detectable:
 | [D-010](010-joins-and-remuxes-keep-chapters.md) | 2026-11-29 | Joins and remuxes keep chapters, and name the stretches without them | in force |
 | [D-011](011-clip-ranges-by-time-or-frame.md) | 2026-11-29 | Clip ranges are chosen by time or frame and default to the whole clip | in force |
 | [D-012](012-protect-auro-3d.md) | 2026-11-29 | Auro-3D is passed through and protected | in force |
+| [D-013](013-keep-chapter-sets-and-nested-chapters.md) | 2026-11-29 | Joins keep several chapter sets and nested chapters | in force |
+| [D-014](014-mp4-keeps-the-main-chapter-list-with-warning.md) | 2026-11-29 | MP4 and MOV keep the main chapter list, after a warning | in force |
+| [D-015](015-fill-missing-tracks.md) | 2026-11-29 | A missing audio track copies the clip's audio; a missing subtitle track is empty | in force |
+| [D-016](016-speaker-layout-choice.md) | 2026-11-29 | Keep speakers by default, with upmix or downmix offered | in force |
+| [D-017](017-suggest-track-pairing-and-confirm.md) | 2026-11-29 | Track pairing is suggested and the user confirms it | in force |
+| [D-018](018-spatial-audio-stays-on-its-own-track.md) | 2026-11-29 | Spatial audio stays untouched on its own track | in force |

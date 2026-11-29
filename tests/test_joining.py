@@ -192,13 +192,34 @@ class MatchingTests(unittest.TestCase):
         movies = [clip(audio('pcm_s16le'), width=1920), clip(audio('ac3'))]
         self.assertEqual(worker.check_join_clips(sources, movies, [Fraction(1), Fraction(2)])['options'], [])
 
-    def test_never_offers_downmix_or_video_conversion(self):
+    def test_never_offers_a_video_conversion(self):
         sources = [Path('a.mkv'), Path('b.mkv')]
-        for movies in ([clip(audio('ac3', '5.1', 6)), clip(audio('pcm_s16le'))],
-                       [clip(audio('ac3'), width=1920), clip(audio('pcm_s16le'))]):
-            result = worker.check_join_clips(sources, movies, [Fraction(1), Fraction(2)])
-            self.assertEqual(result['options'], [])
-            self.assertTrue(result['differences'])
+        movies = [clip(audio('ac3'), width=1920), clip(audio('pcm_s16le'))]
+        result = worker.check_join_clips(sources, movies, [Fraction(1), Fraction(2)])
+        self.assertEqual(result['options'], [])
+        self.assertTrue(result['differences'])
+
+    def test_surround_is_squeezed_only_when_mixing_is_chosen(self):
+        sources = [Path('a.mkv'), Path('b.mkv')]
+        movies = [clip(audio('ac3', '5.1', 6)), clip(audio('ac3'))]
+        durations = [Fraction(1), Fraction(2)]
+        kept = worker.check_join_clips(sources, movies, durations)
+        # Keeping speakers can only enlarge: the stereo clip goes into 5.1, never the reverse.
+        self.assertEqual([option['reference'] for option in kept['options'] if option['reference'] >= 0], [0])
+        self.assertTrue(kept['askSpeakers'])
+        mixed = worker.check_join_clips(sources, movies, durations, 'mix')
+        self.assertIn(1, [option['reference'] for option in mixed['options']])
+
+    def test_speaker_filters(self):
+        mono, stereo, surround = audio('ac3', 'mono', 1), audio('ac3'), audio('ac3', '5.1', 6)
+        self.assertIsNone(worker.speaker_filter(stereo, audio('pcm_s16le'), 'keep'))
+        self.assertEqual(worker.speaker_filter(stereo, surround, 'keep'), 'pan=5.1|FL=FL|FR=FR')
+        self.assertEqual(worker.speaker_filter(mono, surround, 'keep'), 'pan=5.1|FC=c0')
+        self.assertEqual(worker.speaker_filter(mono, stereo, 'keep'), 'pan=stereo|FL=c0|FR=c0')
+        with self.assertRaises(ValueError):
+            worker.speaker_filter(surround, stereo, 'keep')
+        self.assertIn('aresample=ochl=stereo', worker.speaker_filter(surround, stereo, 'mix'))
+        self.assertIn('atrim=start_sample=2048', worker.speaker_filter(stereo, surround, 'mix'))
 
     def test_reads_fixed_dolby_settings(self):
         # AC-3, stereo: sync, CRC, rate, bsid 8, bsmod 0, acmod 2, dsurmod 0, lfe 0, dialnorm 27.
@@ -211,6 +232,54 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(found, {'dsur_mode': 0, 'dialnorm': -27, 'mixing_level': 105, 'room_type': 2,
                                  'copyright': 0, 'original': 1})
         self.assertEqual(worker.dolby_settings(b'\x00' * 16, 'ac3'), {})
+
+
+class PairingTests(unittest.TestCase):
+    def movie(self, *tracks):
+        streams = [{'index': 0, 'codec_type': 'video', 'codec_name': 'mpeg2video', 'disposition': {}}]
+        for number, (kind, language, roles) in enumerate(tracks, 1):
+            track = audio('ac3') if kind == 'audio' else {'codec_type': 'subtitle', 'codec_name': 'subrip'}
+            streams.append(dict(track, index=number, tags={'language': language},
+                                disposition={role: 1 for role in roles}))
+        return {'streams': streams}
+
+    def test_matching_clips_need_no_pairing(self):
+        one = self.movie(('audio', 'eng', ()), ('audio', 'fre', ()))
+        other = self.movie(('audio', 'fre', ()), ('audio', 'eng', ()))
+        self.assertFalse(worker.needs_pairing([one, other]))
+
+    def test_missing_tracks_copy_same_language_and_leave_subtitles_empty(self):
+        short = self.movie(('audio', 'eng', ('default',)))
+        full = self.movie(('audio', 'eng', ('default',)), ('audio', 'eng', ('comment',)),
+                          ('audio', 'fre', ()), ('subtitle', 'eng', ()))
+        movies = [short, full]
+        self.assertTrue(worker.needs_pairing(movies))
+        rows = worker.suggest_layout(movies, [Fraction(1), Fraction(9)])
+        self.assertEqual([row['cells'] for row in rows], [[1, 1], [1, 2], [1, 3], [None, 4]])
+        planned = worker.planned_clip(movies, rows, 0)['streams']
+        self.assertEqual([t['tags']['language'] for t in planned[1:]], ['eng', 'eng', 'fre', 'eng'])
+        self.assertTrue(planned[2]['disposition'].get('comment'))
+        self.assertTrue(planned[4]['generated'])
+        self.assertEqual(worker.unpaired_tracks([Path('a'), Path('b')], movies, rows), [])
+
+    def test_a_track_only_the_short_clip_has_is_kept(self):
+        short = self.movie(('audio', 'ger', ()))
+        full = self.movie(('audio', 'eng', ('default',)), ('audio', 'fre', ()))
+        rows = worker.suggest_layout([short, full], [Fraction(1), Fraction(9)])
+        self.assertEqual([row['cells'] for row in rows], [[1, 1], [1, 2], [1, 1]])
+
+    def test_silence_is_not_a_second_lossy_round(self):
+        silent = dict(audio('ac3'), generated=True)
+        self.assertFalse(worker.adds_second_loss(silent, audio('ac3')))
+        self.assertEqual(worker.silence_format(audio('dts'))['codec_name'], 'pcm_s24le')
+
+    def test_rejects_a_pairing_that_names_a_missing_track(self):
+        movies = [self.movie(('audio', 'eng', ())), self.movie(('audio', 'eng', ()))]
+        for layout in ([{'type': 'audio', 'template': [0, 1], 'cells': [1, 7]}],
+                       [{'type': 'audio', 'template': [0, 1], 'cells': [-1, -1]}],
+                       [{'type': 'audio', 'template': [0, 1], 'cells': [1]}]):
+            with self.assertRaises(ValueError):
+                worker.read_layout(layout, movies)
 
 
 class FrameTests(unittest.TestCase):
@@ -248,20 +317,63 @@ class OutputTests(unittest.TestCase):
         self.assertNotEqual(worker.chapter_text_values(changed, intended),
                             worker.chapter_text_values(intended, intended))
 
-    def test_refuses_chapter_structures_it_would_flatten(self):
+    def test_refuses_only_chapters_tied_to_one_file(self):
         parse = worker.ElementTree.fromstring
-        plain = '<Chapters><EditionEntry><ChapterAtom/></EditionEntry></Chapters>'
-        self.assertEqual(worker.unjoinable_chapters(parse(plain)), [])
         for document in (
                 '<Chapters><EditionEntry/><EditionEntry/></Chapters>',
-                '<Chapters><EditionEntry><ChapterAtom><ChapterAtom/></ChapterAtom></EditionEntry></Chapters>',
+                '<Chapters><EditionEntry><ChapterAtom><ChapterAtom/></ChapterAtom></EditionEntry></Chapters>'):
+            self.assertEqual(worker.unjoinable_chapters(parse(document)), [])
+            self.assertTrue(worker.has_chapter_structure(parse(document)))
+            self.assertTrue(worker.left_out_of_plain_list(parse(document)))
+        for document in (
                 '<Chapters><EditionEntry><EditionFlagOrdered>1</EditionFlagOrdered></EditionEntry></Chapters>',
                 '<Chapters><EditionEntry><ChapterAtom><ChapterSegmentUID/></ChapterAtom></EditionEntry></Chapters>'):
             self.assertTrue(worker.unjoinable_chapters(parse(document)), document)
 
+    def test_chapter_sets_combine_by_position_with_the_main_set_as_fallback(self):
+        def atom(uid, start, end, inner=''):
+            return (f'<ChapterAtom><ChapterUID>{uid}</ChapterUID><ChapterTimeStart>00:00:{start:02}</ChapterTimeStart>'
+                    f'<ChapterTimeEnd>00:00:{end:02}</ChapterTimeEnd>{inner}</ChapterAtom>')
+        parse = worker.ElementTree.fromstring
+        two = parse('<Chapters><EditionEntry><EditionUID>1</EditionUID><EditionFlagDefault>1</EditionFlagDefault>'
+                    + atom(10, 0, 8, atom(11, 2, 6)) + '</EditionEntry><EditionEntry><EditionUID>2</EditionUID>'
+                    + atom(20, 0, 8) + '</EditionEntry></Chapters>')
+        one = parse('<Chapters><EditionEntry><EditionUID>1</EditionUID>' + atom(10, 0, 8) + '</EditionEntry></Chapters>')
+        document = worker.joined_edition_document(
+            [two, one, None], [(Fraction(0), None), (Fraction(4), Fraction(4)), (Fraction(0), None)],
+            [Fraction(0), Fraction(8), Fraction(12)],
+            [(Fraction(0), Fraction(8)), (Fraction(8), Fraction(12)), (Fraction(12), Fraction(15))])
+        editions = document.findall('EditionEntry')
+        self.assertEqual(len(editions), 2)
+        for edition in editions:
+            times = [(a.findtext('ChapterTimeStart')[6:8], a.findtext('ChapterTimeEnd')[6:8])
+                     for a in edition.findall('ChapterAtom')]
+            self.assertEqual(times, [('00', '08'), ('08', '12'), ('12', '15')])
+        nested = editions[0].find('ChapterAtom/ChapterAtom')
+        self.assertEqual(nested.findtext('ChapterTimeStart')[6:8], '02')
+        identifiers = [node.text for node in document.iter('ChapterUID')]
+        self.assertEqual(len(identifiers), len(set(identifiers)))
+        plain = worker.plain_chapter_document(document)
+        self.assertEqual(len(plain.findall('EditionEntry')), 1)
+        self.assertIsNone(plain.find('EditionEntry/ChapterAtom/ChapterAtom'))
+
     def test_statistics_are_ignored_and_disc_identifier_kept(self):
         tags = worker.user_tags({'tags': {'BPS-eng': '1', 'DURATION-eng': '2', 'SOURCE_ID-eng': 'x', 'title': 't'}})
         self.assertEqual(tags, {'source_id': 'x', 'title': 't'})
+
+
+class DolbyLeadInTests(unittest.TestCase):
+    def found(self, start, pts, skip):
+        reply = {'packets': [{'pts_time': pts, 'side_data_list': [{'skip_samples': skip}] if skip else []}]}
+        with patch.object(worker, 'tool', return_value='ffprobe'), \
+                patch.object(worker, 'run', return_value=worker.json.dumps(reply)):
+            return worker.delayed_dolby_start(Path('a.mkv'), {'index': 1, 'start_time': start, 'sample_rate': '48000'})
+
+    def test_only_an_offset_explained_by_the_lead_in_is_repaired(self):
+        self.assertEqual(self.found('0.005000', '0.000', 256), (Fraction('0.005'), Fraction(256, 48000)))
+        self.assertIsNone(self.found('0.000000', '0.000', 256))
+        self.assertIsNone(self.found('0.500000', '0.000', 256))
+        self.assertIsNone(self.found('0.005000', '0.000', 0))
 
 
 class StartOffsetTests(unittest.TestCase):

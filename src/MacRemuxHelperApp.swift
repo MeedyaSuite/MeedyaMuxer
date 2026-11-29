@@ -318,9 +318,33 @@ private struct JoinCheck: Decodable {
         let recommended: Bool
     }
 
+    /// The suggested track pairing, sent when clips do not hold one obvious partner for every track.
+    struct Pairing: Decodable {
+        struct Choice: Decodable {
+            let index: Int
+            let label: String
+        }
+        struct Cell: Decodable {
+            let selected: Int
+            let choices: [Choice]
+        }
+        struct Row: Decodable {
+            let type: String
+            let label: String
+            let template: [Int]
+            let cells: [Cell]
+        }
+
+        let clips: [String]
+        let rows: [Row]
+    }
+
     let ready: Bool
     let differences: [String]
     let options: [Option]
+    let pairing: Pairing?
+    let askSpeakers: Bool?
+    let notices: [String]?
 }
 
 /// Decodes the worker’s safe options and blockers for a source file.
@@ -1446,7 +1470,6 @@ final class Workflow: ObservableObject {
         }
         var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
                                       "auro": sources.map { joinAuro.contains($0) }]
-        guard let checkJSON = jsonString(options) else { return }
         running = true
         joining = true
         joinedFile = nil
@@ -1461,29 +1484,37 @@ final class Workflow: ObservableObject {
                 return
             }
             status = "Comparing clips…"
-            var check: JoinCheck?
-            let checked = await run(script, arguments: ["--join-check", checkJSON], name: output.lastPathComponent,
-                                    joinCheck: { check = $0 }) { _ in }
-            guard checked, let check else {
-                status = "The clips could not be compared. See the Run Log."
-                joining = false
-                running = false
-                return
+            let failed = "The clips could not be compared. See the Run Log."
+            let cancelled = "Joining cancelled. Nothing was written."
+            guard var check = await compareClips(script, options, name: output.lastPathComponent) else {
+                return stopJoin(failed)
+            }
+            if let pairing = check.pairing {
+                guard let layout = choosePairing(pairing) else { return stopJoin(cancelled) }
+                options["layout"] = layout
+                guard let next = await compareClips(script, options, name: output.lastPathComponent) else {
+                    return stopJoin(failed)
+                }
+                check = next
+            }
+            if check.askSpeakers == true {
+                guard let speakers = chooseSpeakers() else { return stopJoin(cancelled) }
+                options["speakers"] = speakers
+                guard let next = await compareClips(script, options, name: output.lastPathComponent) else {
+                    return stopJoin(failed)
+                }
+                check = next
+            }
+            if !check.ready && check.options.isEmpty {
+                transcript.append("These clips cannot be joined:\n" + check.differences.joined(separator: "\n") + "\n")
+                return stopJoin("These clips cannot be joined. See the Run Log.")
+            }
+            if let notices = check.notices, !notices.isEmpty {
+                guard approveLeftOut(notices) else { return stopJoin(cancelled) }
+                options["allowPlainChapters"] = true
             }
             if !check.ready {
-                guard !check.options.isEmpty else {
-                    transcript.append("These clips cannot be joined:\n" + check.differences.joined(separator: "\n") + "\n")
-                    status = "These clips cannot be joined. See the Run Log."
-                    joining = false
-                    running = false
-                    return
-                }
-                guard let reference = chooseAudioConversion(check.options) else {
-                    status = "Joining cancelled. Nothing was written."
-                    joining = false
-                    running = false
-                    return
-                }
+                guard let reference = chooseAudioConversion(check.options) else { return stopJoin(cancelled) }
                 options["convertAudioTo"] = reference
             }
             guard let json = jsonString(options) else {
@@ -1500,6 +1531,94 @@ final class Workflow: ObservableObject {
             joining = false
             running = false
         }
+    }
+
+    /// Stop a join before anything is written and say why.
+    private func stopJoin(_ message: String) {
+        status = message
+        joining = false
+        running = false
+    }
+
+    /// Ask the worker how these clips differ. Nothing is written.
+    private func compareClips(_ script: URL, _ options: [String: Any], name: String) async -> JoinCheck? {
+        guard let json = jsonString(options) else { return nil }
+        var check: JoinCheck?
+        let checked = await run(script, arguments: ["--join-check", json], name: name,
+                                joinCheck: { check = $0 }) { _ in }
+        return checked ? check : nil
+    }
+
+    /// Show which track of each clip makes up each output track, and let the user change it.
+    private func choosePairing(_ pairing: JoinCheck.Pairing) -> [[String: Any]]? {
+        var rows: [[NSView]] = [[NSTextField(labelWithString: "Output track")]
+            + pairing.clips.enumerated().map { NSTextField(labelWithString: "\($0.offset + 1). \($0.element)") }]
+        var menus: [[NSPopUpButton]] = []
+        for row in pairing.rows {
+            let label = NSTextField(labelWithString: "\(row.type == "audio" ? "Audio" : "Subtitles"): \(row.label)")
+            let buttons = row.cells.enumerated().map { column, cell in
+                let button = NSPopUpButton()
+                for choice in cell.choices {
+                    let item = NSMenuItem(title: choice.label, action: nil, keyEquivalent: "")
+                    item.tag = choice.index
+                    button.menu?.addItem(item)
+                }
+                button.selectItem(withTag: cell.selected)
+                button.setAccessibilityLabel("\(row.label) from \(pairing.clips[column])")
+                button.widthAnchor.constraint(equalToConstant: 260).isActive = true
+                return button
+            }
+            menus.append(buttons)
+            rows.append([label] + buttons)
+        }
+        let grid = NSGridView(views: rows)
+        grid.rowSpacing = 6
+        grid.columnSpacing = 12
+        grid.setFrameSize(grid.fittingSize)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: min(grid.fittingSize.width + 16, 1000),
+                                                height: min(grid.fittingSize.height + 16, 420)))
+        scroll.documentView = grid
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.drawsBackground = false
+        let alert = NSAlert()
+        alert.messageText = "Check how the tracks are paired"
+        alert.informativeText = "Each row is one track in the joined file. Choose what each clip contributes. "
+            + "A clip without its own audio track repeats one of its other audio tracks unless you choose Silence."
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "Use This Pairing")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return zip(pairing.rows, menus).map { row, buttons in
+            ["type": row.type, "template": row.template, "cells": buttons.map { $0.selectedTag() }]
+        }
+    }
+
+    /// Ask how clips with different speaker layouts share one track.
+    private func chooseSpeakers() -> String? {
+        let alert = NSAlert()
+        alert.messageText = "The clips have different speaker layouts"
+        alert.informativeText = "Keep Speakers: a clip with fewer speakers plays from the matching ones and the rest "
+            + "stay silent. Nothing is squeezed into fewer speakers.\n\nUpmix or Downmix: sound is spread across "
+            + "more speakers, or folded into fewer, to match the chosen format."
+        alert.addButton(withTitle: "Keep Speakers")
+        alert.addButton(withTitle: "Upmix or Downmix")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return "keep"
+        case .alertSecondButtonReturn: return "mix"
+        default: return nil
+        }
+    }
+
+    /// Anything the output would not carry needs approval first.
+    private func approveLeftOut(_ notices: [String]) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Some source information will be left out"
+        alert.informativeText = notices.joined(separator: "\n")
+        alert.addButton(withTitle: "Continue").keyEquivalent = ""
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private func jsonString(_ object: [String: Any]) -> String? {
