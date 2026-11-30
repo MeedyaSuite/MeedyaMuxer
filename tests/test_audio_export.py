@@ -61,6 +61,19 @@ class OfferTests(unittest.TestCase):
         self.assertFalse(export.keeps_everything(movie('opus', cover=True), '.ogg'))
 
 
+class SpatialTests(unittest.TestCase):
+    def test_apac_goes_only_to_m4a_from_apple_readable_sources(self):
+        source = movie('apple_apac', 'aac', picture=True)
+        kept, left_out = export.plan(source, '.m4a', '.mov')
+        self.assertEqual((len(kept), left_out), (2, ['the picture']))
+        for extension, source_type in (('.m4a', '.mkv'), ('.ogg', '.mov'), ('.mp3', '.m4a'), ('.m4a', None)):
+            with self.assertRaisesRegex(RuntimeError, 'APAC'):
+                export.plan(source, extension, source_type)
+
+    def test_a_spatial_source_is_never_discarded(self):
+        self.assertFalse(export.keeps_everything(movie('apple_apac'), '.m4a', '.qta'))
+
+
 class VerifyTests(unittest.TestCase):
     def test_rejects_changed_audio_length_and_tags(self):
         source = movie('aac', tags={'title': 'Song'})

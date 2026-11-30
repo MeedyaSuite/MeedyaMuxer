@@ -154,7 +154,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>MeedyaMuxer</string>
     <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>44</string>
+    <key>CFBundleVersion</key><string>45</string>
     <key>CFBundleShortVersionString</key><string>0.13.0</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>CFBundleDocumentTypes</key>
@@ -181,6 +181,11 @@ PLIST
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$sources/TrashOriginal.swift" -o "$bundle/Contents/MacOS/TrashOriginal"
+/usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
+    -target "$(/usr/bin/uname -m)-apple-macos13.0" \
+    -module-cache-path "$scratch/cache" \
+    "$sources/AppleAudioCopy.swift" -o "$bundle/Contents/MacOS/AppleAudioCopy"
+"${sign[@]}" --force "$bundle/Contents/MacOS/AppleAudioCopy"
 "${sign[@]}" "$bundle/Contents/MacOS/TrashOriginal"
 if [[ "$release_build" == false ]]; then
     "${sign[@]}" --force "$bundle/Contents/MacOS/ffmpeg-fdk"

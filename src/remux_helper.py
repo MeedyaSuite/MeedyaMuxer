@@ -801,6 +801,15 @@ def read_mux_progress(lines, duration, hdr_share, update_progress, report_statis
             fields = {}
 
 
+# Find the bundled helper that copies audio with Apple's frameworks.
+def apple_audio_copy():
+    helper = Path(__file__).resolve().parent.parent / 'MacOS' / 'AppleAudioCopy'
+    helper = Path(os.getenv('MEEDYA_APPLE_COPY') or helper)
+    if not helper.is_file():
+        raise RuntimeError('The app bundle is missing its Apple audio copy helper.')
+    return str(helper)
+
+
 # Copy the audio into an M4A, MP3 or OGG file and verify it before publishing.
 def export_audio(source, destination, report, update_progress=None):
     source, destination = Path(source).resolve(), Path(destination)
@@ -808,18 +817,25 @@ def export_audio(source, destination, report, update_progress=None):
     if os.path.lexists(destination):
         raise RuntimeError('That output already exists. Choose a new name.')
     before = probe(source)
-    library.refuse_apac(before)
-    kept, left_out = audio_export.plan(before, extension)
+    source_type = source.suffix.lower()
+    kept, left_out = audio_export.plan(before, extension, source_type)
     if left_out:
         report(f'{extension[1:].upper()} keeps {len(kept)} audio track(s). Left out: {", ".join(left_out)}.')
     with job_control.staging('.meedya-audio-', destination.parent) as stage:
         partial = Path(stage, f'audio{extension}')
         report('Copying audio without re-encoding…')
-        run(*audio_export.command(tool('ffmpeg'), source, partial, before, extension))
+        spatial = audio_export.has_apac(before)
+        if spatial:
+            report('Copying Apple spatial audio with macOS…')
+            run(apple_audio_copy(), 'copy', str(source), str(partial))
+            run(apple_audio_copy(), 'decode', str(partial))
+        else:
+            run(*audio_export.command(tool('ffmpeg'), source, partial, before, extension))
         if update_progress:
             update_progress(0.7)
         report('Verifying the copied audio…')
-        audio_export.verify(before, probe(partial), extension, packet_hashes(source), packet_hashes(partial))
+        audio_export.verify(before, probe(partial), extension, packet_hashes(source), packet_hashes(partial),
+                            source_type)
         with job_control.unstoppable():
             os.link(partial, destination)
     return f'Saved and verified {len(kept)} audio track(s) without re-encoding.\n{destination}'
@@ -6352,8 +6368,8 @@ def queue_inspection(movie, path=None):
     for extension in audio_export.AUDIO_OUTPUTS:
         container = extension[1:].upper()
         try:
-            library.refuse_apac(movie)
-            left_out[container] = audio_export.plan(movie, extension)[1]
+            left_out[container] = audio_export.plan(movie, extension,
+                                                    None if path is None else Path(path).suffix.lower())[1]
             errors[container] = {}
         except RuntimeError as error:
             errors[container] = dict.fromkeys(('keep', 'omit'), str(error))
@@ -6571,7 +6587,7 @@ def run_native_job(job, batch=False):
             if job.get('package'):
                 progress('Tags and sidecars are not written for audio outputs.')
             # The original is only discarded when the new file holds everything it had.
-            if trash_after_export and not audio_export.keeps_everything(movie, extension):
+            if trash_after_export and not audio_export.keeps_everything(movie, extension, source.suffix.lower()):
                 trash_after_export = False
                 progress('Keeping the original: the audio file does not hold everything in it.')
             progress(export_audio(source, destination, progress,

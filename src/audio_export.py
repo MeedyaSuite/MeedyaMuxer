@@ -19,6 +19,8 @@ AUDIO_OUTPUTS = {
 KEPT_TAGS = ('title', 'artist', 'album', 'album_artist', 'composer', 'genre')
 # Tags FFmpeg writes itself or that describe the old container.
 CONTAINER_TAGS = {'major_brand', 'minor_version', 'compatible_brands', 'encoder', 'creation_time'}
+# Source types Apple's frameworks can read, which Apple spatial audio (APAC) needs.
+APPLE_SOURCES = {'.m4a', '.mp4', '.mov', '.qta'}
 # Largest difference in length that is only rounding between container clocks, in seconds.
 TOLERANCE = Fraction(1, 10)
 
@@ -36,13 +38,29 @@ def _format_name(track):
     return str(track.get('codec_name', 'unknown')).upper().replace('_', ' ')
 
 
-def plan(movie, extension):
+def is_apac(track):
+    return track.get('codec_name') == 'apple_apac' or track.get('codec_tag_string') == 'apac'
+
+
+def has_apac(movie):
+    return any(map(is_apac, audio_tracks(movie)))
+
+
+def plan(movie, extension, source_type=None):
     """Return the tracks to copy and what would be left out. Raise when the format cannot be used."""
     _, formats, limit = AUDIO_OUTPUTS[extension]
     name = extension[1:].upper()
     tracks = audio_tracks(movie)
     if not tracks:
         raise RuntimeError(f'{name} needs an audio track.')
+    if has_apac(movie):
+        # Only Apple's copy keeps spatial audio playable. It takes every audio track together.
+        if extension != '.m4a' or source_type not in APPLE_SOURCES:
+            raise RuntimeError('Apple spatial audio (APAC) can only be copied to M4A, from M4A, MP4, MOV or QTA.')
+        others = [track for track in tracks if not is_apac(track) and track.get('codec_name') not in formats]
+        if others:
+            raise RuntimeError(f'M4A cannot hold the {_format_name(others[0])} track beside the spatial audio.')
+        formats = formats + tuple(track.get('codec_name') for track in tracks if is_apac(track))
     if limit == 1 and len(tracks) > 1:
         raise RuntimeError(f'{name} holds one audio track, and this file has {len(tracks)}.')
     kept = [track for track in tracks if track.get('codec_name') in formats]
@@ -62,10 +80,13 @@ def plan(movie, extension):
     return kept, left_out
 
 
-def keeps_everything(movie, extension):
+def keeps_everything(movie, extension, source_type=None):
     """Whether the output would hold all of the source, so that the source is safe to discard."""
+    # Apple's copy does not carry every relationship between tracks, so a spatial source is always kept.
+    if has_apac(movie):
+        return False
     try:
-        return not plan(movie, extension)[1]
+        return not plan(movie, extension, source_type)[1]
     except RuntimeError:
         return False
 
@@ -110,14 +131,15 @@ def command(ffmpeg, source, partial, movie, extension):
     return arguments + ['-f', muxer, '-n', str(partial)]
 
 
-def verify(before, after, extension, source_hashes, output_hashes):
+def verify(before, after, extension, source_hashes, output_hashes, source_type=None):
     """Every kept track must hold the same compressed audio, and the main tags and chapters must remain."""
-    kept, _ = plan(before, extension)
+    kept, left_out = plan(before, extension, source_type)
     written = audio_tracks(after)
     if len(written) != len(kept):
         raise RuntimeError('The output does not have the expected number of audio tracks.')
     for number, (old, new) in enumerate(zip(kept, written), 1):
-        for field in ('codec_name', 'sample_rate', 'channels'):
+        # FFmpeg misreads the channel count of spatial audio in M4A. Decoding it is checked separately.
+        for field in ('codec_name', 'sample_rate') + (() if is_apac(old) else ('channels',)):
             if old.get(field) != new.get(field):
                 raise RuntimeError(f'Audio track {number} changed its {field.replace("_", " ")}.')
         if source_hashes.get(old['index']) is None or source_hashes[old['index']] != output_hashes.get(new['index']):
@@ -125,7 +147,7 @@ def verify(before, after, extension, source_hashes, output_hashes):
     lengths = [Fraction(value) for value in (before['format'].get('duration'), after['format'].get('duration')) if value]
     # A source with video or other audio may be longer than the tracks that were kept.
     if len(lengths) == 2 and (lengths[1] - lengths[0] > TOLERANCE
-                              or keeps_everything(before, extension) and lengths[0] - lengths[1] > TOLERANCE):
+                              or not left_out and lengths[0] - lengths[1] > TOLERANCE):
         raise RuntimeError('The output has a different length.')
     old_tags, new_tags = global_tags(before, kept), global_tags(after, written)
     lost = [key for key in KEPT_TAGS if key in old_tags and old_tags[key] != new_tags.get(key)]
