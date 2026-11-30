@@ -150,6 +150,8 @@ private struct RemuxJob: Encodable {
     let package: Bool
     let overwrite: Bool
     let trash_source_after_export: Bool
+    /// Recording details the user agreed this output may leave behind.
+    let accept_metadata_loss: [String]
     let lookup: Bool
     let trickplay: Bool
     let catalog_artwork: Bool
@@ -198,12 +200,18 @@ private func dolbyVisionRemovalLabel(for videos: [VideoHDRInspection], alsoRemov
 
 /// File types and output formats.
 private enum MediaTypes {
+    /// Video files with every workflow: Remuxing with options, Joining and Metadata.
     static let video = ["mkv", "mp4", "m4v", "mov"]
-    static let audio = ["m4a", "qta", "mp3", "ogg", "oga", "opus", "mka"]
-    static let all = video + audio
-    static let audioOutputs = ["M4A", "MP3", "OGG"]
+    /// Further video files and raw video streams, which Remuxing copies as they are.
+    static let otherVideo = ["mk3d", "webm", "ogv", "mpg", "mpeg", "vob", "ts", "m2ts", "mts", "avi", "wmv", "asf",
+                             "flv", "3gp", "3g2", "mxf", "h264", "264", "avc", "h265", "265", "hevc", "m2v", "m1v"]
+    static let audio = ["m4a", "m4b", "qta", "mka", "weba", "mp3", "mp2", "mpa", "aac", "ac3", "eac3", "ec3", "ac4",
+                        "dts", "dtshd", "thd", "truehd", "mlp", "flac", "wav", "aif", "aiff", "caf", "wma", "ogg",
+                        "oga", "opus", "vorbis", "tta"]
+    static let all = video + otherVideo + audio
+    static let audioOutputs = ["M4A", "MP3", "OGG", "FLAC"]
     /// The order formats are listed in, and tried in when one must be chosen.
-    static let outputs = ["MP4", "MKV", "MOV"] + audioOutputs
+    static let outputs = ["MP4", "MKV", "MOV", "WEBM"] + audioOutputs
 }
 
 /// Holds batch defaults or a file-specific override until a job is prepared.
@@ -430,7 +438,16 @@ private struct QueueInspection: Decodable {
     /// Formats that macOS writes as a complete copy, for files with Apple spatial audio.
     let appleCopy: [String]?
 
-    func copiesWhole(_ format: String) -> Bool { appleCopy?.contains(format) ?? false }
+    /// Formats written as a plain copy of the tracks.
+    let plainFormats: [String]?
+    /// Why a format takes no track options.
+    let copyNote: String?
+    /// For each format, the recording details it would not keep.
+    let detailLoss: [String: [String]]?
+
+    func copiesWhole(_ format: String) -> Bool {
+        (appleCopy?.contains(format) ?? false) || (plainFormats?.contains(format) ?? false)
+    }
 
     /// The output formats this file can have with these subtitle choices.
     func formats(for options: QueueOptions) -> [String] {
@@ -489,6 +506,7 @@ private struct QueueOptionControls: View {
     let formats: [String]
     /// The chosen format is a complete copy, so no track options apply.
     var copiesWhole = false
+    var copyNote = ""
     var showsHDR = true
     var hdrVideos: [VideoHDRInspection] = []
 
@@ -535,8 +553,8 @@ private struct QueueOptionControls: View {
         if copiesWhole {
             VStack(alignment: .leading, spacing: 5) {
                 formatPicker
-                Text("This file has Apple spatial audio. macOS copies every track as it is, so renaming, subtitle, "
-                     + "companion, HDR and sidecar options do not apply. The original file is always kept.")
+                Text(copyNote + " Renaming, subtitle, companion, HDR and sidecar options do not apply. The "
+                     + "original file is always kept.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1028,11 +1046,15 @@ final class Workflow: ObservableObject {
         return inspections.isEmpty ? MediaTypes.outputs : MediaTypes.outputs.filter(usable.contains)
     }
 
-    /// Give newly added audio files a format they can have. When every file is audio, change the batch.
-    private func chooseAudioFormats(for added: [URL]) {
-        for url in added where MediaTypes.audio.contains(url.pathExtension.lowercased()) {
-            guard let info = inspections[url], overrides[url] == nil, info.blocker(for: options) != nil,
-                  let format = info.formats(for: options).first(where: MediaTypes.audioOutputs.contains)
+    /// Give newly added files a format they can have. When every file is audio, change the batch.
+    private func chooseUsableFormats(for added: [URL]) {
+        for url in added {
+            let isAudio = MediaTypes.audio.contains(url.pathExtension.lowercased())
+            // Video prefers MKV, which holds the most; audio prefers an audio format.
+            let preferred = isAudio ? MediaTypes.audioOutputs + ["MKV"] : ["MKV"]
+            guard !MediaTypes.video.contains(url.pathExtension.lowercased()),
+                  let info = inspections[url], overrides[url] == nil, info.blocker(for: options) != nil,
+                  let format = preferred.first(where: info.formats(for: options).contains)
                     ?? info.formats(for: options).first else { continue }
             var choice = options
             choice.format = format
@@ -1074,7 +1096,11 @@ final class Workflow: ObservableObject {
         let selected = overrides[source] ?? options
         if let blocker = info.blocker(for: selected) { return blocker }
         if info.copiesWhole(selected.format) {
-            return "\(selected.format) · Every track copied with macOS · Other options do not apply · Original kept"
+            var choices = [selected.format, "Tracks copied as they are"]
+            if let left = info.leftOut?[selected.format], !left.isEmpty {
+                choices.append("Leaves out " + left.joined(separator: ", "))
+            }
+            return (choices + ["Other options do not apply", "Original kept"]).joined(separator: " · ")
         }
         if selected.isAudio {
             var choices = [selected.format, "Audio copied without re-encoding"]
@@ -1380,7 +1406,7 @@ final class Workflow: ObservableObject {
                 return (found, failures)
             }.value
             inspections.merge(results) { _, latest in latest }
-            chooseAudioFormats(for: files)
+            chooseUsableFormats(for: files)
             for (url, detail) in failures {
                 inspectionFailures.append(url)
                 transcript.append("Could not inspect \(url.lastPathComponent):\n\(detail)\n")
@@ -1837,6 +1863,51 @@ final class Workflow: ObservableObject {
         outputFolder = folder
     }
 
+    /// A format of the same kind that keeps every recording detail, if this file can have one.
+    private func lossless(for source: URL) -> String? {
+        guard let info = inspections[source] else { return nil }
+        let selected = overrides[source] ?? options
+        let candidates = selected.isAudio ? ["M4A"] : ["MOV", "MP4"]
+        return candidates.first { info.formats(for: selected).contains($0) && (info.detailLoss?[$0] ?? []).isEmpty }
+    }
+
+    /// Ask before any file loses where, when or on what it was recorded. Returns false to queue nothing.
+    private func approveDetailLoss(_ files: [URL]) -> Bool {
+        let affected = files.compactMap { source -> (URL, String, [String])? in
+            let format = (overrides[source] ?? options).format
+            guard let lost = inspections[source]?.detailLoss?[format], !lost.isEmpty else { return nil }
+            return (source, format, lost)
+        }
+        guard !affected.isEmpty else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Some recording details cannot be kept"
+        var lines = affected.prefix(8).map { source, format, lost in
+            "\(source.lastPathComponent) as \(format) would not keep: \(lost.joined(separator: ", "))."
+        }
+        if affected.count > 8 { lines.append("And \(affected.count - 8) more file(s).") }
+        let others = affected.compactMap { lossless(for: $0.0) }
+        let canSwitch = others.count == affected.count
+        let names = Array(Set(others)).sorted().joined(separator: " or ")
+        if canSwitch { lines.append("\(names) keeps all of them.") }
+        alert.informativeText = lines.joined(separator: "\n\n")
+        // No button is the default, so the choice has to be made deliberately.
+        if canSwitch { alert.addButton(withTitle: "Use \(names) Instead") }
+        alert.addButton(withTitle: "Continue Without Them")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.buttons.dropLast().forEach { $0.keyEquivalent = "" }
+        let answer = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        if canSwitch && answer == 0 {
+            for (source, _, _) in affected {
+                guard let format = lossless(for: source) else { continue }
+                var choice = overrides[source] ?? options
+                choice.format = format
+                overrides[source] = choice
+            }
+            return true
+        }
+        return answer == (canSwitch ? 1 : 0)
+    }
+
     /// Resolve file overrides, reserve unique destinations and snapshot the verified worker inputs.
     private func prepareJobs(_ ready: [URL]) -> [QueuedRemux] {
         guard !ready.isEmpty, !inspecting else { return [] }
@@ -1845,6 +1916,7 @@ final class Workflow: ObservableObject {
             chooseOutputFolder()
             guard outputFolder != nil else { return [] }
         }
+        guard approveDetailLoss(ready) else { return [] }
         let jobs: [QueuedRemux] = ready.compactMap { source in
             guard let info = inspections[source] else { return nil }
             var selected = overrides[source] ?? options
@@ -1911,6 +1983,7 @@ final class Workflow: ObservableObject {
                                },
                                audio_changes: selected.audioChanges, titles: titles, package: selected.package,
                                overwrite: replacesOriginal, trash_source_after_export: trashesSource,
+                               accept_metadata_loss: info.detailLoss?[selected.format] ?? [],
                                lookup: selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
                                hdr_streams: hdr)
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
@@ -2118,6 +2191,7 @@ final class Workflow: ObservableObject {
             if let notices = check.notices, !notices.isEmpty {
                 guard approveLeftOut(notices) else { return stopJoin(cancelled) }
                 options["allowPlainChapters"] = true
+                options["acceptDetailLoss"] = true
             }
             if !check.ready {
                 guard let reference = chooseAudioConversion(check.options) else { return stopJoin(cancelled) }
@@ -2226,8 +2300,9 @@ final class Workflow: ObservableObject {
         let alert = NSAlert()
         alert.messageText = "Some source information will be left out"
         alert.informativeText = notices.joined(separator: "\n")
+        alert.informativeText += "\n\nTo change the output format instead, cancel, choose another format and join again."
         alert.addButton(withTitle: "Continue").keyEquivalent = ""
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Cancel and Change Format").keyEquivalent = "\u{1b}"
         return alert.runModal() == .alertFirstButtonReturn
     }
 
@@ -2924,7 +2999,8 @@ private struct QueueFileEditor: View {
                     QueueOptionControls(options: $options, mediaTypes: inspection.capabilities,
                                         sameFormat: inspection.container == options.format,
                                         formats: inspection.formats(for: options),
-                                        copiesWhole: inspection.copiesWhole(options.format), showsHDR: false)
+                                        copiesWhole: inspection.copiesWhole(options.format),
+                                        copyNote: inspection.copyNote ?? "", showsHDR: false)
                 }
             }
             HStack {

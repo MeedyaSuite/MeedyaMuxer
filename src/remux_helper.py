@@ -21,6 +21,7 @@ import re
 import shlex
 import shutil
 import signal
+import struct
 from pathlib import Path
 import stat
 import subprocess
@@ -38,6 +39,8 @@ import flac_removal
 import hdr_metadata
 import job_control
 import library_metadata as library
+import plain_copy
+import recording_details
 import trickplay
 import video_preservation as stereo_video
 
@@ -430,10 +433,10 @@ def verify_video_offset(source_path, source, output_path, output):
 
 QUICKTIME_EXTENSIONS = {'.mp4', '.mov'}
 MEDIA_MUXERS = {'.mkv': 'matroska', '.mp4': 'mp4', '.mov': 'mov'}
-# Video files accepted as input. M4V is MP4 under Apple's name for video.
-VIDEO_INPUTS = {'.mkv', '.mp4', '.m4v', '.mov'}
-# Audio-only inputs the queue also accepts. QTA is Apple's QuickTime audio.
-AUDIO_INPUTS = {'.m4a', '.qta', '.mp3', '.ogg', '.oga', '.opus', '.mka'}
+# Video files with the full workflow. M4V is MP4 under Apple's name for video.
+VIDEO_INPUTS = plain_copy.FULL_INPUTS
+# Audio-only inputs the queue also accepts.
+AUDIO_INPUTS = plain_copy.AUDIO_FILES
 
 
 BITMAP_SUBTITLE_CODECS = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}
@@ -815,6 +818,49 @@ def apple_audio_copy():
     return str(helper)
 
 
+# Recording details the user agreed may be left behind, and how to ask in the interactive workflow.
+detail_approval = {'accepted': set(), 'confirm': None}
+
+
+# Put a recording's device, place, camera and date details back, and never drop one without agreement.
+def keep_recording_details(source, output, report):
+    if not recording_details.applies(source):
+        return
+    recording_details.use_ffprobe(tool('ffprobe'))
+    try:
+        recording_details.restore(source, output)
+        lost = recording_details.lost(source, output)
+    except (KeyError, IndexError, struct.error, ValueError) as error:
+        LOG.warning('Recording details could not be read.', exc_info=True)
+        lost = ['recording details that could not be read']
+        report(f'Recording details could not be checked: {error}')
+    unapproved = [name for name in lost if name not in detail_approval['accepted']]
+    if unapproved and not (detail_approval['confirm'] and detail_approval['confirm'](unapproved)):
+        raise RuntimeError(f'This output would not keep: {", ".join(unapproved)}. Nothing was saved. Choose MOV '
+                           'or MP4, or agree to leave these out.')
+    if lost:
+        report(f'Not kept, as agreed: {", ".join(lost)}.')
+
+
+# Files that only a complete copy keeps whole: Apple spatial audio, or data recorded moment by moment.
+def needs_whole_copy(source, movie):
+    if audio_export.has_apac(movie):
+        return True
+    return Path(source).suffix.lower() in audio_export.APPLE_SOURCES and any(
+        stream.get('codec_tag_string') == 'mebx' for stream in movie['streams'])
+
+
+# Stored pieces per track, including any that fall outside the played range.
+def stored_pieces(path):
+    return [count for _, count in library.sample_counts(path)]
+
+
+def is_quicktime_file(path):
+    with Path(path).open('rb') as file:
+        header = file.read(12)
+    return header[4:8] == b'ftyp' and header[8:12] == b'qt  '
+
+
 # Copy every track of a file with Apple spatial audio into MOV or MP4 using macOS, then prove nothing changed.
 def copy_spatial_movie(source, destination, report, update_progress=None):
     source, destination = Path(source).resolve(), Path(destination)
@@ -825,8 +871,16 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
     before = probe(source)
     with job_control.staging('.meedya-apple-', destination.parent) as stage:
         partial = Path(stage, f'copy{destination.suffix.lower()}')
-        report('Copying every track with macOS, which keeps Apple spatial audio playable…')
-        run(apple_audio_copy(), 'copy', str(source), str(partial), 'all')
+        if partial.suffix == '.mov' and is_quicktime_file(source):
+            # The source already is a QuickTime movie, so an exact copy keeps absolutely everything.
+            report('Copying the whole file exactly, as it is already a QuickTime movie…')
+            shutil.copyfile(source, partial)
+            if not filecmp.cmp(source, partial, shallow=False):
+                raise RuntimeError('The copy differs from the source.')
+        else:
+            report('Copying every track with macOS, which keeps Apple spatial audio and timed data…')
+            run(apple_audio_copy(), 'copy', str(source), str(partial), 'all')
+        keep_recording_details(source, partial, report)
         if update_progress:
             update_progress(0.6)
         report('Verifying every track, link and packet…')
@@ -840,9 +894,91 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
             raise RuntimeError('The copy does not hold the same compressed data.')
         if library.track_links(source) != library.track_links(partial):
             raise RuntimeError('The copy changed how the tracks are linked or which ones play.')
+        short = sum(old - new for old, new in zip(stored_pieces(source), stored_pieces(partial)) if old > new)
+        if short:
+            report(f'{short} stored piece(s) after the end of playback were not carried over. Choose MOV to keep '
+                   'them.')
         with job_control.unstoppable():
             os.link(partial, destination)
     return f'Saved and verified {len(before["streams"])} tracks without re-encoding.\n{destination}'
+
+
+# Hash one track's copied data in a form that does not depend on the container.
+def track_digest(path, stream):
+    command = (tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{stream["index"]}', '-c', 'copy',
+               *plain_copy.COMMON_FORM.get(stream.get('codec_name'), ()), '-f', 'md5', 'pipe:1')
+    return run(*command).strip()
+
+
+def track_digests(path, tracks):
+    return {stream['index']: track_digest(path, stream) for stream in tracks}
+
+
+# First and last time, number of pieces and number without a time, for every track.
+def track_times(path, generate=False):
+    command = [tool('ffprobe'), '-v', 'error', *(('-fflags', '+genpts') if generate else ()), '-show_packets',
+               '-show_entries', 'packet=stream_index,pts_time', '-of', 'compact=p=0', str(path)]
+    times = {}
+    with tempfile.TemporaryFile(mode='w+t') as errors:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+            for line in process.stdout:
+                fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
+                if 'stream_index' not in fields:
+                    continue
+                entry = times.setdefault(int(fields['stream_index']), [None, None, 0, 0])
+                entry[2] += 1
+                if fields.get('pts_time', 'N/A') == 'N/A':
+                    entry[3] += 1
+                    continue
+                when = Fraction(fields['pts_time'])
+                entry[0] = when if entry[0] is None else min(entry[0], when)
+                entry[1] = when if entry[1] is None else max(entry[1], when)
+            if status := process.wait():
+                errors.seek(0)
+                raise command_failure(command[0], status, errors.read())
+    return {index: tuple(entry) for index, entry in times.items()}
+
+
+# Copy a file without the full workflow into MKV, MP4, MOV or WebM, and prove each track unchanged.
+def copy_plain(source, destination, report, update_progress=None):
+    source, destination = Path(source).resolve(), Path(destination)
+    extension = destination.suffix.lower()
+    if os.path.lexists(destination):
+        raise RuntimeError('That output already exists. Choose a new name.')
+    before = probe(source)
+    library.refuse_apac(before)
+    tracks, subtitles, left_out = plain_copy.plan(before, extension)
+    if left_out:
+        report(f'Left out of {extension[1:].upper()}: {", ".join(left_out)}.')
+    with job_control.staging('.meedya-copy-', destination.parent) as stage:
+        origin, working = source, before
+        if source.suffix.lower() in plain_copy.RAW_VIDEO:
+            # A raw video stream has no times. MKVToolNix reads its frame rate from the stream.
+            merge = find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
+            if not merge:
+                raise RuntimeError('MKVToolNix is needed to time a raw video stream. Use Set Up Tools first.')
+            origin = Path(stage, 'timed.mkv')
+            run(merge, '--quiet', '-o', str(origin), str(source))
+            working = probe(origin)
+            report('A raw video stream carries no times. They follow the frame rate it declares, or 25 per second '
+                   'when it declares none. Check the speed of the result.')
+        partial = Path(stage, f'copy{extension}')
+        report('Copying every track without re-encoding…')
+        run(*plain_copy.command(tool('ffmpeg'), origin, partial, working, extension))
+        keep_recording_details(source, partial, report)
+        if update_progress:
+            update_progress(0.6)
+        report('Verifying every track…')
+        written = probe(partial)
+        kept = plain_copy.plan(working, extension)[0]
+        original = track_digests(source, tracks)
+        # The digests of a raw source are compared with the output directly, so the timing step is checked too.
+        digests = {new['index']: original[old['index']] for old, new in zip(tracks, kept)} if origin != source else original
+        plain_copy.verify(working, written, extension, digests, track_digests(partial, plain_copy.media_tracks(written)),
+                          track_times(origin, generate=True), track_times(partial))
+        with job_control.unstoppable():
+            os.link(partial, destination)
+    return f'Saved and verified {len(tracks)} track(s) and {len(subtitles)} subtitle track(s).\n{destination}'
 
 
 # Copy the audio into an M4A, MP3 or OGG file and verify it before publishing.
@@ -866,11 +1002,13 @@ def export_audio(source, destination, report, update_progress=None):
             run(apple_audio_copy(), 'decode', str(partial))
         else:
             run(*audio_export.command(tool('ffmpeg'), source, partial, before, extension))
+        keep_recording_details(source, partial, report)
         if update_progress:
             update_progress(0.7)
         report('Verifying the copied audio…')
         written = probe(partial)
-        audio_export.verify(before, written, extension, packet_hashes(source), packet_hashes(partial), source_type)
+        audio_export.verify(before, written, extension, track_digests(source, audio_export.audio_tracks(before)),
+                            track_digests(partial, audio_export.audio_tracks(written)), source_type)
         if lost := audio_export.lost_tags(before, written, extension, source_type):
             report(f'These tags are not in the new file: {", ".join(lost)}.')
         if spatial:
@@ -896,8 +1034,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             raise RuntimeError('Replacement requires the original path.')
         destination = source.resolve()
     source, destination = Path(source).resolve(), Path(destination)
-    if not source.is_file() or source.suffix.lower() not in VIDEO_INPUTS | AUDIO_INPUTS:
-        raise RuntimeError('Choose an MKV, MP4, M4V, MOV or supported audio source file.')
+    if not source.is_file() or source.suffix.lower() not in VIDEO_INPUTS:
+        raise RuntimeError('Choose an MKV, MP4, M4V or MOV source file.')
     extension = destination.suffix.lower()
     muxer = MEDIA_MUXERS.get(extension)
     if not muxer:
@@ -1628,6 +1766,12 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                                         subtitle_crop, colors, top_positions)
             for index in positioned.keys() | top_positions.keys():
                 expected['streams'][index].update(width=width, height=height)
+        # Put the recording's own details and times back before checking, since the muxer rewrites them.
+        if recording_details.applies(source):
+            try:
+                recording_details.restore(source, partial)
+            except (KeyError, IndexError, struct.error, ValueError):
+                LOG.warning('Recording details could not be put back before verification.', exc_info=True)
         report('Checking track offsets, chapters and compressed packets…')
         after = probe(partial)
         verify_container(after, extension)
@@ -1810,6 +1954,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 report('Skipping CEA generation because no timed-text tracks could be embedded.')
         if subtitle_origins is not None:
             order_quicktime_subtitles(partial, original_language, title_languages, subtitle_origins, report)
+        keep_recording_details(source, partial, report)
         if pgs_tracks or text_sidecars:
             sidecars = Path(stage) / 'subtitles'
             sidecars.mkdir()
@@ -5539,6 +5684,7 @@ def save_remux_preset(data):
 
 # Run the Terminal or Advanced workflow, applying selected options to one file.
 def main(source_path=None):
+    detail_approval.update(accepted=set(), confirm=confirm_lost_details)
     log_path, log_handler = start_run_log()
     progress(f'Run log: {log_path}')
     try:
@@ -6373,8 +6519,64 @@ def embedded_caption_capability(path, movie):
     return 'cea-scan-unavailable'
 
 
+# For each offered format, the recording details it would not keep.
+def predicted_detail_loss(path, errors):
+    if path is None or not recording_details.applies(path):
+        return {}
+    recording_details.use_ffprobe(tool('ffprobe'))
+    result = {}
+    for container, blockers in errors.items():
+        extension = f'.{container.lower()}'
+        if not blockers or 'omit' not in blockers:
+            try:
+                lost = recording_details.expected_loss(path, extension, extension in audio_export.AUDIO_OUTPUTS)
+            except (OSError, KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError):
+                LOG.warning('Recording details could not be read.', exc_info=True)
+                continue
+            if lost:
+                result[container] = lost
+    return result
+
+
+# Which audio-only outputs a file can have, and what each would leave out.
+def audio_format_choices(movie, path):
+    errors, left_out = {}, {}
+    for extension in audio_export.AUDIO_OUTPUTS:
+        container = extension[1:].upper()
+        try:
+            left_out[container] = audio_export.plan(movie, extension,
+                                                    None if path is None else Path(path).suffix.lower())[1]
+            errors[container] = {}
+        except RuntimeError as error:
+            errors[container] = dict.fromkeys(('keep', 'omit'), str(error))
+    return errors, left_out
+
+
+# Outputs for a file that is copied as it is.
+def plain_inspection(movie, path):
+    errors, left_out = audio_format_choices(movie, path)
+    copies = []
+    for extension in plain_copy.CONTAINERS:
+        container = extension[1:].upper()
+        try:
+            library.refuse_apac(movie)
+            left_out[container] = plain_copy.plan(movie, extension)[2]
+            errors[container] = {}
+            copies.append(container)
+        except RuntimeError as error:
+            errors[container] = dict.fromkeys(('keep', 'omit'), str(error))
+    return {'capabilities': sorted({stream['codec_type'] for stream in movie['streams']}),
+            'formatErrors': errors, 'alacSourceGroups': [], 'container': '', 'leftOut': left_out, 'appleCopy': [],
+            'plainFormats': copies, 'detailLoss': predicted_detail_loss(path, errors), 'copyNote': 'This kind of file is copied as it is. For track options, save it '
+            'as MKV first and then remux that file.',
+            'tracks': [f'{stream["index"] + 1}. {stream["codec_type"]} · {stream.get("codec_name", "unknown")}'
+                       for stream in movie['streams']], 'videoHdr': []}
+
+
 # Report supported options and blockers before the user adds a file to the queue.
 def queue_inspection(movie, path=None):
+    if path is not None and Path(path).suffix.lower() in plain_copy.OTHER_INPUTS:
+        return plain_inspection(movie, path)
     streams = movie['streams']
     capabilities = {'subtitle' if stream.get('codec_tag_string') in {'c608', 'c708'}
                     else stream['codec_type'] for stream in streams}
@@ -6402,16 +6604,13 @@ def queue_inspection(movie, path=None):
                 'dolbyVision': analysis['dolby_vision'],
                 'eligible': sorted(analysis['eligible']), 'reasons': analysis['reasons']})
         capabilities.update(f'tool-{name}' for name in find_hdr_tools())
-    errors, left_out = {}, {}
-    audio_file = path is not None and Path(path).suffix.lower() in AUDIO_INPUTS
-    for extension in audio_export.AUDIO_OUTPUTS:
-        container = extension[1:].upper()
-        try:
-            left_out[container] = audio_export.plan(movie, extension,
-                                                    None if path is None else Path(path).suffix.lower())[1]
-            errors[container] = {}
-        except RuntimeError as error:
-            errors[container] = dict.fromkeys(('keep', 'omit'), str(error))
+    errors, left_out = audio_format_choices(movie, path)
+    try:
+        library.refuse_apac(movie)
+        left_out['WEBM'] = plain_copy.plan(movie, '.webm')[2]
+        errors['WEBM'] = {}
+    except RuntimeError as error:
+        errors['WEBM'] = dict.fromkeys(('keep', 'omit'), str(error))
     for extension in MEDIA_MUXERS:
         container = extension[1:].upper()
         blockers = errors[container] = {}
@@ -6419,9 +6618,6 @@ def queue_inspection(movie, path=None):
             relevant = [stream for stream in streams if keep or (
                 stream['codec_type'] != 'subtitle' and stream.get('codec_tag_string') not in {'c608', 'c708'})]
             try:
-                # Audio files go to audio formats. MKV also holds them, unless they carry cover art.
-                if audio_file and (extension != '.mkv' or audio_export.cover_pictures(movie)):
-                    raise RuntimeError('Choose an audio output for this audio file.')
                 check_mux_compatibility(dict(movie, streams=relevant), extension, pgs_sidecars=True)
                 if path is not None:
                     check_native_video_compatibility(path, movie, extension)
@@ -6429,7 +6625,7 @@ def queue_inspection(movie, path=None):
                 blockers['keep' if keep else 'omit'] = str(error)
     # Spatial video goes to MOV or MP4 as a complete copy made by macOS.
     apple_copy = []
-    if (path is not None and not audio_file and audio_export.has_apac(movie)
+    if (path is not None and needs_whole_copy(path, movie)
             and Path(path).suffix.lower() in audio_export.APPLE_SOURCES):
         apple_copy = ['MP4', 'MOV']
         errors.update({container: {} for container in apple_copy})
@@ -6441,7 +6637,12 @@ def queue_inspection(movie, path=None):
     return {'capabilities': sorted(capabilities), 'formatErrors': errors, 'alacSourceGroups': groups,
             'leftOut': left_out,
             # Replacing the original is offered only for the video containers it can really replace.
-            'container': '' if audio_file or apple_copy else next(
+            'copyNote': ('This recording has Apple spatial audio or timed data, so every track is copied as it is.'
+                         if apple_copy
+                         else 'WebM is written as a plain copy of the tracks.'),
+            'plainFormats': ['WEBM'] if not errors['WEBM'] else [],
+            'detailLoss': predicted_detail_loss(path, errors),
+            'container': '' if apple_copy else next(
                 (ext[1:].upper() for ext in MEDIA_MUXERS if same_container(movie, ext)
                  and (path is None or Path(path).suffix.lower() == ext)), ''),
             'appleCopy': apple_copy,
@@ -6628,6 +6829,7 @@ def run_native_job(job, batch=False):
         if overwrite:
             destination = source
             progress('Replacing the source after verification. Selected track and sidecar options still apply.')
+        detail_approval.update(accepted=set(job.get('accept_metadata_loss') or ()), confirm=None)
         # Once a new output exists, or the original is replaced, stopping is too late.
         job_control.watch(None if overwrite or os.path.lexists(destination) else destination)
         if extension in audio_export.AUDIO_OUTPUTS:
@@ -6642,15 +6844,26 @@ def run_native_job(job, batch=False):
                                   lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)))
             print('MEEDYA_PROGRESS=1.000', flush=True)
             return
-        if extension in QUICKTIME_EXTENSIONS and audio_export.has_apac(movie):
+        if extension in QUICKTIME_EXTENSIONS and needs_whole_copy(source, movie):
             stage_name = 'Copying with macOS'
             statistics(stage_name)
-            progress('This file has Apple spatial audio, so every track is copied as it is. Renaming, subtitle, '
-                     'companion, HDR and sidecar options do not apply, and the original is kept.')
+            progress('This recording has Apple spatial audio or timed data, so every track is copied as it is. '
+                     'Renaming, subtitle, companion, HDR and sidecar options do not apply, and the original is kept.')
             if overwrite:
-                raise RuntimeError('A file with Apple spatial audio cannot be replaced in place. Save a new copy.')
+                raise RuntimeError('This recording cannot be replaced in place. Save a new copy.')
             progress(copy_spatial_movie(source, destination, progress,
                                         lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)))
+            print('MEEDYA_PROGRESS=1.000', flush=True)
+            return
+        if extension == '.webm' or source.suffix.lower() not in VIDEO_INPUTS:
+            stage_name = 'Copying the tracks'
+            statistics(stage_name)
+            progress('This is a plain copy: renaming, companion, HDR and sidecar options do not apply, and the '
+                     'original is kept.')
+            if overwrite:
+                raise RuntimeError('A plain copy cannot replace its source. Save a new file.')
+            progress(copy_plain(source, destination, progress,
+                                lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)))
             print('MEEDYA_PROGRESS=1.000', flush=True)
             return
         subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']
@@ -6855,6 +7068,9 @@ def run_native_job(job, batch=False):
                                 matroska_tools=matroska_tools,
                                 subtitle_sidecars=target.with_name(target.name + '.subtitles'),
                                 update_progress=fraction)
+                packaged = output / destination.name
+                if packaged.is_file():
+                    keep_recording_details(source, packaged, progress)
                 publish = (lambda media: trash_original_and_publish(media, source, revision)) if overwrite else None
                 stage_name = 'Publishing the verified library package'
                 statistics(stage_name)
@@ -8425,6 +8641,13 @@ def confirm_plain_chapters(lines, extension):
                   message) == 'Continue'
 
 
+def confirm_lost_details(names):
+    message = 'This output cannot keep these recording details:\n\n' + '\n'.join(names) + '\n\nContinue without them?'
+    return dialog('return button returned of (display dialog (item 1 of argv) '
+                  'buttons {"Cancel", "Continue"} default button "Cancel" cancel button "Cancel")',
+                  message) == 'Continue'
+
+
 # Put the source's own chapter document back on a copied MKV, applying any approved renaming.
 def keep_matroska_chapters(source, output, renamed, tools, scratch):
     root = read_matroska_chapters(source, tools[0])
@@ -8703,6 +8926,33 @@ def join_chapter_notices(job, sources, trees):
             for source, tree in zip(sources, trees) if (lines := left_out_of_plain_list(tree))]
 
 
+# What a joined file would not keep from its clips' recording details.
+def join_detail_notices(job, sources):
+    extension = Path(job.get('destination') or '').suffix.lower()
+    if not extension:
+        return []
+    recording_details.use_ffprobe(tool('ffprobe'))
+    notices = []
+    first = None
+    for position, source in enumerate(sources):
+        if not recording_details.applies(source):
+            continue
+        name = extension[1:].upper()
+        if extension not in recording_details.EXACT_OUTPUTS:
+            if lost := recording_details.expected_loss(source, extension):
+                notices.append(f'{source.name}: {name} will not keep {", ".join(lost)}.')
+            elif position:
+                notices.append(f'{source.name}: its own recording details may not be kept in a joined file.')
+        elif position:
+            mine = recording_details.inventory(source)
+            theirs = recording_details.inventory(sources[0]) if recording_details.applies(sources[0]) else {}
+            if different := sorted({recording_details.NAMES.get(key, key) for (place, key), value in mine.items()
+                                    if key != recording_details.CREATED and theirs.get((place, key)) != value}):
+                notices.append(f'{source.name}: the joined file keeps the first clip\'s details, not this clip\'s '
+                               f'{", ".join(different)}.')
+    return notices
+
+
 # Report whether the clips can be joined as they are, without writing any media.
 def run_join_check(job):
     log_path, handler = start_run_log()
@@ -8712,7 +8962,7 @@ def run_join_check(job):
         movies = read_join_inputs(sources)
         trees = check_joinable_chapters(sources)
         mark_auro_clips(job, movies)
-        notices = join_chapter_notices(job, sources, trees)
+        notices = join_chapter_notices(job, sources, trees) + join_detail_notices(job, sources)
         durations = []
         for movie, (start, end) in zip(movies, trims):
             length = Fraction(movie['format'].get('duration') or 0)
@@ -8758,6 +9008,10 @@ def run_join_job(job):
         if len(set(sources)) != len(sources):
             raise ValueError('Each clip can appear once in the Joining list.')
         revisions = [file_revision(source) for source in sources]
+        details = join_detail_notices(job, sources)
+        if details and not job.get('acceptDetailLoss'):
+            raise ValueError('Some recording details would not be kept. Approve that or choose MOV or MP4. '
+                             + ' '.join(details))
         trims = join_job_trims(job, len(sources))
         movies = read_join_inputs(sources)
         trees = check_joinable_chapters(sources)
@@ -8898,6 +9152,9 @@ def run_join_job(job):
                              'to keep that timeline and its tracks.')
                     raise
                 output = exported
+            if recording_details.applies(sources[0]) and extension in recording_details.EXACT_OUTPUTS:
+                stage_name = 'Keeping recording details'
+                keep_recording_details(sources[0], output, progress)
             if any(file_revision(source) != revision for source, revision in zip(sources, revisions)):
                 raise ValueError('An input changed during the join. No output was published.')
             os.link(output, destination)

@@ -477,6 +477,12 @@ Independent review (build 47 fixes it): audio outputs now keep the original (D-0
 
 Build 48, with the owner’s real recordings: an iPhone spatial video holds HEVC Dolby Vision, AAC, a disabled APAC track grouped with it and linked as its fallback, and six timed-data tracks (Audio Mix data, orientation, faces, light level). An `AVAssetReader`/`AVAssetWriter` passthrough keeps every packet, group, enabled flag and link in MOV and MP4; a composition export did not keep the links. Only the file creation time (and brand tags in MP4) differ. M4A from video loses file metadata such as location and camera model. [#59](https://github.com/MeedyaSuite/MacRemuxHelper/issues/59)
 
+### More input types and recording details (v0.14.0)
+
+[#63](https://github.com/MeedyaSuite/MacRemuxHelper/issues/63) · Decisions D-032, D-033
+
+Built 30 November 2026. Every offered output of 49 generated input files passed verification except raw AV1. On the owner’s recordings: decoded audio of every copy matches the original to about −150 dB; the macOS copy to MP4/M4A drops two trailing spatial-audio samples and one Audio Mix sample outside playback; Apple’s Audio Mix renderer gives one of two results per style for the original, a byte-identical file and the copies alike. Still to do: independent review, AC-4, WavPack, raw AV1.
+
 ## Publish locally built GitHub releases
 
 Use a separate local archive build to preserve the FDK-enabled developer build. Version 0.5.0 marks the Joining workflow. Build with `./BuildApp.command --release`, verify the extracted signature and version, exercise the worker and AAC availability check, then publish the matching version from the approved pushed commit. The archive uses external FFmpeg and excludes the local FDK-enabled binary. See the [release instructions](../README.md#build-and-publish-a-github-release).

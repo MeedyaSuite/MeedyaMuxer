@@ -1,0 +1,76 @@
+# Exercise keeping a recording's device, place and date details.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""Regression tests for recording details. No media tools needed."""
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+import library_metadata as library
+import recording_details as details
+
+box = library.box
+
+
+def movie(created, chunk, extra=b'', track_extra=b'', index_first=False):
+    """A minimal file with one video track whose single chunk holds b'DATA'."""
+    times = struct.pack('>II', created, created)
+    header = box(b'mvhd', bytes(4) + times + bytes(88))
+
+    def trak(offset):
+        table = box(b'stbl', box(b'stco', bytes(4) + struct.pack('>II', 1, offset)))
+        media = box(b'mdhd', bytes(4) + times + bytes(12)) + box(b'hdlr', bytes(8) + b'vide' + bytes(13))
+        return box(b'trak', box(b'tkhd', bytes(4) + times + bytes(72)) + box(b'mdia', media + box(b'minf', table))
+                   + track_extra)
+
+    start = box(b'ftyp', b'qt  ' + bytes(4))
+    if index_first:
+        length = len(box(b'moov', header + trak(0) + extra))
+        index = box(b'moov', header + trak(len(start) + length + 8) + extra)
+        return start + index + box(b'mdat', b'DATA')
+    data = box(b'mdat', b'DATA')
+    return start + data + box(b'moov', header + trak(len(start) + 8) + extra)
+
+
+def keyed(name, value):
+    keys = box(b'keys', bytes(4) + struct.pack('>I', 1) + box(b'mdta', name))
+    entry = box(struct.pack('>I', 1), box(b'data', struct.pack('>II', 1, 0) + value))
+    return box(b'meta', box(b'hdlr', bytes(8) + b'mdta' + bytes(13)) + keys + box(b'ilst', entry))
+
+
+class DetailTests(unittest.TestCase):
+    def check(self, index_first):
+        with tempfile.TemporaryDirectory() as folder:
+            source, output = Path(folder, 'a.mov'), Path(folder, 'b.mov')
+            source.write_bytes(movie(1000, 0, keyed(b'com.apple.quicktime.model', b'Phone'),
+                                     keyed(b'com.apple.quicktime.camera.lens_model', b'Lens')))
+            output.write_bytes(movie(5000, 0, index_first=index_first))
+            self.assertEqual(details.lost(source, output),
+                             ['camera lens', 'device model', 'file creation date'])
+            details.restore(source, output)
+            self.assertEqual(details.lost(source, output), [])
+            data = output.read_bytes()
+            with output.open('rb') as file:
+                _, _, index = library.mp4_movie_index(file)
+            track = dict(library.atoms(dict(index)[b'trak']))
+            table = dict(library.atoms(dict(library.atoms(dict(library.atoms(track[b'mdia']))[b'minf']))[b'stbl']))
+            offset = struct.unpack_from('>I', table[b'stco'], 8)[0]
+            self.assertEqual(data[offset:offset + 4], b'DATA')
+
+    def test_restores_details_with_the_index_after_the_media(self):
+        self.check(False)
+
+    def test_restores_details_with_the_index_before_the_media(self):
+        self.check(True)
+
+    def test_timed_data_is_named(self):
+        self.assertEqual(details._timed_name('com.apple.quicktime.cinematic-audio'), 'Audio Mix data')
+        self.assertEqual(details._timed_name('com.apple.quicktime.new-thing'),
+                         'timed data (com.apple.quicktime.new-thing)')
+
+
+if __name__ == '__main__':
+    unittest.main()

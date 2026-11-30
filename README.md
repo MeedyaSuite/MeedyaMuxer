@@ -354,6 +354,14 @@ This is a local interim tool. Full cross-provider lookup, additional Matroska ta
 - In Properties, **Switch File** moves between added files, **Save Report…** writes a text file, and **Find** searches the report.
 - Menu bar: **File** opens files, **Go** (⌘1–⌘5) changes tabs, **Jobs** runs, queues, joins (⌘J) and stops (⌘.).
 
+## Recording details
+
+Device, lens, location, date, Voice Memos transcript, timed data (Audio Mix, faces, orientation) and other details of QuickTime-family recordings are kept. For MOV, MP4 and M4A the app puts back what a copy leaves out. A recording with spatial audio or timed data goes to MOV or MP4 as a complete copy, with no track options; MOV from a QuickTime recording is an exact file copy, while MP4 and M4A omit a few stored pieces after the end of playback and say so. When a chosen format cannot keep something, the app lists it and asks: switch to a format that keeps it, continue without it, or cancel. Joining warns in the same way. Checked on one iPhone video and one voice recording; Apple’s Audio Mix framework treats their copies as it treats the originals. [#63](https://github.com/MeedyaSuite/MacRemuxHelper/issues/63)
+
+## Other input types
+
+Remuxing also accepts MK3D, WebM, OGV, MPG, MPEG, VOB, TS, M2TS, MTS, AVI, WMV, ASF, FLV, 3GP, 3G2, MXF, raw H.264, H.265 and MPEG video, and M4B, WEBA, MP2, MPA, AAC, AC-3, E-AC-3, AC-4, DTS, TrueHD, MLP, FLAC, WAV, AIFF, CAF, WMA, Vorbis and TTA audio. These are copied as they are and checked track by track; save as MKV first to use the other options. Only formats that can hold every audio and video track are offered; subtitles are converted where possible and named otherwise. Raw video streams carry no times, so check the speed of the result. Each listed type except AC-4 was tried on a generated sample. WavPack and raw AV1 streams are not accepted yet.
+
 ## Audio files and audio outputs
 
 Remuxing accepts MKV, MP4, M4V and MOV video, and M4A, QTA, MP3, OGG, Opus and MKA audio. The format list shows only what the files can hold without re-encoding. Nothing is re-encoded.

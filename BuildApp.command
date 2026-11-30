@@ -131,7 +131,7 @@ if [[ "$release_build" == false ]]; then
     cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
-cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,audio_export.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
+cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,audio_export.py,plain_copy.py,recording_details.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
     "$bundle/Contents/Resources/"
 if ! command -v rsvg-convert >/dev/null; then
     print -u2 "Install the icon build dependency with: brew install librsvg"
@@ -154,8 +154,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>MeedyaMuxer</string>
     <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>48</string>
-    <key>CFBundleShortVersionString</key><string>0.13.0</string>
+    <key>CFBundleVersion</key><string>50</string>
+    <key>CFBundleShortVersionString</key><string>0.14.0</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>CFBundleDocumentTypes</key>
     <array>
@@ -164,7 +164,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
             <key>CFBundleTypeRole</key><string>Viewer</string>
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>CFBundleTypeExtensions</key>
-            <array><string>mkv</string><string>mp4</string><string>m4v</string><string>mov</string><string>m4a</string><string>qta</string><string>mp3</string><string>ogg</string><string>oga</string><string>opus</string><string>mka</string></array>
+            <array><string>mkv</string><string>mp4</string><string>m4v</string><string>mov</string><string>mk3d</string><string>webm</string><string>ogv</string><string>mpg</string><string>mpeg</string><string>vob</string><string>ts</string><string>m2ts</string><string>mts</string><string>avi</string><string>wmv</string><string>asf</string><string>flv</string><string>3gp</string><string>3g2</string><string>mxf</string><string>h264</string><string>264</string><string>avc</string><string>h265</string><string>265</string><string>hevc</string><string>m2v</string><string>m1v</string><string>m4a</string><string>m4b</string><string>qta</string><string>mka</string><string>weba</string><string>mp3</string><string>mp2</string><string>mpa</string><string>aac</string><string>ac3</string><string>eac3</string><string>ec3</string><string>ac4</string><string>dts</string><string>dtshd</string><string>thd</string><string>truehd</string><string>mlp</string><string>flac</string><string>wav</string><string>aif</string><string>aiff</string><string>caf</string><string>wma</string><string>ogg</string><string>oga</string><string>opus</string><string>vorbis</string><string>tta</string></array>
         </dict>
     </array>
     <key>LSMinimumSystemVersion</key><string>13.0</string>

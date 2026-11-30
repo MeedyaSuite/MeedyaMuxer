@@ -40,7 +40,7 @@ class OfferTests(unittest.TestCase):
         self.assertEqual(offered(movie('aac')), ['.m4a'])
         self.assertEqual(offered(movie('mp3')), ['.mp3'])
         self.assertEqual(offered(movie('opus')), ['.ogg'])
-        self.assertEqual(offered(movie('flac')), ['.ogg'])
+        self.assertEqual(offered(movie('flac')), ['.ogg', '.flac'])
         self.assertEqual(offered(movie('truehd')), [])
         self.assertEqual(offered(movie(picture=True)), [])
 

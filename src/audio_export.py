@@ -14,6 +14,7 @@ AUDIO_OUTPUTS = {
     '.m4a': ('ipod', ('aac', 'alac', 'ac3', 'eac3'), None),
     '.mp3': ('mp3', ('mp3',), 1),
     '.ogg': ('ogg', ('opus', 'vorbis', 'flac'), None),
+    '.flac': ('flac', ('flac',), 1),
 }
 # Tags that every one of these formats can carry and that must survive.
 KEPT_TAGS = ('title', 'artist', 'album', 'album_artist', 'composer', 'genre')
@@ -75,7 +76,7 @@ def plan(movie, extension, source_type=None):
         left_out.insert(0, 'the picture')
     if any(stream['codec_type'] == 'subtitle' for stream in movie['streams']):
         left_out.append('subtitles')
-    if covers and extension == '.ogg':
+    if covers and extension in {'.ogg', '.flac'}:
         left_out.append('cover art')
     elif len(covers) > 1:
         left_out.append('all but the first cover picture')
@@ -108,7 +109,7 @@ def command(ffmpeg, source, partial, movie, extension):
     # FFmpeg's M4A writer refuses Dolby Digital Plus, which its MP4 writer accepts.
     if extension == '.m4a' and any(track.get('codec_name') == 'eac3' for track in kept):
         muxer = 'mp4'
-    covers = [] if extension == '.ogg' else cover_pictures(movie)[:1]
+    covers = [] if extension in {'.ogg', '.flac'} else cover_pictures(movie)[:1]
     arguments = [ffmpeg, '-v', 'error', '-xerror', '-nostdin', '-i', str(source)]
     for stream in kept + covers:
         arguments.extend(('-map', f'0:{stream["index"]}'))
@@ -149,12 +150,14 @@ def verify(before, after, extension, source_hashes, output_hashes, source_type=N
             raise RuntimeError(f'Audio track {number} does not hold the same compressed audio.')
     lengths = [Fraction(value) for value in (before['format'].get('duration'), after['format'].get('duration')) if value]
     # A source with video or other audio may be longer than the tracks that were kept.
-    if len(lengths) == 2 and (lengths[1] - lengths[0] > TOLERANCE
+    # A bare audio stream states no length; FFmpeg only estimates one from its size.
+    estimated = before['format'].get('format_name') in {'aac', 'ac3', 'eac3', 'dts', 'truehd', 'mlp'}
+    if len(lengths) == 2 and not estimated and (lengths[1] - lengths[0] > TOLERANCE
                               or not left_out and lengths[0] - lengths[1] > TOLERANCE):
         raise RuntimeError('The output has a different length.')
     old_tags, new_tags = global_tags(before, kept), global_tags(after, written)
     lost = [key for key in KEPT_TAGS if key in old_tags and old_tags[key] != new_tags.get(key)]
     if lost:
         raise RuntimeError(f'The output lost these tags: {", ".join(lost)}.')
-    if extension != '.mp3' and len(after.get('chapters', [])) < len(before.get('chapters', [])):
+    if extension not in {'.mp3', '.flac'} and len(after.get('chapters', [])) < len(before.get('chapters', [])):
         raise RuntimeError('The output lost chapters.')

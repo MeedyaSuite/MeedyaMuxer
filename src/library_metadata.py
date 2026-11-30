@@ -1602,6 +1602,20 @@ def track_links(path):
             for _, handler, enabled, group, links in tracks]
 
 
+# (handler, stored sample count) for every track.
+def sample_counts(path):
+    with Path(path).open('rb') as file:
+        _, _, movie = mp4_movie_index(file)
+    counts = []
+    for key, value in movie:
+        if key == b'trak':
+            media = dict(atoms(dict(atoms(value))[b'mdia']))
+            table = dict(atoms(dict(atoms(media[b'minf']))[b'stbl']))
+            sizes = table.get(b'stsz') or table.get(b'stz2')
+            counts.append((media[b'hdlr'][8:12], struct.unpack_from('>I', sizes, 8)[0]))
+    return counts
+
+
 # FFmpeg and MKVToolNix lose the decoder settings of Apple Positional Audio Codec (APAC) tracks.
 def refuse_apac(movie):
     tracks = [str(stream['index'] + 1) for stream in movie.get('streams', [])

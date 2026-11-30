@@ -74,3 +74,5 @@ machine-detectable:
 | [D-029](029-apac-safety-fix-goes-to-main-first.md) | 2026-11-30 | The APAC safety fix goes to main on its own, first | in force |
 | [D-030](030-audio-outputs-keep-the-original.md) | 2026-11-30 | Audio outputs never move the original to the Trash | in force |
 | [D-031](031-accept-m4v-input.md) | 2026-11-30 | M4V files are accepted | in force |
+| [D-032](032-keep-recording-details-or-ask.md) | 2026-11-30 | Recording details survive a copy, or the user is asked first | in force |
+| [D-033](033-accept-variant-containers.md) | 2026-11-30 | Further video and audio file types are accepted | in force |
