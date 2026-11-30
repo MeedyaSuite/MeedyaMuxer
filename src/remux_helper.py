@@ -31,6 +31,7 @@ import unicodedata
 from urllib.error import HTTPError, URLError
 from xml.etree import ElementTree
 
+import audio_export
 import caption_tracks
 import embedded_captions
 import flac_removal
@@ -344,6 +345,10 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
                 continue
             if name == 'language' and value == 'und' and name not in tags:
                 continue
+            # The vendor code belongs to QuickTime. MP4 records none.
+            if (name == 'vendor_id' and tags.get(name) in (None, '[0][0][0][0]')
+                    and after['format'].get('tags', {}).get('major_brand', '').strip() not in ('', 'qt')):
+                continue
             raise RuntimeError(f'{prefix} lost or changed its {name} tag.')
     output_tags = user_tags(after['format'])
     for key, value in user_tags(before['format']).items():
@@ -422,6 +427,8 @@ def verify_video_offset(source_path, source, output_path, output):
 
 QUICKTIME_EXTENSIONS = {'.mp4', '.mov'}
 MEDIA_MUXERS = {'.mkv': 'matroska', '.mp4': 'mp4', '.mov': 'mov'}
+# Audio-only inputs the queue also accepts. QTA is Apple's QuickTime audio.
+AUDIO_INPUTS = {'.m4a', '.qta', '.mp3', '.ogg', '.oga', '.opus', '.mka'}
 
 
 BITMAP_SUBTITLE_CODECS = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}
@@ -794,6 +801,30 @@ def read_mux_progress(lines, duration, hdr_share, update_progress, report_statis
             fields = {}
 
 
+# Copy the audio into an M4A, MP3 or OGG file and verify it before publishing.
+def export_audio(source, destination, report, update_progress=None):
+    source, destination = Path(source).resolve(), Path(destination)
+    extension = destination.suffix.lower()
+    if os.path.lexists(destination):
+        raise RuntimeError('That output already exists. Choose a new name.')
+    before = probe(source)
+    library.refuse_apac(before)
+    kept, left_out = audio_export.plan(before, extension)
+    if left_out:
+        report(f'{extension[1:].upper()} keeps {len(kept)} audio track(s). Left out: {", ".join(left_out)}.')
+    with tempfile.TemporaryDirectory(prefix='.meedya-audio-', dir=destination.parent) as stage:
+        partial = Path(stage, f'audio{extension}')
+        report('Copying audio without re-encoding…')
+        run(*audio_export.command(tool('ffmpeg'), source, partial, before, extension))
+        if update_progress:
+            update_progress(0.7)
+        report('Verifying the copied audio…')
+        audio_export.verify(before, probe(partial), extension, packet_hashes(source), packet_hashes(partial))
+        with job_control.unstoppable():
+            os.link(partial, destination)
+    return f'Saved and verified {len(kept)} audio track(s) without re-encoding.\n{destination}'
+
+
 # Plan, stage and verify a same- or cross-container export before publishing it.
 def remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
@@ -810,8 +841,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             raise RuntimeError('Replacement requires the original path.')
         destination = source.resolve()
     source, destination = Path(source).resolve(), Path(destination)
-    if not source.is_file() or source.suffix.lower() not in MEDIA_MUXERS:
-        raise RuntimeError('Choose an MKV, MP4 or MOV source file.')
+    if not source.is_file() or source.suffix.lower() not in MEDIA_MUXERS.keys() | AUDIO_INPUTS:
+        raise RuntimeError('Choose an MKV, MP4, MOV or supported audio source file.')
     extension = destination.suffix.lower()
     muxer = MEDIA_MUXERS.get(extension)
     if not muxer:
@@ -6316,7 +6347,16 @@ def queue_inspection(movie, path=None):
                 'dolbyVision': analysis['dolby_vision'],
                 'eligible': sorted(analysis['eligible']), 'reasons': analysis['reasons']})
         capabilities.update(f'tool-{name}' for name in find_hdr_tools())
-    errors = {}
+    errors, left_out = {}, {}
+    audio_file = path is not None and Path(path).suffix.lower() in AUDIO_INPUTS
+    for extension in audio_export.AUDIO_OUTPUTS:
+        container = extension[1:].upper()
+        try:
+            library.refuse_apac(movie)
+            left_out[container] = audio_export.plan(movie, extension)[1]
+            errors[container] = {}
+        except RuntimeError as error:
+            errors[container] = dict.fromkeys(('keep', 'omit'), str(error))
     for extension in MEDIA_MUXERS:
         container = extension[1:].upper()
         blockers = errors[container] = {}
@@ -6324,6 +6364,9 @@ def queue_inspection(movie, path=None):
             relevant = [stream for stream in streams if keep or (
                 stream['codec_type'] != 'subtitle' and stream.get('codec_tag_string') not in {'c608', 'c708'})]
             try:
+                # Audio files go to audio formats. MKV also holds them, unless they carry cover art.
+                if audio_file and (extension != '.mkv' or audio_export.cover_pictures(movie)):
+                    raise RuntimeError('Choose an audio output for this audio file.')
                 check_mux_compatibility(dict(movie, streams=relevant), extension, pgs_sidecars=True)
                 if path is not None:
                     check_native_video_compatibility(path, movie, extension)
@@ -6335,6 +6378,7 @@ def queue_inspection(movie, path=None):
         candidates = queued_lossless_companions(movie, 'alac', LOG.info, languages)
         groups = alac_source_groups(movie, candidates, languages)
     return {'capabilities': sorted(capabilities), 'formatErrors': errors, 'alacSourceGroups': groups,
+            'leftOut': left_out,
             'container': next((ext[1:].upper() for ext in MEDIA_MUXERS if same_container(movie, ext)), ''),
             'tracks': describe(movie).splitlines(), 'videoHdr': hdr_streams}
 
@@ -6519,6 +6563,25 @@ def run_native_job(job, batch=False):
             progress('Replacing the source after verification. Selected track and sidecar options still apply.')
         # Once a new output exists, or the original is replaced, stopping is too late.
         job_control.watch(None if overwrite or os.path.lexists(destination) else destination)
+        if extension in audio_export.AUDIO_OUTPUTS:
+            stage_name = 'Copying the audio'
+            statistics(stage_name)
+            if job.get('package'):
+                progress('Tags and sidecars are not written for audio outputs.')
+            # The original is only discarded when the new file holds everything it had.
+            if trash_after_export and not audio_export.keeps_everything(movie, extension):
+                trash_after_export = False
+                progress('Keeping the original: the audio file does not hold everything in it.')
+            progress(export_audio(source, destination, progress,
+                                  lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)))
+            if trash_after_export:
+                try:
+                    progress(f'Moved the original to Trash: {trash_original(source, revision)}')
+                except (OSError, RuntimeError) as error:
+                    LOG.warning('The output was published, but moving the source to Trash failed.', exc_info=True)
+                    progress(f'Output saved. Could not move the source to Trash: {error}')
+            print('MEEDYA_PROGRESS=1.000', flush=True)
+            return
         subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']
         include = job['subtitles']
         bitmap = [s for s in subtitles if s.get('codec_name') in BITMAP_SUBTITLE_CODECS]

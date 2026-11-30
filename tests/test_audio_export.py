@@ -1,0 +1,77 @@
+# Exercise which audio-only outputs a file can have.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""Regression tests for audio export planning and verification. No media tools needed."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+import audio_export as export
+
+
+def movie(*codecs, picture=False, cover=False, subtitle=False, duration='10.0', tags=None):
+    streams = []
+    if picture:
+        streams.append({'codec_type': 'video', 'codec_name': 'h264'})
+    streams += [{'codec_type': 'audio', 'codec_name': codec, 'sample_rate': '48000', 'channels': 2} for codec in codecs]
+    if cover:
+        streams.append({'codec_type': 'video', 'codec_name': 'mjpeg', 'disposition': {'attached_pic': 1}})
+    if subtitle:
+        streams.append({'codec_type': 'subtitle', 'codec_name': 'subrip'})
+    for index, stream in enumerate(streams):
+        stream['index'] = index
+    return {'streams': streams, 'format': {'duration': duration, 'tags': tags or {}}, 'chapters': []}
+
+
+def offered(source):
+    result = []
+    for extension in export.AUDIO_OUTPUTS:
+        try:
+            export.plan(source, extension)
+        except RuntimeError:
+            continue
+        result.append(extension)
+    return result
+
+
+class OfferTests(unittest.TestCase):
+    def test_formats_follow_the_audio(self):
+        self.assertEqual(offered(movie('aac')), ['.m4a'])
+        self.assertEqual(offered(movie('mp3')), ['.mp3'])
+        self.assertEqual(offered(movie('opus')), ['.ogg'])
+        self.assertEqual(offered(movie('flac')), ['.ogg'])
+        self.assertEqual(offered(movie('truehd')), [])
+        self.assertEqual(offered(movie(picture=True)), [])
+
+    def test_mp3_needs_exactly_one_track(self):
+        self.assertNotIn('.mp3', offered(movie('mp3', 'mp3')))
+        self.assertNotIn('.mp3', offered(movie('mp3', 'aac')))
+
+    def test_mixed_tracks_offer_each_format_and_name_what_is_left_out(self):
+        source = movie('aac', 'opus', picture=True, subtitle=True)
+        self.assertEqual(offered(source), ['.m4a', '.ogg'])
+        kept, left_out = export.plan(source, '.m4a')
+        self.assertEqual([track['index'] for track in kept], [1])
+        self.assertEqual(left_out, ['the picture', 'audio track 2 (OPUS)', 'subtitles'])
+
+    def test_only_a_complete_copy_allows_the_source_to_go(self):
+        self.assertTrue(export.keeps_everything(movie('aac', 'alac', cover=True), '.m4a'))
+        self.assertFalse(export.keeps_everything(movie('aac', picture=True), '.m4a'))
+        self.assertFalse(export.keeps_everything(movie('opus', cover=True), '.ogg'))
+
+
+class VerifyTests(unittest.TestCase):
+    def test_rejects_changed_audio_length_and_tags(self):
+        source = movie('aac', tags={'title': 'Song'})
+        export.verify(source, movie('aac', tags={'title': 'Song'}), '.m4a', {0: 'x'}, {0: 'x'})
+        for output, hashes, message in (
+                (movie('aac', tags={'title': 'Song'}), {0: 'y'}, 'same compressed audio'),
+                (movie('aac', tags={'title': 'Song'}, duration='9.0'), {0: 'x'}, 'different length'),
+                (movie('aac'), {0: 'x'}, 'lost these tags')):
+            with self.assertRaisesRegex(RuntimeError, message):
+                export.verify(source, output, '.m4a', {0: 'x'}, hashes)
+
+
+if __name__ == '__main__':
+    unittest.main()

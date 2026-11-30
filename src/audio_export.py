@@ -1,0 +1,135 @@
+# Save the audio of a media file as M4A, MP3 or OGG without re-encoding it.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""Which audio-only outputs a file can have, and the verified copy that writes them.
+
+A format is offered according to the formats of the file's audio tracks. Nothing is ever
+re-encoded. M4A and OGG keep every track they can hold and name the rest. MP3 holds exactly one
+track, so it is offered only when the file has a single MP3 track.
+"""
+from fractions import Fraction
+
+# Output extension: (muxer, audio formats it can take, most tracks it can hold).
+AUDIO_OUTPUTS = {
+    '.m4a': ('ipod', ('aac', 'alac', 'ac3', 'eac3'), None),
+    '.mp3': ('mp3', ('mp3',), 1),
+    '.ogg': ('ogg', ('opus', 'vorbis', 'flac'), None),
+}
+# Tags that every one of these formats can carry and that must survive.
+KEPT_TAGS = ('title', 'artist', 'album', 'album_artist', 'composer', 'genre')
+# Tags FFmpeg writes itself or that describe the old container.
+CONTAINER_TAGS = {'major_brand', 'minor_version', 'compatible_brands', 'encoder', 'creation_time'}
+# Largest difference in length that is only rounding between container clocks, in seconds.
+TOLERANCE = Fraction(1, 10)
+
+
+def audio_tracks(movie):
+    return [stream for stream in movie['streams'] if stream['codec_type'] == 'audio']
+
+
+def cover_pictures(movie):
+    return [stream for stream in movie['streams']
+            if stream['codec_type'] == 'video' and stream.get('disposition', {}).get('attached_pic')]
+
+
+def _format_name(track):
+    return str(track.get('codec_name', 'unknown')).upper().replace('_', ' ')
+
+
+def plan(movie, extension):
+    """Return the tracks to copy and what would be left out. Raise when the format cannot be used."""
+    _, formats, limit = AUDIO_OUTPUTS[extension]
+    name = extension[1:].upper()
+    tracks = audio_tracks(movie)
+    if not tracks:
+        raise RuntimeError(f'{name} needs an audio track.')
+    if limit == 1 and len(tracks) > 1:
+        raise RuntimeError(f'{name} holds one audio track, and this file has {len(tracks)}.')
+    kept = [track for track in tracks if track.get('codec_name') in formats]
+    if not kept:
+        found = ', '.join(sorted({_format_name(track) for track in tracks}))
+        takes = ', '.join(value.upper() for value in formats)
+        raise RuntimeError(f'{name} takes {takes} without re-encoding. This file has {found}.')
+    left_out = [f'audio track {number} ({_format_name(track)})'
+                for number, track in enumerate(tracks, 1) if track not in kept]
+    covers = cover_pictures(movie)
+    if any(stream['codec_type'] == 'video' and stream not in covers for stream in movie['streams']):
+        left_out.insert(0, 'the picture')
+    if any(stream['codec_type'] == 'subtitle' for stream in movie['streams']):
+        left_out.append('subtitles')
+    if covers and extension == '.ogg':
+        left_out.append('cover art')
+    return kept, left_out
+
+
+def keeps_everything(movie, extension):
+    """Whether the output would hold all of the source, so that the source is safe to discard."""
+    try:
+        return not plan(movie, extension)[1]
+    except RuntimeError:
+        return False
+
+
+def global_tags(movie, tracks):
+    """The file's own tags. OGG records them on its tracks, so read the first track as well."""
+    tags = {}
+    for source in ([tracks[0].get('tags', {})] if tracks else []) + [movie.get('format', {}).get('tags', {})]:
+        tags.update({key.lower(): value for key, value in source.items()
+                     if key.lower() not in CONTAINER_TAGS and not key.startswith('_')})
+    for key in ('language', 'handler_name', 'vendor_id', 'duration'):
+        tags.pop(key, None)
+    return tags
+
+
+def command(ffmpeg, source, partial, movie, extension):
+    muxer, _, _ = AUDIO_OUTPUTS[extension]
+    kept, _ = plan(movie, extension)
+    covers = [] if extension == '.ogg' else cover_pictures(movie)[:1]
+    arguments = [ffmpeg, '-v', 'error', '-xerror', '-nostdin', '-i', str(source)]
+    for stream in kept + covers:
+        arguments.extend(('-map', f'0:{stream["index"]}'))
+    arguments.extend(('-c', 'copy', '-map_metadata', '0', '-map_chapters', '0'))
+    if covers:
+        arguments.extend(('-disposition:v:0', 'attached_pic'))
+    if extension == '.mp3':
+        arguments.extend(('-id3v2_version', '3'))
+    if extension == '.ogg':
+        for position in range(len(kept)):
+            for key, value in global_tags(movie, kept).items():
+                arguments.extend((f'-metadata:s:a:{position}', f'{key}={value}'))
+    # FFmpeg does not write OGG chapters for FLAC, so give them in the usual comment form.
+    if extension == '.ogg' and kept[0].get('codec_name') == 'flac':
+        for number, chapter in enumerate(movie.get('chapters', [])):
+            milliseconds = max(round(Fraction(chapter['start_time']) * 1000), 0)
+            seconds, milliseconds = divmod(milliseconds, 1000)
+            stamp = f'{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}.{milliseconds:03}'
+            title = chapter.get('tags', {}).get('title', f'Chapter {number + 1}')
+            for position in range(len(kept)):
+                arguments.extend((f'-metadata:s:a:{position}', f'CHAPTER{number:03}={stamp}',
+                                  f'-metadata:s:a:{position}', f'CHAPTER{number:03}NAME={title}'))
+    return arguments + ['-f', muxer, '-n', str(partial)]
+
+
+def verify(before, after, extension, source_hashes, output_hashes):
+    """Every kept track must hold the same compressed audio, and the main tags and chapters must remain."""
+    kept, _ = plan(before, extension)
+    written = audio_tracks(after)
+    if len(written) != len(kept):
+        raise RuntimeError('The output does not have the expected number of audio tracks.')
+    for number, (old, new) in enumerate(zip(kept, written), 1):
+        for field in ('codec_name', 'sample_rate', 'channels'):
+            if old.get(field) != new.get(field):
+                raise RuntimeError(f'Audio track {number} changed its {field.replace("_", " ")}.')
+        if source_hashes.get(old['index']) is None or source_hashes[old['index']] != output_hashes.get(new['index']):
+            raise RuntimeError(f'Audio track {number} does not hold the same compressed audio.')
+    lengths = [Fraction(value) for value in (before['format'].get('duration'), after['format'].get('duration')) if value]
+    # A source with video or other audio may be longer than the tracks that were kept.
+    if len(lengths) == 2 and (lengths[1] - lengths[0] > TOLERANCE
+                              or keeps_everything(before, extension) and lengths[0] - lengths[1] > TOLERANCE):
+        raise RuntimeError('The output has a different length.')
+    old_tags, new_tags = global_tags(before, kept), global_tags(after, written)
+    lost = [key for key in KEPT_TAGS if key in old_tags and old_tags[key] != new_tags.get(key)]
+    if lost:
+        raise RuntimeError(f'The output lost these tags: {", ".join(lost)}.')
+    if extension != '.mp3' and len(after.get('chapters', [])) < len(before.get('chapters', [])):
+        raise RuntimeError('The output lost chapters.')
