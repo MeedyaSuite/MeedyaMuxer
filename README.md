@@ -352,6 +352,10 @@ This is a local interim tool. Full cross-provider lookup, additional Matroska ta
 - In Properties, **Switch File** moves between added files, **Save Report…** writes a text file, and **Find** searches the report.
 - Menu bar: **File** opens files, **Go** (⌘1–⌘5) changes tabs, **Jobs** runs, queues, joins (⌘J) and stops (⌘.).
 
+## Signing and saved catalog keys
+
+The build signs with the first **Developer ID Application** certificate it finds (override with `MEEDYA_SIGN_IDENTITY`; without one it signs ad hoc). A certificate signature lets macOS keep Keychain permission across updates. TheTVDB and TMDB keys are read only for catalog lookups and in Settings. Keys saved under the app’s earliest name are copied to the current name once; the old items are left in place and are not read again. [#56](https://github.com/MeedyaSuite/MacRemuxHelper/issues/56)
+
 ## File properties
 
 Open **Properties** and drop a media file or click **Choose File…**. The bundled MediaInfo command-line tool generates the report locally using its own labels and track sections. **Standard** shows its default report. **Full** adds MediaInfo’s extended fields. Select text in the report or click **Copy Report**. [MediaInfo documentation](https://mediaarea.net/en/MediaInfo)

@@ -9,6 +9,19 @@ repo=${0:A:h}
 sources="$repo/src"
 default_destination="$repo/build/MeedyaMuxer.app"
 release_destination="$repo/build/release/MeedyaMuxer.app"
+# Signing with the same certificate each time lets macOS keep Keychain permission across updates.
+# Without a Developer ID certificate the app is signed ad hoc. MEEDYA_SIGN_IDENTITY overrides the choice.
+sign_identity=${MEEDYA_SIGN_IDENTITY:-$(/usr/bin/security find-identity -v -p codesigning \
+    | /usr/bin/awk '/"Developer ID Application:/ { print $2; exit }')}
+if [[ -z "$sign_identity" ]]; then
+    sign_identity=-
+    print 'No Developer ID certificate found. Signing ad hoc, so Keychain permission will not carry over.'
+fi
+sign=(/usr/bin/codesign --sign "$sign_identity")
+if [[ "$sign_identity" != - && "${1:-}" != --release ]]; then
+    # Local builds work offline. Release builds keep Apple's secure timestamp.
+    sign+=(--timestamp=none)
+fi
 # Local builds can reuse a private FDK build. Release archives use external FFmpeg.
 release_build=false
 if [[ "${1:-}" == --release ]]; then
@@ -63,7 +76,7 @@ for hdr_tool in dovi_tool hdr10plus_tool; do
     if [[ -s "$hdr_prefix/sbom.spdx.json" ]]; then
         cp "$hdr_prefix/sbom.spdx.json" "$hdr_notices/$hdr_tool.spdx.json"
     fi
-    /usr/bin/codesign --force --sign - "$hdr_binary"
+    "${sign[@]}" --force "$hdr_binary"
     "$hdr_binary" --version
 done
 # Prefer the explicit staging payload, then reuse the packaged MediaInfo binary and notice.
@@ -89,7 +102,7 @@ if ! /usr/bin/awk '/^[[:space:]]/ && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/
 fi
 mkdir -p "$bundle/Contents/Resources/MediaInfo Notices"
 cp "$mediainfo_notice" "$bundle/Contents/Resources/MediaInfo Notices/License.html"
-/usr/bin/codesign --force --sign - "$mediainfo_target"
+"${sign[@]}" --force "$mediainfo_target"
 "$mediainfo_target" --version
 # Keep the FDK-enabled binary and its licences in the local build only.
 if [[ "$release_build" == false ]]; then
@@ -168,12 +181,12 @@ PLIST
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$sources/TrashOriginal.swift" -o "$bundle/Contents/MacOS/TrashOriginal"
-/usr/bin/codesign --sign - "$bundle/Contents/MacOS/TrashOriginal"
+"${sign[@]}" "$bundle/Contents/MacOS/TrashOriginal"
 if [[ "$release_build" == false ]]; then
-    /usr/bin/codesign --force --sign - "$bundle/Contents/MacOS/ffmpeg-fdk"
+    "${sign[@]}" --force "$bundle/Contents/MacOS/ffmpeg-fdk"
 fi
 # Sign the complete bundle after adding its helper executables and resources.
-/usr/bin/codesign --sign - "$bundle"
+"${sign[@]}" "$bundle"
 /usr/bin/codesign --verify --deep --strict "$bundle"
 # Use the signed-bundle publication helper after verification succeeds.
 cp "$sources/InstallApp.swift" "$scratch/main.swift"

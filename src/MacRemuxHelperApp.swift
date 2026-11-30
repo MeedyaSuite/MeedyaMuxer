@@ -821,6 +821,26 @@ private enum SavedChoices {
     }
 }
 
+/// Decides from the worker's arguments whether it may look up a catalog.
+private enum CatalogNeed {
+    static func applies(to arguments: [String]) -> Bool {
+        let request = arguments.first == "--batch" ? Array(arguments.dropFirst()) : arguments
+        switch request.first {
+        case "--metadata":
+            return true
+        case "--job":
+            guard let json = request.dropFirst().first?.data(using: .utf8),
+                  let job = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else { return false }
+            return job["package"] as? Bool == true && job["lookup"] as? Bool == true
+        case let first?:
+            // A bare file path opens the Advanced workflow, which offers lookups.
+            return !first.hasPrefix("--")
+        case nil:
+            return false
+        }
+    }
+}
+
 /// Coordinates the native queues, file selection, worker processes and results on the main actor.
 @MainActor
 final class Workflow: ObservableObject {
@@ -1546,8 +1566,7 @@ final class Workflow: ObservableObject {
         Task {
             var document: MetadataDocument?
             let success = await run(script, arguments: ["--metadata-inspect", source.path],
-                                    name: source.lastPathComponent, metadata: { document = $0 },
-                                    useCatalogSettings: false) { _ in }
+                                    name: source.lastPathComponent, metadata: { document = $0 }) { _ in }
             metadataStatus = success && document != nil ? message : "Could not read metadata. See the Run Log."
             if !message.isEmpty && (!success || document == nil) { metadataStatus = message + " " + metadataStatus }
             metadataDraft = MetadataDraft()
@@ -1592,8 +1611,7 @@ final class Workflow: ObservableObject {
         metadataStatus = replaceOriginal ? "Verifying edits before replacing the original…" : "Exporting a verified library package…"
         Task {
             let success = await run(script, arguments: ["--metadata-edit", source.path],
-                                    name: source.lastPathComponent, metadataEdits: String(decoding: data, as: UTF8.self),
-                                    useCatalogSettings: false) { _ in }
+                                    name: source.lastPathComponent, metadataEdits: String(decoding: data, as: UTF8.self)) { _ in }
             running = false
             if success && replaceOriginal {
                 viewMetadata(afterSave: "Edits saved at the original path. The previous file is in Trash.")
@@ -2178,7 +2196,7 @@ final class Workflow: ObservableObject {
     private func run(_ script: URL, arguments: [String], name: String, stoppable: Bool = false,
                      statistics: ((JobStatistics) -> Void)? = nil,
                      metadata: ((MetadataDocument) -> Void)? = nil, metadataEdits: String? = nil,
-                     useCatalogSettings: Bool = true, joinCheck: ((JoinCheck) -> Void)? = nil,
+                     joinCheck: ((JoinCheck) -> Void)? = nil,
                      update: (Double) -> Void) async -> Bool {
         let worker = Process()
         let pipe = Pipe()
@@ -2202,7 +2220,8 @@ final class Workflow: ObservableObject {
         var stage = "Launching the worker"
         do {
             var workerSettings = ["key": "", "pin": ""]
-            if useCatalogSettings {
+            // Catalog keys are read only for work that can look something up, to avoid needless Keychain prompts.
+            if CatalogNeed.applies(to: arguments) {
                 do {
                     let credentials = try TVDBCredentials.load()
                     workerSettings["key"] = credentials.key
