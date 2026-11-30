@@ -55,10 +55,20 @@ class OfferTests(unittest.TestCase):
         self.assertEqual([track['index'] for track in kept], [1])
         self.assertEqual(left_out, ['the picture', 'audio track 2 (OPUS)', 'subtitles'])
 
-    def test_only_a_complete_copy_allows_the_source_to_go(self):
-        self.assertTrue(export.keeps_everything(movie('aac', 'alac', cover=True), '.m4a'))
-        self.assertFalse(export.keeps_everything(movie('aac', picture=True), '.m4a'))
-        self.assertFalse(export.keeps_everything(movie('opus', cover=True), '.ogg'))
+    def test_extra_pictures_and_attachments_are_named(self):
+        source = movie('aac', cover=True)
+        source['streams'] += [dict(source['streams'][-1], index=2), {'codec_type': 'attachment', 'index': 3}]
+        self.assertEqual(export.plan(source, '.m4a')[1],
+                         ['all but the first cover picture', 'attachments and data tracks'])
+
+    def test_lost_tags_are_listed(self):
+        lost = export.lost_tags(movie('aac', tags={'title': 'Song', 'sort_name': 'S'}),
+                                movie('aac', tags={'title': 'Song'}), '.m4a')
+        self.assertEqual(lost, ['sort_name'])
+
+    def test_dolby_digital_plus_uses_the_mp4_writer(self):
+        self.assertIn('mp4', export.command('ffmpeg', 'a', 'b', movie('eac3'), '.m4a'))
+        self.assertIn('ipod', export.command('ffmpeg', 'a', 'b', movie('aac'), '.m4a'))
 
 
 class SpatialTests(unittest.TestCase):
@@ -69,9 +79,6 @@ class SpatialTests(unittest.TestCase):
         for extension, source_type in (('.m4a', '.mkv'), ('.ogg', '.mov'), ('.mp3', '.m4a'), ('.m4a', None)):
             with self.assertRaisesRegex(RuntimeError, 'APAC'):
                 export.plan(source, extension, source_type)
-
-    def test_a_spatial_source_is_never_discarded(self):
-        self.assertFalse(export.keeps_everything(movie('apple_apac'), '.m4a', '.qta'))
 
 
 class VerifyTests(unittest.TestCase):

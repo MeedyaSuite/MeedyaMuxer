@@ -837,8 +837,12 @@ def export_audio(source, destination, report, update_progress=None):
         if update_progress:
             update_progress(0.7)
         report('Verifying the copied audio…')
-        audio_export.verify(before, probe(partial), extension, packet_hashes(source), packet_hashes(partial),
-                            source_type)
+        written = probe(partial)
+        audio_export.verify(before, written, extension, packet_hashes(source), packet_hashes(partial), source_type)
+        if lost := audio_export.lost_tags(before, written, extension, source_type):
+            report(f'These tags are not in the new file: {", ".join(lost)}.')
+        if spatial:
+            report('macOS may not keep track languages, default choices or QuickTime chapters. Check the new file.')
         with job_control.unstoppable():
             os.link(partial, destination)
     return f'Saved and verified {len(kept)} audio track(s) without re-encoding.\n{destination}'
@@ -6398,7 +6402,9 @@ def queue_inspection(movie, path=None):
         groups = alac_source_groups(movie, candidates, languages)
     return {'capabilities': sorted(capabilities), 'formatErrors': errors, 'alacSourceGroups': groups,
             'leftOut': left_out,
-            'container': next((ext[1:].upper() for ext in MEDIA_MUXERS if same_container(movie, ext)), ''),
+            # Replacing the original is offered only for the video containers it can really replace.
+            'container': '' if audio_file else next(
+                (ext[1:].upper() for ext in MEDIA_MUXERS if same_container(movie, ext)), ''),
             'tracks': describe(movie).splitlines(), 'videoHdr': hdr_streams}
 
 
@@ -6589,18 +6595,11 @@ def run_native_job(job, batch=False):
             statistics(stage_name)
             if job.get('package'):
                 progress('Tags and sidecars are not written for audio outputs.')
-            # The original is only discarded when the new file holds everything it had.
-            if trash_after_export and not audio_export.keeps_everything(movie, extension, source.suffix.lower()):
-                trash_after_export = False
-                progress('Keeping the original: the audio file does not hold everything in it.')
+            # An audio copy cannot be proved to hold every tag, picture and timing detail, so the original stays.
+            if trash_after_export:
+                progress('Keeping the original. Audio outputs never move it to the Trash.')
             progress(export_audio(source, destination, progress,
                                   lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)))
-            if trash_after_export:
-                try:
-                    progress(f'Moved the original to Trash: {trash_original(source, revision)}')
-                except (OSError, RuntimeError) as error:
-                    LOG.warning('The output was published, but moving the source to Trash failed.', exc_info=True)
-                    progress(f'Output saved. Could not move the source to Trash: {error}')
             print('MEEDYA_PROGRESS=1.000', flush=True)
             return
         subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']

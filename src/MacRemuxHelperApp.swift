@@ -534,8 +534,9 @@ private struct QueueOptionControls: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Toggle("Move Source to Trash After Export", isOn: $options.trashSourceAfterExport)
-                    .help("The original is moved only when the new file holds everything it had.")
+                Text("The original file is always kept.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             .toggleStyle(.checkbox)
         } else {
@@ -1020,7 +1021,9 @@ final class Workflow: ObservableObject {
                     ?? info.formats(for: options).first else { continue }
             var choice = options
             choice.format = format
-            if sources.allSatisfy({ inspections[$0]?.formats(for: choice).contains(format) ?? false }) {
+            // The batch changes only when every listed file is audio. Videos are never switched to audio.
+            if sources.allSatisfy({ MediaTypes.audio.contains($0.pathExtension.lowercased())
+                    && inspections[$0]?.formats(for: choice).contains(format) ?? false }) {
                 options.format = format
             } else {
                 overrides[url] = choice
@@ -1060,10 +1063,7 @@ final class Workflow: ObservableObject {
             if let left = info.leftOut?[selected.format], !left.isEmpty {
                 choices.append("Leaves out " + left.joined(separator: ", "))
             }
-            if selected.trashSourceAfterExport {
-                choices.append((info.leftOut?[selected.format]?.isEmpty ?? false)
-                               ? "Trash source after export" : "Original kept")
-            }
+            choices.append("Original kept")
             return choices.joined(separator: " · ")
         }
         var choices = [selected.format]
@@ -1285,6 +1285,8 @@ final class Workflow: ObservableObject {
         }
         guard !added.isEmpty else { return }
         if sources.isEmpty && pendingJobs.isEmpty && activeJob == nil {
+            // An audio format chosen for an earlier batch does not carry over to new files.
+            if options.isAudio { options.format = QueueOptions().format }
             options.renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
             options.renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
             options.renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
@@ -1839,9 +1841,7 @@ final class Workflow: ObservableObject {
                 selected.renameVideo = false
                 selected.renameAudio = false
                 selected.renameSubtitles = false
-                // The worker keeps the original unless the new file holds everything.
-                selected.trashSourceAfterExport = selected.trashSourceAfterExport
-                    && (info.leftOut?[selected.format]?.isEmpty ?? false)
+                selected.trashSourceAfterExport = false
             }
             let sourceFolder = source.deletingLastPathComponent()
             // Use one publication path for an original so replacement and post-export Trash are mutually exclusive.

@@ -91,7 +91,9 @@ struct TVDBCredentials: Codable {
         let trimmed = Self(key: key.trimmingCharacters(in: .whitespacesAndNewlines),
                            pin: pin.trimmingCharacters(in: .whitespacesAndNewlines))
         if trimmed.key.isEmpty {
+            // Clearing a setting removes the secret, including the copy under the old name, so it cannot return.
             try store.delete(AppIdentity.bundleID, account)
+            try store.delete(AppIdentity.legacyBundleID, account)
         } else {
             try store.write(try JSONEncoder().encode(trimmed), AppIdentity.bundleID, account)
         }

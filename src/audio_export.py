@@ -77,18 +77,11 @@ def plan(movie, extension, source_type=None):
         left_out.append('subtitles')
     if covers and extension == '.ogg':
         left_out.append('cover art')
+    elif len(covers) > 1:
+        left_out.append('all but the first cover picture')
+    if any(stream['codec_type'] not in {'video', 'audio', 'subtitle'} for stream in movie['streams']):
+        left_out.append('attachments and data tracks')
     return kept, left_out
-
-
-def keeps_everything(movie, extension, source_type=None):
-    """Whether the output would hold all of the source, so that the source is safe to discard."""
-    # Apple's copy does not carry every relationship between tracks, so a spatial source is always kept.
-    if has_apac(movie):
-        return False
-    try:
-        return not plan(movie, extension, source_type)[1]
-    except RuntimeError:
-        return False
 
 
 def global_tags(movie, tracks):
@@ -102,9 +95,19 @@ def global_tags(movie, tracks):
     return tags
 
 
+def lost_tags(before, after, extension, source_type=None):
+    """Names of source tags the new file does not repeat. The check below only insists on the main ones."""
+    kept, _ = plan(before, extension, source_type)
+    old, new = global_tags(before, kept), global_tags(after, audio_tracks(after))
+    return sorted(key for key, value in old.items() if new.get(key) != value)
+
+
 def command(ffmpeg, source, partial, movie, extension):
     muxer, _, _ = AUDIO_OUTPUTS[extension]
     kept, _ = plan(movie, extension)
+    # FFmpeg's M4A writer refuses Dolby Digital Plus, which its MP4 writer accepts.
+    if extension == '.m4a' and any(track.get('codec_name') == 'eac3' for track in kept):
+        muxer = 'mp4'
     covers = [] if extension == '.ogg' else cover_pictures(movie)[:1]
     arguments = [ffmpeg, '-v', 'error', '-xerror', '-nostdin', '-i', str(source)]
     for stream in kept + covers:

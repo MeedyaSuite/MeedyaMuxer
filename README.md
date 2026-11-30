@@ -364,7 +364,7 @@ Remuxing accepts MKV, MP4 and MOV video, and M4A, QTA, MP3, OGG, Opus and MKA au
 | MP3 | MP3 | only a file with exactly one audio track |
 | OGG | Opus, Vorbis, FLAC | every track that fits; some players play only the first |
 
-Video files offer these too, without the picture. The summary names what is left out, and the original goes to the Trash only when the new file holds everything. Audio inputs otherwise offer MKV when they carry no cover art. [#58](https://github.com/MeedyaSuite/MacRemuxHelper/issues/58)
+Video files offer these too, without the picture. The summary names what is left out. Audio outputs always keep the original, because a copy cannot be proved to hold every tag, picture and timing detail; the log names tags that did not carry over ([#62](https://github.com/MeedyaSuite/MacRemuxHelper/issues/62)). Audio inputs otherwise offer MKV when they carry no cover art. [#58](https://github.com/MeedyaSuite/MacRemuxHelper/issues/58)
 
 **Apple spatial audio (APAC)** is copied with macOS’s own frameworks, only to M4A and only from M4A, MP4, MOV or QTA. Other outputs, Joining and metadata saving refuse it, because FFmpeg makes such audio unplayable while appearing to succeed ([#59](https://github.com/MeedyaSuite/MacRemuxHelper/issues/59)). Links between a spatial track and its stereo fallback may not carry over, so the source is always kept. The studio format ASAF is not supported yet.
 
@@ -372,7 +372,7 @@ Video files offer these too, without the picture. The summary names what is left
 
 ## Signing and saved catalog keys
 
-The build signs with the first **Developer ID Application** certificate it finds (override with `MEEDYA_SIGN_IDENTITY`; without one it signs ad hoc). A certificate signature lets macOS keep Keychain permission across updates. TheTVDB and TMDB keys are read only for catalog lookups and in Settings. Keys saved under the app’s earliest name are copied to the current name once; the old items are left in place and are not read again. [#56](https://github.com/MeedyaSuite/MacRemuxHelper/issues/56)
+The build signs with the first **Developer ID Application** certificate it finds (override with `MEEDYA_SIGN_IDENTITY`; without one it signs ad hoc). A certificate signature lets macOS keep Keychain permission across updates. TheTVDB and TMDB keys are read only for catalog lookups and in Settings. Keys saved under the app’s earliest name are copied to the current name once; the old items are left in place and are not read again, until you clear that setting, which removes both copies. [#56](https://github.com/MeedyaSuite/MacRemuxHelper/issues/56)
 
 ## File properties
 

@@ -70,3 +70,6 @@ machine-detectable:
 | [D-025](025-video-files-offer-audio-outputs.md) | 2026-11-30 | Video files also offer audio-only outputs | in force |
 | [D-026](026-apac-now-asaf-later.md) | 2026-11-30 | Support APAC now and ASAF later | in force |
 | [D-027](027-support-apple-spatial-and-immersive-video.md) | 2026-11-30 | Support Apple Spatial and Immersive Video | in force |
+| [D-028](028-unlabelled-surrounds-go-to-the-rear.md) | 2026-11-30 | Unlabelled 5.1 PCM surrounds play from the rear speakers | in force |
+| [D-029](029-apac-safety-fix-goes-to-main-first.md) | 2026-11-30 | The APAC safety fix goes to main on its own, first | in force |
+| [D-030](030-audio-outputs-keep-the-original.md) | 2026-11-30 | Audio outputs never move the original to the Trash | in force |

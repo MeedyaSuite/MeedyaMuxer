@@ -473,7 +473,7 @@ Built 30 November 2026, build 42: all eight suggested items. Stopping lives in `
 
 Built 30 November 2026, builds 43–46. Evidence from generated files on macOS 27.2: FFmpeg 9.0.2 cannot write APAC to MP4 and its MOV copy drops the `dapa` decoder box; `AVAssetExportSession` passthrough to MPEG-4 keeps every packet and decodes, while Apple’s M4A file type does not. An Apple-written spatial video was refused because the box parser did not accept QuickTime’s zero terminator; after the fix MOV and MP4 keep both views and identical packets.
 
-Next, in order: independent review of this work; real device samples; keep APAC in MOV and MP4 video outputs; Joining and metadata for spatial media; study Apple’s `Stereo-Video-ISOBMFF-Extensions.pdf` and APAC description, then Apple Immersive Video (`.aivu`: video, presentation metadata track, venue data, APAC). No public ASAF file description was found; it is carried in Broadcast Wave.
+Independent review (build 47 fixes it): audio outputs now keep the original (D-030), Dolby Digital Plus M4A works, videos are no longer switched to audio output, and clearing a catalog key removes both Keychain copies. Next, in order: real device samples; keep APAC in MOV and MP4 video outputs; Joining and metadata for spatial media; study Apple’s `Stereo-Video-ISOBMFF-Extensions.pdf` and APAC description, then Apple Immersive Video (`.aivu`: video, presentation metadata track, venue data, APAC). No public ASAF file description was found; it is carried in Broadcast Wave.
 
 ## Publish locally built GitHub releases
 
