@@ -465,7 +465,7 @@ Built 30 November 2026, build 40; build 41 adds a waiting message on Metadata wh
 
 [#55](https://github.com/MeedyaSuite/MacRemuxHelper/issues/55) · Decision D-022
 
-Built 30 November 2026, build 42: all eight suggested items. Stopping lives in `src/job_control.py`: the worker ends its tools and raises a cancellation that removes staging folders, waits during publication, and ignores the request once the output exists. Real joins and remuxes stopped at several moments left no files or tools behind. Not done: independent review, use of the running app by a person, a stop during library packaging or original replacement on real files.
+Built 30 November 2026, build 42: all eight suggested items. Stopping lives in `src/job_control.py`: the worker ends its tools and raises a cancellation that removes staging folders, waits during publication, and ignores the request once the output exists. Real joins and remuxes stopped at several moments left no files or tools behind. An independent Opus review then found that a finished or failed job could be reported as stopped, that a stop during folder creation stranded an empty staging folder, that tool installation could be cut off, and smaller faults. Fixed in the following commit; 126 repeated stop runs left nothing behind. Not done: review of those fixes, use of the running app by a person.
 
 ## Publish locally built GitHub releases
 
