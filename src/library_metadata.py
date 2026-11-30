@@ -1579,6 +1579,29 @@ def copy_with_progress(command, source, destination, update=None):
 
 
 # Stage native metadata edits, verify the media and optionally generate library sidecars.
+# Describe how a QuickTime or MP4 file's tracks relate: kind, enabled flag, alternate group and links.
+def track_links(path):
+    with Path(path).open('rb') as file:
+        _, _, movie = mp4_movie_index(file)
+    tracks = []
+    for key, value in movie:
+        if key != b'trak':
+            continue
+        children = dict(atoms(value))
+        head = children[b'tkhd']
+        identity = struct.unpack_from('>I', head, 20 if head[0] == 1 else 12)[0]
+        group = struct.unpack_from('>H', head, 46 if head[0] == 1 else 34)[0]
+        handler = dict(atoms(children[b'mdia']))[b'hdlr'][8:12]
+        links = [(kind, [number for number, in struct.iter_unpack('>I', data)])
+                 for kind, data in atoms(children.get(b'tref', b''))]
+        tracks.append((identity, handler, head[3] & 1, group, links))
+    # Compare by position, since a copy may number its tracks differently.
+    position = {identity: number for number, (identity, *_) in enumerate(tracks)}
+    return [(handler, enabled, bool(group),
+             sorted((kind, sorted(position.get(target, -1) for target in targets)) for kind, targets in links))
+            for _, handler, enabled, group, links in tracks]
+
+
 # FFmpeg and MKVToolNix lose the decoder settings of Apple Positional Audio Codec (APAC) tracks.
 def refuse_apac(movie):
     tracks = [str(stream['index'] + 1) for stream in movie.get('streams', [])

@@ -20,7 +20,7 @@ KEPT_TAGS = ('title', 'artist', 'album', 'album_artist', 'composer', 'genre')
 # Tags FFmpeg writes itself or that describe the old container.
 CONTAINER_TAGS = {'major_brand', 'minor_version', 'compatible_brands', 'encoder', 'creation_time'}
 # Source types Apple's frameworks can read, which Apple spatial audio (APAC) needs.
-APPLE_SOURCES = {'.m4a', '.mp4', '.mov', '.qta'}
+APPLE_SOURCES = {'.m4a', '.m4v', '.mp4', '.mov', '.qta'}
 # Largest difference in length that is only rounding between container clocks, in seconds.
 TOLERANCE = Fraction(1, 10)
 

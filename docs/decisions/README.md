@@ -73,3 +73,4 @@ machine-detectable:
 | [D-028](028-unlabelled-surrounds-go-to-the-rear.md) | 2026-11-30 | Unlabelled 5.1 PCM surrounds play from the rear speakers | in force |
 | [D-029](029-apac-safety-fix-goes-to-main-first.md) | 2026-11-30 | The APAC safety fix goes to main on its own, first | in force |
 | [D-030](030-audio-outputs-keep-the-original.md) | 2026-11-30 | Audio outputs never move the original to the Trash | in force |
+| [D-031](031-accept-m4v-input.md) | 2026-11-30 | M4V files are accepted | in force |

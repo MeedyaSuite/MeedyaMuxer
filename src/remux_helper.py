@@ -430,6 +430,8 @@ def verify_video_offset(source_path, source, output_path, output):
 
 QUICKTIME_EXTENSIONS = {'.mp4', '.mov'}
 MEDIA_MUXERS = {'.mkv': 'matroska', '.mp4': 'mp4', '.mov': 'mov'}
+# Video files accepted as input. M4V is MP4 under Apple's name for video.
+VIDEO_INPUTS = {'.mkv', '.mp4', '.m4v', '.mov'}
 # Audio-only inputs the queue also accepts. QTA is Apple's QuickTime audio.
 AUDIO_INPUTS = {'.m4a', '.qta', '.mp3', '.ogg', '.oga', '.opus', '.mka'}
 
@@ -813,6 +815,36 @@ def apple_audio_copy():
     return str(helper)
 
 
+# Copy every track of a file with Apple spatial audio into MOV or MP4 using macOS, then prove nothing changed.
+def copy_spatial_movie(source, destination, report, update_progress=None):
+    source, destination = Path(source).resolve(), Path(destination)
+    if source.suffix.lower() not in audio_export.APPLE_SOURCES or destination.suffix.lower() not in QUICKTIME_EXTENSIONS:
+        raise RuntimeError('Apple spatial audio is copied to MOV or MP4, from M4V, MP4 or MOV.')
+    if os.path.lexists(destination):
+        raise RuntimeError('That output already exists. Choose a new name.')
+    before = probe(source)
+    with job_control.staging('.meedya-apple-', destination.parent) as stage:
+        partial = Path(stage, f'copy{destination.suffix.lower()}')
+        report('Copying every track with macOS, which keeps Apple spatial audio playable…')
+        run(apple_audio_copy(), 'copy', str(source), str(partial), 'all')
+        if update_progress:
+            update_progress(0.6)
+        report('Verifying every track, link and packet…')
+        run(apple_audio_copy(), 'decode', str(partial))
+        written = probe(partial)
+        kinds = [[(stream['codec_type'], stream.get('codec_tag_string')) for stream in movie['streams']]
+                 for movie in (before, written)]
+        if kinds[0] != kinds[1]:
+            raise RuntimeError('The copy does not have the same tracks.')
+        if packet_hashes(source) != packet_hashes(partial):
+            raise RuntimeError('The copy does not hold the same compressed data.')
+        if library.track_links(source) != library.track_links(partial):
+            raise RuntimeError('The copy changed how the tracks are linked or which ones play.')
+        with job_control.unstoppable():
+            os.link(partial, destination)
+    return f'Saved and verified {len(before["streams"])} tracks without re-encoding.\n{destination}'
+
+
 # Copy the audio into an M4A, MP3 or OGG file and verify it before publishing.
 def export_audio(source, destination, report, update_progress=None):
     source, destination = Path(source).resolve(), Path(destination)
@@ -830,7 +862,7 @@ def export_audio(source, destination, report, update_progress=None):
         spatial = audio_export.has_apac(before)
         if spatial:
             report('Copying Apple spatial audio with macOS…')
-            run(apple_audio_copy(), 'copy', str(source), str(partial))
+            run(apple_audio_copy(), 'copy', str(source), str(partial), 'audio')
             run(apple_audio_copy(), 'decode', str(partial))
         else:
             run(*audio_export.command(tool('ffmpeg'), source, partial, before, extension))
@@ -864,8 +896,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             raise RuntimeError('Replacement requires the original path.')
         destination = source.resolve()
     source, destination = Path(source).resolve(), Path(destination)
-    if not source.is_file() or source.suffix.lower() not in MEDIA_MUXERS.keys() | AUDIO_INPUTS:
-        raise RuntimeError('Choose an MKV, MP4, MOV or supported audio source file.')
+    if not source.is_file() or source.suffix.lower() not in VIDEO_INPUTS | AUDIO_INPUTS:
+        raise RuntimeError('Choose an MKV, MP4, M4V, MOV or supported audio source file.')
     extension = destination.suffix.lower()
     muxer = MEDIA_MUXERS.get(extension)
     if not muxer:
@@ -5517,8 +5549,8 @@ def main(source_path=None):
         if not check_dependencies():
             return
         source = Path(source)
-        if source.suffix.lower() not in MEDIA_MUXERS:
-            raise RuntimeError('Choose an MKV, MP4 or MOV source file.')
+        if source.suffix.lower() not in VIDEO_INPUTS:
+            raise RuntimeError('Choose an MKV, MP4, M4V or MOV source file.')
         revision = file_revision(source)
         movie = probe(source)
         if same_container(movie, source.suffix.lower()):
@@ -6395,6 +6427,12 @@ def queue_inspection(movie, path=None):
                     check_native_video_compatibility(path, movie, extension)
             except RuntimeError as error:
                 blockers['keep' if keep else 'omit'] = str(error)
+    # Spatial video goes to MOV or MP4 as a complete copy made by macOS.
+    apple_copy = []
+    if (path is not None and not audio_file and audio_export.has_apac(movie)
+            and Path(path).suffix.lower() in audio_export.APPLE_SOURCES):
+        apple_copy = ['MP4', 'MOV']
+        errors.update({container: {} for container in apple_copy})
     groups = []
     if same_container(movie, '.mkv') and 'companion-alac' in capabilities:
         languages = source_title_languages(path, movie) if path is not None else {}
@@ -6403,8 +6441,10 @@ def queue_inspection(movie, path=None):
     return {'capabilities': sorted(capabilities), 'formatErrors': errors, 'alacSourceGroups': groups,
             'leftOut': left_out,
             # Replacing the original is offered only for the video containers it can really replace.
-            'container': '' if audio_file else next(
-                (ext[1:].upper() for ext in MEDIA_MUXERS if same_container(movie, ext)), ''),
+            'container': '' if audio_file or apple_copy else next(
+                (ext[1:].upper() for ext in MEDIA_MUXERS if same_container(movie, ext)
+                 and (path is None or Path(path).suffix.lower() == ext)), ''),
+            'appleCopy': apple_copy,
             'tracks': describe(movie).splitlines(), 'videoHdr': hdr_streams}
 
 
@@ -6600,6 +6640,17 @@ def run_native_job(job, batch=False):
                 progress('Keeping the original. Audio outputs never move it to the Trash.')
             progress(export_audio(source, destination, progress,
                                   lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)))
+            print('MEEDYA_PROGRESS=1.000', flush=True)
+            return
+        if extension in QUICKTIME_EXTENSIONS and audio_export.has_apac(movie):
+            stage_name = 'Copying with macOS'
+            statistics(stage_name)
+            progress('This file has Apple spatial audio, so every track is copied as it is. Renaming, subtitle, '
+                     'companion, HDR and sidecar options do not apply, and the original is kept.')
+            if overwrite:
+                raise RuntimeError('A file with Apple spatial audio cannot be replaced in place. Save a new copy.')
+            progress(copy_spatial_movie(source, destination, progress,
+                                        lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)))
             print('MEEDYA_PROGRESS=1.000', flush=True)
             return
         subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']
@@ -8698,8 +8749,8 @@ def run_join_job(job):
     try:
         sources = [Path(path).resolve(strict=True) for path in job['sources']]
         destination = Path(job['destination']).absolute()
-        if not sources or any(path.suffix.lower() not in {'.mkv', '.mp4', '.mov'} for path in sources):
-            raise ValueError('Choose one or more MKV, MP4 or MOV clips.')
+        if not sources or any(path.suffix.lower() not in VIDEO_INPUTS for path in sources):
+            raise ValueError('Choose one or more MKV, MP4, M4V or MOV clips.')
         extension = destination.suffix.lower()
         if extension not in MEDIA_MUXERS or os.path.lexists(destination):
             raise ValueError('Choose an unused MKV, MP4 or MOV output path.')
@@ -9257,8 +9308,8 @@ def run_metadata_job(path, mode="--metadata", edits=None):
     try:
         progress(f'Run log: {log_path}')
         source = Path(path).expanduser().absolute()
-        if source.suffix.lower() not in {'.mkv', '.mp4', '.mov'} or not source.is_file():
-            raise ValueError('Choose an existing MKV, MP4 or MOV file.')
+        if source.suffix.lower() not in VIDEO_INPUTS or not source.is_file():
+            raise ValueError('Choose an existing MKV, MP4, M4V or MOV file.')
         progress(f'Reading metadata: {source.name}')
         if mode == '--metadata':
             library_ui(source, log_path, metadata_only=True)

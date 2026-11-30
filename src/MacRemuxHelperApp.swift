@@ -198,7 +198,7 @@ private func dolbyVisionRemovalLabel(for videos: [VideoHDRInspection], alsoRemov
 
 /// File types and output formats.
 private enum MediaTypes {
-    static let video = ["mkv", "mp4", "mov"]
+    static let video = ["mkv", "mp4", "m4v", "mov"]
     static let audio = ["m4a", "qta", "mp3", "ogg", "oga", "opus", "mka"]
     static let all = video + audio
     static let audioOutputs = ["M4A", "MP3", "OGG"]
@@ -427,6 +427,10 @@ private struct QueueInspection: Decodable {
     let videoHdr: [VideoHDRInspection]
     /// What each audio output would not carry over.
     let leftOut: [String: [String]]?
+    /// Formats that macOS writes as a complete copy, for files with Apple spatial audio.
+    let appleCopy: [String]?
+
+    func copiesWhole(_ format: String) -> Bool { appleCopy?.contains(format) ?? false }
 
     /// The output formats this file can have with these subtitle choices.
     func formats(for options: QueueOptions) -> [String] {
@@ -483,6 +487,8 @@ private struct QueueOptionControls: View {
     let sameFormat: Bool
     /// The formats the file or files in question can have.
     let formats: [String]
+    /// The chosen format is a complete copy, so no track options apply.
+    var copiesWhole = false
     var showsHDR = true
     var hdrVideos: [VideoHDRInspection] = []
 
@@ -526,7 +532,16 @@ private struct QueueOptionControls: View {
     }
 
     var body: some View {
-        if options.isAudio {
+        if copiesWhole {
+            VStack(alignment: .leading, spacing: 5) {
+                formatPicker
+                Text("This file has Apple spatial audio. macOS copies every track as it is, so renaming, subtitle, "
+                     + "companion, HDR and sidecar options do not apply. The original file is always kept.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if options.isAudio {
             VStack(alignment: .leading, spacing: 5) {
                 formatPicker
                 Text("The audio is copied without re-encoding, with its tags. The picture and tracks this format "
@@ -1058,6 +1073,9 @@ final class Workflow: ObservableObject {
         }
         let selected = overrides[source] ?? options
         if let blocker = info.blocker(for: selected) { return blocker }
+        if info.copiesWhole(selected.format) {
+            return "\(selected.format) · Every track copied with macOS · Other options do not apply · Original kept"
+        }
         if selected.isAudio {
             var choices = [selected.format, "Audio copied without re-encoding"]
             if let left = info.leftOut?[selected.format], !left.isEmpty {
@@ -1107,7 +1125,7 @@ final class Workflow: ObservableObject {
     /// Open a native picker and remember the last directory containing an accepted file.
     private func selectMedia(multiple: Bool, types: [String] = MediaTypes.video) -> [URL] {
         let picker = NSOpenPanel()
-        picker.title = types == MediaTypes.video ? "Choose MKV, MP4 or MOV files" : "Choose video or audio files"
+        picker.title = types == MediaTypes.video ? "Choose MKV, MP4, M4V or MOV files" : "Choose video or audio files"
         picker.canChooseDirectories = false
         picker.allowsMultipleSelection = multiple
         let defaults = UserDefaults.standard
@@ -1180,7 +1198,7 @@ final class Workflow: ObservableObject {
             } else if target == .metadata {
                 guard !self.running, !self.inspecting, !self.joining, !self.metadataDraft.editing else { return }
                 guard let source = dropped.first, self.isSupportedMedia(source) else {
-                    self.metadataStatus = "Drop a single MKV, MP4 or MOV file."
+                    self.metadataStatus = "Drop a single MKV, MP4, M4V or MOV file."
                     return
                 }
                 self.setMetadataSource(source)
@@ -1830,7 +1848,7 @@ final class Workflow: ObservableObject {
         let jobs: [QueuedRemux] = ready.compactMap { source in
             guard let info = inspections[source] else { return nil }
             var selected = overrides[source] ?? options
-            if selected.isAudio {
+            if selected.isAudio || info.copiesWhole(selected.format) {
                 // Video options have no meaning for an audio file, and nothing may be replaced in place.
                 selected.includeSubtitles = false
                 selected.aac = false
@@ -1863,7 +1881,7 @@ final class Workflow: ObservableObject {
             let captionCapability = selected.format == "MKV" ? "mkv-cea-source" : "cea-source"
             let cea = selected.includeSubtitles && types.contains(captionCapability)
                 ? [(selected.cea608, 608), (selected.cea708, 708)].compactMap { $0.0 ? $0.1 : nil } : []
-            let hdr = selected.isAudio || selected.format == "MKV" && !cea.isEmpty ? [] : selected.hdrJobs(for: info)
+            let hdr = selected.isAudio || info.copiesWhole(selected.format) || selected.format == "MKV" && !cea.isEmpty ? [] : selected.hdrJobs(for: info)
             let stem = source.deletingPathExtension().lastPathComponent
             let ext = selected.format.lowercased()
             var sequence = 1
@@ -2875,7 +2893,7 @@ private struct QueueFileEditor: View {
                     DisclosureGroup("Detected Tracks") {
                         Text(inspection.tracks.joined(separator: "\n")).font(.callout)
                     }
-                    if !options.isAudio && inspection.videoHdr.contains(where: { $0.summary != "SDR" }) {
+                    if !options.isAudio && !inspection.copiesWhole(options.format) && inspection.videoHdr.contains(where: { $0.summary != "SDR" }) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Video HDR (copied video, no re-encode)").font(.headline)
                             ForEach(inspection.videoHdr, id: \.stream) { video in
@@ -2905,7 +2923,8 @@ private struct QueueFileEditor: View {
                     }
                     QueueOptionControls(options: $options, mediaTypes: inspection.capabilities,
                                         sameFormat: inspection.container == options.format,
-                                        formats: inspection.formats(for: options), showsHDR: false)
+                                        formats: inspection.formats(for: options),
+                                        copiesWhole: inspection.copiesWhole(options.format), showsHDR: false)
                 }
             }
             HStack {
@@ -3453,7 +3472,7 @@ struct MacRemuxHelperApp: App {
             .onDeleteCommand { if !workflow.joining { workflow.removeJoinClip() } }
             .overlay {
                 if workflow.joinSources.isEmpty {
-                    Text("Drop MKV, MP4 or MOV clips here, or click Add Clips.")
+                    Text("Drop MKV, MP4, M4V or MOV clips here, or click Add Clips.")
                         .foregroundStyle(.secondary)
                         .allowsHitTesting(false)
                 }
@@ -3618,7 +3637,7 @@ struct MacRemuxHelperApp: App {
 
     private var metadataFilePane: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Drop one MKV, MP4 or MOV file here to view, edit or look up metadata.")
+            Text("Drop one MKV, MP4, M4V or MOV file here to view, edit or look up metadata.")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
                 .background(workflow.dropTargeted ? Color.accentColor.opacity(0.15) : Color.clear)

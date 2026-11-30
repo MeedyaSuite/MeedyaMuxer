@@ -356,7 +356,7 @@ This is a local interim tool. Full cross-provider lookup, additional Matroska ta
 
 ## Audio files and audio outputs
 
-Remuxing accepts MKV, MP4 and MOV video, and M4A, QTA, MP3, OGG, Opus and MKA audio. The format list shows only what the files can hold without re-encoding. Nothing is re-encoded.
+Remuxing accepts MKV, MP4, M4V and MOV video, and M4A, QTA, MP3, OGG, Opus and MKA audio. The format list shows only what the files can hold without re-encoding. Nothing is re-encoded.
 
 | Output | Takes | Tracks |
 |---|---|---|
@@ -366,7 +366,7 @@ Remuxing accepts MKV, MP4 and MOV video, and M4A, QTA, MP3, OGG, Opus and MKA au
 
 Video files offer these too, without the picture. The summary names what is left out. Audio outputs always keep the original, because a copy cannot be proved to hold every tag, picture and timing detail; the log names tags that did not carry over ([#62](https://github.com/MeedyaSuite/MacRemuxHelper/issues/62)). Audio inputs otherwise offer MKV when they carry no cover art. [#58](https://github.com/MeedyaSuite/MacRemuxHelper/issues/58)
 
-**Apple spatial audio (APAC)** is copied with macOS’s own frameworks, only to M4A and only from M4A, MP4, MOV or QTA. Other outputs, Joining and metadata saving refuse it, because FFmpeg makes such audio unplayable while appearing to succeed ([#59](https://github.com/MeedyaSuite/MacRemuxHelper/issues/59)). Links between a spatial track and its stereo fallback may not carry over, so the source is always kept. The studio format ASAF is not supported yet.
+**Apple spatial audio (APAC)** is handled by macOS’s own frameworks, from M4V, MP4, MOV, M4A or QTA. To **MOV or MP4** (video sources), every track is copied as it is, including the stereo fallback, track links and Apple’s timed data; no track options apply and the original is kept. To **M4A**, the audio tracks and the timed data describing them are copied; file details such as location and camera model are not carried over from video, and the log names them. Both are verified packet by packet and by decoding. MKV, MP3, OGG, Joining and metadata saving refuse it, because FFmpeg makes such audio unplayable while appearing to succeed ([#59](https://github.com/MeedyaSuite/MacRemuxHelper/issues/59)). Checked on one iPhone spatial video and one QuickTime audio recording. The studio format ASAF is not supported yet.
 
 **Spatial video (MV-HEVC)** remuxes to MOV or MP4 keeping both views, checked on a generated sample. MKV is refused. Joining, files from real devices and Apple Immersive Video are untested ([#60](https://github.com/MeedyaSuite/MacRemuxHelper/issues/60)).
 
