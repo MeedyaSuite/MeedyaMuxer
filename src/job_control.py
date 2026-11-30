@@ -12,7 +12,9 @@ from contextlib import contextmanager
 import os
 import signal
 import subprocess
+import tempfile
 import threading
+import time
 
 # Exit status of a worker that stopped because it was asked to.
 STOPPED = 130
@@ -70,6 +72,35 @@ def unstoppable():
         _stop()
 
 
+# A staging folder that a stop cannot strand: one arriving while it is made waits until it is cleaned up for.
+@contextmanager
+def staging(prefix, folder):
+    _state['protected'] += 1
+    try:
+        holder = tempfile.TemporaryDirectory(prefix=prefix, dir=folder)
+    finally:
+        _state['protected'] -= 1
+    try:
+        if not _state['protected'] and _state['waiting']:
+            _state['waiting'] = False
+            _stop()
+        yield holder.name
+    finally:
+        holder.cleanup()
+
+
+# Call as the job ends. A late request must not kill a worker that has already reported its result,
+# and no tool may outlive a stopped worker.
+def finish():
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if not _state['stopping'] or os.getpgrp() != os.getpid():
+        return
+    deadline = time.monotonic() + PATIENCE
+    while _tools() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    _signal_tools(signal.SIGKILL)
+
+
 def _say(message):
     # A signal can arrive while print() is writing, so write to the descriptor directly.
     try:
@@ -83,7 +114,7 @@ def _requested(*_):
         return
     if _state['protected']:
         _state['waiting'] = True
-        _say('Stop requested. Finishing the file being saved first…')
+        _say('Stop requested. Finishing the current step first…')
         return
     _stop()
 

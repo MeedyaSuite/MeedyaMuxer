@@ -5,7 +5,6 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
-import UserNotifications
 
 /// Defines the preference keys shared by batch naming controls and the Advanced worker.
 private enum TrackTitleDefaults {
@@ -644,6 +643,10 @@ private struct QueuedRemux: Identifiable {
     let trashesSourceAfterExport: Bool
     let settingsSummary: String
     let arguments: [String]
+    // What the list held for this file, so a stopped single remux can be put back.
+    var inspection: QueueInspection? = nil
+    var override: QueueOptions? = nil
+    var alacOverride: [String: Int]? = nil
     var name: String { source.lastPathComponent }
 }
 
@@ -882,6 +885,8 @@ final class Workflow: ObservableObject {
     @Published private(set) fileprivate var stopping = false
     private var stopRequested = false
     private var stoppableWorker: Process?
+    // Whether the last stoppable worker ended because it was asked to, not because it finished or failed.
+    private var lastRunStopped = false
     @Published private(set) var inspecting = false {
         didSet {
             guard !inspecting else { return }
@@ -1064,6 +1069,7 @@ final class Workflow: ObservableObject {
         // Apply the loaded URLs in their received order even if the providers finish out of order.
         group.notify(queue: .main) {
             self.loadingDrop = false
+            defer { self.showPendingFileSoon() }
             let dropped = files.keys.sorted().compactMap { files[$0] }
             if target == .properties {
                 guard let source = dropped.first else {
@@ -1635,7 +1641,12 @@ final class Workflow: ObservableObject {
         alert.addButton(withTitle: "Keep Running")
         alert.addButton(withTitle: "Stop")
         // The job may have ended while the question was open.
-        guard alert.runModal() == .alertSecondButtonReturn, canStop, activeJob?.id == job else { return }
+        guard alert.runModal() == .alertSecondButtonReturn, canStop else { return }
+        guard activeJob?.id == job else {
+            // That job ended while the question was open. Ask about the one running now.
+            Task { stopJob() }
+            return
+        }
         stopRunningJob()
     }
 
@@ -1644,6 +1655,15 @@ final class Workflow: ObservableObject {
         stopping = true
         status = "Stopping…"
         if let worker = stoppableWorker, worker.isRunning { worker.terminate() }
+    }
+
+    /// Put a stopped single remux back in the list, with the options it had.
+    private func restore(_ job: QueuedRemux) {
+        guard !sources.contains(job.source), let inspection = job.inspection else { return }
+        sources.append(job.source)
+        inspections[job.source] = inspection
+        overrides[job.source] = job.override
+        alacOverrides[job.source] = job.alacOverride
     }
 
     private func clearStop() {
@@ -1767,7 +1787,8 @@ final class Workflow: ObservableObject {
                                destinationKey: destinationKey, trashesSourceAfterExport: trashesSource,
                                settingsSummary: [hdrApplicability(for: source), queueSummary(for: source)]
                                    .compactMap { $0 }.joined(separator: " · "),
-                               arguments: ["--job", json])
+                               arguments: ["--job", json], inspection: info, override: overrides[source],
+                               alacOverride: alacOverrides[source])
         }
         removeSources(Set(jobs.map(\.source)))
         return jobs
@@ -1804,7 +1825,7 @@ final class Workflow: ObservableObject {
         let waiting = progress.includesWaitingJobs ? pendingJobs.count : 0
         progressValue = progress.fraction(unfinished: waiting + (activeJob == nil ? 0 : 1))
         NSApplication.shared.dockTile.badgeLabel = progressValue.formatted(.percent.precision(.fractionLength(0)))
-        if let job = activeJob {
+        if let job = activeJob, !stopping {
             status = progress.includesWaitingJobs
                 ? "\(progress.completed + 1) of \(progress.completed + 1 + waiting) · \(job.name)"
                 : "Remuxing \(job.name)"
@@ -1975,9 +1996,9 @@ final class Workflow: ObservableObject {
                 if fraction.isFinite { self.progressValue = min(1, max(self.progressValue, fraction)) }
             }
             status = success ? "Joined \(format.uppercased()) is ready."
-                : stopRequested ? "Joining stopped. Nothing was saved." : "Joining failed. See the Run Log."
-            if success { joinedFile = output } else if stopRequested { progressValue = 0 }
-            if !stopRequested { announce(success ? "Join finished" : "Join failed", output.lastPathComponent) }
+                : lastRunStopped ? "Joining stopped. Nothing was saved." : "Joining failed. See the Run Log."
+            if success { joinedFile = output } else if lastRunStopped { progressValue = 0 }
+            if !lastRunStopped { announce(success ? "Join finished" : "Join failed", output.lastPathComponent) }
             clearStop()
             joining = false
             running = false
@@ -1986,7 +2007,7 @@ final class Workflow: ObservableObject {
 
     /// Stop a join before anything is written and say why.
     private func stopJoin(_ message: String) {
-        // A step cut short by Stop is not a failure.
+        // Nothing has been written at this point, so a requested stop is simply honoured.
         status = stopRequested ? "Joining stopped. Nothing was saved." : message
         clearStop()
         joining = false
@@ -2135,9 +2156,9 @@ final class Workflow: ObservableObject {
                 }
                 if success {
                     if !lastOutputFolders.contains(job.folder) { lastOutputFolders.append(job.folder) }
-                } else if stopRequested {
+                } else if lastRunStopped {
                     stopped = true
-                    if includesWaiting { pendingJobs.insert(job, at: 0) }
+                    if includesWaiting { pendingJobs.insert(job, at: 0) } else { restore(job) }
                 } else {
                     failures += 1
                 }
@@ -2154,7 +2175,7 @@ final class Workflow: ObservableObject {
             if includesWaiting {
                 queueResult = failures > 0 ? "\(failures) of \(count) jobs failed. See the log." : "Finished \(count) job(s)."
                 if stopRequested {
-                    queueResult = (stopped ? "Queue stopped." : "The job had already saved its file. Queue stopped.")
+                    queueResult = (stopped ? "Queue stopped." : "The last job was not cut short. Queue stopped.")
                         + " \(pendingJobs.count) job(s) waiting."
                         + (failures > 0 ? " \(failures) failed." : "")
                 }
@@ -2166,7 +2187,7 @@ final class Workflow: ObservableObject {
             }
             if stopped { progressValue = 0 }
             // The user is at the app when they press Stop.
-            if !stopRequested { announce(includesWaiting ? "Queue finished" : "MeedyaMuxer", status) }
+            if !stopped { announce(includesWaiting ? "Queue finished" : "MeedyaMuxer", status) }
             clearStop()
             queueProgress = nil
             reservedDestinations = Set(pendingJobs.map(\.destinationKey))
@@ -2221,7 +2242,10 @@ final class Workflow: ObservableObject {
             }
             workerSettings["metadataEdits"] = metadataEdits
             let settings = try JSONEncoder().encode(workerSettings)
-            if stoppable && stopRequested { return false }
+            if stoppable {
+                lastRunStopped = stopRequested
+                if stopRequested { return false }
+            }
             try worker.run()
             if stoppable { stoppableWorker = worker }
             defer { if stoppableWorker === worker { stoppableWorker = nil } }
@@ -2267,16 +2291,21 @@ final class Workflow: ObservableObject {
             }
             worker.waitUntilExit()
             guard worker.terminationStatus != 0 else { return true }
-            if stoppable && stopRequested {
-                transcript.append("Stopped by you.\n")
-                return false
+            // Status 130 is the worker's own "stopped". Signal 15 means it ended before it could listen.
+            if stoppable {
+                lastRunStopped = stopRequested && (worker.terminationReason == .exit
+                    ? worker.terminationStatus == 130 : worker.terminationStatus == SIGTERM)
+                if lastRunStopped {
+                    transcript.append("Stopped by you.\n")
+                    return false
+                }
             }
             transcript.append(WorkerDiagnostics.record("Processing \(name)",
                                                         reason: WorkerDiagnostics.termination(worker),
                                                         output: workerOutput) + "\n")
             return false
         } catch {
-            if stoppable && stopRequested { return false }
+            if stoppable && lastRunStopped { return false }
             transcript.append(WorkerDiagnostics.record("\(stage) for \(name)",
                                                         reason: WorkerDiagnostics.reason(error),
                                                         output: workerOutput) + "\n")
@@ -2829,9 +2858,15 @@ private struct ReportView: NSViewRepresentable {
         Self.current = view
         guard view.string != text else { return }
         // Added measurements keep the reader's place. A different report starts at the top.
-        let grew = !view.string.isEmpty && text.hasPrefix(view.string)
-        view.string = text
-        if !grew { view.scroll(.zero) }
+        if !view.string.isEmpty, text.hasPrefix(view.string), let storage = view.textStorage {
+            let added = String(text.dropFirst(view.string.count))
+            storage.append(NSAttributedString(string: added, attributes: [
+                .font: view.font ?? .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
+                .foregroundColor: NSColor.labelColor]))
+        } else {
+            view.string = text
+            view.scroll(.zero)
+        }
     }
 }
 
@@ -2839,9 +2874,12 @@ private struct ReportView: NSViewRepresentable {
 private struct AppCommands: Commands {
     @ObservedObject var workflow: Workflow
 
+    // The per-file options sheet is editing a listed file, so job commands wait for it to close.
+    private var editing: Bool { workflow.editor != nil }
+
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("Open Files…") { workflow.openForCurrentTab() }.keyboardShortcut("o")
+            Button("Open Files…") { workflow.openForCurrentTab() }.keyboardShortcut("o").disabled(editing)
             Button("Save Report…") { workflow.saveReport() }.keyboardShortcut("s")
                 .disabled(workflow.tab != .properties || workflow.propertiesText.isEmpty)
         }
@@ -2858,25 +2896,25 @@ private struct AppCommands: Commands {
         }
         CommandMenu("Jobs") {
             Button("Remux Now") { workflow.remuxNow() }
-                .disabled(!workflow.canRemuxNow)
+                .disabled(editing || !workflow.canRemuxNow)
             Button("Queue Ready Files") { workflow.addToQueue() }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-                .disabled(workflow.runnable.isEmpty || workflow.inspecting)
+                .disabled(editing || workflow.runnable.isEmpty || workflow.inspecting)
             Button("Run Queue") { workflow.runQueue() }
                 .keyboardShortcut("r")
-                .disabled(workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
+                .disabled(editing || workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
             Button("Join Clips…") { workflow.tab = .joining; workflow.joinClips() }
                 .keyboardShortcut("j")
-                .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty)
+                .disabled(editing || workflow.running || workflow.inspecting || workflow.joinSources.isEmpty)
             Divider()
             Button("Stop Job…") { workflow.stopJob() }
                 .keyboardShortcut(".")
-                .disabled(!workflow.canStop)
+                .disabled(editing || !workflow.canStop)
             Divider()
             Button("Clear Input Files") { workflow.clear() }
-                .disabled(workflow.sources.isEmpty || workflow.inspecting)
+                .disabled(editing || workflow.sources.isEmpty || workflow.inspecting)
             Button("Set Up Tools…") { workflow.setupTools() }
-                .disabled(workflow.running || workflow.inspecting)
+                .disabled(editing || workflow.running || workflow.inspecting)
             Button("Open Logs") { workflow.openLogs() }
         }
     }

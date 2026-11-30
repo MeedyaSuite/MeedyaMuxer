@@ -1049,7 +1049,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     }
     report('Selected remux options\n' + '\n'.join(
         f'  {label}: {json.dumps(value, ensure_ascii=False)}' for label, value in selections.items()))
-    with tempfile.TemporaryDirectory(prefix='.meedya-remux-', dir=destination.parent) as stage:
+    with job_control.staging('.meedya-remux-', destination.parent) as stage:
         partial = Path(stage, f'media{extension}')
         prepared_text, text_sidecars = {}, []
         placement_review_sidecars = set()
@@ -6501,7 +6501,9 @@ def run_native_job(job, batch=False):
         progress(f'Job options: {json.dumps(job, ensure_ascii=False)}')
         stage_name = 'Checking dependencies'
         statistics(stage_name)
-        if not check_dependencies(offer_install=not batch):
+        with job_control.unstoppable():
+            ready = check_dependencies(offer_install=not batch)
+        if not ready:
             raise RuntimeError('FFmpeg and FFprobe are required to run this job.')
         stage_name = 'Inspecting the input and checking compatibility'
         statistics(stage_name)
@@ -6544,7 +6546,8 @@ def run_native_job(job, batch=False):
             statistics(stage_name)
             needed = set().union(*(hdr_metadata.required_tools(ops) for ops in hdr_ops.values()))
             try:
-                available = find_hdr_tools() if batch or not needed else ensure_hdr_tools(needed, True)
+                with job_control.unstoppable():
+                    available = find_hdr_tools() if batch or not needed else ensure_hdr_tools(needed, True)
             except (OSError, RuntimeError) as error:
                 progress(f'HDR tool setup failed. {error}')
                 available = {}
@@ -6589,7 +6592,7 @@ def run_native_job(job, batch=False):
             print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)
         stage_name = 'Preparing tracks and staging files'
         statistics(stage_name)
-        with tempfile.TemporaryDirectory(prefix='.meedya-job-', dir=destination.parent) as folder:
+        with job_control.staging('.meedya-job-', destination.parent) as folder:
             stage = Path(folder)
             drafts, positions = {}, {}
             bitmap_results = None
@@ -6635,7 +6638,8 @@ def run_native_job(job, batch=False):
                 progress('Skipping CEA generation because no eligible text subtitles are available.')
             if cea and quicktime:
                 try:
-                    available = find_cea_gstreamer(cea) if batch else ensure_cea_gstreamer(cea)
+                    with job_control.unstoppable():
+                        available = find_cea_gstreamer(cea) if batch else ensure_cea_gstreamer(cea)
                     if not available:
                         cea = ()
                 except (OSError, RuntimeError) as error:
@@ -8634,7 +8638,7 @@ def run_join_job(job):
         source_ids = [[chapter.get('id', 0) for chapter in movie.get('chapters', [])] for movie in movies]
         # The source track each output track takes its description from.
         templates = [(0, track['index']) for track in movies[0]['streams']]
-        with tempfile.TemporaryDirectory(prefix='.meedya-join-', dir=destination.parent) as folder:
+        with job_control.staging('.meedya-join-', destination.parent) as folder:
             scratch = Path(folder)
             reference = job.get('convertAudioTo')
             staged_work = any(trim != (None, None) for trim in trims) or reference is not None
@@ -9241,7 +9245,11 @@ def dispatch():
 
 if __name__ == '__main__':
     try:
-        dispatch()
+        try:
+            dispatch()
+        finally:
+            if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check']):
+                job_control.finish()
     except job_control.Cancelled:
         print('Stopped at your request. Nothing was saved.', flush=True)
         raise SystemExit(job_control.STOPPED)
