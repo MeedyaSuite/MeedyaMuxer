@@ -197,9 +197,20 @@ private func dolbyVisionRemovalLabel(for videos: [VideoHDRInspection], alsoRemov
     return "Remove Dolby Vision"
 }
 
+/// File types and output formats.
+private enum MediaTypes {
+    static let video = ["mkv", "mp4", "mov"]
+    static let audio = ["m4a", "qta", "mp3", "ogg", "oga", "opus", "mka"]
+    static let all = video + audio
+    static let audioOutputs = ["M4A", "MP3", "OGG"]
+    /// The order formats are listed in, and tried in when one must be chosen.
+    static let outputs = ["MP4", "MKV", "MOV"] + audioOutputs
+}
+
 /// Holds batch defaults or a file-specific override until a job is prepared.
 private struct QueueOptions {
     var format = "MP4"
+    var isAudio: Bool { MediaTypes.audioOutputs.contains(format) }
     var includeSubtitles = SubtitleDefaults.keepsSubtitles
     var cea608 = SubtitleDefaults.captionFormats.contains(608)
     var cea708 = SubtitleDefaults.captionFormats.contains(708)
@@ -415,6 +426,17 @@ private struct QueueInspection: Decodable {
     let tracks: [String]
     let alacSourceGroups: [ALACSourceGroup]?
     let videoHdr: [VideoHDRInspection]
+    /// What each audio output would not carry over.
+    let leftOut: [String: [String]]?
+
+    /// The output formats this file can have with these subtitle choices.
+    func formats(for options: QueueOptions) -> [String] {
+        MediaTypes.outputs.filter { format in
+            var choice = options
+            choice.format = format
+            return formatErrors[format] != nil && blocker(for: choice) == nil
+        }
+    }
 
     /// Return the current container blocker, allowing subtitle retention to change eligibility.
     func blocker(for options: QueueOptions) -> String? {
@@ -460,6 +482,8 @@ private struct QueueOptionControls: View {
     @Binding var options: QueueOptions
     let mediaTypes: Set<String>
     let sameFormat: Bool
+    /// The formats the file or files in question can have.
+    let formats: [String]
     var showsHDR = true
     var hdrVideos: [VideoHDRInspection] = []
 
@@ -486,21 +510,44 @@ private struct QueueOptionControls: View {
         return mediaTypes.contains("cea-source") ? nil : "Adding separate CEA tracks needs an eligible subtitle track."
     }
 
+    private var formatPicker: some View {
+        HStack {
+            Text("Format")
+            Picker("Format", selection: $options.format) {
+                // The current choice stays visible even when a file cannot have it, so the reason can be shown.
+                ForEach(MediaTypes.outputs.filter { formats.contains($0) || $0 == options.format }, id: \.self) {
+                    Text($0).tag($0)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .help("Only formats that can hold these tracks without re-encoding are offered.")
+        }
+    }
+
     var body: some View {
+        if options.isAudio {
+            VStack(alignment: .leading, spacing: 5) {
+                formatPicker
+                Text("The audio is copied without re-encoding, with its tags. The picture and tracks this format "
+                     + "cannot hold are left out.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Toggle("Move Source to Trash After Export", isOn: $options.trashSourceAfterExport)
+                    .help("The original is moved only when the new file holds everything it had.")
+            }
+            .toggleStyle(.checkbox)
+        } else {
+            videoControls
+        }
+    }
+
+    private var videoControls: some View {
         HStack(alignment: .top, spacing: 24) {
             VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text("Container")
-                    Picker("Container", selection: $options.format) {
-                        Text("MP4").tag("MP4")
-                        Text("MKV").tag("MKV")
-                        Text("MOV").tag("MOV")
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    .help("Choose the output container.")
-                }
+                formatPicker
                 Toggle("Rename Video Tracks", isOn: $options.renameVideo)
                     .help("Use resolution and detected HDR formats for video titles.")
                     .disabled(!mediaTypes.contains("video"))
@@ -917,7 +964,7 @@ final class Workflow: ObservableObject {
     private var loadingDrop = false
     private var toolsChecked = false
     @Published private(set) var inspectionFailures: [URL] = []
-    @Published private(set) var status = "Add MKV, MP4 or MOV files to begin."
+    @Published private(set) var status = "Add video or audio files to begin."
     @Published private(set) var transcript = ""
     @Published var followLog = true
     @Published private(set) var sources: [URL] = []
@@ -954,6 +1001,27 @@ final class Workflow: ObservableObject {
         Set(inspections.values.flatMap(\.capabilities))
     }
     var hasSameFormat: Bool { inspections.values.contains { $0.container == options.format } }
+    /// Formats at least one listed file can have.
+    fileprivate var batchFormats: [String] {
+        let usable = Set(inspections.values.flatMap { $0.formats(for: options) })
+        return inspections.isEmpty ? MediaTypes.outputs : MediaTypes.outputs.filter(usable.contains)
+    }
+
+    /// Give newly added audio files a format they can have. When every file is audio, change the batch.
+    private func chooseAudioFormats(for added: [URL]) {
+        for url in added where MediaTypes.audio.contains(url.pathExtension.lowercased()) {
+            guard let info = inspections[url], overrides[url] == nil, info.blocker(for: options) != nil,
+                  let format = info.formats(for: options).first(where: MediaTypes.audioOutputs.contains)
+                    ?? info.formats(for: options).first else { continue }
+            var choice = options
+            choice.format = format
+            if sources.allSatisfy({ inspections[$0]?.formats(for: choice).contains(format) ?? false }) {
+                options.format = format
+            } else {
+                overrides[url] = choice
+            }
+        }
+    }
     var runnable: [URL] {
         sources.filter { source in
             guard let inspection = inspections[source] else { return false }
@@ -982,6 +1050,17 @@ final class Workflow: ObservableObject {
         }
         let selected = overrides[source] ?? options
         if let blocker = info.blocker(for: selected) { return blocker }
+        if selected.isAudio {
+            var choices = [selected.format, "Audio copied without re-encoding"]
+            if let left = info.leftOut?[selected.format], !left.isEmpty {
+                choices.append("Leaves out " + left.joined(separator: ", "))
+            }
+            if selected.trashSourceAfterExport {
+                choices.append((info.leftOut?[selected.format]?.isEmpty ?? false)
+                               ? "Trash source after export" : "Original kept")
+            }
+            return choices.joined(separator: " · ")
+        }
         var choices = [selected.format]
         if info.capabilities.contains("embedded-cea") { choices.append("Embedded CEA detected") }
         if selected.includeSubtitles && info.capabilities.contains("subtitle") {
@@ -1021,9 +1100,9 @@ final class Workflow: ObservableObject {
     }
 
     /// Open a native picker and remember the last directory containing an accepted file.
-    private func selectMedia(multiple: Bool) -> [URL] {
+    private func selectMedia(multiple: Bool, types: [String] = MediaTypes.video) -> [URL] {
         let picker = NSOpenPanel()
-        picker.title = "Choose MKV, MP4 or MOV files"
+        picker.title = types == MediaTypes.video ? "Choose MKV, MP4 or MOV files" : "Choose video or audio files"
         picker.canChooseDirectories = false
         picker.allowsMultipleSelection = multiple
         let defaults = UserDefaults.standard
@@ -1033,7 +1112,7 @@ final class Workflow: ObservableObject {
             picker.directoryURL = URL(fileURLWithPath: path, isDirectory: true)
         }
         guard picker.runModal() == .OK else { return [] }
-        let files = picker.urls.filter(isSupportedMedia)
+        let files = picker.urls.filter { isSupportedMedia($0, types) }
         if let last = files.last {
             defaults.set(last.deletingLastPathComponent().path, forKey: key)
         }
@@ -1043,7 +1122,7 @@ final class Workflow: ObservableObject {
     /// Stage picker selections for inspection before allowing them into the queue.
     func addFiles() {
         guard !loadingDrop else { return }
-        enqueue(selectMedia(multiple: true))
+        enqueue(selectMedia(multiple: true, types: MediaTypes.all))
     }
 
     /// Load Finder item providers in order and route the results to the active workflow.
@@ -1111,13 +1190,14 @@ final class Workflow: ObservableObject {
 
     /// Add files opened from Finder or dropped on the Dock icon to the tab in view.
     fileprivate func openFiles(_ urls: [URL]) {
-        let files = urls.filter(isSupportedMedia)
+        let files = urls.filter { isSupportedMedia($0, MediaTypes.all) }
         guard !files.isEmpty else { return }
-        if tab == .joining && !joining {
+        let allVideo = files.allSatisfy { isSupportedMedia($0) }
+        if tab == .joining && !joining && allVideo {
             appendJoinClips(files)
         } else if tab == .properties && files.count == 1 {
             showProperties(of: files[0])
-        } else if tab == .metadata && files.count == 1 && !metadataDraft.editing {
+        } else if tab == .metadata && files.count == 1 && allVideo && !metadataDraft.editing {
             showMetadata(of: files[0])
         } else {
             tab = .remuxing
@@ -1178,16 +1258,16 @@ final class Workflow: ObservableObject {
         }
     }
 
-    /// Allow the remux and Metadata workflows to accept regular MKV, MP4 or MOV inputs.
-    private func isSupportedMedia(_ url: URL) -> Bool {
-        url.isFileURL && ["mkv", "mp4", "mov"].contains(url.pathExtension.lowercased()) &&
+    /// Accept a regular file of one of these types. Remuxing takes video and audio; other tabs take video.
+    private func isSupportedMedia(_ url: URL, _ types: [String] = MediaTypes.video) -> Bool {
+        url.isFileURL && types.contains(url.pathExtension.lowercased()) &&
             (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true
     }
 
     /// Deduplicate source selections and apply saved defaults only when starting an empty batch.
     private func enqueue(_ files: [URL], fromDrop: Bool = false) {
         guard !inspecting else { return }
-        let supported = files.filter(isSupportedMedia)
+        let supported = files.filter { isSupportedMedia($0, MediaTypes.all) }
         if supported.count == 1 { offerToFileTabs(supported[0]) }
         var queued = Set(sources.map { $0.standardizedFileURL })
         let added = supported.filter { queued.insert($0.standardizedFileURL).inserted }
@@ -1195,7 +1275,7 @@ final class Workflow: ObservableObject {
             UserDefaults.standard.set(last.deletingLastPathComponent().path, forKey: "lastMediaDirectory")
         }
         if fromDrop && supported.isEmpty && !running {
-            status = "Drop MKV, MP4 or MOV files to add them."
+            status = "Drop video or audio files to add them."
         }
         guard !added.isEmpty else { return }
         if sources.isEmpty && pendingJobs.isEmpty && activeJob == nil {
@@ -1274,6 +1354,7 @@ final class Workflow: ObservableObject {
                 return (found, failures)
             }.value
             inspections.merge(results) { _, latest in latest }
+            chooseAudioFormats(for: files)
             for (url, detail) in failures {
                 inspectionFailures.append(url)
                 transcript.append("Could not inspect \(url.lastPathComponent):\n\(detail)\n")
@@ -1293,7 +1374,7 @@ final class Workflow: ObservableObject {
         alacOverrides.removeAll()
         inspectionFailures.removeAll()
         if !running {
-            status = pendingJobs.isEmpty ? "Add MKV, MP4 or MOV files to begin." : "Queue ready."
+            status = pendingJobs.isEmpty ? "Add video or audio files to begin." : "Queue ready."
         }
     }
 
@@ -1303,7 +1384,7 @@ final class Workflow: ObservableObject {
         removeSources([source])
         if !running {
             if sources.isEmpty {
-                status = pendingJobs.isEmpty ? "Add MKV, MP4 or MOV files to begin." : "Queue ready."
+                status = pendingJobs.isEmpty ? "Add video or audio files to begin." : "Queue ready."
             } else if inspectionFailures.isEmpty {
                 status = "Ready to add to queue."
             } else {
@@ -1329,7 +1410,7 @@ final class Workflow: ObservableObject {
         guard !running else { return }
         guard let index = pendingJobs.firstIndex(where: { $0.id == id }) else { return }
         reservedDestinations.remove(pendingJobs.remove(at: index).destinationKey)
-        if pendingJobs.isEmpty && sources.isEmpty { status = "Add MKV, MP4 or MOV files to begin." }
+        if pendingJobs.isEmpty && sources.isEmpty { status = "Add video or audio files to begin." }
     }
 
     /// Reveal the folder containing worker and diagnostic logs.
@@ -1359,6 +1440,10 @@ final class Workflow: ObservableObject {
         guard !running, let script = engine else { return }
         let selected = sources.count == 1 ? sources : selectMedia(multiple: false)
         guard let source = selected.first else { return }
+        guard isSupportedMedia(source) else {
+            status = "Advanced works with MKV, MP4 and MOV files."
+            return
+        }
         running = true
         progressValue = 0
         transcript = ""
@@ -1386,7 +1471,7 @@ final class Workflow: ObservableObject {
     /// A single file added to Remuxing or Joining is also the file Properties and Metadata show next.
     private func offerToFileTabs(_ source: URL) {
         pendingProperties = source
-        pendingMetadata = source
+        if isSupportedMedia(source) { pendingMetadata = source }
     }
 
     /// Read the waiting file when its tab is open. Waiting until then avoids work nobody looks at.
@@ -1722,7 +1807,22 @@ final class Workflow: ObservableObject {
         }
         let jobs: [QueuedRemux] = ready.compactMap { source in
             guard let info = inspections[source] else { return nil }
-            let selected = overrides[source] ?? options
+            var selected = overrides[source] ?? options
+            if selected.isAudio {
+                // Video options have no meaning for an audio file, and nothing may be replaced in place.
+                selected.includeSubtitles = false
+                selected.aac = false
+                selected.addALAC = false
+                selected.addFLAC = false
+                selected.package = false
+                selected.overwrite = false
+                selected.renameVideo = false
+                selected.renameAudio = false
+                selected.renameSubtitles = false
+                // The worker keeps the original unless the new file holds everything.
+                selected.trashSourceAfterExport = selected.trashSourceAfterExport
+                    && (info.leftOut?[selected.format]?.isEmpty ?? false)
+            }
             let sourceFolder = source.deletingLastPathComponent()
             // Use one publication path for an original so replacement and post-export Trash are mutually exclusive.
             let replacesOriginal = selected.overwrite && info.container == selected.format
@@ -1743,7 +1843,7 @@ final class Workflow: ObservableObject {
             let captionCapability = selected.format == "MKV" ? "mkv-cea-source" : "cea-source"
             let cea = selected.includeSubtitles && types.contains(captionCapability)
                 ? [(selected.cea608, 608), (selected.cea708, 708)].compactMap { $0.0 ? $0.1 : nil } : []
-            let hdr = selected.format == "MKV" && !cea.isEmpty ? [] : selected.hdrJobs(for: info)
+            let hdr = selected.isAudio || selected.format == "MKV" && !cea.isEmpty ? [] : selected.hdrJobs(for: info)
             let stem = source.deletingPathExtension().lastPathComponent
             let ext = selected.format.lowercased()
             var sequence = 1
@@ -2746,7 +2846,7 @@ private struct QueueFileEditor: View {
                     DisclosureGroup("Detected Tracks") {
                         Text(inspection.tracks.joined(separator: "\n")).font(.callout)
                     }
-                    if inspection.videoHdr.contains(where: { $0.summary != "SDR" }) {
+                    if !options.isAudio && inspection.videoHdr.contains(where: { $0.summary != "SDR" }) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Video HDR (copied video, no re-encode)").font(.headline)
                             ForEach(inspection.videoHdr, id: \.stream) { video in
@@ -2771,8 +2871,12 @@ private struct QueueFileEditor: View {
                             }
                         }
                     }
+                    if options.isAudio, let left = inspection.leftOut?[options.format], !left.isEmpty {
+                        Text("Left out of \(options.format): \(left.joined(separator: ", ")).").font(.callout)
+                    }
                     QueueOptionControls(options: $options, mediaTypes: inspection.capabilities,
-                                        sameFormat: inspection.container == options.format, showsHDR: false)
+                                        sameFormat: inspection.container == options.format,
+                                        formats: inspection.formats(for: options), showsHDR: false)
                 }
             }
             HStack {
@@ -3017,14 +3121,14 @@ struct MacRemuxHelperApp: App {
     private func fileMenu(_ source: URL) -> some View {
         Button("Show Properties") { workflow.showProperties(of: source) }
         Button("View Metadata") { workflow.showMetadata(of: source) }
-            .disabled(workflow.metadataDraft.editing)
+            .disabled(workflow.metadataDraft.editing || !MediaTypes.video.contains(source.pathExtension.lowercased()))
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) }
     }
 
     private var queueContents: some View {
         VStack(alignment: .leading, spacing: 10) {
             if workflow.sources.isEmpty || workflow.dropTargeted {
-                Label("Drop MKV, MP4 or MOV files here", systemImage: "arrow.down.to.line")
+                Label("Drop video or audio files here", systemImage: "arrow.down.to.line")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
@@ -3136,7 +3240,7 @@ struct MacRemuxHelperApp: App {
                                 .foregroundStyle(.secondary)
                         }
                         QueueOptionControls(options: $workflow.options, mediaTypes: workflow.mediaTypes,
-                                            sameFormat: workflow.hasSameFormat,
+                                            sameFormat: workflow.hasSameFormat, formats: workflow.batchFormats,
                                             hdrVideos: workflow.sources.filter { workflow.overrides[$0] == nil }
                                                 .flatMap { workflow.inspections[$0]?.videoHdr ?? [] })
                     }

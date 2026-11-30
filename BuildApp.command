@@ -154,8 +154,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>MeedyaMuxer</string>
     <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>42</string>
-    <key>CFBundleShortVersionString</key><string>0.12.0</string>
+    <key>CFBundleVersion</key><string>43</string>
+    <key>CFBundleShortVersionString</key><string>0.13.0</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>CFBundleDocumentTypes</key>
     <array>
@@ -164,7 +164,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
             <key>CFBundleTypeRole</key><string>Viewer</string>
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>CFBundleTypeExtensions</key>
-            <array><string>mkv</string><string>mp4</string><string>mov</string></array>
+            <array><string>mkv</string><string>mp4</string><string>mov</string><string>m4a</string><string>qta</string><string>mp3</string><string>ogg</string><string>oga</string><string>opus</string><string>mka</string></array>
         </dict>
     </array>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
