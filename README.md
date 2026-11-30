@@ -31,6 +31,7 @@ MeedyaMuxer is a local macOS tool for remuxing and preparing MKV, MP4 and MOV fi
 | Track inspection, remuxing, Joining, dependency setup and verification | [src/remux_helper.py](src/remux_helper.py) |
 | Catalog, library tags and packaging | [src/library_metadata.py](src/library_metadata.py) |
 | Whole-file figures for Properties | [src/media_analysis.py](src/media_analysis.py) |
+| Stopping a remux or join safely | [src/job_control.py](src/job_control.py) |
 | macOS app build and release archive | [BuildApp.command](BuildApp.command) |
 | Terminal workflow | [Launch.command](Launch.command) |
 
@@ -339,6 +340,17 @@ For MP4 and MOV you can keep the layout or request Fast Start. When the front mo
 
 This is a local interim tool. Full cross-provider lookup, additional Matroska tag mappings, proprietary sidecars, OCR and caption authoring remain in the MeedyaSuite plans. Library imports and player behaviour vary.
 
+
+## Running jobs and everyday controls
+
+- **Stop** ends a running remux or join after asking. Tools are ended and unfinished files removed; source files are not changed. While a file is being saved, or an original moved to the Trash, the stop waits, and once the output exists the job finishes. A stopped queue job returns to the front of the queue and the queue pauses. Tool setup and metadata work cannot be stopped.
+- The Mac is kept from idle sleep while work runs. Closing a laptop lid still sleeps it.
+- A notification and a bouncing Dock icon report a finished or failed queue, remux or join while another app is in front. macOS asks once for permission.
+- The last tab, output folder, **Save in Same Folder as Source**, join output format and time or frame entry are remembered.
+- In Joining, drag clips to reorder them. **Show in Finder** reveals the joined file.
+- Open MKV, MP4 or MOV files with **Open With** in Finder or by dropping them on the Dock icon. They go to the tab in view when it can take them, otherwise to Remuxing.
+- In Properties, **Switch File** moves between added files, **Save Report…** writes a text file, and **Find** searches the report.
+- Menu bar: **File** opens files, **Go** (⌘1–⌘5) changes tabs, **Jobs** runs, queues, joins (⌘J) and stops (⌘.).
 
 ## File properties
 

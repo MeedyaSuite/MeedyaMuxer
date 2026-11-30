@@ -461,6 +461,12 @@ Built 29 November 2026. A packet scan (bit rates, timing, Dolby settings), a lou
 
 Built 30 November 2026, build 40; build 41 adds a waiting message on Metadata while another task runs. A single added file reaches Properties and Metadata; right-click actions, Command-O, Clear Clips and the Delete key. A Swift test covers the file sharing and Clear Clips. Not done: use in the running app, independent review.
 
+### Interface improvements (v0.12.0)
+
+[#55](https://github.com/MeedyaSuite/MacRemuxHelper/issues/55) · Decision D-022
+
+Built 30 November 2026, build 42: all eight suggested items. Stopping lives in `src/job_control.py`: the worker ends its tools and raises a cancellation that removes staging folders, waits during publication, and ignores the request once the output exists. Real joins and remuxes stopped at several moments left no files or tools behind. Not done: independent review, use of the running app by a person, a stop during library packaging or original replacement on real files.
+
 ## Publish locally built GitHub releases
 
 Use a separate local archive build to preserve the FDK-enabled developer build. Version 0.5.0 marks the Joining workflow. Build with `./BuildApp.command --release`, verify the extracted signature and version, exercise the worker and AAC availability check, then publish the matching version from the approved pushed commit. The archive uses external FFmpeg and excludes the local FDK-enabled binary. See the [release instructions](../README.md#build-and-publish-a-github-release).

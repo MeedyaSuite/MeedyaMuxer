@@ -4,6 +4,8 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
+import UserNotifications
 
 /// Defines the preference keys shared by batch naming controls and the Advanced worker.
 private enum TrackTitleDefaults {
@@ -785,8 +787,38 @@ private enum MediaInfoDetail: String, CaseIterable {
 }
 
 /// Identifies the destination for file selection and drag-and-drop.
-private enum WorkflowTab {
+private enum WorkflowTab: String {
     case remuxing, joining, queue, properties, metadata
+}
+
+/// Choices kept between launches.
+private enum SavedChoices {
+    static let tab = "lastTab"
+    static let outputFolder = "outputFolder"
+    static let useSourceFolder = "useSourceFolder"
+    static let joinFormat = "joinFormat"
+    static let joinUnit = "joinUnit"
+
+    static var store: UserDefaults { .standard }
+
+    static var lastTab: WorkflowTab {
+        store.string(forKey: tab).flatMap(WorkflowTab.init) ?? .remuxing
+    }
+
+    /// A folder that has since been removed or unmounted is not restored.
+    static var folder: URL? {
+        guard let path = store.string(forKey: outputFolder), folderExists(path) else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    static func folderExists(_ path: String) -> Bool {
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && isFolder.boolValue
+    }
+
+    static func choice(_ key: String, from allowed: [String]) -> String {
+        store.string(forKey: key).flatMap { allowed.contains($0) ? $0 : nil } ?? allowed[0]
+    }
 }
 
 /// Coordinates the native queues, file selection, worker processes and results on the main actor.
@@ -794,8 +826,11 @@ private enum WorkflowTab {
 final class Workflow: ObservableObject {
     static let shared = Workflow()
 
-    @Published fileprivate var tab: WorkflowTab = .remuxing {
-        didSet { showPendingFile() }
+    @Published fileprivate var tab = SavedChoices.lastTab {
+        didSet {
+            SavedChoices.store.set(tab.rawValue, forKey: SavedChoices.tab)
+            showPendingFile()
+        }
     }
     // A file added on another tab, waiting for Properties or Metadata to be opened.
     private var pendingProperties: URL?
@@ -822,11 +857,15 @@ final class Workflow: ObservableObject {
             if let source = propertiesSource { analyseProperties(source) }
         }
     }
-    @Published fileprivate var joinFormat = "mkv"
+    @Published fileprivate var joinFormat = SavedChoices.choice(SavedChoices.joinFormat, from: ["mkv", "mp4", "mov"]) {
+        didSet { SavedChoices.store.set(joinFormat, forKey: SavedChoices.joinFormat) }
+    }
     @Published fileprivate var joinSources: [URL] = []
     @Published fileprivate var joinSelection: URL?
     @Published fileprivate var joinRanges: [URL: JoinRange] = [:]
-    @Published fileprivate var joinUnit = "time"
+    @Published fileprivate var joinUnit = SavedChoices.choice(SavedChoices.joinUnit, from: ["time", "frames"]) {
+        didSet { SavedChoices.store.set(joinUnit, forKey: SavedChoices.joinUnit) }
+    }
     @Published fileprivate var joinAuro: Set<URL> = []
     @Published fileprivate var joinedFile: URL?
     @Published fileprivate var joining = false {
@@ -834,11 +873,26 @@ final class Workflow: ObservableObject {
     }
 
     @Published private(set) var running = false {
-        didSet { if !running { showPendingFileSoon() } }
+        didSet {
+            keepAwake(running)
+            if !running { showPendingFileSoon() }
+        }
     }
+    private var awake: NSObjectProtocol?
+    @Published private(set) fileprivate var stopping = false
+    private var stopRequested = false
+    private var stoppableWorker: Process?
     @Published private(set) var inspecting = false {
-        didSet { if !inspecting { showPendingFileSoon() } }
+        didSet {
+            guard !inspecting else { return }
+            showPendingFileSoon()
+            if !openedWhileBusy.isEmpty { Task { addOpenedFiles() } }
+        }
     }
+    // Files opened from Finder while earlier files were still being inspected.
+    private var openedWhileBusy: [URL] = []
+    // Files already shown on Properties, newest first, for switching between them.
+    @Published private(set) fileprivate var propertiesHistory: [URL] = []
     @Published var dropTargeted = false
     private var loadingDrop = false
     private var toolsChecked = false
@@ -862,8 +916,12 @@ final class Workflow: ObservableObject {
     @Published fileprivate var destinationHeight: CGFloat = 0
     fileprivate var logHeightAtDragStart: CGFloat?
     @Published private(set) var progressValue = 0.0
-    @Published private(set) var outputFolder: URL?
-    @Published var useSourceFolder = false
+    @Published private(set) var outputFolder = SavedChoices.folder {
+        didSet { SavedChoices.store.set(outputFolder?.path, forKey: SavedChoices.outputFolder) }
+    }
+    @Published var useSourceFolder = UserDefaults.standard.bool(forKey: SavedChoices.useSourceFolder) {
+        didSet { SavedChoices.store.set(useSourceFolder, forKey: SavedChoices.useSourceFolder) }
+    }
     @Published private(set) var lastOutputFolders: [URL] = []
     @Published fileprivate var options = QueueOptions()
     @Published fileprivate var overrides: [URL: QueueOptions] = [:]
@@ -1029,6 +1087,75 @@ final class Workflow: ObservableObject {
             }
         }
         return true
+    }
+
+    /// Add files opened from Finder or dropped on the Dock icon to the tab in view.
+    fileprivate func openFiles(_ urls: [URL]) {
+        let files = urls.filter(isSupportedMedia)
+        guard !files.isEmpty else { return }
+        if tab == .joining && !joining {
+            appendJoinClips(files)
+        } else if tab == .properties && files.count == 1 {
+            showProperties(of: files[0])
+        } else if tab == .metadata && files.count == 1 && !metadataDraft.editing {
+            showMetadata(of: files[0])
+        } else {
+            tab = .remuxing
+            openedWhileBusy.append(contentsOf: files)
+            addOpenedFiles()
+        }
+    }
+
+    private func addOpenedFiles() {
+        guard !inspecting, !openedWhileBusy.isEmpty else { return }
+        let files = openedWhileBusy
+        openedWhileBusy = []
+        enqueue(files, fromDrop: true)
+    }
+
+    /// Command-O chooses files for whichever tab is in view.
+    fileprivate func openForCurrentTab() {
+        switch tab {
+        case .remuxing, .queue: if !inspecting { addFiles() }
+        case .joining: addJoinClips()
+        case .properties: choosePropertiesSource()
+        case .metadata: if !metadataDraft.editing { chooseMetadataSource() }
+        }
+    }
+
+    /// Reorder join clips by dragging.
+    func moveJoinClips(from offsets: IndexSet, to destination: Int) {
+        guard !joining else { return }
+        joinSources.move(fromOffsets: offsets, toOffset: destination)
+    }
+
+    /// Files that Properties can switch between.
+    fileprivate var knownFiles: [URL] {
+        var seen = Set<URL>()
+        return (propertiesHistory + sources + joinSources).filter { seen.insert($0.standardizedFileURL).inserted }
+    }
+
+    /// The MediaInfo report followed by whatever the whole-file analysis has finished.
+    var propertiesText: String {
+        ([propertiesReport] + analysisSections).filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    /// Save the report on screen as a text file.
+    func saveReport() {
+        guard let source = propertiesSource, !propertiesText.isEmpty else { return }
+        var text = propertiesText
+        if analysing { text += "\n\nThe whole-file analysis was still running when this report was saved." }
+        let panel = NSSavePanel()
+        panel.title = "Save Report"
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + " properties.txt"
+        panel.directoryURL = source.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        do {
+            try (text + "\n").write(to: destination, atomically: true, encoding: .utf8)
+        } catch {
+            propertiesStatus = "Could not save the report. \(error.localizedDescription)"
+        }
     }
 
     /// Allow the remux and Metadata workflows to accept regular MKV, MP4 or MOV inputs.
@@ -1369,6 +1496,7 @@ final class Workflow: ObservableObject {
             return
         }
         propertiesSource = source
+        propertiesHistory = Array(([source] + propertiesHistory.filter { $0 != source }).prefix(20))
         propertiesReport = ""
         propertiesStatus = ""
         // Choosing a file again retries a measurement that was stopped or failed.
@@ -1491,6 +1619,69 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// A remux or join can be stopped. Tool setup and metadata work cannot.
+    var canStop: Bool { running && !stopping && (activeJob != nil || joining) }
+
+    /// Ask, then end the running remux or join. The worker removes what it had not finished.
+    func stopJob() {
+        guard canStop else { return }
+        let job = activeJob?.id
+        let alert = NSAlert()
+        alert.messageText = joining ? "Stop joining?" : "Stop this remux?"
+        alert.informativeText = joining
+            ? "The unfinished joined file is removed. Your clips are not changed."
+            : "The unfinished output is removed and your source file is not changed. A queued job goes back to "
+                + "the front of the queue, and the queue stops."
+        alert.addButton(withTitle: "Keep Running")
+        alert.addButton(withTitle: "Stop")
+        // The job may have ended while the question was open.
+        guard alert.runModal() == .alertSecondButtonReturn, canStop, activeJob?.id == job else { return }
+        stopRunningJob()
+    }
+
+    private func stopRunningJob() {
+        stopRequested = true
+        stopping = true
+        status = "Stopping…"
+        if let worker = stoppableWorker, worker.isRunning { worker.terminate() }
+    }
+
+    private func clearStop() {
+        stopRequested = false
+        stopping = false
+    }
+
+    /// Stop the Mac sleeping while work is running.
+    private func keepAwake(_ busy: Bool) {
+        if busy, awake == nil {
+            awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
+                                                          reason: "Processing media files")
+        } else if !busy, let activity = awake {
+            ProcessInfo.processInfo.endActivity(activity)
+            awake = nil
+        }
+    }
+
+    /// Ask for permission while the user is still at the app, before it is needed.
+    private func prepareNotifications() {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    /// Tell the user a job ended, when they are using another app.
+    private func announce(_ title: String, _ detail: String) {
+        guard !NSApplication.shared.isActive else { return }
+        NSApplication.shared.requestUserAttention(.informationalRequest)
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = detail
+        content.sound = .default
+        // Without permission this does nothing, and the Dock icon still bounces.
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
     /// Choose a new output folder without creating a queued job.
     func chooseOutputFolder() {
         let picker = NSOpenPanel()
@@ -1506,7 +1697,8 @@ final class Workflow: ObservableObject {
     /// Resolve file overrides, reserve unique destinations and snapshot the verified worker inputs.
     private func prepareJobs(_ ready: [URL]) -> [QueuedRemux] {
         guard !ready.isEmpty, !inspecting else { return [] }
-        if !useSourceFolder && outputFolder == nil {
+        if !useSourceFolder && !(outputFolder.map { SavedChoices.folderExists($0.path) } ?? false) {
+            outputFolder = nil
             chooseOutputFolder()
             guard outputFolder != nil else { return [] }
         }
@@ -1728,6 +1920,8 @@ final class Workflow: ObservableObject {
         }
         var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
                                       "auro": sources.map { joinAuro.contains($0) }]
+        clearStop()
+        prepareNotifications()
         running = true
         joining = true
         joinedFile = nil
@@ -1736,10 +1930,7 @@ final class Workflow: ObservableObject {
         transcript = ""
         Task {
             guard await checkTools(script) else {
-                status = "Tool setup did not complete. See the Run Log."
-                joining = false
-                running = false
-                return
+                return stopJoin("Tool setup did not complete. See the Run Log.")
             }
             status = "Comparing clips…"
             let failed = "The clips could not be compared. See the Run Log."
@@ -1775,17 +1966,19 @@ final class Workflow: ObservableObject {
                 guard let reference = chooseAudioConversion(check.options) else { return stopJoin(cancelled) }
                 options["convertAudioTo"] = reference
             }
-            guard let json = jsonString(options) else {
-                joining = false
-                running = false
-                return
+            guard !stopRequested, let json = jsonString(options) else {
+                return stopJoin("The join could not be started.")
             }
             status = "Joining clips…"
-            let success = await run(script, arguments: ["--join", json], name: output.lastPathComponent) { fraction in
+            let success = await run(script, arguments: ["--join", json], name: output.lastPathComponent,
+                                    stoppable: true) { fraction in
                 if fraction.isFinite { self.progressValue = min(1, max(self.progressValue, fraction)) }
             }
-            status = success ? "Joined \(format.uppercased()) is ready." : "Joining failed. See the Run Log."
-            if success { joinedFile = output }
+            status = success ? "Joined \(format.uppercased()) is ready."
+                : stopRequested ? "Joining stopped. Nothing was saved." : "Joining failed. See the Run Log."
+            if success { joinedFile = output } else if stopRequested { progressValue = 0 }
+            if !stopRequested { announce(success ? "Join finished" : "Join failed", output.lastPathComponent) }
+            clearStop()
             joining = false
             running = false
         }
@@ -1793,7 +1986,9 @@ final class Workflow: ObservableObject {
 
     /// Stop a join before anything is written and say why.
     private func stopJoin(_ message: String) {
-        status = message
+        // A step cut short by Stop is not a failure.
+        status = stopRequested ? "Joining stopped. Nothing was saved." : message
+        clearStop()
         joining = false
         running = false
     }
@@ -1802,7 +1997,7 @@ final class Workflow: ObservableObject {
     private func compareClips(_ script: URL, _ options: [String: Any], name: String) async -> JoinCheck? {
         guard let json = jsonString(options) else { return nil }
         var check: JoinCheck?
-        let checked = await run(script, arguments: ["--join-check", json], name: name,
+        let checked = await run(script, arguments: ["--join-check", json], name: name, stoppable: true,
                                 joinCheck: { check = $0 }) { _ in }
         return checked ? check : nil
     }
@@ -1907,6 +2102,8 @@ final class Workflow: ObservableObject {
     /// Dispatch prepared jobs and reset per-job statistics at each transition.
     private func startRun(_ script: URL, first: QueuedRemux? = nil) {
         let includesWaiting = first == nil
+        clearStop()
+        prepareNotifications()
         running = true
         activeJob = first
         queueResult = ""
@@ -1917,6 +2114,7 @@ final class Workflow: ObservableObject {
         updateQueueProgress()
         Task {
             var failures = 0
+            var stopped = false
             var next = first
             while next != nil || (includesWaiting && !pendingJobs.isEmpty) {
                 let job = next ?? pendingJobs.removeFirst()
@@ -1927,7 +2125,7 @@ final class Workflow: ObservableObject {
                 jobStatistics = nil
                 updateQueueProgress()
                 let arguments = includesWaiting ? ["--batch"] + job.arguments : job.arguments
-                let success = await run(script, arguments: arguments, name: job.name, statistics: {
+                let success = await run(script, arguments: arguments, name: job.name, stoppable: true, statistics: {
                     self.jobStatistics = $0
                 }) { fraction in
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
@@ -1937,24 +2135,39 @@ final class Workflow: ObservableObject {
                 }
                 if success {
                     if !lastOutputFolders.contains(job.folder) { lastOutputFolders.append(job.folder) }
+                } else if stopRequested {
+                    stopped = true
+                    if includesWaiting { pendingJobs.insert(job, at: 0) }
                 } else {
                     failures += 1
                 }
                 activeJob = nil
                 jobStartedAt = nil
                 jobStatistics = nil
-                queueProgress?.completed += 1
+                if !stopped { queueProgress?.completed += 1 }
                 queueProgress?.currentFraction = 0
                 updateQueueProgress()
+                if stopRequested { break }
             }
             let count = queueProgress?.completed ?? 0
             NSApplication.shared.dockTile.badgeLabel = nil
             if includesWaiting {
                 queueResult = failures > 0 ? "\(failures) of \(count) jobs failed. See the log." : "Finished \(count) job(s)."
+                if stopRequested {
+                    queueResult = (stopped ? "Queue stopped." : "The job had already saved its file. Queue stopped.")
+                        + " \(pendingJobs.count) job(s) waiting."
+                        + (failures > 0 ? " \(failures) failed." : "")
+                }
                 status = queueResult
+            } else if stopped {
+                status = "Remux stopped. Nothing was saved."
             } else {
                 status = failures > 0 ? "Remux failed. See the log." : "Remux finished."
             }
+            if stopped { progressValue = 0 }
+            // The user is at the app when they press Stop.
+            if !stopRequested { announce(includesWaiting ? "Queue finished" : "MeedyaMuxer", status) }
+            clearStop()
             queueProgress = nil
             reservedDestinations = Set(pendingJobs.map(\.destinationKey))
             running = false
@@ -1962,7 +2175,8 @@ final class Workflow: ObservableObject {
     }
 
     /// Start the Python worker, pass credentials through a pipe and parse structured results separately from log output.
-    private func run(_ script: URL, arguments: [String], name: String, statistics: ((JobStatistics) -> Void)? = nil,
+    private func run(_ script: URL, arguments: [String], name: String, stoppable: Bool = false,
+                     statistics: ((JobStatistics) -> Void)? = nil,
                      metadata: ((MetadataDocument) -> Void)? = nil, metadataEdits: String? = nil,
                      useCatalogSettings: Bool = true, joinCheck: ((JoinCheck) -> Void)? = nil,
                      update: (Double) -> Void) async -> Bool {
@@ -2007,7 +2221,10 @@ final class Workflow: ObservableObject {
             }
             workerSettings["metadataEdits"] = metadataEdits
             let settings = try JSONEncoder().encode(workerSettings)
+            if stoppable && stopRequested { return false }
             try worker.run()
+            if stoppable { stoppableWorker = worker }
+            defer { if stoppableWorker === worker { stoppableWorker = nil } }
             stage = "Sending app settings to the worker"
             try? pipe.fileHandleForWriting.close()
             // The app writes settings only. Closing its read end lets worker exit produce a broken pipe if needed.
@@ -2050,11 +2267,16 @@ final class Workflow: ObservableObject {
             }
             worker.waitUntilExit()
             guard worker.terminationStatus != 0 else { return true }
+            if stoppable && stopRequested {
+                transcript.append("Stopped by you.\n")
+                return false
+            }
             transcript.append(WorkerDiagnostics.record("Processing \(name)",
                                                         reason: WorkerDiagnostics.termination(worker),
                                                         output: workerOutput) + "\n")
             return false
         } catch {
+            if stoppable && stopRequested { return false }
             transcript.append(WorkerDiagnostics.record("\(stage) for \(name)",
                                                         reason: WorkerDiagnostics.reason(error),
                                                         output: workerOutput) + "\n")
@@ -2066,6 +2288,11 @@ final class Workflow: ObservableObject {
 /// Handles app termination while work is running.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Receive files from Open With and the Dock icon.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        Workflow.shared.openFiles(urls)
+    }
+
     /// Ask before quitting with a worker operation still running.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard Workflow.shared.running else {
@@ -2074,7 +2301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let alert = NSAlert()
         alert.messageText = "A workflow is still open"
-        alert.informativeText = "Finish the operation or cancel its current prompt before quitting."
+        alert.informativeText = "Wait for it to finish, press Stop for a remux or join, or cancel its current prompt before quitting."
         alert.runModal()
         return .terminateCancel
     }
@@ -2548,6 +2775,117 @@ private struct QueueEditorSelection: Identifiable {
 }
 
 /// Shows selectable worker output and follows new entries when enabled.
+/// A selectable report with the standard macOS find bar.
+private struct ReportView: NSViewRepresentable {
+    let text: String
+
+    /// The report currently on screen, for the Find command.
+    static weak var current: NSTextView?
+
+    static func find() {
+        guard let view = current else { return }
+        view.window?.makeFirstResponder(view)
+        let command = NSMenuItem()
+        command.tag = NSTextFinder.Action.showFindInterface.rawValue
+        view.performTextFinderAction(command)
+    }
+
+    /// Leaves dropped files to the window, which opens them.
+    private final class Report: NSTextView {
+        override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [] }
+        override func updateDragTypeRegistration() { unregisterDraggedTypes() }
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let endless = CGFloat.greatestFiniteMagnitude
+        let view = Report(frame: .zero)
+        view.isEditable = false
+        view.isRichText = false
+        view.drawsBackground = false
+        view.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        view.textColor = .labelColor
+        view.textContainerInset = NSSize(width: 6, height: 8)
+        // Long lines scroll sideways, as report columns must not wrap.
+        view.isHorizontallyResizable = true
+        view.isVerticallyResizable = true
+        view.maxSize = NSSize(width: endless, height: endless)
+        view.textContainer?.widthTracksTextView = false
+        view.textContainer?.containerSize = NSSize(width: endless, height: endless)
+        view.usesFindBar = true
+        view.isIncrementalSearchingEnabled = true
+        view.setAccessibilityLabel("Media report")
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.documentView = view
+        Self.current = view
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? NSTextView else { return }
+        Self.current = view
+        guard view.string != text else { return }
+        // Added measurements keep the reader's place. A different report starts at the top.
+        let grew = !view.string.isEmpty && text.hasPrefix(view.string)
+        view.string = text
+        if !grew { view.scroll(.zero) }
+    }
+}
+
+/// Menu bar commands for opening files, moving between tabs and running jobs.
+private struct AppCommands: Commands {
+    @ObservedObject var workflow: Workflow
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("Open Files…") { workflow.openForCurrentTab() }.keyboardShortcut("o")
+            Button("Save Report…") { workflow.saveReport() }.keyboardShortcut("s")
+                .disabled(workflow.tab != .properties || workflow.propertiesText.isEmpty)
+        }
+        CommandGroup(after: .pasteboard) {
+            Button("Find in Report") { ReportView.find() }.keyboardShortcut("f")
+                .disabled(workflow.tab != .properties || workflow.propertiesText.isEmpty)
+        }
+        CommandMenu("Go") {
+            tabButton("Remuxing", .remuxing, "1")
+            tabButton("Joining", .joining, "2")
+            tabButton("Queue", .queue, "3")
+            tabButton("Properties", .properties, "4")
+            tabButton("Metadata", .metadata, "5")
+        }
+        CommandMenu("Jobs") {
+            Button("Remux Now") { workflow.remuxNow() }
+                .disabled(!workflow.canRemuxNow)
+            Button("Queue Ready Files") { workflow.addToQueue() }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                .disabled(workflow.runnable.isEmpty || workflow.inspecting)
+            Button("Run Queue") { workflow.runQueue() }
+                .keyboardShortcut("r")
+                .disabled(workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
+            Button("Join Clips…") { workflow.tab = .joining; workflow.joinClips() }
+                .keyboardShortcut("j")
+                .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty)
+            Divider()
+            Button("Stop Job…") { workflow.stopJob() }
+                .keyboardShortcut(".")
+                .disabled(!workflow.canStop)
+            Divider()
+            Button("Clear Input Files") { workflow.clear() }
+                .disabled(workflow.sources.isEmpty || workflow.inspecting)
+            Button("Set Up Tools…") { workflow.setupTools() }
+                .disabled(workflow.running || workflow.inspecting)
+            Button("Open Logs") { workflow.openLogs() }
+        }
+    }
+
+    private func tabButton(_ title: String, _ tab: WorkflowTab, _ key: KeyEquivalent) -> some View {
+        Button(title) { workflow.tab = tab }.keyboardShortcut(key)
+    }
+}
+
 private struct RemuxLogPane: View {
     let transcript: String
     @Binding var follow: Bool
@@ -2607,6 +2945,12 @@ struct MacRemuxHelperApp: App {
         Text(workflow.inspecting && !workflow.running ? "Inspecting files…" : workflow.status)
     }
 
+    private var stopButton: some View {
+        Button(workflow.stopping ? "Stopping…" : "Stop", role: .destructive, action: workflow.stopJob)
+            .disabled(!workflow.canStop)
+            .help("Stop the running job and remove its unfinished output")
+    }
+
     private var queueActions: some View {
         HStack {
             if !workflow.inspectionFailures.isEmpty {
@@ -2616,6 +2960,7 @@ struct MacRemuxHelperApp: App {
             Button(workflow.lastOutputFolders.count > 1 ? "Open Output Folders" : "Open Output Folder",
                    action: workflow.openOutput)
                 .disabled(workflow.lastOutputFolders.isEmpty || workflow.running)
+            if workflow.activeJob != nil { stopButton }
             primaryWorkflowButton(Button("Remux Now", action: workflow.remuxNow))
                 .keyboardShortcut(workflow.canRemuxNow ? .defaultAction : nil)
                 .disabled(!workflow.canRemuxNow)
@@ -2630,7 +2975,7 @@ struct MacRemuxHelperApp: App {
 
     private var queueToolbar: some View {
         HStack {
-            Button("Add Files…", action: workflow.addFiles).keyboardShortcut("o")
+            Button("Add Files…", action: workflow.addFiles)
                 .disabled(workflow.inspecting)
             Button("Clear Input Files", action: workflow.clear).disabled(workflow.sources.isEmpty || workflow.inspecting)
             Spacer()
@@ -2895,7 +3240,7 @@ struct MacRemuxHelperApp: App {
     private var joiningPane: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Button("Add Clips…", action: workflow.addJoinClips).keyboardShortcut("o")
+                Button("Add Clips…", action: workflow.addJoinClips)
                 Button { workflow.moveJoinClip(by: -1) } label: { Image(systemName: "arrow.up") }
                     .disabled(!workflow.canMoveJoinClip(by: -1))
                     .help("Move selected clip up")
@@ -2941,6 +3286,8 @@ struct MacRemuxHelperApp: App {
                     .contextMenu { fileMenu(clip) }
                     .tag(clip)
                 }
+                .onMove { workflow.moveJoinClips(from: $0, to: $1) }
+                .moveDisabled(workflow.joining)
             }
             .onDeleteCommand { if !workflow.joining { workflow.removeJoinClip() } }
             .overlay {
@@ -2969,7 +3316,8 @@ struct MacRemuxHelperApp: App {
             Text("Blank uses the very start and very end of a clip. "
                  + (workflow.joinUnit == "frames" ? "Frames count from 1, and the end frame is included. "
                                                   : "Enter seconds, mm:ss or hh:mm:ss, to the millisecond. ")
-                 + "Cuts move outwards to the nearest video keyframe so video is never re-encoded.")
+                 + "Cuts move outwards to the nearest video keyframe so video is never re-encoded. "
+                 + "Drag clips to change their order.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Picker("Output", selection: $workflow.joinFormat) {
@@ -2978,19 +3326,24 @@ struct MacRemuxHelperApp: App {
                     Text("MOV").tag("mov")
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 240)
+                .fixedSize()
                 .disabled(workflow.joining)
                 if workflow.joining || workflow.joinedFile != nil { ProgressView(value: workflow.progressValue) }
                 Spacer()
-                if workflow.joinedFile != nil {
+                if workflow.joining { stopButton }
+                primaryWorkflowButton(Button("Join Clips…", action: workflow.joinClips))
+                    .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty)
+            }
+            HStack {
+                Text(workflow.status).font(.caption)
+                Spacer()
+                if let joined = workflow.joinedFile {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([joined]) }
                     Button("Add Output to Remuxing", action: workflow.useJoinedFile)
                         .disabled(workflow.running || workflow.inspecting)
                         .help("Add the joined file to the existing Remuxing input list")
                 }
-                primaryWorkflowButton(Button("Join Clips…", action: workflow.joinClips))
-                    .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty)
             }
-            Text(workflow.status).font(.caption)
             Divider()
             RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
                 .frame(height: 130)
@@ -3002,7 +3355,7 @@ struct MacRemuxHelperApp: App {
     private var propertiesPane: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Button("Choose File…", action: workflow.choosePropertiesSource).keyboardShortcut("o")
+                Button("Choose File…", action: workflow.choosePropertiesSource)
                 Picker("Detail", selection: Binding(get: { workflow.propertiesDetail }, set: { detail in
                     workflow.propertiesDetail = detail
                     if let source = workflow.propertiesSource {
@@ -3016,7 +3369,29 @@ struct MacRemuxHelperApp: App {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 150)
+                Menu("Switch File") {
+                    ForEach(workflow.knownFiles, id: \.self) { file in
+                        Button {
+                            workflow.showProperties(of: file)
+                        } label: {
+                            if file == workflow.propertiesSource {
+                                Label(file.lastPathComponent, systemImage: "checkmark")
+                            } else {
+                                Text(file.lastPathComponent)
+                            }
+                        }
+                        .help(file.path)
+                    }
+                }
+                .fixedSize()
+                .disabled(workflow.knownFiles.isEmpty)
                 Spacer()
+            }
+            .disabled(workflow.readingProperties)
+            HStack {
+                Spacer()
+                Button("Find", action: ReportView.find).disabled(propertiesText.isEmpty)
+                Button("Save Report…", action: workflow.saveReport).disabled(propertiesText.isEmpty)
                 Button("Copy Report") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(propertiesText, forType: .string)
@@ -3060,25 +3435,15 @@ struct MacRemuxHelperApp: App {
                     Text(workflow.analysisStatus).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
-            ScrollView([.horizontal, .vertical]) {
-                Text(propertiesText)
-                    .font(.system(.body, design: .monospaced))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: true, vertical: true)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            ReportView(text: propertiesText)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(workflow.dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
             .accessibilityLabel("Media report")
         }
         .padding(16)
     }
 
-    /// The MediaInfo report followed by whatever the whole-file analysis has finished.
-    private var propertiesText: String {
-        ([workflow.propertiesReport] + workflow.analysisSections).filter { !$0.isEmpty }.joined(separator: "\n\n")
-    }
+    private var propertiesText: String { workflow.propertiesText }
 
     @ViewBuilder
     /// Shows the file picker or its loaded viewer inside the assigned tab.
@@ -3099,7 +3464,7 @@ struct MacRemuxHelperApp: App {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .top, spacing: 12) {
-                Button("Choose File…", action: workflow.chooseMetadataSource).keyboardShortcut("o")
+                Button("Choose File…", action: workflow.chooseMetadataSource)
                     .disabled(workflow.running || workflow.inspecting || workflow.joining)
                 if let source = workflow.metadataSource {
                     VStack(alignment: .leading, spacing: 4) {
@@ -3145,11 +3510,12 @@ struct MacRemuxHelperApp: App {
         VSplitView {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Button("Add Files…", action: workflow.addFiles).keyboardShortcut("o")
+                    Button("Add Files…", action: workflow.addFiles)
                         .disabled(workflow.inspecting)
                     Button("Queue Ready Files", action: workflow.addToQueue)
                         .disabled(workflow.inspecting || workflow.runnable.isEmpty)
                     Spacer()
+                    if workflow.activeJob != nil { stopButton }
                     primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
                         .disabled(workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
                 }
@@ -3321,6 +3687,7 @@ struct MacRemuxHelperApp: App {
             }
         }
         .defaultSize(width: 760, height: 620)
+        .commands { AppCommands(workflow: workflow) }
         Settings {
             TabView {
                 RemuxSettings().tabItem { Label("Remuxing", systemImage: "arrow.triangle.swap") }
