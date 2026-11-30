@@ -33,6 +33,23 @@ class QuickTimeBoxTests(unittest.TestCase):
             list(worker.library.atoms(data + b'xyz1'))
 
 
+class RepeatedClipTests(unittest.TestCase):
+    def test_space_follows_the_chosen_section(self):
+        class File:
+            def stat(self):
+                return type('S', (), {'st_size': 1000})
+
+        movie = {'format': {'duration': '1000'}, 'streams': []}
+        self.assertEqual(worker.section_bytes(File(), movie, (None, None)), 1000)
+        self.assertEqual(worker.section_bytes(File(), movie, (Fraction(100), Fraction(180))), 100)
+        self.assertEqual(worker.section_bytes(File(), movie, (None, Fraction(2000))), 1000)
+
+    def test_a_file_may_repeat_but_not_in_a_row(self):
+        worker.check_clip_order([Path('a'), Path('b'), Path('a')])
+        with self.assertRaisesRegex(ValueError, 'Clips 2 and 3'):
+            worker.check_clip_order([Path('b'), Path('a'), Path('a')])
+
+
 def video():
     """An open-GOP layout in decode order: each later keyframe is followed by an earlier picture."""
     order = ((0, True), (2, False), (1, False), (4, True), (3, False), (6, False), (5, False),

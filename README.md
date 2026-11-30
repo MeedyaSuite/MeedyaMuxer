@@ -34,6 +34,7 @@ MeedyaMuxer is a local macOS tool for remuxing and preparing MKV, MP4 and MOV fi
 | Stopping a remux or join safely | [src/job_control.py](src/job_control.py) |
 | Audio-only outputs | [src/audio_export.py](src/audio_export.py) |
 | Apple spatial audio copy | [src/AppleAudioCopy.swift](src/AppleAudioCopy.swift) |
+| Join trim player | [src/TrimPlayer.swift](src/TrimPlayer.swift) |
 | macOS app build and release archive | [BuildApp.command](BuildApp.command) |
 | Terminal workflow | [Launch.command](Launch.command) |
 
@@ -381,6 +382,10 @@ Video files offer these too, without the picture. The summary names what is left
 ## Signing and saved catalog keys
 
 The build signs with the first **Developer ID Application** certificate it finds (override with `MEEDYA_SIGN_IDENTITY`; without one it signs ad hoc). A certificate signature lets macOS keep Keychain permission across updates. TheTVDB and TMDB keys are read only for catalog lookups and in Settings. Keys saved under the app’s earliest name are copied to the current name once; the old items are left in place and are not read again, until you clear that setting, which removes both copies. [#56](https://github.com/MeedyaSuite/MacRemuxHelper/issues/56)
+
+## Trimming and reusing clips in Joining
+
+Click the scissors beside a clip, or **Preview and Trim…** (Command-T), to play it and choose its start and end. **Space** plays or pauses; **←/→** step one frame (**Shift** ten, **Option** one second); **↑/↓** jump between keyframes; **Home/End** go to the ends; **I** sets the start and **O** the end. The player shows where the cut will really fall, since video is never re-encoded and cuts widen to keyframes. The same file may be added more than once, each time with its own section (**Use Again**), as long as two entries of one file are not next to each other. Pictures and sound are decoded with FFmpeg; HDR previews are not tone-mapped. [#64](https://github.com/MeedyaSuite/MacRemuxHelper/issues/64)
 
 ## File properties
 

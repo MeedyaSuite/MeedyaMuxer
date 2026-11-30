@@ -76,3 +76,5 @@ machine-detectable:
 | [D-031](031-accept-m4v-input.md) | 2026-11-30 | M4V files are accepted | in force |
 | [D-032](032-keep-recording-details-or-ask.md) | 2026-11-30 | Recording details survive a copy, or the user is asked first | in force |
 | [D-033](033-accept-variant-containers.md) | 2026-11-30 | Further video and audio file types are accepted | in force |
+| [D-034](034-trim-player-for-joining.md) | 2026-11-30 | Joining has a player for choosing start and end | in force |
+| [D-035](035-a-file-may-repeat-but-not-in-a-row.md) | 2026-11-30 | A file may be joined more than once, but not twice in a row | in force |

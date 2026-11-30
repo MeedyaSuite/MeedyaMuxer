@@ -7302,13 +7302,14 @@ def stale_statistic_options(tracks):
 
 
 # Write the chosen section of one clip to a staged MKV without re-encoding.
-def trim_join_clip(source, movie, start, end, folder):
+def trim_join_clip(source, movie, start, end, folder, packets=None):
     tracks = movie['streams']
     if sum(map(is_motion_video, tracks)) != 1:
         raise ValueError(f'{source.name} has more than one video track, so a section cannot be cut from it.')
     if any(track.get('codec_name') in {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'} for track in tracks):
         raise ValueError(f'{source.name} has picture subtitles. Cutting a section from it is not supported yet.')
-    packets = read_clip_packets(source)
+    # A file used for several sections is read once.
+    packets = dict(read_clip_packets(source) if packets is None else packets)
     video_index = next(track['index'] for track in tracks if is_motion_video(track))
     for track in tracks:
         packets.setdefault(track['index'], [])
@@ -8953,11 +8954,33 @@ def join_detail_notices(job, sources):
     return notices
 
 
+# Roughly how large one clip's chosen section is. Cuts widen to keyframes, so allow some seconds more.
+def section_bytes(source, movie, trim):
+    size = source.stat().st_size
+    length = Fraction(movie['format'].get('duration') or 0)
+    if trim == (None, None) or length <= 0:
+        return size
+    rate = next((Fraction(t['avg_frame_rate']) for t in movie['streams']
+                 if is_motion_video(t) and t.get('avg_frame_rate') not in (None, '0/0')), Fraction(25))
+    start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in trim)
+    kept = (length if end is None else min(end, length)) - (start or 0)
+    return int(size * min(Fraction(1), (max(kept, Fraction(0)) + 20) / length))
+
+
+# A file may be used again, for another section, but not twice in a row.
+def check_clip_order(sources):
+    for position, (first, second) in enumerate(zip(sources, sources[1:]), 1):
+        if first == second:
+            raise ValueError(f'Clips {position} and {position + 1} are the same file next to each other. Put another '
+                             'clip between them, or remove one.')
+
+
 # Report whether the clips can be joined as they are, without writing any media.
 def run_join_check(job):
     log_path, handler = start_run_log()
     try:
         sources = [Path(path).resolve(strict=True) for path in job['sources']]
+        check_clip_order(sources)
         trims = join_job_trims(job, len(sources))
         movies = read_join_inputs(sources)
         trees = check_joinable_chapters(sources)
@@ -9005,8 +9028,7 @@ def run_join_job(job):
         if extension not in MEDIA_MUXERS or os.path.lexists(destination):
             raise ValueError('Choose an unused MKV, MP4 or MOV output path.')
         job_control.watch(destination)
-        if len(set(sources)) != len(sources):
-            raise ValueError('Each clip can appear once in the Joining list.')
+        check_clip_order(sources)
         revisions = [file_revision(source) for source in sources]
         details = join_detail_notices(job, sources)
         if details and not job.get('acceptDetailLoss'):
@@ -9035,7 +9057,8 @@ def run_join_job(job):
             if layout is None and needs_pairing(movies):
                 raise ValueError('These clips have different tracks. Approve how they are paired first.')
             factor = (3 if extension == '.mkv' else 4) + staged_work + (layout is not None)
-            needed = factor * sum(source.stat().st_size for source in sources)
+            needed = factor * sum(section_bytes(source, movie, trim)
+                                  for source, movie, trim in zip(sources, movies, trims))
             if reference == LOSSLESS_AUDIO:
                 # Allow for uncompressed audio in every staged copy.
                 needed += factor * sum(
@@ -9046,9 +9069,14 @@ def run_join_job(job):
                                    'GB is needed while the join is staged and checked.')
             staged = list(sources)
             stage_name = 'Cutting the chosen sections'
+            tables = {}
             for i, (start, end) in enumerate(trims):
                 if (start, end) != (None, None):
-                    staged[i], movies[i] = trim_join_clip(sources[i], movies[i], start, end, scratch / f'cut-{i}')
+                    repeated = sources.count(sources[i]) > 1
+                    if repeated and sources[i] not in tables:
+                        tables[sources[i]] = read_clip_packets(sources[i])
+                    staged[i], movies[i] = trim_join_clip(sources[i], movies[i], start, end, scratch / f'cut-{i}',
+                                                          tables.get(sources[i]))
                     source_ids[i] = movies[i]['kept_chapter_ids']
                     mark_auro_tracks(movies[i], auro[i])
             if layout is not None:

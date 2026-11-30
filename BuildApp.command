@@ -154,8 +154,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>MeedyaMuxer</string>
     <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>50</string>
-    <key>CFBundleShortVersionString</key><string>0.14.0</string>
+    <key>CFBundleVersion</key><string>52</string>
+    <key>CFBundleShortVersionString</key><string>0.15.0</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>CFBundleDocumentTypes</key>
     <array>
@@ -176,7 +176,7 @@ PLIST
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/AppIdentity.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
+    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/AppIdentity.swift" "$sources/TrimPlayer.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \

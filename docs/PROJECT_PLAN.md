@@ -483,6 +483,12 @@ Build 48, with the owner’s real recordings: an iPhone spatial video holds HEVC
 
 Built 30 November 2026. Every offered output of 49 generated input files passed verification except raw AV1. On the owner’s recordings: decoded audio of every copy matches the original to about −150 dB; the macOS copy to MP4/M4A drops two trailing spatial-audio samples and one Audio Mix sample outside playback; Apple’s Audio Mix renderer gives one of two results per style for the original, a byte-identical file and the copies alike. Still to do: independent review, AC-4, WavPack, raw AV1.
 
+### Joining trim player and repeated clips (v0.15.0)
+
+[#64](https://github.com/MeedyaSuite/MacRemuxHelper/issues/64) · Decisions D-034, D-035
+
+Built 30 November 2026. On generated MPEG-2, H.264 and HEVC (open GOP) clips, a delayed MKV and a DVD excerpt, every checked frame matched a full decode and predicted cuts matched the join’s planner. The space check now follows the chosen sections. Not done: use by a person, tone mapping, review.
+
 ## Publish locally built GitHub releases
 
 Use a separate local archive build to preserve the FDK-enabled developer build. Version 0.5.0 marks the Joining workflow. Build with `./BuildApp.command --release`, verify the extracted signature and version, exercise the worker and AAC availability check, then publish the matching version from the approved pushed commit. The archive uses external FFmpeg and excludes the local FDK-enabled binary. See the [release instructions](../README.md#build-and-publish-a-github-release).

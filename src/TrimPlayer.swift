@@ -1,0 +1,616 @@
+// Play a join clip, step through it frame by frame and choose where it starts and ends.
+// Copyright © 2026 MWBM Partners. All rights reserved.
+
+// Pictures and sound are decoded by FFmpeg, so every file the app can join can be previewed, and
+// frames are counted exactly as the join counts them.
+
+import AppKit
+import AVFoundation
+import SwiftUI
+
+/// One entry in the join list. The same file may appear in several entries, each with its own section.
+struct JoinClip: Identifiable, Hashable {
+    let id = UUID()
+    let url: URL
+}
+
+/// Finds FFmpeg in the same places the worker looks.
+enum MediaTools {
+    static func find(_ name: String) -> URL? {
+        ["/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin", "/opt/homebrew/bin",
+         "/usr/local/bin", "/usr/bin", "/opt/homebrew/opt/ffmpeg/bin", "/usr/local/opt/ffmpeg/bin"]
+            .map { URL(fileURLWithPath: $0).appendingPathComponent(name) }
+            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+}
+
+/// Every picture of a clip's video, in the order shown, and the cuts a join would really make.
+struct ClipTimeline {
+    struct Picture {
+        let time: Double
+        let duration: Double
+        let key: Bool
+        /// Position in the stored (decoding) order.
+        let stored: Int
+    }
+
+    /// Pictures in the order shown. Frame 1 is the first.
+    let pictures: [Picture]
+    /// The same pictures in stored order.
+    private let storedOrder: [Picture]
+    /// What FFmpeg counts seek positions from.
+    let fileStart: Double
+
+    var origin: Double { pictures.first?.time ?? 0 }
+    var count: Int { pictures.count }
+    var length: Double { (pictures.map { $0.time + $0.duration }.max() ?? 0) - origin }
+
+    /// stored: (time, duration, key) in stored order.
+    init(stored: [(Double, Double, Bool)], fileStart: Double) {
+        let numbered = stored.enumerated().map { Picture(time: $1.0, duration: $1.1, key: $1.2, stored: $0) }
+        storedOrder = numbered
+        pictures = numbered.sorted { $0.time < $1.time }
+        self.fileStart = fileStart
+    }
+
+    /// Seconds from the first picture to the start of a frame.
+    func time(of frame: Int) -> Double { pictures[frame].time - origin }
+
+    func frame(atOrBefore seconds: Double) -> Int {
+        var low = 0, high = count - 1
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if pictures[middle].time - origin <= seconds + 0.0005 { low = middle } else { high = middle - 1 }
+        }
+        return low
+    }
+
+    func keyframe(from frame: Int, forward: Bool) -> Int {
+        let range: [Int] = forward ? Array(stride(from: frame + 1, to: count, by: 1))
+            : Array(stride(from: frame - 1, through: 0, by: -1))
+        return range.first { pictures[$0].key } ?? frame
+    }
+
+    /// Where the kept section really begins: the last keyframe at or before the chosen start.
+    func cutStart(_ start: Double?) -> Double {
+        guard let start, start > 0 else { return 0 }
+        let keys = storedOrder.filter { $0.key && $0.time <= origin + start + 0.001 }
+        return (keys.last?.time ?? origin) - origin
+    }
+
+    /// Where the kept section really ends: before the first keyframe by which the chosen end is covered.
+    func cutEnd(_ end: Double?, start: Double?) -> Double {
+        guard let end else { return length }
+        let begin = cutStart(start)
+        guard let first = storedOrder.firstIndex(where: { $0.key && abs($0.time - origin - begin) < 0.0005 })
+            ?? storedOrder.firstIndex(where: { $0.key }) else { return length }
+        var covered = -Double.infinity
+        var position = first
+        for key in storedOrder.indices where key > first && storedOrder[key].key {
+            for picture in storedOrder[position..<key] { covered = max(covered, picture.time + picture.duration) }
+            position = key
+            if covered >= origin + end - 0.001 { return covered - origin }
+        }
+        return length
+    }
+
+    static func label(_ seconds: Double) -> String {
+        let milliseconds = Int((max(seconds, 0) * 1000).rounded())
+        return String(format: "%d:%02d:%02d.%03d", milliseconds / 3_600_000, milliseconds / 60_000 % 60,
+                      milliseconds / 1000 % 60, milliseconds % 1000)
+    }
+
+    /// Read the clip's packet table. Nothing is decoded.
+    static func read(_ source: URL) throws -> ClipTimeline {
+        guard let ffprobe = MediaTools.find("ffprobe") else { throw TrimError("FFmpeg is not installed. Use Set Up Tools.") }
+        let start = try output(ffprobe, ["-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", source.path])
+        let table = try output(ffprobe, ["-v", "error", "-select_streams", "V:0", "-show_entries",
+                                         "packet=pts_time,dts_time,duration_time,flags", "-of", "compact=p=0", source.path])
+        var stored: [(Double, Double, Bool)] = []
+        for line in table.split(separator: "\n") {
+            var fields: [Substring: Substring] = [:]
+            for piece in line.split(separator: "|") {
+                let pair = piece.split(separator: "=", maxSplits: 1)
+                if pair.count == 2 { fields[pair[0]] = pair[1] }
+            }
+            guard let time = fields["pts_time"].flatMap({ Double($0) }) ?? fields["dts_time"].flatMap({ Double($0) }) else { continue }
+            stored.append((time, fields["duration_time"].flatMap { Double($0) } ?? 0, fields["flags"]?.contains("K") ?? false))
+        }
+        guard !stored.isEmpty else { throw TrimError("This clip has no video pictures to show.") }
+        // Some containers record no durations. The usual spacing stands in.
+        let times = stored.map(\.0).sorted()
+        let steps = zip(times.dropFirst(), times).map { $0 - $1 }.sorted()
+        let usual = steps.isEmpty ? 0.04 : steps[steps.count / 2]
+        return ClipTimeline(stored: stored.map { ($0.0, $0.1 > 0 ? $0.1 : usual, $0.2) },
+                            fileStart: Double(start.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0)
+    }
+
+    private static func output(_ tool: URL, _ arguments: [String]) throws -> String {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = tool
+        process.arguments = arguments
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        try? pipe.fileHandleForWriting.close()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw TrimError("The clip could not be read.") }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+struct TrimError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+/// Runs FFmpeg to produce preview pictures as a stream of JPEG images.
+enum PictureDecoder {
+    static let countedFrames = 200
+
+    static func arguments(_ source: URL, timeline: ClipTimeline, from frame: Int, count: Int?) -> [String] {
+        // Seek to just before the wanted picture. FFmpeg then decodes from the keyframe and starts there.
+        let picture = timeline.pictures[frame]
+        let seek = picture.time - timeline.fileStart - picture.duration / 2
+        var arguments = ["-v", "error", "-nostdin"]
+        // Near the start, seeking can land a picture early, and counting from the beginning costs little.
+        let counted = frame < countedFrames
+        if !counted { arguments += ["-ss", String(format: "%.6f", seek)] }
+        arguments += ["-i", source.path, "-map", "0:V:0", "-fps_mode", "passthrough"]
+        if let count { arguments += ["-frames:v", String(count)] }
+        // Square pixels and a preview width keep decoding quick.
+        let select = counted && frame > 0 ? "select='gte(n,\(frame))'," : ""
+        arguments += ["-vf", select + "scale='trunc(iw*max(sar,1))':ih,scale='min(960,iw)':-2", "-c:v", "mjpeg", "-q:v", "4",
+                      "-f", "image2pipe", "pipe:1"]
+        return arguments
+    }
+
+    /// Split complete JPEG images off the front of a buffer.
+    static func images(from buffer: inout Data) -> [Data] {
+        var found: [Data] = []
+        let end = Data([0xFF, 0xD9])
+        while let range = buffer.range(of: end) {
+            found.append(buffer.subdata(in: buffer.startIndex..<range.upperBound))
+            buffer.removeSubrange(buffer.startIndex..<range.upperBound)
+        }
+        return found
+    }
+
+    static func decode(_ source: URL, timeline: ClipTimeline, from frame: Int, count: Int) -> [Data] {
+        guard let ffmpeg = MediaTools.find("ffmpeg") else { return [] }
+        let process = Process(), pipe = Pipe()
+        process.executableURL = ffmpeg
+        process.arguments = arguments(source, timeline: timeline, from: frame, count: count)
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return [] }
+        try? pipe.fileHandleForWriting.close()
+        var data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return images(from: &data)
+    }
+}
+
+/// Plays a clip: pictures and the first audio track, both decoded by FFmpeg from the same position.
+private final class Playback: @unchecked Sendable {
+    private var processes: [Process] = []
+    private let engine = AVAudioEngine()
+    private let node = AVAudioPlayerNode()
+    private let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+    private let lock = NSLock()
+    private var pictures: [Data] = []
+    private var ended = false
+    private var stopped = false
+
+    init() {
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+    }
+
+    private func launch(_ arguments: [String]) -> FileHandle? {
+        guard let ffmpeg = MediaTools.find("ffmpeg") else { return nil }
+        let process = Process(), pipe = Pipe()
+        process.executableURL = ffmpeg
+        process.arguments = arguments
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        try? pipe.fileHandleForWriting.close()
+        processes.append(process)
+        return pipe.fileHandleForReading
+    }
+
+    private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+
+    func start(_ source: URL, timeline: ClipTimeline, from frame: Int, muted: Bool) {
+        if let video = launch(PictureDecoder.arguments(source, timeline: timeline, from: frame, count: nil)) {
+            Thread.detachNewThread { [weak self] in
+                var buffer = Data()
+                while let self, !self.isStopped {
+                    // Reading pauses while enough pictures wait, which pauses FFmpeg too.
+                    self.lock.lock(); let waiting = self.pictures.count; self.lock.unlock()
+                    if waiting > 48 { Thread.sleep(forTimeInterval: 0.02); continue }
+                    let block = video.availableData
+                    if block.isEmpty { break }
+                    buffer.append(block)
+                    let found = PictureDecoder.images(from: &buffer)
+                    self.lock.lock(); self.pictures += found; self.lock.unlock()
+                }
+                self?.lock.lock(); self?.ended = true; self?.lock.unlock()
+            }
+        }
+        let seek = timeline.pictures[frame].time - timeline.fileStart
+        let sound = ["-v", "error", "-nostdin", "-ss", String(format: "%.6f", max(seek, 0)), "-i", source.path,
+                     "-map", "0:a:0?", "-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"]
+        guard !muted, let audio = launch(sound), (try? engine.start()) != nil else { return }
+        let slots = DispatchSemaphore(value: 8)
+        Thread.detachNewThread { [weak self] in
+            var buffer = Data()
+            let chunk = 4800 * 8
+            while let self, !self.isStopped {
+                let block = audio.availableData
+                if block.isEmpty { break }
+                buffer.append(block)
+                while buffer.count >= chunk && !self.isStopped {
+                    guard let sound = AVAudioPCMBuffer(pcmFormat: self.format, frameCapacity: 4800) else { return }
+                    sound.frameLength = 4800
+                    buffer.prefix(chunk).withUnsafeBytes { bytes in
+                        let values = bytes.bindMemory(to: Float.self)
+                        for n in 0..<4800 {
+                            sound.floatChannelData![0][n] = values[2 * n]
+                            sound.floatChannelData![1][n] = values[2 * n + 1]
+                        }
+                    }
+                    buffer.removeFirst(chunk)
+                    while slots.wait(timeout: .now() + 0.1) == .timedOut { if self.isStopped { return } }
+                    self.node.scheduleBuffer(sound) { slots.signal() }
+                    if !self.node.isPlaying && !self.isStopped { self.node.play() }
+                }
+            }
+        }
+    }
+
+    /// The next waiting picture, and whether the video has finished.
+    func take(_ count: Int) -> (Data?, Bool) {
+        lock.lock(); defer { lock.unlock() }
+        let number = min(count, pictures.count)
+        guard number > 0 else { return (nil, ended) }
+        let last = pictures[number - 1]
+        pictures.removeFirst(number)
+        return (last, false)
+    }
+
+    var hasPictures: Bool { lock.lock(); defer { lock.unlock() }; return !pictures.isEmpty }
+
+    func stop() {
+        lock.lock(); stopped = true; pictures = []; lock.unlock()
+        processes.forEach { if $0.isRunning { $0.terminate() } }
+        node.stop()
+        engine.stop()
+    }
+}
+
+/// The state of the trim player for one clip.
+@MainActor
+final class TrimModel: ObservableObject {
+    @Published private(set) var timeline: ClipTimeline?
+    @Published private(set) var picture: NSImage?
+    @Published private(set) var frame = 0
+    @Published private(set) var playing = false
+    @Published private(set) var problem = ""
+    @Published var muted = false
+
+    private(set) var source: URL?
+    private var cache: [Int: Data] = [:]
+    private var wanted = 0
+    private var decoding = false
+    private var playback: Playback?
+    private var clock: Timer?
+    private var playStart = 0
+    private var playTime: Date?
+    private var shown = 0
+    private var generation = 0
+
+    func load(_ clip: URL) {
+        stop()
+        generation += 1
+        let current = generation
+        source = clip
+        timeline = nil
+        picture = nil
+        problem = ""
+        frame = 0
+        cache = [:]
+        Task {
+            do {
+                let read = try await Task.detached(priority: .userInitiated) { try ClipTimeline.read(clip) }.value
+                guard current == generation else { return }
+                timeline = read
+                show(0)
+            } catch {
+                guard current == generation else { return }
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+    /// Move to a frame, stopping playback.
+    func show(_ target: Int) {
+        guard let timeline else { return }
+        if playing { stop() }
+        frame = min(max(target, 0), timeline.count - 1)
+        wanted = frame
+        if let data = cache[frame] { picture = NSImage(data: data) }
+        // Keep pictures ready on both sides, so stepping either way is immediate.
+        let missing = (max(frame - 6, 0)...min(frame + 6, timeline.count - 1)).contains { cache[$0] == nil }
+        if missing { decodeAround() }
+    }
+
+    func step(_ amount: Int) { show(frame + amount) }
+
+    func jump(seconds: Double) {
+        guard let timeline else { return }
+        show(timeline.frame(atOrBefore: timeline.time(of: frame) + seconds))
+    }
+
+    func keyframe(forward: Bool) {
+        guard let timeline else { return }
+        show(timeline.keyframe(from: frame, forward: forward))
+    }
+
+    private func decodeAround() {
+        guard !decoding, let timeline, let source else { return }
+        decoding = true
+        let target = wanted, current = generation
+        let first = max(target - 24, 0)
+        let number = min(timeline.count - first, 56)
+        Task {
+            let images = await Task.detached(priority: .userInitiated) {
+                PictureDecoder.decode(source, timeline: timeline, from: first, count: number)
+            }.value
+            guard current == generation else { decoding = false; return }
+            if cache.count > 240 { cache = cache.filter { abs($0.key - target) < 80 } }
+            for (offset, data) in images.enumerated() { cache[first + offset] = data }
+            decoding = false
+            if let data = cache[wanted] { picture = NSImage(data: data) }
+            if images.isEmpty { problem = "This part of the clip could not be shown." } else { problem = "" }
+            if wanted != target && cache[wanted] == nil { decodeAround() }
+        }
+    }
+
+    func togglePlay() { playing ? stop() : play() }
+
+    private func play() {
+        guard let timeline, let source else { return }
+        if frame >= timeline.count - 1 { frame = 0 }
+        let player = Playback()
+        playback = player
+        playing = true
+        playStart = frame
+        shown = 0
+        playTime = nil
+        player.start(source, timeline: timeline, from: frame, muted: muted)
+        clock = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+    }
+
+    private func tick() {
+        guard playing, let timeline, let playback else { return }
+        if playTime == nil {
+            guard playback.hasPictures else { return }
+            playTime = Date()
+        }
+        let elapsed = Date().timeIntervalSince(playTime!)
+        let due = timeline.frame(atOrBefore: timeline.time(of: playStart) + elapsed) - playStart + 1
+        guard due > shown else { return }
+        let (data, finished) = playback.take(due - shown)
+        if let data {
+            shown = due
+            frame = min(playStart + due - 1, timeline.count - 1)
+            picture = NSImage(data: data)
+        }
+        if finished || frame >= timeline.count - 1 { stop() }
+    }
+
+    func stop() {
+        clock?.invalidate()
+        clock = nil
+        playback?.stop()
+        playback = nil
+        playing = false
+    }
+
+    func close() {
+        stop()
+        generation += 1
+        cache = [:]
+    }
+}
+
+/// The window sheet in which one clip is played and trimmed.
+struct TrimPlayerView: View {
+    let clips: [JoinClip]
+    @State var selected: UUID
+    /// "time" or "frames", matching the Joining tab.
+    let unit: String
+    let values: (UUID) -> (start: String, end: String)
+    let apply: (UUID, String?, String?) -> Void
+    let done: () -> Void
+
+    @StateObject private var model = TrimModel()
+    @State private var monitor: Any?
+
+    private var position: Int { clips.firstIndex { $0.id == selected } ?? 0 }
+    private var clip: URL { clips[position].url }
+
+    /// Seconds for a typed start or end, or nil when blank or unreadable.
+    private func seconds(_ text: String, end: Bool, _ timeline: ClipTimeline) -> Double? {
+        let value = text.trimmingCharacters(in: .whitespaces)
+        if value.isEmpty { return nil }
+        if unit == "frames" {
+            guard let number = Int(value), number >= 1, number <= timeline.count else { return nil }
+            let picture = timeline.pictures[number - 1]
+            return picture.time - timeline.origin + (end ? picture.duration : 0)
+        }
+        let parts = value.split(separator: ":").map { Double($0) }
+        guard !parts.contains(nil) else { return nil }
+        return parts.reduce(0) { $0 * 60 + ($1 ?? 0) }
+    }
+
+    private func setStart() {
+        guard let timeline = model.timeline else { return }
+        let value = unit == "frames" ? String(model.frame + 1)
+            : ClipTimeline.label(timeline.time(of: model.frame))
+        apply(selected, model.frame == 0 ? "" : value, nil)
+    }
+
+    private func setEnd() {
+        guard let timeline = model.timeline else { return }
+        // The chosen picture is included, so a time marks the moment it ends.
+        let picture = timeline.pictures[model.frame]
+        let value = unit == "frames" ? String(model.frame + 1)
+            : ClipTimeline.label(picture.time - timeline.origin + picture.duration)
+        apply(selected, nil, model.frame == timeline.count - 1 ? "" : value)
+    }
+
+    private func go(_ offset: Int) {
+        let next = position + offset
+        guard clips.indices.contains(next) else { return }
+        let previous = clip
+        selected = clips[next].id
+        // Another section of the same file needs no second reading.
+        if clips[next].url != previous { model.load(clips[next].url) }
+    }
+
+    private func handle(_ event: NSEvent) -> Bool {
+        let shift = event.modifierFlags.contains(.shift)
+        let option = event.modifierFlags.contains(.option)
+        if event.modifierFlags.contains(.command) || event.modifierFlags.contains(.control) { return false }
+        switch event.keyCode {
+        case 49: model.togglePlay()
+        case 123: if option { model.jump(seconds: -1) } else { model.step(shift ? -10 : -1) }
+        case 124: if option { model.jump(seconds: 1) } else { model.step(shift ? 10 : 1) }
+        case 126: model.keyframe(forward: true)
+        case 125: model.keyframe(forward: false)
+        case 115: model.show(0)
+        case 119: model.show(Int.max)
+        default:
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "i": setStart()
+            case "o": setEnd()
+            case ",": model.step(-1)
+            case ".": model.step(1)
+            default: return false
+            }
+        }
+        return true
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button { go(-1) } label: { Image(systemName: "chevron.left") }
+                    .disabled(position == 0).help("Previous clip")
+                Button { go(1) } label: { Image(systemName: "chevron.right") }
+                    .disabled(position >= clips.count - 1).help("Next clip")
+                Text("Clip \(position + 1) of \(clips.count): \(clip.lastPathComponent)")
+                    .font(.headline).lineLimit(1).truncationMode(.middle).help(clip.path)
+                Spacer()
+                Button("Done") { done() }.keyboardShortcut(.cancelAction)
+            }
+            ZStack {
+                Color.black
+                if let picture = model.picture {
+                    Image(nsImage: picture).resizable().scaledToFit()
+                } else if model.problem.isEmpty {
+                    ProgressView("Reading the clip…").colorScheme(.dark)
+                }
+                if !model.problem.isEmpty { Text(model.problem).foregroundStyle(.white).padding() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityLabel("Clip picture")
+            if let timeline = model.timeline {
+                controls(timeline)
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 720, idealWidth: 900, minHeight: 600, idealHeight: 720)
+        .onAppear {
+            model.load(clip)
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                handle(event) ? nil : event
+            }
+        }
+        .onDisappear {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            model.close()
+        }
+    }
+
+    @ViewBuilder
+    private func controls(_ timeline: ClipTimeline) -> some View {
+        let chosen = values(selected)
+        let start = seconds(chosen.start, end: false, timeline)
+        let end = seconds(chosen.end, end: true, timeline)
+        Slider(value: Binding(get: { Double(model.frame) }, set: { model.show(Int($0.rounded())) }),
+               in: 0...Double(max(timeline.count - 1, 1)))
+            .accessibilityLabel("Position in clip")
+        HStack {
+            Text("Frame \(model.frame + 1) of \(timeline.count) · \(ClipTimeline.label(timeline.time(of: model.frame)))"
+                 + (timeline.pictures[model.frame].key ? " · keyframe" : ""))
+                .monospacedDigit()
+            Spacer()
+            Toggle("Mute", isOn: $model.muted).toggleStyle(.checkbox)
+                .help("Takes effect the next time you press Play")
+        }
+        HStack(spacing: 8) {
+            Button { model.keyframe(forward: false) } label: { Image(systemName: "backward.end.alt") }
+                .help("Previous keyframe (down arrow)")
+            Button { model.step(-10) } label: { Image(systemName: "gobackward.10") }
+                .help("Back 10 frames (Shift-left arrow)")
+            Button { model.step(-1) } label: { Image(systemName: "backward.frame") }
+                .help("Back 1 frame (left arrow or comma)")
+            Button { model.togglePlay() } label: { Image(systemName: model.playing ? "pause.fill" : "play.fill").frame(width: 28) }
+                .help("Play or pause (Space)")
+            Button { model.step(1) } label: { Image(systemName: "forward.frame") }
+                .help("Forward 1 frame (right arrow or full stop)")
+            Button { model.step(10) } label: { Image(systemName: "goforward.10") }
+                .help("Forward 10 frames (Shift-right arrow)")
+            Button { model.keyframe(forward: true) } label: { Image(systemName: "forward.end.alt") }
+                .help("Next keyframe (up arrow)")
+            Spacer()
+            Button("Set Start (I)", action: setStart)
+            Button("Set End (O)", action: setEnd)
+        }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Start: \(chosen.start.isEmpty ? "beginning of clip" : chosen.start)").monospacedDigit()
+                if !chosen.start.isEmpty {
+                    Button("Go") { if let start { model.show(timeline.frame(atOrBefore: start)) } }.disabled(start == nil)
+                    Button("Clear") { apply(selected, "", nil) }
+                }
+                Spacer()
+                Text("End: \(chosen.end.isEmpty ? "end of clip" : chosen.end)").monospacedDigit()
+                if !chosen.end.isEmpty {
+                    Button("Go") { if let end { model.show(timeline.frame(atOrBefore: end - 0.001)) } }.disabled(end == nil)
+                    Button("Clear") { apply(selected, nil, "") }
+                }
+            }
+            if let start, let end, end <= start {
+                Text("The end must be after the start.").foregroundStyle(.red)
+            } else {
+                Text("The join will keep \(ClipTimeline.label(timeline.cutStart(start))) to "
+                     + "\(ClipTimeline.label(timeline.cutEnd(end, start: start))). Video is never re-encoded, so cuts "
+                     + "move outwards to keyframes. Choose a keyframe (up and down arrows) for an exact cut.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Keys: Space play · ← → one frame · Shift ten frames · Option one second · ↑ ↓ keyframes · "
+                 + "Home and End · I start · O end")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+}

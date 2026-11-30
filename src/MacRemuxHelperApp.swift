@@ -324,6 +324,10 @@ private struct ALACSourceGroup: Decodable, Identifiable {
 
 
 /// Optional start and end times typed for one Joining clip.
+private struct TrimTarget: Identifiable {
+    let id: UUID
+}
+
 private struct JoinRange: Equatable {
     var start = ""
     var end = ""
@@ -964,13 +968,16 @@ final class Workflow: ObservableObject {
     @Published fileprivate var joinFormat = SavedChoices.choice(SavedChoices.joinFormat, from: ["mkv", "mp4", "mov"]) {
         didSet { SavedChoices.store.set(joinFormat, forKey: SavedChoices.joinFormat) }
     }
-    @Published fileprivate var joinSources: [URL] = []
-    @Published fileprivate var joinSelection: URL?
-    @Published fileprivate var joinRanges: [URL: JoinRange] = [:]
+    @Published fileprivate var joinList: [JoinClip] = []
+    fileprivate var joinSources: [URL] { joinList.map(\.url) }
+    @Published fileprivate var joinSelection: UUID?
+    // The clip open in the trim player.
+    @Published fileprivate var trimming: TrimTarget?
+    @Published fileprivate var joinRanges: [UUID: JoinRange] = [:]
     @Published fileprivate var joinUnit = SavedChoices.choice(SavedChoices.joinUnit, from: ["time", "frames"]) {
         didSet { SavedChoices.store.set(joinUnit, forKey: SavedChoices.joinUnit) }
     }
-    @Published fileprivate var joinAuro: Set<URL> = []
+    @Published fileprivate var joinAuro: Set<UUID> = []
     @Published fileprivate var joinedFile: URL?
     @Published fileprivate var joining = false {
         didSet { if !joining { showPendingFileSoon() } }
@@ -1276,7 +1283,7 @@ final class Workflow: ObservableObject {
     /// Reorder join clips by dragging.
     func moveJoinClips(from offsets: IndexSet, to destination: Int) {
         guard !joining else { return }
-        joinSources.move(fromOffsets: offsets, toOffset: destination)
+        joinList.move(fromOffsets: offsets, toOffset: destination)
     }
 
     /// Files that Properties can switch between.
@@ -2080,42 +2087,61 @@ final class Workflow: ObservableObject {
 
     /// Append supported clips in received order while ignoring duplicates.
     private func appendJoinClips(_ clips: [URL]) {
-        var existing = Set(joinSources.map(\.standardizedFileURL))
-        let added = clips.filter { isSupportedMedia($0) && existing.insert($0.standardizedFileURL).inserted }
-        joinSources.append(contentsOf: added)
-        if joinSelection == nil { joinSelection = joinSources.first }
+        // A file may be added more than once, to use several of its sections.
+        let added = clips.filter { isSupportedMedia($0) }.map { JoinClip(url: $0) }
+        joinList.append(contentsOf: added)
+        if joinSelection == nil { joinSelection = joinList.first?.id }
         // Several clips give no single file to show.
-        if !added.isEmpty && joinSources.count == 1 { offerToFileTabs(joinSources[0]) }
+        if !added.isEmpty && joinList.count == 1 { offerToFileTabs(joinList[0].url) }
+    }
+
+    /// Why the list cannot be joined yet: the same file twice in a row.
+    var joinOrderProblem: String? {
+        for (position, pair) in zip(joinList, joinList.dropFirst()).enumerated()
+        where pair.0.url.standardizedFileURL == pair.1.url.standardizedFileURL {
+            return "Clips \(position + 1) and \(position + 2) are the same file next to each other. "
+                + "Move another clip between them, or remove one."
+        }
+        return nil
+    }
+
+    /// List a clip's file again at the end, with its own start and end still to choose.
+    fileprivate func repeatJoinClip(_ id: UUID) {
+        guard !joining, let clip = joinList.first(where: { $0.id == id }) else { return }
+        let copy = JoinClip(url: clip.url)
+        joinList.append(copy)
+        if joinAuro.contains(id) { joinAuro.insert(copy.id) }
+        joinSelection = copy.id
     }
 
     /// Keep the selected clip’s destination index inside the join list.
     func canMoveJoinClip(by offset: Int) -> Bool {
-        guard let selected = joinSelection, let index = joinSources.firstIndex(of: selected) else { return false }
-        return joinSources.indices.contains(index + offset)
+        guard let index = joinList.firstIndex(where: { $0.id == joinSelection }) else { return false }
+        return joinList.indices.contains(index + offset)
     }
 
     /// Move the selected clip without changing its identity.
     func moveJoinClip(by offset: Int) {
-        guard canMoveJoinClip(by: offset), let selected = joinSelection,
-              let index = joinSources.firstIndex(of: selected) else { return }
-        joinSources.swapAt(index, index + offset)
+        guard canMoveJoinClip(by: offset),
+              let index = joinList.firstIndex(where: { $0.id == joinSelection }) else { return }
+        joinList.swapAt(index, index + offset)
     }
 
     /// Remove the selected clip and update the list selection.
     func removeJoinClip() {
-        guard let selected = joinSelection, let index = joinSources.firstIndex(of: selected) else { return }
-        joinSources.remove(at: index)
-        withdraw([selected])
-        joinRanges[selected] = nil
-        joinAuro.remove(selected)
-        joinSelection = joinSources.isEmpty ? nil : joinSources[min(index, joinSources.count - 1)]
+        guard let index = joinList.firstIndex(where: { $0.id == joinSelection }) else { return }
+        let removed = joinList.remove(at: index)
+        if !joinSources.contains(removed.url) { withdraw([removed.url]) }
+        joinRanges[removed.id] = nil
+        joinAuro.remove(removed.id)
+        joinSelection = joinList.isEmpty ? nil : joinList[min(index, joinList.count - 1)].id
     }
 
     /// Empty the join list. Files already joined are not touched.
     func clearJoinClips() {
         guard !joining else { return }
         withdraw(Set(joinSources))
-        joinSources = []
+        joinList = []
         joinRanges = [:]
         joinAuro = []
         joinSelection = nil
@@ -2135,7 +2161,8 @@ final class Workflow: ObservableObject {
 
     /// Choose a destination and run the verified joining worker.
     func joinClips() {
-        guard !running, !inspecting, !joinSources.isEmpty, let script = jobEngine() else { return }
+        guard !running, !inspecting, !joinList.isEmpty, joinOrderProblem == nil,
+              let script = jobEngine() else { return }
         let panel = NSSavePanel()
         let format = joinFormat
         panel.title = "Save Joined \(format.uppercased())"
@@ -2143,13 +2170,14 @@ final class Workflow: ObservableObject {
         panel.nameFieldStringValue = "Joined Clips.\(format)"
         panel.directoryURL = joinSources.first?.deletingLastPathComponent()
         guard panel.runModal() == .OK, let output = panel.url else { return }
-        let sources = joinSources
-        let trims = sources.map { clip -> [String: String] in
-            let range = joinRanges[clip] ?? JoinRange()
+        let clips = joinList
+        let sources = clips.map(\.url)
+        let trims = clips.map { clip -> [String: String] in
+            let range = joinRanges[clip.id] ?? JoinRange()
             return ["start": range.start, "end": range.end, "unit": joinUnit]
         }
         var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
-                                      "auro": sources.map { joinAuro.contains($0) }]
+                                      "auro": clips.map { joinAuro.contains($0.id) }]
         clearStop()
         prepareNotifications()
         running = true
@@ -3093,7 +3121,7 @@ private struct AppCommands: Commands {
     @ObservedObject var workflow: Workflow
 
     // The per-file options sheet is editing a listed file, so job commands wait for it to close.
-    private var editing: Bool { workflow.editor != nil }
+    private var editing: Bool { workflow.editor != nil || workflow.trimming != nil }
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -3123,7 +3151,7 @@ private struct AppCommands: Commands {
                 .disabled(editing || workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
             Button("Join Clips…") { workflow.tab = .joining; workflow.joinClips() }
                 .keyboardShortcut("j")
-                .disabled(editing || workflow.running || workflow.inspecting || workflow.joinSources.isEmpty)
+                .disabled(editing || workflow.running || workflow.inspecting || workflow.joinSources.isEmpty || workflow.joinOrderProblem != nil)
             Divider()
             Button("Stop Job…") { workflow.stopJob() }
                 .keyboardShortcut(".")
@@ -3477,12 +3505,12 @@ struct MacRemuxHelperApp: App {
         #endif
     }
 
-    private func joinTime(_ clip: URL, _ field: WritableKeyPath<JoinRange, String>) -> Binding<String> {
+    private func joinTime(_ clip: UUID, _ field: WritableKeyPath<JoinRange, String>) -> Binding<String> {
         Binding(get: { (workflow.joinRanges[clip] ?? JoinRange())[keyPath: field] },
                 set: { workflow.joinRanges[clip, default: JoinRange()][keyPath: field] = $0 })
     }
 
-    private func joinAuroChoice(_ clip: URL) -> Binding<Bool> {
+    private func joinAuroChoice(_ clip: UUID) -> Binding<Bool> {
         Binding(get: { workflow.joinAuro.contains(clip) },
                 set: { if $0 { workflow.joinAuro.insert(clip) } else { workflow.joinAuro.remove(clip) } })
     }
@@ -3513,7 +3541,8 @@ struct MacRemuxHelperApp: App {
             }
             .disabled(workflow.joining)
             List(selection: $workflow.joinSelection) {
-                ForEach(Array(workflow.joinSources.enumerated()), id: \.element) { index, clip in
+                ForEach(Array(workflow.joinList.enumerated()), id: \.element.id) { index, entry in
+                    let clip = entry.url
                     HStack {
                         Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
                         VStack(alignment: .leading) {
@@ -3523,29 +3552,52 @@ struct MacRemuxHelperApp: App {
                                 .truncationMode(.middle)
                         }
                         Spacer()
-                        Toggle("Auro-3D", isOn: joinAuroChoice(clip))
+                        Button {
+                            workflow.joinSelection = entry.id
+                            workflow.trimming = TrimTarget(id: entry.id)
+                        } label: { Image(systemName: "scissors") }
+                        .help("Play this clip and set its start and end")
+                        .accessibilityLabel("Preview and trim \(clip.lastPathComponent)")
+                        Toggle("Auro-3D", isOn: joinAuroChoice(entry.id))
                             .toggleStyle(.checkbox)
                             .help("Tick if this clip's audio is Auro-3D, so it is never converted in a way that destroys it")
-                        TextField("Start", text: joinTime(clip, \.start),
+                        TextField("Start", text: joinTime(entry.id, \.start),
                                   prompt: Text(workflow.joinUnit == "frames" ? "1" : "0:00:00.000"))
                             .labelsHidden()
                             .frame(width: 100)
                             .accessibilityLabel("Start for \(clip.lastPathComponent)")
                         Text("to").foregroundStyle(.secondary)
-                        TextField("End", text: joinTime(clip, \.end),
+                        TextField("End", text: joinTime(entry.id, \.end),
                                   prompt: Text(workflow.joinUnit == "frames" ? "Last frame" : "End of clip"))
                             .labelsHidden()
                             .frame(width: 100)
                             .accessibilityLabel("End for \(clip.lastPathComponent)")
                     }
                     .disabled(workflow.joining)
-                    .contextMenu { fileMenu(clip) }
-                    .tag(clip)
+                    .contextMenu {
+                        Button("Use Again at End of List") { workflow.repeatJoinClip(entry.id) }
+                        Divider()
+                        fileMenu(clip)
+                    }
+                    .tag(entry.id)
                 }
                 .onMove { workflow.moveJoinClips(from: $0, to: $1) }
                 .moveDisabled(workflow.joining)
             }
             .onDeleteCommand { if !workflow.joining { workflow.removeJoinClip() } }
+            .sheet(item: $workflow.trimming) { target in
+                TrimPlayerView(
+                    clips: workflow.joinList, selected: target.id, unit: workflow.joinUnit,
+                    values: { clip in
+                        let range = workflow.joinRanges[clip] ?? JoinRange()
+                        return (range.start, range.end)
+                    },
+                    apply: { clip, start, end in
+                        if let start { workflow.joinRanges[clip, default: JoinRange()].start = start }
+                        if let end { workflow.joinRanges[clip, default: JoinRange()].end = end }
+                    },
+                    done: { workflow.trimming = nil })
+            }
             .overlay {
                 if workflow.joinSources.isEmpty {
                     Text("Drop MKV, MP4, M4V or MOV clips here, or click Add Clips.")
@@ -3568,6 +3620,18 @@ struct MacRemuxHelperApp: App {
                 .frame(maxWidth: 260)
                 .disabled(workflow.joining)
                 Spacer()
+                Button("Preview and Trim…") {
+                    if let clip = workflow.joinSelection { workflow.trimming = TrimTarget(id: clip) }
+                }
+                .keyboardShortcut("t")
+                .disabled(workflow.joinSelection == nil)
+                .help("Play the selected clip and set its start and end (Command-T)")
+                Button("Use Again") {
+                    if let clip = workflow.joinSelection { workflow.repeatJoinClip(clip) }
+                }
+                .disabled(workflow.joinSelection == nil)
+                .help("Add the selected clip's file again at the end, to use another section of it")
+                .disabled(workflow.joining)
             }
             Text("Blank uses the very start and very end of a clip. "
                  + (workflow.joinUnit == "frames" ? "Frames count from 1, and the end frame is included. "
@@ -3588,7 +3652,10 @@ struct MacRemuxHelperApp: App {
                 Spacer()
                 if workflow.joining { stopButton }
                 primaryWorkflowButton(Button("Join Clips…", action: workflow.joinClips))
-                    .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty)
+                    .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty || workflow.joinOrderProblem != nil)
+            }
+            if let problem = workflow.joinOrderProblem {
+                Text(problem).font(.caption).foregroundStyle(.red)
             }
             HStack {
                 Text(workflow.status).font(.caption)
