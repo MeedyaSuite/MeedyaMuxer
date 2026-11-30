@@ -577,6 +577,7 @@ def verify_video_signals(source, destination, before, after, planned, expected):
 
 # Reject unsupported track and container combinations before staging the export.
 def check_mux_compatibility(movie, extension, pgs_sidecars=False):
+    library.refuse_apac(movie)
     if extension == '.mkv' and any(stream.get('codec_tag_string') in {'c608', 'c708'}
                                   for stream in movie['streams']):
         raise RuntimeError('Separate CEA tracks require MP4 or MOV. To make an MKV without those tracks, turn off separate subtitles and captions in the queue.')
@@ -818,6 +819,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     if replace_revision is None and (destination.exists() or destination.is_symlink()):
         raise RuntimeError('That output already exists. Choose a new name.')
     before = probe(source)
+    library.refuse_apac(before)
     plain_chapters = None
     if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv') and (tools := matroska_chapter_tools()):
         tree = read_matroska_chapters(source, tools[0])
@@ -8538,6 +8540,7 @@ def read_join_inputs(sources):
     for position, (source, movie) in enumerate(zip(sources, movies), 1):
         progress(f'{position}. {source.name}')
         tracks = movie['streams']
+        library.refuse_apac(movie)
         if not any(is_motion_video(track) for track in tracks) or any(
                 track['codec_type'] not in {'video', 'audio', 'subtitle'}
                 or track.get('disposition', {}).get('attached_pic') for track in tracks):

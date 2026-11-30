@@ -1576,11 +1576,21 @@ def copy_with_progress(command, source, destination, update=None):
 
 
 # Stage native metadata edits, verify the media and optionally generate library sidecars.
+# FFmpeg and MKVToolNix lose the decoder settings of Apple Positional Audio Codec (APAC) tracks.
+def refuse_apac(movie):
+    tracks = [str(stream['index'] + 1) for stream in movie.get('streams', [])
+              if stream.get('codec_name') == 'apple_apac' or stream.get('codec_tag_string') == 'apac']
+    if tracks:
+        raise RuntimeError(f'Track {", ".join(tracks)} is Apple spatial audio (APAC). This version cannot rewrite it '
+                           'without making it unplayable, so nothing was changed.')
+
+
 def package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False):
     source, output = Path(source), Path(output)
     if output.exists() or output.is_symlink():
         raise ValueError('Choose a new package folder.')
     before = probe(source)
+    refuse_apac(before)
     matroska = source.suffix.lower() == '.mkv'
     if matroska and not matroska_tools:
         raise ValueError('MKV tagging requires MKVToolNix.')
