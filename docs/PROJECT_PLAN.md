@@ -459,7 +459,7 @@ Built 29 November 2026. A packet scan (bit rates, timing, Dolby settings), a lou
 
 [#54](https://github.com/MeedyaSuite/MacRemuxHelper/issues/54) · Decision D-021
 
-Built 30 November 2026, build 40. A single added file reaches Properties and Metadata; right-click actions, Command-O, Clear Clips and the Delete key. A Swift test covers the file sharing and Clear Clips. Not done: use in the running app, independent review.
+Built 30 November 2026, build 40; build 41 adds a waiting message on Metadata while another task runs. A single added file reaches Properties and Metadata; right-click actions, Command-O, Clear Clips and the Delete key. A Swift test covers the file sharing and Clear Clips. Not done: use in the running app, independent review.
 
 ## Publish locally built GitHub releases
 

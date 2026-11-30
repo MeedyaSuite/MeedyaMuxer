@@ -1251,12 +1251,13 @@ final class Workflow: ObservableObject {
             // Unsaved edits are never replaced.
             if metadataDraft.editing {
                 pendingMetadata = nil
-            } else if !running, !inspecting, !joining, !loadingDrop {
+            } else if source == metadataSource && metadataDocument != nil {
                 pendingMetadata = nil
-                if source != metadataSource || metadataDocument == nil {
-                    // Keep the Run Log, which may describe the job that just finished.
-                    setMetadataSource(source, keepingLog: true)
-                }
+            } else if !running, !inspecting, !joining, !loadingDrop {
+                // Keep the Run Log, which may describe the job that just finished.
+                setMetadataSource(source, keepingLog: true)
+            } else {
+                metadataStatus = "\(source.lastPathComponent) will be read when the current task finishes."
             }
         }
     }
