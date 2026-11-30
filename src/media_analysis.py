@@ -28,6 +28,8 @@ TOOL_DIRECTORIES = ('/opt/homebrew/opt/ffmpeg-full/bin', '/usr/local/opt/ffmpeg-
                     '/usr/local/bin', '/usr/bin', '/opt/homebrew/opt/ffmpeg/bin', '/usr/local/opt/ffmpeg/bin')
 # Enough of a Dolby frame to hold its header, including the optional extra header data.
 HEADER_BYTES = 128
+# Exit status when a report was produced but part of it could not be measured.
+INCOMPLETE = 3
 children = []
 
 
@@ -246,18 +248,53 @@ def break_line(label, found):
     return (f'  {label}'.ljust(31) + f': {len(found)}, largest {worst[1] * 1000:.0f} ms at {clock(worst[0])}')
 
 
+# Picture subtitles come as "display sets": one packet each in MKV, one per segment in MPEG-TS and .sup.
+def display_sets(packets):
+    """(time, total size) of each set. Packets less than 1 ms apart belong to the same set."""
+    start_time, previous, size = None, None, 0
+    for when, bytes_used in zip(packets.shown_times, packets.sizes):
+        if math.isnan(when):
+            when = previous or 0.0
+        if previous is not None and abs(when - previous) >= 0.001:
+            yield start_time, size
+            start_time, size = when, 0
+        if start_time is None:
+            start_time = when
+        previous, size = when, size + bytes_used
+    if previous is not None:
+        yield start_time, size
+
+
+# A picture caption is on screen from the first set that draws something until a short set clears it.
+def picture_subtitle_lines(packets):
+    captions, updates, on_screen, since = 0, 0, 0.0, None
+    for when, size in display_sets(packets):
+        if size > 64:
+            if since is None:
+                captions, since = captions + 1, when
+            else:
+                updates += 1
+        elif since is not None:
+            on_screen, since = on_screen + when - since, None
+    lines = [f'  Subtitle events              : {captions:,}']
+    if updates:
+        lines.append(f'  Changes while on screen      : {updates:,} (fades, or a caption replacing another)')
+    shown = clock(on_screen) if on_screen > 0 else 'not recorded in the file'
+    if since is not None and on_screen > 0:
+        shown += ' (the last caption has no end time)'
+    return lines + [f'  Time on screen               : {shown}']
+
+
 # Count captions and the time they are on screen.
 def subtitle_lines(codec, packets):
-    # An empty text caption is 2 bytes. A picture caption is followed by a short packet that clears it.
-    smallest = 64 if codec == 'hdmv_pgs_subtitle' else 2
+    if codec == 'hdmv_pgs_subtitle':
+        return picture_subtitle_lines(packets)
     cues, on_screen, unknown = 0, 0.0, False
-    for number, size in enumerate(packets.sizes):
-        if size <= smallest:
+    for size, duration in zip(packets.sizes, packets.durations):
+        # An empty text caption is 2 bytes.
+        if size <= 2:
             continue
         cues += 1
-        duration = packets.durations[number]
-        if not duration and codec == 'hdmv_pgs_subtitle' and number + 1 < len(packets):
-            duration = packets.shown_times[number + 1] - packets.shown_times[number]
         if duration > 0:
             on_screen += duration
         else:
@@ -513,7 +550,7 @@ def read_dolby_track(path, stream, packets=None, report_progress=lambda seconds:
     return frames, extensions
 
 
-def scan(path, movie, report_progress, status=lambda label: report_progress):
+def scan(path, movie, report_progress, status=None):
     packets = read_packets(path, report_progress)
     total = int(movie['format'].get('size') or os.path.getsize(path))
     lines = ['WHOLE-FILE SCAN (every packet read; nothing decoded)',
@@ -535,7 +572,8 @@ def scan(path, movie, report_progress, status=lambda label: report_progress):
                 lines.extend(bit_rate_lines(timed))
         lines.extend(structure_lines(stream, entries, total))
         if stream.get('codec_name') in {'ac3', 'eac3'}:
-            update = status(f'Reading Dolby settings, audio track {numbers[kind]}…')
+            label = f'Reading Dolby settings, audio track {numbers[kind]}…'
+            update = status(label) if status else report_progress
             frames, extensions = read_dolby_track(path, stream, entries, update)
             lines.extend(dolby_report(frames, extensions, stream.get('channels')))
         lines.append('')
@@ -553,7 +591,9 @@ def run_tool(command):
         return errors.read().decode(errors='replace')
 
 
-def loudness(path, movie):
+def loudness(path, movie, failures):
+    # FFmpeg counts from the file's start. The other figures use the file's own times.
+    begins = float(movie['format'].get('start_time') or 0)
     lines = ['LOUDNESS AND PEAKS (audio decoded without Dolby range compression)', '']
     number = 0
     for stream in movie['streams']:
@@ -567,6 +607,7 @@ def loudness(path, movie):
                              '-map', f'0:{stream["index"]}', '-af',
                              'ebur128=peak=true:framelog=quiet,silencedetect=n=-60dB:d=2', '-f', 'null', '-'))
         except RuntimeError as error:
+            failures.append(error)
             lines.extend((f'  Could not be measured: {error}', ''))
             continue
         summary = text[text.rfind('Summary:'):]
@@ -588,7 +629,7 @@ def loudness(path, movie):
         if silences:
             longest = max(silences, key=lambda item: item[1])
             lines.append(f'  Silences of 2 s or more      : {len(silences)}, longest {longest[1]:.1f} s '
-                         f'at {clock(max(longest[0], 0))}')
+                         f'at {clock(begins + max(longest[0], 0))}')
         else:
             lines.append('  Silences of 2 s or more      : none')
         lines.append('')
@@ -663,11 +704,12 @@ def picture(path, movie, report_progress):
 def analyse(path, stages, emit=print):
     movie = probe(path)
     duration = float(movie['format'].get('duration') or 0)
+    begins, failures = float(movie['format'].get('start_time') or 0), []
 
     def progress(label):
         def update(seconds):
             if duration:
-                emit(f'MEEDYA_ANALYSIS_STATUS={label} {min(seconds / duration, 1):.0%}')
+                emit(f'MEEDYA_ANALYSIS_STATUS={label} {min(max((seconds - begins) / duration, 0), 1):.0%}')
         return update
 
     def status(label):
@@ -676,7 +718,7 @@ def analyse(path, stages, emit=print):
 
     work = {'scan': ('Scanning the whole file…',
                      lambda: scan(path, movie, progress('Scanning the whole file…'), status)),
-            'loudness': ('Measuring loudness…', lambda: loudness(path, movie)),
+            'loudness': ('Measuring loudness…', lambda: loudness(path, movie, failures)),
             'picture': ('Checking the picture…', lambda: picture(path, movie, progress('Checking the picture…')))}
     for stage in work:
         if stage not in stages:
@@ -686,8 +728,10 @@ def analyse(path, stages, emit=print):
         try:
             text = job()
         except (OSError, RuntimeError, ValueError, LookupError, ArithmeticError, MemoryError) as error:
+            failures.append(error)
             text = f'{label.rstrip("…")} failed: {error}'
         emit('MEEDYA_ANALYSIS=' + json.dumps(text))
+    return not failures
 
 
 def main(arguments):
@@ -695,7 +739,8 @@ def main(arguments):
     path, stages = arguments[0], set(arguments[1].split(','))
     sys.stdout.reconfigure(line_buffering=True)
     threading.Thread(target=stop_when_orphaned, args=(os.getppid(),), daemon=True).start()
-    analyse(os.path.abspath(path), stages)
+    if not analyse(os.path.abspath(path), stages):
+        raise SystemExit(INCOMPLETE)
 
 
 if __name__ == '__main__':

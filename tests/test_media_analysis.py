@@ -36,6 +36,27 @@ class BitRateTests(unittest.TestCase):
         self.assertEqual(analysis.subtitle_lines('hdmv_pgs_subtitle', packets),
                          ['  Subtitle events              : 2', '  Time on screen               : 0:00:03.500'])
 
+    def test_picture_captions_split_into_segments(self):
+        packets = analysis.Packets()
+        for when, sizes in ((1, (22, 13, 400, 900, 3)), (3, (14, 13, 3)), (10, (22, 900, 3)), (10.5, (14, 400, 3))):
+            for number, size in enumerate(sizes):
+                packets.add(when + number * 0.00001, when + number * 0.00001, size, True, 0.0)
+        self.assertEqual(analysis.subtitle_lines('hdmv_pgs_subtitle', packets), [
+            '  Subtitle events              : 2',
+            '  Changes while on screen      : 1 (fades, or a caption replacing another)',
+            '  Time on screen               : 0:00:02.000 (the last caption has no end time)'])
+
+    def test_a_failed_stage_is_reported_as_incomplete(self):
+        def fail(*_):
+            raise RuntimeError('missing')
+
+        saved = analysis.probe, analysis.loudness
+        analysis.probe, analysis.loudness = lambda path: {'format': {}, 'streams': []}, fail
+        try:
+            self.assertFalse(analysis.analyse('x', {'loudness'}, emit=lambda line: None))
+        finally:
+            analysis.probe, analysis.loudness = saved
+
     def test_reordered_pictures_are_shown_in_order(self):
         packets = analysis.Packets()
         for pts in (0.0, 0.08, 0.04, None):

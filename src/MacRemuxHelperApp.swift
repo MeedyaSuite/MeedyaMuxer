@@ -1226,7 +1226,8 @@ final class Workflow: ObservableObject {
         let stages = analysisChoices.stages
         // Size and modification date tell a rewritten file from the one already measured.
         let attributes = try? FileManager.default.attributesOfItem(atPath: source.path)
-        let version = "\(attributes?[.size] ?? "") \(attributes?[.modificationDate] ?? "")"
+        let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        let version = "\(attributes?[.size] ?? "") \(modified)"
         let key = [source.path, version, stages].joined(separator: "\n")
         // Switching the report detail must not repeat a measurement already made.
         guard again || key != analysisKey else { return }
@@ -1279,7 +1280,12 @@ final class Workflow: ObservableObject {
             await Task.detached { process.waitUntilExit() }.value
             guard current == analysisRun else { return }
             analysisFinished = process.terminationStatus == 0
-            analysisStatus = process.terminationStatus == 0 ? "" : "The analysis failed. \(problem)"
+            switch process.terminationStatus {
+            case 0: analysisStatus = ""
+            // The report names what failed. Choosing the file again measures it again.
+            case 3: analysisStatus = "Some measurements failed. See the report below."
+            default: analysisStatus = "The analysis failed. \(problem)"
+            }
             analysisProcess = nil
         }
     }
