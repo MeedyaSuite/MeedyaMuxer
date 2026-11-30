@@ -794,7 +794,12 @@ private enum WorkflowTab {
 final class Workflow: ObservableObject {
     static let shared = Workflow()
 
-    @Published fileprivate var tab: WorkflowTab = .remuxing
+    @Published fileprivate var tab: WorkflowTab = .remuxing {
+        didSet { showPendingFile() }
+    }
+    // A file added on another tab, waiting for Properties or Metadata to be opened.
+    private var pendingProperties: URL?
+    private var pendingMetadata: URL?
     @Published fileprivate var metadataSource: URL?
     @Published fileprivate var metadataStatus = ""
     @Published fileprivate var metadataDocument: MetadataDocument?
@@ -824,10 +829,16 @@ final class Workflow: ObservableObject {
     @Published fileprivate var joinUnit = "time"
     @Published fileprivate var joinAuro: Set<URL> = []
     @Published fileprivate var joinedFile: URL?
-    @Published fileprivate var joining = false
+    @Published fileprivate var joining = false {
+        didSet { if !joining { showPendingFileSoon() } }
+    }
 
-    @Published private(set) var running = false
-    @Published private(set) var inspecting = false
+    @Published private(set) var running = false {
+        didSet { if !running { showPendingFileSoon() } }
+    }
+    @Published private(set) var inspecting = false {
+        didSet { if !inspecting { showPendingFileSoon() } }
+    }
     @Published var dropTargeted = false
     private var loadingDrop = false
     private var toolsChecked = false
@@ -1001,6 +1012,7 @@ final class Workflow: ObservableObject {
                     self.propertiesStatus = "Could not read the dropped file."
                     return
                 }
+                self.pendingProperties = nil
                 self.inspectProperties(source)
             } else if target == .metadata {
                 guard !self.running, !self.inspecting, !self.joining, !self.metadataDraft.editing else { return }
@@ -1029,6 +1041,7 @@ final class Workflow: ObservableObject {
     private func enqueue(_ files: [URL], fromDrop: Bool = false) {
         guard !inspecting else { return }
         let supported = files.filter(isSupportedMedia)
+        if supported.count == 1 { offerToFileTabs(supported[0]) }
         var queued = Set(sources.map { $0.standardizedFileURL })
         let added = supported.filter { queued.insert($0.standardizedFileURL).inserted }
         if fromDrop, let last = added.last {
@@ -1155,6 +1168,7 @@ final class Workflow: ObservableObject {
     /// Discard staging and inspection data belonging to removed inputs.
     private func removeSources(_ removed: Set<URL>) {
         sources.removeAll { removed.contains($0) }
+        withdraw(removed)
         inspectionFailures.removeAll { removed.contains($0) }
         for source in removed {
             inspections.removeValue(forKey: source)
@@ -1218,7 +1232,50 @@ final class Workflow: ObservableObject {
         picker.allowsMultipleSelection = false
         picker.directoryURL = propertiesSource?.deletingLastPathComponent()
         guard picker.runModal() == .OK, let source = picker.url else { return }
+        pendingProperties = nil
         inspectProperties(source)
+    }
+
+    /// A single file added to Remuxing or Joining is also the file Properties and Metadata show next.
+    private func offerToFileTabs(_ source: URL) {
+        pendingProperties = source
+        pendingMetadata = source
+    }
+
+    /// Read the waiting file when its tab is open. Waiting until then avoids work nobody looks at.
+    private func showPendingFile() {
+        if tab == .properties, !readingProperties, let source = pendingProperties {
+            pendingProperties = nil
+            inspectProperties(source)
+        } else if tab == .metadata, let source = pendingMetadata {
+            // Unsaved edits are never replaced.
+            if metadataDraft.editing {
+                pendingMetadata = nil
+            } else if !running, !inspecting, !joining, !loadingDrop {
+                pendingMetadata = nil
+                if source != metadataSource || metadataDocument == nil {
+                    // Keep the Run Log, which may describe the job that just finished.
+                    setMetadataSource(source, keepingLog: true)
+                }
+            }
+        }
+    }
+
+    /// Wait until the current change has finished, so a job about to start keeps priority.
+    private func showPendingFileSoon() {
+        Task { showPendingFile() }
+    }
+
+    /// Open a listed file on the Properties tab.
+    fileprivate func showProperties(of source: URL) {
+        pendingProperties = source
+        tab = .properties
+    }
+
+    /// Open a listed file on the Metadata tab.
+    fileprivate func showMetadata(of source: URL) {
+        pendingMetadata = source
+        tab = .metadata
     }
 
     /// Measure the whole file in the background, replacing any earlier measurement.
@@ -1327,6 +1384,8 @@ final class Workflow: ObservableObject {
                 propertiesStatus = error.localizedDescription
             }
             readingProperties = false
+            // A newer file may have been added while this one was being read.
+            showPendingFile()
         }
     }
 
@@ -1338,13 +1397,14 @@ final class Workflow: ObservableObject {
     }
 
     /// Set the selected file and immediately start reading its embedded metadata.
-    private func setMetadataSource(_ source: URL) {
+    private func setMetadataSource(_ source: URL, keepingLog: Bool = false) {
+        pendingMetadata = nil
         metadataSource = source
-        viewMetadata()
+        viewMetadata(keepingLog: keepingLog)
     }
 
     /// Read local file and track tags without loading catalog credentials.
-    func viewMetadata(afterSave message: String = "") {
+    func viewMetadata(afterSave message: String = "", keepingLog: Bool = false) {
         guard !running, !inspecting, !joining, !loadingDrop, let source = metadataSource else { return }
         metadataDocument = nil
         guard let script = engine else {
@@ -1352,7 +1412,7 @@ final class Workflow: ObservableObject {
             return
         }
         running = true
-        if message.isEmpty { transcript = "" }
+        if message.isEmpty && !keepingLog { transcript = "" }
         metadataStatus = "Reading metadata…"
         Task {
             var document: MetadataDocument?
@@ -1601,6 +1661,8 @@ final class Workflow: ObservableObject {
         let added = clips.filter { isSupportedMedia($0) && existing.insert($0.standardizedFileURL).inserted }
         joinSources.append(contentsOf: added)
         if joinSelection == nil { joinSelection = joinSources.first }
+        // Several clips give no single file to show.
+        if !added.isEmpty && joinSources.count == 1 { offerToFileTabs(joinSources[0]) }
     }
 
     /// Keep the selected clip’s destination index inside the join list.
@@ -1620,9 +1682,25 @@ final class Workflow: ObservableObject {
     func removeJoinClip() {
         guard let selected = joinSelection, let index = joinSources.firstIndex(of: selected) else { return }
         joinSources.remove(at: index)
+        withdraw([selected])
         joinRanges[selected] = nil
         joinAuro.remove(selected)
         joinSelection = joinSources.isEmpty ? nil : joinSources[min(index, joinSources.count - 1)]
+    }
+
+    /// Empty the join list. Files already joined are not touched.
+    func clearJoinClips() {
+        guard !joining else { return }
+        withdraw(Set(joinSources))
+        joinSources = []
+        joinRanges = [:]
+        joinAuro = []
+        joinSelection = nil
+    }
+
+    private func withdraw(_ removed: Set<URL>) {
+        if let source = pendingProperties, removed.contains(source) { pendingProperties = nil }
+        if let source = pendingMetadata, removed.contains(source) { pendingMetadata = nil }
     }
 
     /// Stage the verified joined output as a new Remuxing input.
@@ -2569,6 +2647,15 @@ struct MacRemuxHelperApp: App {
         return CGFloat(min(182, rows + pickers * 28))
     }
 
+    /// Right-click actions for a listed file.
+    @ViewBuilder
+    private func fileMenu(_ source: URL) -> some View {
+        Button("Show Properties") { workflow.showProperties(of: source) }
+        Button("View Metadata") { workflow.showMetadata(of: source) }
+            .disabled(workflow.metadataDraft.editing)
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) }
+    }
+
     private var queueContents: some View {
         VStack(alignment: .leading, spacing: 10) {
             if workflow.sources.isEmpty || workflow.dropTargeted {
@@ -2664,6 +2751,8 @@ struct MacRemuxHelperApp: App {
                             }
                             .padding(6)
                             .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                            .contextMenu { fileMenu(source) }
                         }
                     }
                 }
@@ -2805,7 +2894,7 @@ struct MacRemuxHelperApp: App {
     private var joiningPane: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Button("Add Clips…", action: workflow.addJoinClips)
+                Button("Add Clips…", action: workflow.addJoinClips).keyboardShortcut("o")
                 Button { workflow.moveJoinClip(by: -1) } label: { Image(systemName: "arrow.up") }
                     .disabled(!workflow.canMoveJoinClip(by: -1))
                     .help("Move selected clip up")
@@ -2815,6 +2904,7 @@ struct MacRemuxHelperApp: App {
                     .help("Move selected clip down")
                     .accessibilityLabel("Move selected clip down")
                 Button("Remove", action: workflow.removeJoinClip).disabled(workflow.joinSelection == nil)
+                Button("Clear Clips", action: workflow.clearJoinClips).disabled(workflow.joinSources.isEmpty)
                 Spacer()
                 Button("Set Up Tools…", action: workflow.setupTools)
                     .disabled(workflow.running || workflow.inspecting)
@@ -2847,9 +2937,11 @@ struct MacRemuxHelperApp: App {
                             .accessibilityLabel("End for \(clip.lastPathComponent)")
                     }
                     .disabled(workflow.joining)
+                    .contextMenu { fileMenu(clip) }
                     .tag(clip)
                 }
             }
+            .onDeleteCommand { if !workflow.joining { workflow.removeJoinClip() } }
             .overlay {
                 if workflow.joinSources.isEmpty {
                     Text("Drop MKV, MP4 or MOV clips here, or click Add Clips.")
@@ -2909,7 +3001,7 @@ struct MacRemuxHelperApp: App {
     private var propertiesPane: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Button("Choose File…", action: workflow.choosePropertiesSource)
+                Button("Choose File…", action: workflow.choosePropertiesSource).keyboardShortcut("o")
                 Picker("Detail", selection: Binding(get: { workflow.propertiesDetail }, set: { detail in
                     workflow.propertiesDetail = detail
                     if let source = workflow.propertiesSource {
@@ -3006,7 +3098,7 @@ struct MacRemuxHelperApp: App {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .top, spacing: 12) {
-                Button("Choose File…", action: workflow.chooseMetadataSource)
+                Button("Choose File…", action: workflow.chooseMetadataSource).keyboardShortcut("o")
                     .disabled(workflow.running || workflow.inspecting || workflow.joining)
                 if let source = workflow.metadataSource {
                     VStack(alignment: .leading, spacing: 4) {
@@ -3052,7 +3144,7 @@ struct MacRemuxHelperApp: App {
         VSplitView {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Button("Add Files…", action: workflow.addFiles)
+                    Button("Add Files…", action: workflow.addFiles).keyboardShortcut("o")
                         .disabled(workflow.inspecting)
                     Button("Queue Ready Files", action: workflow.addToQueue)
                         .disabled(workflow.inspecting || workflow.runnable.isEmpty)

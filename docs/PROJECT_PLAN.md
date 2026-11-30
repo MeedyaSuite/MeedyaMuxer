@@ -455,6 +455,12 @@ Built 29 November 2026. A packet scan (bit rates, timing, Dolby settings), a lou
 
 30 November 2026, build 38: an independent Opus review of `43b0bb2..5327eff` (it ran the scan on a 4K HDR film with Dolby Digital Plus) found high memory use, wrong picture-subtitle counts, wrong negative and track-relative times, a different FFmpeg lookup from the worker, unlabelled extension frames, and stale or unstoppable measurements in the app. Fixed on `fix/properties-review`. A simulated 13-million-packet track now peaks at about 410 MB; the review measured 5.6 GB on the real 4K file before the fix, which has not been rerun. Deferred: [#51](https://github.com/MeedyaSuite/MacRemuxHelper/issues/51), [#52](https://github.com/MeedyaSuite/MacRemuxHelper/issues/52), [#53](https://github.com/MeedyaSuite/MacRemuxHelper/issues/53). A second Opus review of `a346c9f` then found picture subtitles miscounted in MPEG-TS and `.sup` files, silence times on a different time scale, and failed measurements treated as finished. Fixed in build 39, checked on the reviewer's generated files; that last commit is not independently reviewed.
 
+### Files shared between tabs (v0.11.0)
+
+[#54](https://github.com/MeedyaSuite/MacRemuxHelper/issues/54) · Decision D-021
+
+Built 30 November 2026, build 40. A single added file reaches Properties and Metadata; right-click actions, Command-O, Clear Clips and the Delete key. A Swift test covers the file sharing and Clear Clips. Not done: use in the running app, independent review.
+
 ## Publish locally built GitHub releases
 
 Use a separate local archive build to preserve the FDK-enabled developer build. Version 0.5.0 marks the Joining workflow. Build with `./BuildApp.command --release`, verify the extracted signature and version, exercise the worker and AAC availability check, then publish the matching version from the approved pushed commit. The archive uses external FFmpeg and excludes the local FDK-enabled binary. See the [release instructions](../README.md#build-and-publish-a-github-release).

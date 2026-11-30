@@ -63,3 +63,4 @@ machine-detectable:
 | [D-018](018-spatial-audio-stays-on-its-own-track.md) | 2026-11-29 | Spatial audio stays untouched on its own track | in force |
 | [D-019](019-main-chapter-sets-combine-together.md) | 2026-11-29 | Each clip's main chapter set joins the main set | in force |
 | [D-020](020-properties-measures-the-whole-file.md) | 2026-11-29 | The Properties tab measures the whole file | in force |
+| [D-021](021-added-files-reach-properties.md) | 2026-11-30 | A single added file reaches Properties | in force |
