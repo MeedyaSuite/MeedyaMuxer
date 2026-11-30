@@ -1,0 +1,118 @@
+# Stop a running remux or join without leaving part-written or half-published files.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""The app asks the worker to stop with SIGTERM.
+
+Before anything is published, stopping ends the running tools and raises Cancelled, so every
+staging folder is removed on the way out. While a file is being published, or an original is
+being moved to the Trash, the request waits. After the output has been published it is too late
+to stop, and the job finishes normally.
+"""
+from contextlib import contextmanager
+import os
+import signal
+import subprocess
+import threading
+
+# Exit status of a worker that stopped because it was asked to.
+STOPPED = 130
+# Seconds a tool is given to end before it is forced to.
+PATIENCE = 10
+
+
+class Cancelled(BaseException):
+    """Not an Exception, so that ordinary error handling does not swallow a request to stop."""
+
+
+_state = {'destination': None, 'committed': False, 'protected': 0, 'waiting': False, 'stopping': False}
+
+
+def reset():
+    _state.update(destination=None, committed=False, protected=0, waiting=False, stopping=False)
+
+
+# Listen for a request to stop. The worker leads its own process group, so its tools can be ended together.
+def enable():
+    reset()
+    try:
+        os.setpgrp()
+    except OSError:
+        pass
+    signal.signal(signal.SIGTERM, _requested)
+
+
+# Name the new file this job will publish. Once it exists, the job can no longer be stopped.
+def watch(destination):
+    _state['destination'] = destination
+
+
+# Record a publication that a new file cannot show, such as replacing the original.
+def commit():
+    _state['committed'] = True
+
+
+def published():
+    destination = _state['destination']
+    return _state['committed'] or destination is not None and os.path.lexists(destination)
+
+
+# Hold back a request to stop while files are being published or moved.
+@contextmanager
+def unstoppable():
+    _state['protected'] += 1
+    try:
+        yield
+    finally:
+        _state['protected'] -= 1
+    # Reached only when the block succeeded. A failure inside it is reported as that failure.
+    if not _state['protected'] and _state['waiting']:
+        _state['waiting'] = False
+        _stop()
+
+
+def _say(message):
+    # A signal can arrive while print() is writing, so write to the descriptor directly.
+    try:
+        os.write(1, (message + '\n').encode())
+    except OSError:
+        pass
+
+
+def _requested(*_):
+    if _state['stopping']:
+        return
+    if _state['protected']:
+        _state['waiting'] = True
+        _say('Stop requested. Finishing the file being saved first…')
+        return
+    _stop()
+
+
+def _tools():
+    """Process IDs of everything this worker started that is still running."""
+    result = subprocess.run(('/usr/bin/pgrep', '-g', str(os.getpgrp())), capture_output=True, text=True)
+    return [int(line) for line in result.stdout.split() if int(line) != os.getpid()]
+
+
+def _signal_tools(number):
+    # Without its own group, signalling the group could reach the app itself.
+    if os.getpgrp() != os.getpid():
+        return
+    for process in _tools():
+        try:
+            os.kill(process, number)
+        except OSError:
+            pass
+
+
+def _stop():
+    if published():
+        _say('The output is already saved, so this job will finish.')
+        return
+    _state['stopping'] = True
+    _say('Stopping…')
+    _signal_tools(signal.SIGTERM)
+    timer = threading.Timer(PATIENCE, _signal_tools, (signal.SIGKILL,))
+    timer.daemon = True
+    timer.start()
+    raise Cancelled()

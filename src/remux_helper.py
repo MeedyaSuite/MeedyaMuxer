@@ -35,6 +35,7 @@ import caption_tracks
 import embedded_captions
 import flac_removal
 import hdr_metadata
+import job_control
 import library_metadata as library
 import trickplay
 import video_preservation as stereo_video
@@ -1770,12 +1771,15 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 manifest.append(entry)
             (sidecars / 'manifest.json').write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-            publish_pgs_export(partial, destination, sidecars)
+            with job_control.unstoppable():
+                publish_pgs_export(partial, destination, sidecars)
         elif replace_revision is None:
-            os.link(partial, destination)
+            with job_control.unstoppable():
+                os.link(partial, destination)
         else:
             partial.chmod(stat.S_IMODE(source.stat().st_mode))
-            replace_verified_source(partial, source, replace_revision)
+            with job_control.unstoppable():
+                replace_verified_source(partial, source, replace_revision)
     added_aac = sum(codec == 'aac' for _, codec, _ in planned)
     added_flac = sum(codec == 'flac' for _, codec, _ in planned)
     default_summary = f'\nDefault audio track: {default_index + 1}.' if default_index is not None else ''
@@ -6511,6 +6515,8 @@ def run_native_job(job, batch=False):
         if overwrite:
             destination = source
             progress('Replacing the source after verification. Selected track and sidecar options still apply.')
+        # Once a new output exists, or the original is replaced, stopping is too late.
+        job_control.watch(None if overwrite or os.path.lexists(destination) else destination)
         subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']
         include = job['subtitles']
         bitmap = [s for s in subtitles if s.get('codec_name') in BITMAP_SUBTITLE_CODECS]
@@ -6714,26 +6720,31 @@ def run_native_job(job, batch=False):
                 publish = (lambda media: trash_original_and_publish(media, source, revision)) if overwrite else None
                 stage_name = 'Publishing the verified library package'
                 statistics(stage_name)
-                library.publish_flat_package(output, destination.parent, destination.name, publish)
+                with job_control.unstoppable():
+                    library.publish_flat_package(output, destination.parent, destination.name, publish)
+                    if overwrite:
+                        job_control.commit()
                 progress(f'Tagged media and sidecars saved beside each other: {destination}')
             elif overwrite:
                 stage_name = 'Replacing the original with the verified remux'
                 statistics(stage_name)
-                sidecars = target.with_name(target.name + '.subtitles')
-                final_sidecars = destination.with_name(destination.name + '.subtitles')
-                if sidecars.is_dir():
-                    final_sidecars.mkdir()
-                    try:
-                        shutil.copytree(sidecars, final_sidecars, dirs_exist_ok=True)
-                    except BaseException:
-                        shutil.rmtree(final_sidecars)
-                        raise
-                try:
-                    trash_original_and_publish(target, source, revision)
-                except BaseException:
+                with job_control.unstoppable():
+                    sidecars = target.with_name(target.name + '.subtitles')
+                    final_sidecars = destination.with_name(destination.name + '.subtitles')
                     if sidecars.is_dir():
-                        shutil.rmtree(final_sidecars)
-                    raise
+                        final_sidecars.mkdir()
+                        try:
+                            shutil.copytree(sidecars, final_sidecars, dirs_exist_ok=True)
+                        except BaseException:
+                            shutil.rmtree(final_sidecars)
+                            raise
+                    try:
+                        trash_original_and_publish(target, source, revision)
+                    except BaseException:
+                        if sidecars.is_dir():
+                            shutil.rmtree(final_sidecars)
+                        raise
+                    job_control.commit()
                 progress(f'Replaced {source.name}. The original is in Trash.')
             else:
                 progress(message)
@@ -8604,6 +8615,7 @@ def run_join_job(job):
         extension = destination.suffix.lower()
         if extension not in MEDIA_MUXERS or os.path.lexists(destination):
             raise ValueError('Choose an unused MKV, MP4 or MOV output path.')
+        job_control.watch(destination)
         if len(set(sources)) != len(sources):
             raise ValueError('Each clip can appear once in the Joining list.')
         revisions = [file_revision(source) for source in sources]
@@ -9199,6 +9211,8 @@ def dispatch():
     batch = sys.argv[1:2] == ['--batch']
     if batch:
         del sys.argv[1]
+    if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check']):
+        job_control.enable()
     if len(sys.argv) == 3 and sys.argv[1] == '--job':
         run_native_job(json.loads(sys.argv[2]), batch=batch)
     elif sys.argv[1:] == ['--setup-tools']:
@@ -9228,6 +9242,9 @@ def dispatch():
 if __name__ == '__main__':
     try:
         dispatch()
+    except job_control.Cancelled:
+        print('Stopped at your request. Nothing was saved.', flush=True)
+        raise SystemExit(job_control.STOPPED)
     except Exception as error:
         operation = 'Inspecting the input file' if sys.argv[1:2] in (['--inspect'], ['--queue-inspect']) else 'Starting the worker'
         try:
