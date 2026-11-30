@@ -25,6 +25,14 @@ class SpatialAudioGuardTests(unittest.TestCase):
                 worker.check_mux_compatibility(movie, extension)
 
 
+class QuickTimeBoxTests(unittest.TestCase):
+    def test_zero_terminator_after_boxes_is_accepted(self):
+        data = worker.library.box(b'colr', b'abcd')
+        self.assertEqual(list(worker.library.atoms(data + bytes(4))), [(b'colr', b'abcd')])
+        with self.assertRaises(Exception):
+            list(worker.library.atoms(data + b'xyz1'))
+
+
 def video():
     """An open-GOP layout in decode order: each later keyframe is followed by an earlier picture."""
     order = ((0, True), (2, False), (1, False), (4, True), (3, False), (6, False), (5, False),

@@ -345,6 +345,9 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
                 continue
             if name == 'language' and value == 'und' and name not in tags:
                 continue
+            # A blank vendor code records nothing, so FFmpeg stamping its own loses nothing.
+            if name == 'vendor_id' and value == '[0][0][0][0]':
+                continue
             # The vendor code belongs to QuickTime. MP4 records none.
             if (name == 'vendor_id' and tags.get(name) in (None, '[0][0][0][0]')
                     and after['format'].get('tags', {}).get('major_brand', '').strip() not in ('', 'qt')):

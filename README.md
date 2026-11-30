@@ -32,6 +32,8 @@ MeedyaMuxer is a local macOS tool for remuxing and preparing MKV, MP4 and MOV fi
 | Catalog, library tags and packaging | [src/library_metadata.py](src/library_metadata.py) |
 | Whole-file figures for Properties | [src/media_analysis.py](src/media_analysis.py) |
 | Stopping a remux or join safely | [src/job_control.py](src/job_control.py) |
+| Audio-only outputs | [src/audio_export.py](src/audio_export.py) |
+| Apple spatial audio copy | [src/AppleAudioCopy.swift](src/AppleAudioCopy.swift) |
 | macOS app build and release archive | [BuildApp.command](BuildApp.command) |
 | Terminal workflow | [Launch.command](Launch.command) |
 
@@ -351,6 +353,22 @@ This is a local interim tool. Full cross-provider lookup, additional Matroska ta
 - Open MKV, MP4 or MOV files with **Open With** in Finder or by dropping them on the Dock icon. They go to the tab in view when it can take them, otherwise to Remuxing.
 - In Properties, **Switch File** moves between added files, **Save Report…** writes a text file, and **Find** searches the report.
 - Menu bar: **File** opens files, **Go** (⌘1–⌘5) changes tabs, **Jobs** runs, queues, joins (⌘J) and stops (⌘.).
+
+## Audio files and audio outputs
+
+Remuxing accepts MKV, MP4 and MOV video, and M4A, QTA, MP3, OGG, Opus and MKA audio. The format list shows only what the files can hold without re-encoding. Nothing is re-encoded.
+
+| Output | Takes | Tracks |
+|---|---|---|
+| M4A | AAC, ALAC, AC-3, E-AC-3, Apple spatial audio (APAC) | every track that fits |
+| MP3 | MP3 | only a file with exactly one audio track |
+| OGG | Opus, Vorbis, FLAC | every track that fits; some players play only the first |
+
+Video files offer these too, without the picture. The summary names what is left out, and the original goes to the Trash only when the new file holds everything. Audio inputs otherwise offer MKV when they carry no cover art. [#58](https://github.com/MeedyaSuite/MacRemuxHelper/issues/58)
+
+**Apple spatial audio (APAC)** is copied with macOS’s own frameworks, only to M4A and only from M4A, MP4, MOV or QTA. Other outputs, Joining and metadata saving refuse it, because FFmpeg makes such audio unplayable while appearing to succeed ([#59](https://github.com/MeedyaSuite/MacRemuxHelper/issues/59)). Links between a spatial track and its stereo fallback may not carry over, so the source is always kept. The studio format ASAF is not supported yet.
+
+**Spatial video (MV-HEVC)** remuxes to MOV or MP4 keeping both views, checked on a generated sample. MKV is refused. Joining, files from real devices and Apple Immersive Video are untested ([#60](https://github.com/MeedyaSuite/MacRemuxHelper/issues/60)).
 
 ## Signing and saved catalog keys
 

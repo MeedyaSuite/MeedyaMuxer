@@ -32,6 +32,9 @@ def box(kind, data):
 def atoms(data):
     cursor = 0
     while cursor < len(data):
+        # Apple's QuickTime writers may close a list of boxes with a few zero bytes.
+        if len(data) - cursor < 8 and not any(data[cursor:]):
+            return
         size, key = struct.unpack_from('>I4s', data, cursor)
         if not 8 <= size <= len(data) - cursor:
             raise ValueError('Unexpected metadata box size.')

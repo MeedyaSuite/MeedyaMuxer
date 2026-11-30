@@ -69,3 +69,4 @@ machine-detectable:
 | [D-024](024-audio-only-outputs-follow-the-tracks.md) | 2026-11-30 | Audio output formats follow the input tracks, without re-encoding | in force |
 | [D-025](025-video-files-offer-audio-outputs.md) | 2026-11-30 | Video files also offer audio-only outputs | in force |
 | [D-026](026-apac-now-asaf-later.md) | 2026-11-30 | Support APAC now and ASAF later | in force |
+| [D-027](027-support-apple-spatial-and-immersive-video.md) | 2026-11-30 | Support Apple Spatial and Immersive Video | in force |

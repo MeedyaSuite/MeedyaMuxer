@@ -467,6 +467,14 @@ Built 30 November 2026, build 40; build 41 adds a waiting message on Metadata wh
 
 Built 30 November 2026, build 42: all eight suggested items. Stopping lives in `src/job_control.py`: the worker ends its tools and raises a cancellation that removes staging folders, waits during publication, and ignores the request once the output exists. Real joins and remuxes stopped at several moments left no files or tools behind. An independent Opus review then found that a finished or failed job could be reported as stopped, that a stop during folder creation stranded an empty staging folder, that tool installation could be cut off, and smaller faults. Fixed in the following commit; 126 repeated stop runs left nothing behind. Not done: review of those fixes, use of the running app by a person.
 
+### Audio formats, Apple spatial media and signing (v0.13.0)
+
+[#56](https://github.com/MeedyaSuite/MacRemuxHelper/issues/56) · [#58](https://github.com/MeedyaSuite/MacRemuxHelper/issues/58) · [#59](https://github.com/MeedyaSuite/MacRemuxHelper/issues/59) · [#60](https://github.com/MeedyaSuite/MacRemuxHelper/issues/60) · Decisions D-023 to D-027
+
+Built 30 November 2026, builds 43–46. Evidence from generated files on macOS 27.2: FFmpeg 9.0.2 cannot write APAC to MP4 and its MOV copy drops the `dapa` decoder box; `AVAssetExportSession` passthrough to MPEG-4 keeps every packet and decodes, while Apple’s M4A file type does not. An Apple-written spatial video was refused because the box parser did not accept QuickTime’s zero terminator; after the fix MOV and MP4 keep both views and identical packets.
+
+Next, in order: independent review of this work; real device samples; keep APAC in MOV and MP4 video outputs; Joining and metadata for spatial media; study Apple’s `Stereo-Video-ISOBMFF-Extensions.pdf` and APAC description, then Apple Immersive Video (`.aivu`: video, presentation metadata track, venue data, APAC). No public ASAF file description was found; it is carried in Broadcast Wave.
+
 ## Publish locally built GitHub releases
 
 Use a separate local archive build to preserve the FDK-enabled developer build. Version 0.5.0 marks the Joining workflow. Build with `./BuildApp.command --release`, verify the extracted signature and version, exercise the worker and AAC availability check, then publish the matching version from the approved pushed commit. The archive uses external FFmpeg and excludes the local FDK-enabled binary. See the [release instructions](../README.md#build-and-publish-a-github-release).
