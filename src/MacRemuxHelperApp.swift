@@ -810,6 +810,7 @@ final class Workflow: ObservableObject {
     private var analysisProcess: Process?
     private var analysisRun = 0
     private var analysisKey = ""
+    private var analysisFinished = false
     @Published fileprivate var analysisChoices = AnalysisChoices.saved {
         didSet {
             analysisChoices.save()
@@ -1223,11 +1224,15 @@ final class Workflow: ObservableObject {
     /// Measure the whole file in the background, replacing any earlier measurement.
     fileprivate func analyseProperties(_ source: URL, again: Bool = false) {
         let stages = analysisChoices.stages
-        let key = source.path + "\n" + stages
+        // Size and modification date tell a rewritten file from the one already measured.
+        let attributes = try? FileManager.default.attributesOfItem(atPath: source.path)
+        let version = "\(attributes?[.size] ?? "") \(attributes?[.modificationDate] ?? "")"
+        let key = [source.path, version, stages].joined(separator: "\n")
         // Switching the report detail must not repeat a measurement already made.
         guard again || key != analysisKey else { return }
         stopAnalysis()
         analysisKey = key
+        analysisFinished = false
         analysisSections = []
         guard !stages.isEmpty else { return }
         guard let script = engine?.deletingLastPathComponent().appendingPathComponent("media_analysis.py") else {
@@ -1270,8 +1275,10 @@ final class Workflow: ObservableObject {
             } catch {
                 problem = error.localizedDescription
             }
+            // Waiting off the main actor stops a newer measurement from starting underneath this one.
+            await Task.detached { process.waitUntilExit() }.value
             guard current == analysisRun else { return }
-            process.waitUntilExit()
+            analysisFinished = process.terminationStatus == 0
             analysisStatus = process.terminationStatus == 0 ? "" : "The analysis failed. \(problem)"
             analysisProcess = nil
         }
@@ -1291,7 +1298,7 @@ final class Workflow: ObservableObject {
     func stopMeasuring() { stopAnalysis() }
 
     /// Run MediaInfo off the main actor and publish the completed report.
-    fileprivate func inspectProperties(_ source: URL) {
+    fileprivate func inspectProperties(_ source: URL, changingDetail: Bool = false) {
         guard !readingProperties else { return }
         guard source.isFileURL, (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
             propertiesStatus = "Choose a regular media file."
@@ -1300,7 +1307,8 @@ final class Workflow: ObservableObject {
         propertiesSource = source
         propertiesReport = ""
         propertiesStatus = ""
-        analyseProperties(source)
+        // Choosing a file again retries a measurement that was stopped or failed.
+        analyseProperties(source, again: !changingDetail && !analysisFinished && !analysing)
         readingProperties = true
         let detail = propertiesDetail
         let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mediainfo")
@@ -2899,7 +2907,7 @@ struct MacRemuxHelperApp: App {
                 Picker("Detail", selection: Binding(get: { workflow.propertiesDetail }, set: { detail in
                     workflow.propertiesDetail = detail
                     if let source = workflow.propertiesSource {
-                        workflow.inspectProperties(source)
+                        workflow.inspectProperties(source, changingDetail: true)
                     }
                 })) {
                     ForEach(MediaInfoDetail.allCases, id: \.self) { detail in

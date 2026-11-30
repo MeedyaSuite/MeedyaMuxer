@@ -30,6 +30,7 @@ MeedyaMuxer is a local macOS tool for remuxing and preparing MKV, MP4 and MOV fi
 | Catalog preferences and Keychain access | [src/CatalogSettings.swift](src/CatalogSettings.swift) |
 | Track inspection, remuxing, Joining, dependency setup and verification | [src/remux_helper.py](src/remux_helper.py) |
 | Catalog, library tags and packaging | [src/library_metadata.py](src/library_metadata.py) |
+| Whole-file figures for Properties | [src/media_analysis.py](src/media_analysis.py) |
 | macOS app build and release archive | [BuildApp.command](BuildApp.command) |
 | Terminal workflow | [Launch.command](Launch.command) |
 
@@ -345,8 +346,8 @@ Open **Properties** and drop a media file or click **Choose File…**. The bundl
 
 The report is followed by figures measured across the whole file, because MediaInfo describes several values from the start of a file only. Nothing is played or changed. Three tick boxes choose what is measured, and the choice is remembered. **Stop** ends a measurement.
 
-- **Bit rates, timing and Dolby settings** (on by default). Reads every packet without decoding: average, minimum and maximum bit rate over 1 and 10 second stretches with the time of each; stream size; packet sizes; measured frame rate; keyframe spacing; timing gaps and overlaps; subtitle counts. For Dolby tracks: dialogue level, the range of `compr` and `dynrng`, and format changes. `dynrng` is read from the first of six blocks in each frame, and not for Dolby Digital Plus. A part-filled stretch at the end of a track is left out.
+- **Bit rates, timing and Dolby settings** (on by default). Reads every packet without decoding: average, minimum and maximum bit rate over 1 and 10 second stretches with the time of each; stream size; packet sizes; measured frame rate; keyframe spacing; timing gaps and overlaps; subtitle counts. For Dolby tracks: dialogue level, the range of `compr` and `dynrng`, and format changes. `dynrng` is read from the first of six blocks in each frame, and not for Dolby Digital Plus. A part-filled stretch at the end of a track is left out. Times are the file’s own times, so a track that starts slightly early shows a negative time. Dolby Digital Plus tracks with a 5.1 core and extension frames report the core’s settings only ([#53](https://github.com/MeedyaSuite/MacRemuxHelper/issues/53)).
 - **Loudness and peaks.** Decodes the audio: integrated loudness (LUFS), loudness range, true peak and silences of 2 seconds or more.
 - **Picture check.** Decodes the video: counts of I, P and B frames, how pictures are marked (interlaced or progressive) and decoding messages. For HDR video it adds an estimate of the brightest point, which is not the official MaxCLL figure.
 
-On a 91-minute standard-definition DVD rip on an Apple silicon Mac, all three took 37 seconds together. Higher resolutions take longer to decode. [Properties measurements #50](https://github.com/MeedyaSuite/MacRemuxHelper/issues/50)
+On a 91-minute standard-definition DVD rip on an Apple silicon Mac, all three took 37 seconds together. Higher resolutions and more audio tracks take longer, because the file is read once for each Dolby track and each loudness measurement ([#52](https://github.com/MeedyaSuite/MacRemuxHelper/issues/52)). [Properties measurements #50](https://github.com/MeedyaSuite/MacRemuxHelper/issues/50)
