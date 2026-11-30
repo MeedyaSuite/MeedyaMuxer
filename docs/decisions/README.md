@@ -65,3 +65,7 @@ machine-detectable:
 | [D-020](020-properties-measures-the-whole-file.md) | 2026-11-29 | The Properties tab measures the whole file | in force |
 | [D-021](021-added-files-reach-properties.md) | 2026-11-30 | A single added file reaches Properties | in force |
 | [D-022](022-eight-interface-improvements.md) | 2026-11-30 | Stop, notifications, remembered choices and other interface additions | in force |
+| [D-023](023-sign-with-developer-id.md) | 2026-11-30 | Builds are signed with the Developer ID certificate | in force |
+| [D-024](024-audio-only-outputs-follow-the-tracks.md) | 2026-11-30 | Audio output formats follow the input tracks, without re-encoding | in force |
+| [D-025](025-video-files-offer-audio-outputs.md) | 2026-11-30 | Video files also offer audio-only outputs | in force |
+| [D-026](026-apac-now-asaf-later.md) | 2026-11-30 | Support APAC now and ASAF later | in force |
