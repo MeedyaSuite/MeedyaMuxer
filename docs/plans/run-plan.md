@@ -410,6 +410,13 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R5.
 - **After:** DS1 (a), P05.
 - **Ships alone:** yes.
+- **Design (DS1 a, written 1 December 2026 by the builder after measuring; applies D-044 and D-032):**
+  - **Measured (FFmpeg, generated clips):** MKV cannot hold `mov_text` as it is (the old failure: "Subtitle codec mov_text is not supported"). Converted to SubRip text it keeps the words, line breaks, bold, italic and underline, and a font size comes out as a `font size` tag. Colours, fonts, boxes, positions, highlights, karaoke and links that a `tx3g` track can hold were not seen to survive; a colour was not present in the FFmpeg-made source, so colour was not measured.
+  - **Choice:** convert, not carry unchanged. Carrying `tx3g` samples natively would need a new container-level join path, and MKVToolNix, which does the joining, cannot hold them. The clip is staged to MKV with the text converted (`-c:s srt`), which MP4 and MOV outputs turn back into `mov_text` as they already do for MKV sources; `join_track_signature` treats the two as the same kind, so they pair.
+  - **Styling (D-044, D-032):** what is lost is named in the join check as a notice that needs approval, as recording details do (`acceptDetailLoss`, `TEXT_STYLING`). Nothing is lost silently. Decision: D-079.
+  - **Cuts:** the text track of a cut section is written as a SubRip file at the section's own times (FFmpeg's own conversion moved cues by the length of sound kept from before the cut). MP4's empty gap samples are not cues, so a cut no longer refuses them as "on screen". A re-compressed exact start is not used for such clips yet (it falls to a hidden lead-in or the keyframe start, with the reason).
+  - **Checks:** the staged text is read back and compared cue by cue (words and times, within 2 ms) before joining.
+- **State (1 December 2026):** built, not reviewed (R5). Tests: `tests/test_text_subtitles_join.py` (MP4 and MOV clips with `mov_text`, whole and trimmed, into MKV, MP4 and MOV; the notice; the approval).
 
 **P17: write lost details back** (metadata E.1 step 4)
 - **Issues:** #89 F15, #49, #92 F18 (plain MKV-to-MP4 remux), #88 F14, and #59's note that M4A from video loses file metadata.

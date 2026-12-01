@@ -7869,6 +7869,10 @@ def join_track_signature(track):
               'color_transfer', 'color_primaries', 'channels', 'channel_layout', 'sample_rate',
               'bits_per_raw_sample')
     signature = {field: track.get(field) for field in fields}
+    # MP4 text subtitles are carried as the same text in MKV (P16, D-079), so the two kinds pair with each other.
+    if signature['codec_name'] == 'mov_text':
+        signature['codec_name'] = 'subrip'
+        signature['extradata_hash'] = None
     if signature['codec_type'] == 'audio' and signature['channel_layout'] in (None, 'unknown'):
         signature['channel_layout'] = {1: 'mono', 2: 'stereo'}.get(signature['channels'])
     if track.get('join_setup_hash'):
@@ -8096,6 +8100,9 @@ def subtitles_between(track, starts, ends, origin):
     cuts = [cut for cut in (starts, ends) if cut is not None]
     for packet in track:
         shown, hidden = packet['pts'], packet['pts'] + packet['duration']
+        # An MP4 text track fills the time between cues with empty samples of two bytes: nothing is on screen.
+        if packet.get('size', 3) <= 2:
+            continue
         if any(shown < cut - Fraction(1, 1000) and hidden > cut + Fraction(1, 1000) for cut in cuts):
             raise ValueError(f'A subtitle is on screen across the cut at {clip_time_label(shown - origin)} '
                              f'to {clip_time_label(hidden - origin)}. Move the Start or End time clear of it.')
@@ -8175,7 +8182,8 @@ def read_clip_packets(path):
             'pts': Fraction(packet['pts_time']),
             'duration': Fraction(duration) if duration not in (None, 'N/A') else Fraction(0),
             'key': 'K' in packet.get('flags', ''), 'hash': packet['data_hash'],
-            'skip': int(packet.get('skip_samples', 0)), 'padding': int(packet.get('discard_padding', 0))})
+            'skip': int(packet.get('skip_samples', 0)), 'padding': int(packet.get('discard_padding', 0)),
+            'size': int(packet.get('size', 0))})
 
     scan_join_packets(path, record)
     return packets
@@ -8197,6 +8205,52 @@ def verify_staged_packets(expected, staged, output_indices, actual=None):
 
 
 # Remove track statistics that stop being true once a clip is cut, converted or appended.
+# MKV cannot hold MP4 text subtitles (mov_text) as they are, so a staged copy holds them as SubRip text (P16, D-079).
+def text_conversion_options(tracks):
+    return [option for number, track in enumerate(tracks) if track.get('codec_name') == 'mov_text'
+            for option in (f'-c:{number}', 'srt')]
+
+
+# The cues (start, end, text) FFmpeg reads from a text subtitle track, in milliseconds.
+def text_track_cues(path, index):
+    text = run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-copyts', '-i', str(path), '-map', f'0:{index}', '-f', 'srt',
+               '-')
+    cues = []
+    for block in re.split(r'\n\s*\n', text.strip()):
+        lines = block.strip().splitlines()
+        if len(lines) >= 2 and (found := re.fullmatch(r'(\d+):(\d+):(\d+)[,.](\d+) --> (\d+):(\d+):(\d+)[,.](\d+)',
+                                                        lines[1].strip())):
+            v = list(map(int, found.groups()))
+            cues.append((((v[0] * 60 + v[1]) * 60 + v[2]) * 1000 + v[3], ((v[4] * 60 + v[5]) * 60 + v[6]) * 1000 + v[7],
+                         '\n'.join(lines[2:])))
+    return cues
+
+
+# The cues of a source's text track that start at one of the times (seconds) of the packets kept, moved earlier by
+# shift seconds, or all of them when kept is None.
+def cues_in_section(source, index, shift=0, kept=None):
+    at = None if kept is None else {round(time * 1000) + step for time in kept for step in (-1, 0, 1)}
+    return [(round(start - shift * 1000), round(end - shift * 1000), words)
+            for start, end, words in text_track_cues(source, index) if at is None or start in at]
+
+
+# Write cues as a SubRip file.
+def write_srt(path, cues):
+    def clock(value):
+        return f'{value // 3600000:02}:{value // 60000 % 60:02}:{value // 1000 % 60:02},{value % 1000:03}'
+
+    Path(path).write_text(''.join(f'{number}\n{clock(max(start, 0))} --> {clock(max(end, 0))}\n{words}\n\n'
+                                  for number, (start, end, words) in enumerate(cues, 1)), encoding='utf-8')
+
+
+# Prove that a staged copy's text track holds the cues that were wanted, at the same times.
+def verify_converted_text(name, wanted, staged, staged_index):
+    found = text_track_cues(staged, staged_index)
+    if len(found) != len(wanted) or any(abs(a[0] - b[0]) > 2 or abs(a[1] - b[1]) > 2 or a[2] != b[2]
+                                        for a, b in zip(found, wanted)):
+        raise ValueError(f'{name}: the text subtitles changed when the clip was prepared for joining.')
+
+
 def stale_statistic_options(tracks):
     # QuickTime sample-entry vendor codes are structural, not Matroska track tags.
     return [option for number, track in enumerate(tracks)
@@ -8309,6 +8363,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
             chapters.append(dict(chapter, start_time=str(first - zero), end_time=str(last - zero)))
             kept_ids.append(chapter.get('id', 0))
     host = sys.modules[__name__]
+    wanted_text = {}
     if recompress:
         mkvmerge = find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
         if not mkvmerge:
@@ -8316,14 +8371,31 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         made = exact_sections.assemble_section(host, mkvmerge, source, movie, packets, planned, folder)
     else:
         command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-copyts', '-i', str(source)]
-        mapping = [option for track in tracks for option in ('-map', f'0:{track["index"]}')]
-        filters = []
+        mapping, filters, text_options = [], [], []
         for number, track in enumerate(tracks):
+            if track.get('codec_name') == 'mov_text':
+                # FFmpeg's own conversion moves cues when sound is kept from before the cut, so the cues of the
+                # section are written to a SubRip file at their final times and added as this track (P16).
+                cues = cues_in_section(source, track['index'], zero, [packets[track['index']][i]['pts']
+                                                                       for i in kept[track['index']]])
+                listing = folder / f'text-{track["index"]}.srt'
+                write_srt(listing, cues)
+                wanted_text[track['index']] = (listing, cues)
+                text_input = len(wanted_text)
+                command.extend(('-i', str(listing)))
+                mapping.extend(('-map', f'{text_input}:0'))
+                flags = '+'.join(key for key, on in track.get('disposition', {}).items() if on)
+                text_options.extend((f'-c:{number}', 'srt', f'-disposition:{number}', flags or '0'))
+                for key in ('language', 'title'):
+                    text_options.extend((f'-metadata:s:{number}', f'{key}={user_tags(track).get(key, "")}'))
+                filters.extend((f'-bsf:{number}', 'null'))
+                continue
+            mapping.extend(('-map', f'0:{track["index"]}'))
             drop = packet_drop_expression(kept[track['index']])
             filters.extend((f'-bsf:{number}', f'noise=drop={drop},'
                             f'setts=pts=PTS-({float(zero)})/TB:dts=DTS-({float(zero)})/TB'))
-        run(*command, *mapping, '-c', 'copy', '-map_chapters', '-1', '-avoid_negative_ts', 'disabled',
-            *filters, *stale_statistic_options(tracks), str(output))
+        run(*command, *mapping, '-c', 'copy', *text_options, '-map_chapters', '-1',
+            '-avoid_negative_ts', 'disabled', *filters, *stale_statistic_options(tracks), str(output))
     if chapters:
         # Times count from the first picture, which is at 0. Sound kept from before the cut is before it, so
         # the rewrite must not move the timeline to start at that sound.
@@ -8336,8 +8408,11 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         progress(f'{source.name}: the re-compressed pictures match the original pictures exactly.')
     else:
         written = read_clip_packets(output)
-        verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()},
-                              output, positions, written)
+        converted = {track['index'] for track in tracks if track.get('codec_name') == 'mov_text'}
+        verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()
+                               if index not in converted}, output, positions, written)
+        for index, (_, cues) in wanted_text.items():
+            verify_converted_text(source.name, cues, output, positions[index])
     for track in tracks:
         index = track['index']
         # Only a section that starts after the track's first packet is affected.
@@ -10125,7 +10200,8 @@ def stage_for_append(sources, staged, movies, scratch):
             for track in tracks:
                 if track['codec_type'] == 'audio' and (skip := declared_skip(track, first_packet(part, track))):
                     skips.append((track['index'], skip))
-        if not needs_setup and not skips:
+        texts = [track['index'] for track in tracks if track.get('codec_name') == 'mov_text']
+        if not needs_setup and not skips and not (texts and original):
             continue
         # Asked of the part's own packets, before any setup data is added to them.
         own_sei = bool(added_setup and sei_packet_count(part, video['index']))
@@ -10140,7 +10216,8 @@ def stage_for_append(sources, staged, movies, scratch):
                 value = '+'.join(key for key, on in track.get('disposition', {}).items() if on)
                 flags.extend((f'-disposition:{position}', value or '0'))
             # Clips with chapters keep them. The check after the append expects each clip's chapters.
-            run(tool('ffmpeg'), '-nostdin', '-v', 'error', '-n', '-i', str(part), *mapping, '-c', 'copy', *filters,
+            run(tool('ffmpeg'), '-nostdin', '-v', 'error', '-n', '-i', str(part), *mapping, '-c', 'copy',
+                *text_conversion_options(tracks), *filters,
                 '-map_chapters', '0' if movie.get('chapters') else '-1', *flags,
                 *stale_statistic_options(tracks), str(output))
             positions = {track['index']: position for position, track in enumerate(tracks)}
@@ -10150,10 +10227,14 @@ def stage_for_append(sources, staged, movies, scratch):
             else:
                 before = read_clip_packets(part)
                 after = read_clip_packets(output)
-                verify_staged_packets(before, output, positions, after)
+                verify_staged_packets({i: p for i, p in before.items() if i not in texts}, output, positions, after)
+                for index in texts:
+                    verify_converted_text(source.name, cues_in_section(part, index), output, positions[index])
                 if len(after) != len(before):
                     raise ValueError(f'{source.name}: preparing the clip changed its tracks.')
                 for index, packets in before.items():
+                    if index in texts:
+                        continue
                     if [(p['skip'], p['padding']) for p in packets] != [
                             (p['skip'], p['padding']) for p in after[positions[index]]]:
                         raise ValueError(f'{source.name}: preparing the clip changed audio priming or end padding '
@@ -10953,9 +11034,6 @@ def read_join_inputs(sources):
                 track['codec_type'] not in {'video', 'audio', 'subtitle'}
                 or track.get('disposition', {}).get('attached_pic') for track in tracks):
             raise ValueError(f'{source.name} needs a video track and can only contain video, audio and subtitle tracks.')
-        if any(track.get('codec_name') == 'mov_text' for track in tracks):
-            raise ValueError(f'{source.name} has MP4 text subtitles, which Joining cannot carry yet. '
-                             'Remux it to MKV with those subtitles converted or removed, then join that file.')
     refuse_mixed_dolby_vision(sources, movies)
     return movies
 
@@ -11044,7 +11122,25 @@ def join_detail_losses(job, sources):
             LOG.warning('Recording details could not be read.', exc_info=True)
             notices.append(f'{source.name}: its recording details could not be read and may not be kept.')
             names.add(UNREADABLE_DETAILS)
+    for source in dict.fromkeys(sources):
+        if has_mov_text(source):
+            notices.append(f'{source.name}: its MP4 text subtitles are joined as plain text. Bold, italic and underline '
+                           'are kept; fonts, sizes, colours, positions, highlights and links are not.')
+            names.add(TEXT_STYLING)
     return notices, names
+
+
+TEXT_STYLING = 'the styling of MP4 text subtitles'
+
+
+# Whether a clip has MP4 text subtitles (mov_text), which a join carries as plain text (P16, D-079).
+def has_mov_text(source):
+    try:
+        found = run(tool('ffprobe'), '-v', 'error', '-select_streams', 's', '-show_entries', 'stream=codec_name',
+                    '-of', 'csv=p=0', str(source))
+    except (OSError, RuntimeError):
+        return False
+    return 'mov_text' in found.split()
 
 
 # Roughly how large one clip's chosen section is. Cuts widen to keyframes, so allow some seconds more.
@@ -11248,6 +11344,9 @@ def append_obstacle(movies, converting_to_pcm=False):
             codec = str(track.get('codec_name'))
             if track['codec_type'] == 'audio' and (codec.startswith('pcm_') or codec in UNAPPENDED_SOUND):
                 return f'MKVToolNix cannot append the {sound_name(track)} sound in this join'
+            if codec == 'mov_text':
+                # A re-compressed start does not convert them to text yet (P16); a lead-in or keyframe start does.
+                return 'a re-compressed start cannot yet carry the MP4 text subtitles of this join'
     return 'MKVToolNix cannot append the PCM sound this join converts to' if converting_to_pcm else None
 
 
