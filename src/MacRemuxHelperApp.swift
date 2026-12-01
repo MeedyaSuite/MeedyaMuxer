@@ -150,7 +150,7 @@ private struct RemuxJob: Encodable {
     let package: Bool
     let overwrite: Bool
     let trash_source_after_export: Bool
-    /// Recording details the user agreed this output may leave behind.
+    /// Recording and Matroska details the user agreed this output may leave behind.
     let accept_metadata_loss: [String]
     let lookup: Bool
     let trickplay: Bool
@@ -447,7 +447,7 @@ private struct QueueInspection: Decodable {
     let plainFormats: [String]?
     /// Why a format takes no track options.
     let copyNote: String?
-    /// For each format, the recording details it would not keep.
+    /// For each format, the recording or Matroska details it would not keep.
     let detailLoss: [String: [String]]?
 
     func copiesWhole(_ format: String) -> Bool {
@@ -1881,13 +1881,15 @@ final class Workflow: ObservableObject {
 
     /// A format of the same kind that keeps every recording detail, if this file can have one.
     private func lossless(for source: URL) -> String? {
-        guard let info = inspections[source] else { return nil }
+        // No other format keeps what an MKV remux of an MKV cannot: they hold far fewer Matroska details.
+        guard source.pathExtension.lowercased() != "mkv", let info = inspections[source] else { return nil }
         let selected = overrides[source] ?? options
         let candidates = selected.isAudio ? ["M4A"] : ["MOV", "MP4"]
         return candidates.first { info.formats(for: selected).contains($0) && (info.detailLoss?[$0] ?? []).isEmpty }
     }
 
-    /// Ask before any file loses where, when or on what it was recorded. Returns false to queue nothing.
+    /// Ask before any file loses a detail, such as where it was recorded or part of an MKV's structure.
+    /// Returns false to queue nothing.
     private func approveDetailLoss(_ files: [URL]) -> Bool {
         let affected = files.compactMap { source -> (URL, String, [String])? in
             let format = (overrides[source] ?? options).format
@@ -1896,7 +1898,7 @@ final class Workflow: ObservableObject {
         }
         guard !affected.isEmpty else { return true }
         let alert = NSAlert()
-        alert.messageText = "Some recording details cannot be kept"
+        alert.messageText = "Some details cannot be kept"
         var lines = affected.prefix(8).map { source, format, lost in
             "\(source.lastPathComponent) as \(format) would not keep: \(lost.joined(separator: ", "))."
         }

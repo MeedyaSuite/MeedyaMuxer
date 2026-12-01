@@ -4,6 +4,7 @@
 
 """Container and codec checks for copied stereoscopic video."""
 import hashlib
+import io
 from pathlib import Path
 import struct
 
@@ -171,6 +172,41 @@ def mkv_video_signals(path):
                         result.append((video, tuple((key, values[key]) for key in (0x6624,) if key in values)))
                 return result
     return []
+
+
+def comparable_signals(signal):
+    """One track's Matroska video signals with the projection read as values.
+
+    The same projection can be written with its parts in another order, with numbers of another width, or with
+    parts that only state the usual value (a flat picture, not turned).
+    """
+    video, relationships = signal
+    projection = video.get(0x7670)
+    if projection is None:
+        return video, relationships
+    values = []
+    for identity, _, value in _projection_parts(projection):
+        if identity == 0x7672:
+            values.append((identity, value))
+        elif identity == 0x7671:
+            if any(value):
+                values.append((identity, int.from_bytes(value, 'big')))
+        elif len(value) in (4, 8):
+            if number := struct.unpack('>f' if len(value) == 4 else '>d', value)[0]:
+                values.append((identity, number))
+        else:
+            values.append((identity, value))
+    result = {key: value for key, value in video.items() if key != 0x7670}
+    if values:
+        result[0x7670] = tuple(sorted(values))
+    return result, relationships
+
+
+def _projection_parts(projection):
+    with io.BytesIO(projection) as data:
+        for identity, start, end in ebml_children(data, len(projection)):
+            data.seek(start)
+            yield identity, start, data.read(end - start)
 
 
 def only_orientation(projection):

@@ -42,6 +42,8 @@ import exact_starts
 import hdr_metadata
 import job_control
 import library_metadata as library
+import matroska_details
+import matroska_keep
 import mp4_edits
 import plain_copy
 import recording_details
@@ -638,7 +640,7 @@ def verify_video_signals(source, destination, before, after, planned, expected):
         for original, written in pairs:
             old_signal = old_by_index[original['index']]
             new_signal = new_by_index[written['index']]
-            if old_signal != new_signal:
+            if stereo_video.comparable_signals(old_signal) != stereo_video.comparable_signals(new_signal):
                 raise RuntimeError(f'Video track {original["index"] + 1} changed its Matroska stereo or projection metadata.')
         laced = [(a['index'], b['index']) for a, b in pairs
                  if old_by_index[a['index']][0].get(0x53b8) in (13, 14)]
@@ -978,13 +980,100 @@ def keep_recording_details(source, output, report, also_lost=(), title=None, cov
     # A detail written twice is a fault in the new file, not a loss the user could agree to.
     if twice := [name for name in lost if name.startswith(recording_details.REPEATED)]:
         raise RuntimeError(f'This output would hold {", ".join(twice)}. Nothing was saved.')
-    lost = [*lost, *also_lost]
+    agree_to_losses([*lost, *also_lost], report, 'Choose MOV or MP4, or agree to leave these out.')
+
+
+# Go on without some details only when the user has agreed to lose each of them.
+def agree_to_losses(lost, report, advice):
     unapproved = [name for name in lost if name not in detail_approval['accepted']]
     if unapproved and not (detail_approval['confirm'] and detail_approval['confirm'](unapproved)):
-        raise RuntimeError(f'This output would not keep: {", ".join(unapproved)}. Nothing was saved. Choose MOV '
-                           'or MP4, or agree to leave these out.')
+        raise RuntimeError(f'This output would not keep: {", ".join(unapproved)}. Nothing was saved. {advice}')
     if lost:
         report(f'Not kept, as agreed: {", ".join(lost)}.')
+
+
+def is_attached(stream):
+    return stream.get('codec_type') == 'attachment' or bool(stream.get('disposition', {}).get('attached_pic'))
+
+
+# Put a Matroska output's attached files in the order the job expects. Matroska lists them after every track,
+# in the source's own order, which need not be the order they were asked for.
+def match_attachments(expected, actual):
+    def key(stream):
+        return stream.get('codec_type'), user_tags(stream).get('filename')
+
+    held = [stream for stream in actual if is_attached(stream)]
+    tracks = iter([stream for stream in actual if not is_attached(stream)])
+    ordered = []
+    for stream in expected:
+        if is_attached(stream):
+            found = next((other for other in held if key(other) == key(stream)), held[0] if held else None)
+            if found is None:
+                return actual
+            held.remove(found)
+        else:
+            found = next(tracks, None)
+            if found is None:
+                return actual
+        ordered.append(found)
+    rest = [*tracks, *held]
+    return actual if rest else ordered
+
+
+# Say, for each track of an MKV made from an MKV, which source track it holds and what changed on purpose.
+def matroska_track_plan(before, planned, written, origins, changed=(), excluded=()):
+    positions = {stream['index']: position for position, stream in enumerate(
+        stream for stream in before['streams'] if not is_attached(stream))}
+    plan = []
+    for number, stream in enumerate(written):
+        if is_attached(stream):
+            continue
+        if number < len(planned):
+            original, codec, replace = planned[number]
+            kind = ('converted' if replace or not codec and original['index'] in changed
+                    else 'companion' if codec else 'copy')
+        elif number in origins:
+            original, kind = origins[number], 'companion'
+        else:
+            plan.append(matroska_keep.Track())
+            continue
+        flags, name = {}, None
+        if kind != 'companion':
+            wanted, held = stream.get('disposition', {}), original.get('disposition', {})
+            flags = {flag: wanted.get(flag, 0) for flag in matroska_keep.FLAGS
+                     if wanted.get(flag, 0) != held.get(flag, 0)}
+            if (title := user_tags(stream).get('title')) != user_tags(original).get('title'):
+                name = title
+        plan.append(matroska_keep.Track(positions[original['index']], kind, flags, name))
+    return plan, {positions[index] for index in excluded if index in positions}
+
+
+# Write back the Matroska details FFmpeg drops from a copy. Without MKVToolNix they cannot be written, and the
+# check before publication then names each one.
+def keep_matroska_details(source, output, plan, before, scratch, report, renamed=None):
+    if len(matroska_details.tracks(matroska_details.read(source))) != len(
+            [stream for stream in before['streams'] if not is_attached(stream)]):
+        raise RuntimeError('FFmpeg cannot read every track of this MKV, so a copy would drop one. Nothing was saved.')
+    if tools := matroska_chapter_tools():
+        report('Putting back chapters, tags, attachments, file links and track details…')
+        matroska_keep.restore(source, output, plan, tools, scratch, run, renamed)
+        return
+    wanted = stereo_video.mkv_segment_title(source)
+    shown = user_tags(before['format']).get('title')
+    if wanted is not None and wanted != shown:
+        raise RuntimeError('This file has a segment title and a different TITLE tag. MKVToolNix is needed to '
+                           'keep both. Use Set Up Tools, then try again.')
+    report('MKVToolNix is not installed, so Matroska details cannot be put back. Use Set Up Tools to install it.')
+
+
+# Compare the new MKV with its source element by element. Anything not kept stops the job unless agreed.
+def verify_matroska_details(source, output, plan, left_out, report, renamed=None):
+    report('Comparing every Matroska element with the source…')
+    lost = matroska_keep.differences(source, output, plan, left_out=left_out, renamed=renamed)
+    advice = 'Agree to leave these out, or keep the original file.'
+    if lost and not matroska_chapter_tools():
+        advice = 'Use Set Up Tools to install MKVToolNix, which keeps them.'
+    agree_to_losses(lost, report, advice)
 
 
 # Files that only a complete copy keeps whole: Apple spatial audio, or data recorded moment by moment.
@@ -1093,6 +1182,8 @@ def copy_plain(source, destination, report, update_progress=None):
     before = probe(source)
     library.refuse_apac(before)
     tracks, subtitles, left_out = plain_copy.plan(before, extension)
+    # A Matroska file copied into MKV keeps everything it holds, its attached files included.
+    matroska = extension == '.mkv' and same_container(before, '.mkv')
     if left_out:
         report(f'Left out of {extension[1:].upper()}: {", ".join(left_out)}.')
     with job_control.staging('.meedya-copy-', destination.parent) as stage:
@@ -1113,6 +1204,12 @@ def copy_plain(source, destination, report, update_progress=None):
             plain_copy.command(tool('ffmpeg'), origin, partial, working, extension), source, extension))
         if extension == '.mov':
             mark_described_audio(partial, tracks)
+        if matroska:
+            positions = {stream['index']: position for position, stream in enumerate(
+                stream for stream in before['streams'] if not is_attached(stream))}
+            matroska_plan = [matroska_keep.Track(positions[stream['index']], 'copy')
+                             for stream in tracks + [stream for stream, _ in subtitles]]
+            keep_matroska_details(source, partial, matroska_plan, before, stage, report)
         keep_recording_details(source, partial, report,
                                plain_copy.lost_roles(working, probe(partial), extension))
         if update_progress:
@@ -1125,6 +1222,8 @@ def copy_plain(source, destination, report, update_progress=None):
         digests = {new['index']: original[old['index']] for old, new in zip(tracks, kept)} if origin != source else original
         plain_copy.verify(working, written, extension, digests, track_digests(partial, plain_copy.media_tracks(written)),
                           track_times(origin, generate=True), track_times(partial))
+        if matroska:
+            verify_matroska_details(source, partial, matroska_plan, (), report)
         with job_control.unstoppable():
             library.publish_file(partial, destination)
     return f'Saved and verified {len(tracks)} track(s) and {len(subtitles)} subtitle track(s).\n{destination}'
@@ -1610,7 +1709,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                if key.lower() != 'title'}
             chapter['tags']['title'] = title
             command.extend((f'-metadata:c:{index}', f'title={title}'))
-        default_index = default_audio_index(planned, iamf_tracks)
+        # An MKV made from an MKV keeps every track's own flags (D-058), the default sound among them.
+        keeps_flags = extension == '.mkv' and same_container(before, '.mkv')
+        default_index = None if keeps_flags else default_audio_index(planned, iamf_tracks)
         for index, (stream, codec, replace) in enumerate(planned):
             if index in apple_inputs:
                 command.extend(('-map', f'{apple_inputs[index]}:a:0'))
@@ -1654,7 +1755,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             source_tags = user_tags(stream)
             title = source_tags.get('title')
             handler_name = source_tags.get('handler_name')
-            if stream['codec_type'] == 'audio':
+            if stream['codec_type'] == 'audio' and not keeps_flags:
                 predicted.setdefault('disposition', {})['default'] = int(index == default_index)
             if codec:
                 target = targets[index]
@@ -1902,14 +2003,21 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             run(*command, '-f', muxer, '-n', str(partial))
         renamed = {before['chapters'][index].get('id', 0) & (2 ** 64 - 1): title
                    for index, title in chapter_titles.items()}
-        if extension == '.mkv' and same_container(before, '.mkv'):
-            keep_matroska_title(source, partial, user_tags(before['format']).get('title'),
-                                matroska_chapter_tools(), stage, report, renamed)
-        if extension == '.mkv' and before.get('chapters') and same_container(before, '.mkv'):
-            if tools := matroska_chapter_tools():
-                keep_matroska_chapters(source, partial, renamed, tools, stage)
-            else:
-                report('MKVToolNix is not installed, so chapter languages may be lost.')
+        matroska_copy = extension == '.mkv' and same_container(before, '.mkv')
+        if matroska_copy:
+            origins = {index: original for original, index in mkv_subtitle_inputs}
+            origins.update({index: original for (_, index), (_, original)
+                            in zip(cropped_outputs + ass_outputs, cropped_inputs + list(ass_inputs.values()))})
+            matroska_plan, left_out = matroska_track_plan(
+                before, planned, expected['streams'], origins,
+                changed=set(hdr_staged) | {stream['index'] for stream, _, _ in planned
+                                           if remove_added_setup and stream.get('codec_name') == 'hevc'},
+                excluded=excluded)
+
+            def keep_matroska(output):
+                keep_matroska_details(source, output, matroska_plan, before, stage, report, renamed)
+
+            keep_matroska(partial)
         if extension in QUICKTIME_EXTENSIONS and expected.get('chapters'):
             # MP4 and MOV chapters begin at zero. A first chapter starting within a second is moved there.
             first = expected['chapters'][0]
@@ -2002,6 +2110,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         alac_indices = {index for index, (_, codec, _) in enumerate(planned) if codec == 'alac'}
         output_chapters = chapter_index_streams(partial, after)
         actual = dict(after, streams=[stream for stream in after['streams'] if stream['index'] not in output_chapters])
+        if extension == '.mkv':
+            actual['streams'] = match_attachments(expected['streams'], actual['streams'])
         LOG.info('Staged tracks (index, type, codec): %s. Chapter index tracks: %s.',
                  [(s['index'], s['codec_type'], s.get('codec_name')) for s in after['streams']], sorted(output_chapters))
         if len(expected['streams']) == len(actual['streams']):
@@ -2127,7 +2237,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             cues = subtitle_cues(source, original['index'])
             if not cues or cues != subtitle_cues(partial, tracks[index]['index']):
                 raise RuntimeError(f'Track {original["index"] + 1} changed text or timing in its subtitle companion.')
-        if lyrics and subtitle_cues(lyric_srt, 0) != subtitle_cues(partial, lyric_index):
+        if lyrics and subtitle_cues(lyric_srt, 0) != subtitle_cues(partial, tracks[lyric_index]['index']):
             raise RuntimeError('Lyric text, timing or emphasis changed during muxing.')
         if ass_outputs:
             muxed_subtitle_packets = pgs_packet_info(partial)
@@ -2166,7 +2276,13 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             if subtitle_origins is not None:
                 subtitle_origins.update(restored)
         if cea_companions and extension == '.mkv':
-            embed_mkv_captions(partial, tracks, Path(stage), cea_formats, report)
+            if matroska_copy:
+                # The captions are added inside the video, so that track no longer matches the source's data.
+                for plan, stream in zip(matroska_plan, [s for s in expected['streams'] if not is_attached(s)]):
+                    if is_motion_video(stream) and plan.kind == 'copy':
+                        plan.kind = 'converted'
+            embed_mkv_captions(partial, tracks, Path(stage), cea_formats, report,
+                               keep_matroska if matroska_copy else None)
         elif cea_companions:
             report('Encoding ' + ' and '.join(f'CEA-{kind}' for kind in cea_formats) + ' from timed text…')
             inputs, languages, caption_sources = [], {}, {}
@@ -2195,6 +2311,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         if subtitle_origins is not None:
             order_quicktime_subtitles(partial, original_language, title_languages, subtitle_origins, report)
         keep_recording_details(source, partial, report)
+        if matroska_copy:
+            verify_matroska_details(source, partial, matroska_plan, left_out, report, renamed)
         if pgs_tracks or text_sidecars:
             sidecars = Path(stage) / 'subtitles'
             sidecars.mkdir()
@@ -6360,7 +6478,7 @@ def embedded_cea_video(movie):
 
 
 # Insert verified CEA data into copied picture access units before publishing the MKV.
-def embed_mkv_captions(partial, tracks, stage, formats, report):
+def embed_mkv_captions(partial, tracks, stage, formats, report, keep_details=None):
     before = probe(partial)
     video = embedded_cea_video(before)
     if video is None:
@@ -6427,7 +6545,11 @@ def embed_mkv_captions(partial, tracks, stage, formats, report):
         flags = '+'.join(flag for flag, value in track.get('disposition', {}).items() if value)
         command.extend((f'-disposition:{number}', flags or '0'))
     run(*command, str(final))
+    if keep_details:
+        # This second copy drops the same Matroska details as the first, so they are written again.
+        keep_details(final)
     after = probe(final)
+    after['streams'] = match_attachments(before['streams'], after['streams'])
     verify_metadata(before, after)
     if stereo_video.mkv_video_signals(partial) != stereo_video.mkv_video_signals(final):
         raise ValueError('Matroska video metadata changed during caption insertion.')
@@ -6742,14 +6864,20 @@ def embedded_caption_capability(path, movie):
 
 # For each offered format, the recording details it would not keep.
 def predicted_detail_loss(path, errors):
-    if path is None or not recording_details.checked(path):
+    if path is None:
+        return {}
+    matroska = Path(path).suffix.lower() in {'.mkv', '.mk3d', '.webm'}
+    if not matroska and not recording_details.checked(path):
         return {}
     result = {}
     for container, blockers in errors.items():
         extension = f'.{container.lower()}'
         if not blockers or 'omit' not in blockers:
             try:
-                lost = recording_details.expected_loss(path, extension, extension in audio_export.AUDIO_OUTPUTS)
+                lost = (recording_details.expected_loss(path, extension, extension in audio_export.AUDIO_OUTPUTS)
+                        if recording_details.checked(path) else [])
+                if matroska and extension == '.mkv':
+                    lost = [*lost, *matroska_keep.expected_losses(path)]
             except (OSError, KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError):
                 LOG.warning('Recording details could not be read.', exc_info=True)
                 lost = [UNREADABLE_DETAILS]
@@ -9578,13 +9706,12 @@ def confirm_plain_chapters(lines, extension):
 
 
 def confirm_lost_details(names):
-    message = 'This output cannot keep these recording details:\n\n' + '\n'.join(names) + '\n\nContinue without them?'
+    message = 'This output cannot keep these details:\n\n' + '\n'.join(names) + '\n\nContinue without them?'
     return dialog('return button returned of (display dialog (item 1 of argv) '
                   'buttons {"Cancel", "Continue"} default button "Cancel" cancel button "Cancel")',
                   message) == 'Continue'
 
 
-# Put the source's own chapter document back on a copied MKV, applying any approved renaming.
 # Tag targets other than a track. MKVToolNix counts tags aimed at these among the whole-file tags.
 OTHER_TARGETS = ('EditionUID', 'ChapterUID', 'AttachmentUID')
 
@@ -9633,118 +9760,6 @@ def read_matroska_tags(path, extract, target):
     if not target.is_file() or not target.stat().st_size:
         return None
     return ElementTree.parse(target).getroot()
-
-
-# FFmpeg gives copied attachments new identifiers. Match each source one to its copy by name and content.
-def copied_attachment_ids(source, output):
-    copies = stereo_video.mkv_attachments(output)
-    found = {}
-    for identity, name, content in stereo_video.mkv_attachments(source):
-        match = next((entry for entry in copies if entry[1:] == (name, content)), None) or next(
-            (entry for entry in copies if entry[2] == content), None)
-        if match:
-            copies.remove(match)
-            found[str(identity)] = str(match[0])
-    return found
-
-
-# The source's tags aimed at chapters, editions and attachments, aimed at the same things in the copy.
-def source_targeted_tags(root, attachments, renamed):
-    result = {}
-    for tag in root.findall('Tag') if root is not None else ():
-        if not tag_targets(tag):
-            continue
-        copy = deepcopy(tag)
-        for node in copy.find('Targets'):
-            if node.tag == 'AttachmentUID':
-                node.text = attachments.get((node.text or '').strip(), node.text)
-        for kind, identity in tag_targets(copy):
-            if kind == 'ChapterUID' and int(identity or 0) in renamed:
-                for entry in copy.findall('Simple'):
-                    if entry.findtext('Name', '').upper() == 'TITLE' and entry.find('String') is not None:
-                        entry.find('String').text = renamed[int(identity)]
-        result[tag] = copy
-    return result
-
-
-def keep_matroska_title(source, output, shown_title, tools, scratch, report, renamed=None):
-    """Keep the segment title and any TITLE tag apart. FFmpeg writes the tag over the title and drops the tag.
-
-    `shown_title` is the title FFprobe reports for the source, which is the tag's when there is one.
-    `renamed` gives the new name of each renamed chapter, by identifier. Tags aimed at chapters,
-    editions and attachments come from the source, because the whole-file tags are written over.
-    """
-    wanted = stereo_video.mkv_segment_title(source)
-    if not tools:
-        if wanted is not None and wanted != shown_title:
-            raise RuntimeError('This file has a segment title and a different TITLE tag. MKVToolNix is needed to '
-                               'keep both. Use Set Up Tools, then try again.')
-        if wanted is None and shown_title is not None:
-            report('MKVToolNix is not installed, so the TITLE tag is written as the file title.')
-        return
-    original = read_matroska_tags(source, tools[0], Path(scratch, 'source-tags.xml'))
-    titled = dict(global_title_tags(original))
-    if not titled:
-        return
-    run(tools[1], str(output), '--edit', 'info',
-        *(('--delete', 'title') if wanted is None else ('--set', f'title={wanted}')))
-    written = read_matroska_tags(output, tools[0], Path(scratch, 'output-tags.xml'))
-    if written is None:
-        written = ElementTree.Element('Tags')
-    aimed = source_targeted_tags(original, copied_attachment_ids(source, output), renamed or {})
-    held = {(tag_targets(tag), tag_entry(entry)[0]) for tag in aimed.values() for entry in tag.findall('Simple')}
-    # FFmpeg turns a tag aimed at an edition into a whole-file tag. It goes back to its edition below.
-    entries_of = lambda tags: {tag_entry(entry) for tag in tags for entry in tag.findall('Simple')}
-    moved = (entries_of(tag for tag in aimed.values() if any(kind == 'EditionUID' for kind, _ in tag_targets(tag)))
-             - entries_of(tag for tag in original.findall('Tag') if about_whole_file(tag)))
-    document_root = ElementTree.Element('Tags')
-    for tag in written.findall('Tag'):
-        if about_whole_file(tag):
-            for entry in tag.findall('Simple'):
-                if entry.findtext('Name', '').upper() == 'TITLE' or tag_entry(entry) in moved:
-                    tag.remove(entry)
-        elif targets := tag_targets(tag):
-            # Keep anything FFmpeg wrote for a target that the source's own tags do not name.
-            for entry in tag.findall('Simple'):
-                if (targets, tag_entry(entry)[0]) in held:
-                    tag.remove(entry)
-        else:
-            # Track tags stay in the file as they are.
-            continue
-        if tag.find('Simple') is not None:
-            document_root.append(tag)
-    # In the source's order, because a reader that merges these shows the last one.
-    for tag in original.findall('Tag'):
-        if tag in aimed:
-            document_root.append(aimed[tag])
-        elif tag in titled:
-            copy = ElementTree.SubElement(document_root, 'Tag')
-            copy.extend([*[child for child in tag if child.tag == 'Targets'], *titled[tag]])
-    document = Path(scratch, 'global-tags.xml')
-    ElementTree.ElementTree(document_root).write(document, encoding='UTF-8', xml_declaration=True)
-    run(tools[1], str(output), '--tags', f'global:{document}')
-    result = read_matroska_tags(output, tools[0], Path(scratch, 'kept-tags.xml'))
-    kept = global_title_tags(result)
-    texts = lambda tags: sorted(entry.findtext('String', '') for entries in tags for entry in entries)
-    if (stereo_video.mkv_segment_title(output) != wanted
-            or texts(entries for _, entries in kept) != texts(titled.values())):
-        raise RuntimeError('The segment title and TITLE tag could not both be kept.')
-    wanted_tags = Counter((tag_targets(tag), tag_entry(entry))
-                          for tag in aimed.values() for entry in tag.findall('Simple'))
-    if wanted_tags - targeted_entries(result):
-        raise RuntimeError('A tag aimed at a chapter, edition or attachment could not be kept.')
-
-
-def keep_matroska_chapters(source, output, renamed, tools, scratch):
-    root = read_matroska_chapters(source, tools[0])
-    if root is None:
-        return
-    for atom in root.iter('ChapterAtom'):
-        uid = int(atom.findtext('ChapterUID') or 0)
-        if uid in renamed:
-            for text in atom.findall('ChapterDisplay/ChapterString'):
-                text.text = renamed[uid]
-    write_matroska_chapters(output, root, tools, scratch)
 
 
 def chapter_clock(value):

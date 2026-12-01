@@ -71,7 +71,12 @@ def plan(movie, extension):
             raise RuntimeError(f'{name} cannot hold the {codec.upper()} {track["codec_type"]} track without '
                                're-encoding.')
     subtitles, left_out = [], []
+    # An MKV made from a Matroska file keeps its attached files, which are written back after the copy.
+    attachments_stay = extension == '.mkv' and 'matroska' in movie.get('format', {}).get('format_name', '')
     for stream in movie['streams']:
+        if attachments_stay and (stream['codec_type'] == 'attachment'
+                                 or stream.get('disposition', {}).get('attached_pic')):
+            continue
         if stream['codec_type'] == 'subtitle':
             codec = stream.get('codec_name')
             if extension == '.mkv':
