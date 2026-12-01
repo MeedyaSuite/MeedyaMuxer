@@ -195,7 +195,24 @@ Orientation, the setting that tells a player to turn or mirror the picture (as i
 
 ### File titles
 
-An MKV file can hold a segment title and a separate TITLE tag. A remux to MKV keeps both, which needs MKVToolNix when the two differ. Where the file has a TITLE tag, the tags for its chapters, chapter sets and attached files stay with them. MP4 and MOV have one title, which takes the TITLE tag; the segment title is kept beside it as a tag named segment_title.
+An MKV file can hold a segment title and a separate TITLE tag. A remux to MKV keeps both, which needs MKVToolNix when the two differ. MP4 and MOV have one title, which takes the TITLE tag; the segment title is kept beside it as a tag named segment_title.
+
+### MKV into MKV
+
+A remux of an MKV into an MKV keeps what the file holds: every chapter set (with its names, languages, hidden, disabled, ordered and linked chapters, chapters inside chapters and menu commands), every tag and what it is about, attached files with their names and descriptions, the links to a previous and next file, the file's title and date, and each track's name, language, flags, identifier and picture and sound properties. The sound track marked as default stays the default one. The app needs MKVToolNix for this; use **Set Up Tools…**.
+
+Before saving, the app compares the new file with the original, element by element. Anything it could not keep is named, and nothing is saved unless you agree. A queued job asks before it starts about what it already knows it cannot keep:
+
+- header compression, a way some tracks are stored more compactly (the pictures, sound and text themselves are unchanged)
+- the file family identifier and the menu chapter translation, used by some disc menus
+- menu track translations, combined 3D views, linked attachments and a few other rarely used track settings
+- the codec setup data of some VP9 video
+- unusual descriptions of extra picture data (Dolby Vision's are kept)
+- a time precision other than the usual thousandth of a second
+
+If something it did not expect would be lost, a queued job stops and names it. **Advanced…** asks you instead. A track you leave out takes its own tags with it. A track you replace or add takes a copy of the tags of the track it was made from. MKV joins are not covered by this.
+
+Saving tags in an MKV on the **Metadata** tab, or in a library package, changes only what you edit or look up. The segment title changes only when the title does.
 
 ### Cover pictures
 
