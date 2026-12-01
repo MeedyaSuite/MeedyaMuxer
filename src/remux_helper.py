@@ -5,6 +5,7 @@
 
 """Local macOS GUI for verified remuxing and audio companions."""
 from copy import deepcopy
+from datetime import datetime, timezone
 from fractions import Fraction
 from functools import lru_cache
 import ctypes
@@ -8485,10 +8486,13 @@ def verify_join_packets(sources, output, movies, scratch):
 
 
 # Stage a copy-only Matroska append before checking the joined output.
-def append_join_clips(sources, output, mkvmerge, movies):
+def append_join_clips(sources, output, mkvmerge, movies, recorded=None):
+    """Write the clips one after another. `recorded` is the date the joined file should carry, if any."""
     first_tracks = movies[0]['streams']
     if mkvmerge:
-        command = (mkvmerge, '--gui-mode', '--append-mode', 'file', '-o', str(output),
+        # Left alone, MKVToolNix dates the file with the time of the join, which reads as a recording date.
+        dating = ('--date', recorded) if recorded else ('--no-date',)
+        command = (mkvmerge, '--gui-mode', '--append-mode', 'file', '-o', str(output), *dating,
                    str(sources[0]), *('+' + str(source) for source in sources[1:]))
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
             for line in process.stdout:
@@ -8503,9 +8507,11 @@ def append_join_clips(sources, output, mkvmerge, movies):
 
     ffmpeg = tool('ffmpeg')
     stale_tags = stale_statistic_options(first_tracks)
+    # An empty value removes a date that a staged copy of a clip may have gained.
+    dating = ('-metadata', f'creation_time={recorded or ""}')
     if len(sources) == 1:
         run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-i', str(sources[0]),
-            '-map', '0', '-c', 'copy', *stale_tags, str(output))
+            '-map', '0', '-c', 'copy', *stale_tags, *dating, str(output))
         return
     # Normalize container time bases before concatenation. Originals are verified
     # against the final append, including packets that a normalization might drop.
@@ -8525,7 +8531,21 @@ def append_join_clips(sources, output, mkvmerge, movies):
         dispositions.extend((f'-disposition:{index}', flags or '0'))
     run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-f', 'concat', '-safe', '1',
         '-auto_convert', '0', '-i', str(concat_list), '-map', '0', '-c', 'copy',
-        *dispositions, *stale_tags, str(output))
+        *dispositions, *stale_tags, *dating, str(output))
+
+
+# The date a file says it was made, in the form MKVToolNix takes. None when it has none or disagrees with itself.
+def recorded_date(movie):
+    values = set(user_tags(movie.get('format', {})).get('creation_time', '').split(';'))
+    if len(values) != 1:
+        return None
+    try:
+        when = datetime.fromisoformat(next(iter(values)).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if when.tzinfo:
+        when = when.astimezone(timezone.utc)
+    return when.strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 # Find MKVToolNix, which can read and write every Matroska chapter field. FFmpeg cannot.
@@ -9227,6 +9247,8 @@ def run_join_job(job):
         detail_approval.update(accepted=given_up if job.get('acceptDetailLoss') else set(), confirm=None)
         trims = join_job_trims(job, len(sources))
         movies = read_join_inputs(sources)
+        # The joined file keeps the first clip's date, and gains none when that clip has none.
+        recorded = recorded_date(movies[0])
         trees = check_joinable_chapters(sources)
         layered = any(map(has_chapter_structure, trees))
         if layered:
@@ -9324,7 +9346,7 @@ def run_join_job(job):
             if mkvmerge and not reordered:
                 try:
                     progress('Appending with MKVToolNix…')
-                    append_join_clips(staged, output, mkvmerge, movies)
+                    append_join_clips(staged, output, mkvmerge, movies, recorded)
                     verified = verify_join_output(staged, output, movies, baseline, scratch,
                                                   check_chapters=not layered)
                 except (OSError, RuntimeError, ValueError) as error:
@@ -9332,7 +9354,7 @@ def run_join_job(job):
                     output.unlink(missing_ok=True)
             if not output.exists():
                 progress('Appending with FFmpeg stream copy…')
-                append_join_clips(staged, output, None, movies)
+                append_join_clips(staged, output, None, movies, recorded)
                 verified = verify_join_output(staged, output, movies, baseline, scratch,
                                               restore_chapters=0 if layered else 2, check_chapters=not layered)
             chapters = [] if layered else verified

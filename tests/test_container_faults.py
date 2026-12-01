@@ -2,12 +2,14 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """Regression tests with small generated files. Each is skipped when its media tools are missing."""
+import io
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import remux_helper as worker
@@ -144,6 +146,49 @@ class HearingImpairedRemuxTests(GeneratedFileTests):
             worker.remux(origin, output, lambda _: None)
             flags = worker.probe(output)['streams'][2]['disposition']
             self.assertEqual((flags['hearing_impaired'], flags['forced']), (1, 1), name)
+
+
+class RecordedDateTests(unittest.TestCase):
+    def test_reads_one_date_in_utc(self):
+        def movie(value):
+            return {'format': {'tags': {'creation_time': value}}}
+
+        self.assertEqual(worker.recorded_date(movie('2019-03-04T05:06:07.000000Z')), '2019-03-04T05:06:07Z')
+        self.assertEqual(worker.recorded_date(movie('2019-03-04T05:06:07+01:00')),
+                         '2019-03-04T04:06:07Z')
+        for value in ('', 'yesterday', '2019-03-04T05:06:07Z;2020-01-01T00:00:00Z'):
+            self.assertIsNone(worker.recorded_date(movie(value)))
+
+
+@unittest.skipUnless(shutil.which('mkvmerge'), 'MKVToolNix is not installed')
+class JoinDateTests(GeneratedFileTests):
+    def join(self, extension, dated, merge=True):
+        draft = self.make(f'draft-{extension[1:]}-{dated}-{merge}.mkv', *VIDEO, *SOUND, *PICTURE, '-c:a', 'ac3')
+        clips = [draft.with_name(f'{name}-{draft.name}') for name in ('one', 'two')]
+        # Clips written by MKVToolNix join with it again, which is the route that dated the file.
+        for clip in clips:
+            subprocess.run(('mkvmerge', '-q', *(('--date', '2019-03-04T05:06:07Z') if dated else ('--no-date',)),
+                            '-o', str(clip), str(draft)), check=True, capture_output=True)
+        output = self.folder / f'joined-{dated}-{merge}{extension}'
+        finder = worker.find_tool
+        with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
+                patch.object(worker, 'close_run_log'), \
+                patch.object(worker, 'find_tool', side_effect=lambda name, places:
+                             None if name == 'mkvmerge' and not merge else finder(name, places)), \
+                patch('sys.stdout', new_callable=io.StringIO) as printed:
+            worker.run_join_job({'sources': list(map(str, clips)), 'destination': str(output)})
+        self.assertEqual('FFmpeg stream copy' in printed.getvalue(), not merge)
+        return worker.probe(output)['format'].get('tags', {}).get('creation_time')
+
+    def test_a_join_adds_no_date(self):
+        for extension, merge in (('.mkv', True), ('.mkv', False), ('.mp4', True)):
+            with self.subTest(extension=extension, merge=merge):
+                self.assertIsNone(self.join(extension, False, merge))
+
+    def test_a_join_keeps_the_first_clips_date(self):
+        for extension, merge in (('.mkv', True), ('.mkv', False), ('.mp4', True)):
+            with self.subTest(extension=extension, merge=merge):
+                self.assertTrue(self.join(extension, True, merge).startswith('2019-03-04T05:06:07'))
 
 
 if __name__ == '__main__':

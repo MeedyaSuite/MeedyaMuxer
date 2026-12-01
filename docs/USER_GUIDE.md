@@ -106,6 +106,10 @@ If clips have different audio or subtitle tracks, a table lets you say which tra
 
 Chapters from every clip are kept and moved to their new times. MP4 and MOV hold a plain list, so the app asks before simplifying a more detailed one.
 
+### Dates
+
+The joined file carries the first clip's date. If that clip has no date, none is added, so the time of joining is never mistaken for the time of recording.
+
 ### Space and time
 
 A join needs free space of several times the size of the chosen sections while it works. The app reads and checks the source files, so large files take a while even when the result is short. Any drive format can be used. A FAT32 drive cannot hold a file larger than 4 GB.
