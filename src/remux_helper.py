@@ -11405,11 +11405,17 @@ def join_start_choices(sources, movies, trims, extension, reordered, layout=None
             reordered=reordered,
             obstacle=lead_in_obstacle(movie, number, rows, converting), append_obstacle=unappended,
             prefer=(preferences or {}).get(number, exact_starts.AUTOMATIC))
-        if choices[number]['passed_over']:
+        choice = choices[number]
+        wanted = (preferences or {}).get(number, exact_starts.AUTOMATIC)
+        note = choice.get('preference_note')
+        # A reason already inside the note is not said twice (#172). "Another method" is said only when the method
+        # used is not the one asked for.
+        if choice['passed_over'] and not (note and choice['passed_over'] in note):
             progress(f'Clip {number + 1} ({source.name}): a re-compressed start was not used, because '
-                     f'{choices[number]["passed_over"]}.')
-        if choices[number].get('preference_note'):
-            progress(f'Clip {number + 1} ({source.name}): {choices[number]["preference_note"]}, so another method is used.')
+                     f'{choice["passed_over"]}.')
+        if note:
+            other = wanted not in (exact_starts.AUTOMATIC, choice['method'])
+            progress(f'Clip {number + 1} ({source.name}): {note}' + (', so another method is used.' if other else '.'))
     return choices
 
 
