@@ -1651,7 +1651,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         track_characteristics = {}
         track_metadata = {}
         if extension in QUICKTIME_EXTENSIONS:
-            if apple_hevc:
+            # A QuickTime source keeps its own name for the video. Anything else, including the MKV a join
+            # passes through, gets the one Apple players can decode.
+            if apple_hevc or 'mp4' not in before['format']['format_name'].split(','):
                 for stream in expected['streams']:
                     if tag := apple_hevc_tag(stream):
                         command.extend((f'-tag:{stream["index"]}', tag))

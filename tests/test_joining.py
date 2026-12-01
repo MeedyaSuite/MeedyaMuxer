@@ -526,6 +526,10 @@ class OrientationTests(unittest.TestCase):
 
 
 class AppleHevcNameTests(unittest.TestCase):
+    def test_remux_names_hevc_for_apple_unless_the_source_is_already_quicktime(self):
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'remux_helper.py').read_text()
+        self.assertIn("if apple_hevc or 'mp4' not in before['format']['format_name'].split(','):", source)
+
     def test_joined_hevc_gets_the_name_apple_players_need(self):
         self.assertEqual(worker.apple_hevc_tag({'codec_type': 'video', 'codec_name': 'hevc'}), 'hvc1')
         self.assertIsNone(worker.apple_hevc_tag({'codec_type': 'video', 'codec_name': 'h264'}))

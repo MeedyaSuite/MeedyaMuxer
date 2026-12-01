@@ -705,3 +705,11 @@ Joined HEVC in MOV and MP4 is now named `hvc1` (Dolby Vision profile 5 excepted)
 ## Writing lost details back (v0.19.4)
 
 D-046. Plain copies write a transport stream's channel name and provider into MKV, MP4, MOV and M4A, state every track's flags, add the audio description characteristic in MOV and M4A, and name any flag that still did not arrive so it must be agreed. Checked with generated M2TS and VOB files. Open: files with several channels (their names are reported, not written), MP4 and MOV still mark a first track as default, and the other paths await the survey (#70).
+
+## Apple playback of HEVC remuxes (v0.19.6)
+
+#73. MP4 and MOV outputs made from MKV or other non-QuickTime files now name HEVC `hvc1`. Checked with generated 10-bit clips: Apple frameworks decode the output and pictures match the source. `main` and earlier releases wrote `hev1`. A QuickTime source keeps its own name, so a source that is already `hev1` stays unplayable in Apple software.
+
+## Exact starts
+
+Design: [plans/exact-starts.md](plans/exact-starts.md) (D-038, D-040, #65). Nine build steps.
