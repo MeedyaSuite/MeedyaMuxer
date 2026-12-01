@@ -1,6 +1,6 @@
 # Run plan: known faults, exact joins and the format work (D-048)
 
-Status, 1 December 2026: the order of work for the autonomous run that D-048 describes. Written on Opus for builders on Sonnet or Haiku. Nothing below is built unless the package says so. The designs live in [exact-starts.md](exact-starts.md) and [metadata-and-formats.md](metadata-and-formats.md); this file only orders and scopes the work. When the run ends, give this file one terminal line and move it to the history folder.
+Status, 1 December 2026: the order of work for the autonomous run that D-048 describes. Written on Opus for builders on Sonnet or Haiku. Nothing below is built unless the package says so. P04 was redesigned after it was built (exact-starts E16); its rework is P04b. The designs live in [exact-starts.md](exact-starts.md) and [metadata-and-formats.md](metadata-and-formats.md); this file only orders and scopes the work. When the run ends, give this file one terminal line and move it to the history folder.
 
 Starting point: branch `feature/audio-formats`, HEAD `59a46f2`, 233 tests. Package P01 is being built, partly committed and partly in the working tree. Already built but not yet used by joins: `src/exact_starts.py` and `plan_exact_start` (exact-starts step 1), `src/mp4_edits.py` (step 2) and `src/lossless.py` (step 4).
 
@@ -33,12 +33,13 @@ Starting point: branch `feature/audio-formats`, HEAD `59a46f2`, 233 tests. Packa
 
 These were settled by applying recorded decisions and the owner's standing principles. They are listed so that they can be checked, not asked.
 
-1. **Sound at join points in MP4 and MOV** (#45, exact-starts 4.10). Every MP4 or MOV join gets one edit per section, after the sound's true sample durations are restored.
-   - Apple's frameworks then keep the sound in step to the sample (measured, E14 g).
-   - FFmpeg-based players still drift by up to one sound frame per join point, about 21 ms for AAC (measured 10.7 ms). That cannot be fixed without re-encoding sound, so the join check says so (notice J) and points to MKV, which keeps the sound in step by timestamps.
+1. **Sound at join points in MP4 and MOV** (#45, exact-starts 4.10, redesigned after P04 with E16). Every MP4 or MOV join whose sound is AAC gets one edit per section, after the sound's true sample durations are restored. Each later section's sound edit starts on a whole sound packet at or before its first picture, and no sound track has an empty edit inside it.
+   - Apple's frameworks and FFmpeg reading by timestamps then keep the sound in step to within 0.05 ms, whole and trimmed, H.264 and HEVC, 48 and 44.1 kHz, AAC from FFmpeg or Apple (E16 f).
+   - Between trimmed sections, the next section's sound may start up to one sound frame (about 23 ms) before its first picture. That is what lets every player start it on a whole frame; sync is unchanged. Settled from the principles (sensible, nothing lost): the alternative leaves FFmpeg-based players up to 21 ms early in every later trimmed section.
+   - Something that plays the sound as one continuous run still drifts by up to one sound frame per join point, about as without edits. That cannot be fixed without re-encoding sound, so the join check says so (notice J) and points to MKV.
    - Settled by "never lose": nothing is cut or re-encoded. It is also settled by D-038: this is the best supported method, exact in Apple's players and no worse than today elsewhere.
-2. **When the edits cannot be written**, the plain export is published only when its drift is under half a frame. Then notice H is shown. Otherwise the join stops and suggests MKV (notice I). Settled by "never publish a wrong file".
-3. **HEVC setup data added for MKVToolNix is removed again at the MP4 or MOV export**, when no source carried any of its own. The output then holds the sources' own packets. Apple decodes both forms (E14 e). Setup data that a source carried itself is always kept (D-044).
+2. **When the edits cannot be written** (sound other than AAC, a gap in a clip's sound that its neighbours' own sound cannot cover, text tracks until P05, or a failed check), the plain export is published only when its drift, read from its own tables, is under half a frame. Then notice H is shown. Otherwise the join stops and suggests MKV (notice I). Settled by "never publish a wrong file": FFmpeg plays the opening of the file inside an empty edit (E16 c), so a gap is never written as one.
+3. **HEVC setup data added for MKVToolNix is removed again at the MP4 or MOV export**, when no source carried any of its own. The SEI messages copied from the setup data go too, when no source packet carries SEI of its own (#112). The output then holds the sources' own packets. Apple decodes both forms (E14 e, E16 i). Setup data that a source carried itself is always kept (D-044); where a source also carries its own SEI, the copied SEI stays and the log says why (keep both).
 4. **TrueHD cuts (#42)** start each TrueHD track at its first major sync packet at or after the cut. The section's sound starts up to 16 access units (about 13 ms at 48 kHz) after its first picture, as silence, with sync kept by timestamps. Settled by "never lose sync, change nothing unsure": nothing is decoded or invented.
 5. **Opus cuts** keep today's rule. The log names the possible late start, and an issue is filed for pre-roll handling. Only AAC was tested (4.10.3).
 6. **D-049 settings**: the three choices go under Settings → Remuxing as "When a recording changes picture shape (MKV)", with Longest-running part as the default (D-049). The same choice is offered for each file and each join when shapes differ.
@@ -126,7 +127,7 @@ Each package gives these fields:
 - **Ships alone:** for MKV output, yes. For MP4 and MOV, no: they would export with the drift of E14 f until P04.
 
 **P04: 2a-ii, setup data at export, true sound durations and one edit per section**
-- **State (1 December 2026):** partly built, not reviewed (R2). Built as designed: setup-data removal, true durations, one edit per section, the checks, level 3, notices H, I and J, and the log line for #107. Met: test 7, and tests 2 to 6 for whole H.264 + AAC clips, one trimmed section and HEVC without sound. Not met: HEVC with these sound clips and joins of several trimmed sections need a gap inside the sound track, which check 3 refuses because FFmpeg plays an extra packet there (#111); HEVC keyframes keep SEI copied from the setup data (#112). Further gaps: #113. Do not release: those joins now stop with notice I.
+- **State (1 December 2026):** built at `99d2a22` as the old 4.10.5, then found wrong in design (E16); the rework is P04b, which keeps what P04 built where exact-starts 4.10.5 says "as built". Not reviewed (R2). Earlier record: Built as designed: setup-data removal, true durations, one edit per section, the checks, level 3, notices H, I and J, and the log line for #107. Met: test 7, and tests 2 to 6 for whole H.264 + AAC clips, one trimmed section and HEVC without sound. Not met: HEVC with these sound clips and joins of several trimmed sections need a gap inside the sound track, which check 3 refuses because FFmpeg plays an extra packet there (#111); HEVC keyframes keep SEI copied from the setup data (#112). Further gaps: #113. Do not release: those joins now stop with notice I.
 - **Issues:** #45, #92 F18 (for joins), #65 step 2 changes.
 - **Files:** `src/mp4_edits.py`; `src/remux_helper.py` (the export stage in `run_join_job`, `remux(..., apple_hevc=True)` setup-data removal, section facts from `verify_join_packets`, notices H, I and J); `src/MacRemuxHelperApp.swift`, only if the join check needs a field to show notice J; `tests/test_mp4_edits.py`, `tests/test_joining.py`.
 - **Do:** exact-starts 4.10.5, except text and chapter re-timing. Joins with text tracks or chapters into MP4 or MOV take the level 3 decision of 4.4 until P05.
@@ -137,12 +138,23 @@ Each package gives these fields:
 - **Risk:** high (index writing).
 - **Review:** yes, R2.
 - **After:** P03.
-- **Ships alone:** together with P03 and P05.
+- **Ships alone:** together with P03, P04b and P05.
+
+**P04b: sound at join points redesigned (exact-starts corrections 12 to 18, 4.10.2 to 4.10.5 as revised, E16)** (Sonnet at medium effort builds; Opus reviews in R2)
+- **Issues:** #111, #112, #113, #107, #108, #45, #92 F18 (for joins).
+- **Files:** `src/mp4_edits.py` (the planner, checks 3a and 3b, `plain_export_drift`); `src/remux_helper.py` (`plan_clip_trim`, `plan_exact_start`, `sound_between` and `keep_priming_packet` callers with the new `quicktime` argument and packet counts; `trim_join_clip`; `verify_join_packets` and `section_facts` for `cut` and the last-packet allowance; `add_inband_setup` with `-copyts`; `stage_for_append` and `remux(..., remove_added_setup=…)` for the SEI rule and `sei_packet_count`; `line_up_join_sound` for which joins get edits, level 3 and the notices; `report_lost_cut_sound` and `unedited_drift` removed or narrowed); `src/MacRemuxHelperApp.swift` only for notice J's new words if they live there; `tests/test_mp4_edits.py`, `tests/test_joining.py`, `tests/media_fixtures.py` (the Apple-AAC, MKV, short-sound and AC-3 variants); `docs/USER_GUIDE.md` (the "Sound at join points" paragraph).
+- **Do:** exact-starts 4.10.2 (the last-packet allowance), 4.10.3 (packet counts and the end rule), 4.10.4 (`add_inband_setup` keeps times), 4.10.5 (all of it), and 4.4 level 3 as reworded. Keep what P04 built where 4.10.5 says so. Write a decision record (next free number) that supersedes D-053, applied from D-038 and the principles, not asked: AAC joins get aligned edits with a lap of at most one sound frame; no empty edit inside a sound track; other sound goes to level 3 on the measured drift; SEI copied from the setup data is removed when no source packet has its own. Add it to the decisions README and the #45 issue.
+- **File these issues in the same sitting** (deferrals): (a) sound other than AAC at join points in MP4 and MOV (AC-3 trims drift 24 ms per join without edits and are refused; Apple reads AC-3 5.33 ms earlier than FFmpeg; E16 e, f); (b) filling a gap in a clip's sound longer than about a sound frame without an empty edit (E16 c); (c) when a join falls back to FFmpeg's joining path (MKVToolNix missing or refused), the MP4 export of AAC sound fails with "start offset changed", so nothing is published (#108's second half, seen again in E16 g before the allowance); (d) PCM joins into MOV stop at export when a clip's sound is shorter than its pictures ("PCM audio has a gap"), seen in E16.
+- **Accept:** exact-starts 4.10.5 tests 1 to 9 pass, in particular: every AAC case of test 5 within 2 samples in Apple and 1 ms by time, with check 3b clean; HEVC outputs hold the sources' own packets (test 4); the short-sound fixture stops with notice I and AC-3 whole clips publish (test 8); Apple-AAC trims lose nothing in MP4, MOV and MKV (tests 5 and 7); whole MKV clips with AAC join with MKVToolNix and export to MP4 (test 5). All tests pass; `check_decisions_recorded.py` passes.
+- **Risk:** high (sound timing, index writing, staging changes that also reach MKV joins).
+- **Review:** yes, R2, on Opus. The review re-runs E16's cases on the built code.
+- **After:** P04.
+- **Ships alone:** together with P03, P04 and P05. Until P04b is built, do not release: `99d2a22` refuses HEVC 44.1 kHz and every multi-section trimmed MP4 or MOV join, and publishes Apple-AAC joins whose sound is 20 ms early in FFmpeg-based players.
 
 **P05: re-timing text tracks and chapters in MP4 and MOV**
 - **Issues:** #45, #65.
 - **Files:** `src/mp4_edits.py`, tests.
-- **Do:** exact-starts 4.5.3, and 4.5.4 check 5. Then remove P04's temporary rule for joins with text tracks or chapters.
+- **Do:** exact-starts 4.5.3, and 4.5.4 check 5. Then remove P04's temporary rule for joins with text tracks or chapters (they go to level 3 until then). Text and chapter times follow the **video** edits; the sound laps of 4.10.5 do not move them.
 - **Accept:**
   - joins with `tx3g` subtitles and chapters into MP4 and MOV;
   - chapter times within 1 ms of the plan, with the same number of chapters;
@@ -150,10 +162,10 @@ Each package gives these fields:
   - the `chpl` box rewritten when present.
 - **Risk:** moderate to high.
 - **Review:** yes, R2.
-- **After:** P04.
-- **Ships alone:** together with P03 and P04.
+- **After:** P04b.
+- **Ships alone:** together with P03, P04 and P04b.
 
-**R2: Opus review of P02 to P05.** It includes re-running the E14 measurements on the built code. When it is clean, close #45 if every case passes, and comment on #92 and #73.
+**R2: Opus review of P02 to P05, P04b included.** It includes re-running the E14 measurements on the built code. When it is clean, close #45 if every case passes, and comment on #92 and #73.
 
 ### Block C: exact starts in MP4 and MOV (exact-starts steps 1 and 3)
 
@@ -335,11 +347,11 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 **P17: write lost details back** (metadata E.1 step 4)
 - **Issues:** #89 F15, #49, #92 F18 (plain MKV-to-MP4 remux), #88 F14, and #59's note that M4A from video loses file metadata.
 - **Files:** `src/remux_helper.py`, `src/library_metadata.py` (the `elng` box writer), `src/audio_export.py`, tests.
-- **Do:** metadata-and-formats B.8 rows for regional languages, AAC start padding and M4A tags. F18 reuses P04's code for true durations and the AAC edit.
+- **Do:** metadata-and-formats B.8 rows for regional languages, AAC start padding and M4A tags. F18 reuses P04's code for true durations and the AAC edit (as reworked in P04b: the first edit is placed to the sample, which FFmpeg also honours).
 - **Accept:** `mkvmerge -J` shows `language_ietf`; `elng` is present with packet hashes unchanged; decoded audio is identical to the original (hash and sample count as B.8); the M4A tags read back.
 - **Risk:** moderate.
 - **Review:** yes, R5.
-- **After:** P04.
+- **After:** P04b.
 - **Ships alone:** yes.
 
 **P18: APAC copy details**
@@ -713,7 +725,7 @@ P01 is being built. Next, in order:
 2. **P02**: fixtures and the Apple check (Haiku or Sonnet).
 3. **P03**: 2a-i (Sonnet, then R2 later).
 
-After those come P01-fix (if R1 finds anything serious), then P04 and P05. The Opus diagnosis sessions DS1 (a) to (c) can run alongside.
+After those come P01-fix (if R1 finds anything serious), then P04b (the rework of P04 after E16) and P05. The Opus diagnosis sessions DS1 (a) to (c) can run alongside.
 
 ## Added after the plan was written (1 December 2026)
 
