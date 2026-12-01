@@ -958,6 +958,9 @@ def keep_recording_details(source, output, report, also_lost=(), title=None, cov
         LOG.warning('Recording details could not be read.', exc_info=True)
         lost = [UNREADABLE_DETAILS]
         report(f'Recording details could not be checked: {error}')
+    # A detail written twice is a fault in the new file, not a loss the user could agree to.
+    if twice := [name for name in lost if name.startswith(recording_details.REPEATED)]:
+        raise RuntimeError(f'This output would hold {", ".join(twice)}. Nothing was saved.')
     lost = [*lost, *also_lost]
     unapproved = [name for name in lost if name not in detail_approval['accepted']]
     if unapproved and not (detail_approval['confirm'] and detail_approval['confirm'](unapproved)):

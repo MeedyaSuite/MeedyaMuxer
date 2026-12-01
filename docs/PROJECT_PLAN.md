@@ -521,6 +521,12 @@ Opus review of builds 48–52: Joining to MKV dropped whole-file details unasked
 
 1 December 2026. A recording's named tags live in the movie's own metadata box (`moov/meta`). A copy could leave them only inside the user data, where AVFoundation cannot read them by name, and the check passed. The box is now put back byte for byte (further keys the output holds are added to it), and the check compares that place on its own. Measured with AVFoundation on generated files tagged by AVFoundation: MOV, MP4 and M4A from remux and audio export, plain copy, the macOS whole copy and joins show all six named tags and the recording date. Not covered: files passed through MKV, and 3GPP tags in AVFoundation-written MP4 files (separate issues). Not tested on a real recording. Not reviewed.
 
+### No tag written twice
+
+[#119](https://github.com/MeedyaSuite/MacRemuxHelper/issues/119) · Decision D-044
+
+1 December 2026. The change above also added a copy of an ordinary iTunes-style list kept at movie level beside the one FFmpeg had already written into the user data, so a join showed each tag twice and remuxes and M4A exports stopped. The list now goes back to its source place and FFmpeg's repeats are removed. The recording-details check also counts: a whole-file tag stated more often than in the source stops the job, and cannot be agreed to. Measured on generated MP4 files (list at movie level only, in both places, and with a comment, date, track number, cover and custom tag) for remux to MOV and MP4, M4A export, plain copy and join: FFprobe reports the source's own values, and AVFoundation reads what it reads from the source. AVFoundation reads no tag from a movie-level list, in the source or the copy; before db0ad62 an M4A export moved such tags to where Apple read them, and it now keeps them where the source had them. MKV does not take these tags (separate issue). Not reviewed.
+
 ### Frame-accurate section ends (v0.17.0)
 
 [#34](https://github.com/MeedyaSuite/MacRemuxHelper/issues/34) · Decision D-036 · 1 December 2026

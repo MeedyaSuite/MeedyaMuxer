@@ -155,6 +155,105 @@ class NamedCameraTagTests(unittest.TestCase):
                 self.assertEqual((held.get('itsk/%A9nam'), held.get('itsk/%A9ART')), (['Ordinary'], ['An artist']))
 
 
+def list_box(items):
+    """An iTunes-style list of tags, as a metadata box."""
+    return bytes(4) + library.encode_boxes([(b'hdlr', bytes(8) + b'mdirappl' + bytes(9)),
+                                            (b'ilst', library.encode_boxes(items))])
+
+
+def with_lists(clip, output, movie=None, user=None):
+    """A copy of a generated clip with lists of tags in the movie, in its user data, or in both."""
+    shutil.copyfile(clip, output)
+    with output.open('r+b') as file:
+        offset, at_end, boxes = library.mp4_movie_index(file)
+        assert at_end
+        boxes = [entry for entry in boxes if entry[0] not in (b'udta', b'meta')]
+        if user:
+            boxes.append((b'udta', library.box(b'meta', list_box(user))))
+        if movie:
+            boxes.append((b'meta', list_box(movie)))
+        file.seek(offset)
+        file.write(library.box(b'moov', library.encode_boxes(boxes)))
+        file.truncate()
+    return output
+
+
+@unittest.skipUnless(media.FFMPEG and apple_check.SWIFTC, 'FFmpeg or swiftc is not installed')
+class MovieLevelListTests(unittest.TestCase):
+    """An ordinary list of tags kept in the movie's own metadata box is never written twice (#119)."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.shared = Path(folder.name)
+        cls.clip = media.make_clip(cls.shared / 'plain.mp4', media.H264, seconds=2)
+        cls.other = media.make_clip(cls.shared / 'other.mp4', media.H264, 1, seconds=2)
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def tags(self, path):
+        found = worker.probe(path)['format'].get('tags', {})
+        return {key: value for key, value in found.items() if key not in details.PACKAGING_TAGS}
+
+    def join(self, source, output):
+        with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
+                patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO) as printed:
+            try:
+                worker.run_join_job({'sources': [str(source), str(self.other)], 'destination': str(output)})
+            except SystemExit:
+                self.fail(printed.getvalue()[-3000:])
+
+    def outputs(self, source):
+        for extension in ('.mov', '.mp4', '.m4a'):
+            output = self.folder / f'{source.stem}-copy{extension}'
+            (worker.export_audio if extension == '.m4a' else worker.remux)(source, output, lambda _: None)
+            yield output
+        # A video file with a variant ending is copied by the plain copy.
+        variant = self.folder / f'{source.stem}.qta'
+        shutil.copyfile(source, variant)
+        output = self.folder / f'{source.stem}-plain.mp4'
+        worker.copy_plain(variant, output, lambda _: None)
+        yield output
+        for extension in ('.mov', '.mp4'):
+            output = self.folder / f'{source.stem}-joined{extension}'
+            self.join(source, output)
+            yield output
+
+    def test_no_output_states_a_tag_twice(self):
+        title, artist = (b'\xa9nam', library.data('MovieLevel')), (b'\xa9ART', library.data('Artist'))
+        cases = {'movie': ({'title': 'MovieLevel', 'artist': 'Artist'}, [title, artist], None),
+                 'both': ({'title': 'Listed;MovieLevel', 'artist': 'Artist', 'album': 'Album'}, [title, artist],
+                          [(b'\xa9nam', library.data('Listed')), (b'\xa9alb', library.data('Album'))])}
+        for name, (expected, movie_list, user_list) in cases.items():
+            source = with_lists(self.clip, self.folder / f'{name}.mp4', movie_list, user_list)
+            # A source stating a name in both places states two values. Each copy states the same.
+            self.assertEqual(self.tags(source), expected)
+            read = apple_check.tags(source)
+            for output in self.outputs(source):
+                with self.subTest(name=name, output=output.name):
+                    self.assertEqual(self.tags(output), expected)
+                    held = apple_check.tags(output)
+                    self.assertEqual({key: held.get(key) for key in read}, read)
+                    self.assertEqual({key: value for key, value in held.items() if len(value) > 1}, {})
+                    self.assertEqual(dict(movie(output))[b'meta'], dict(movie(source))[b'meta'])
+                    self.assertEqual(details.lost(source, output), [])
+
+    def test_a_tag_written_twice_is_caught_and_cannot_be_agreed_to(self):
+        items = [(b'\xa9nam', library.data('MovieLevel'))]
+        source = with_lists(self.clip, self.folder / 'source.mp4', items)
+        output = with_lists(self.clip, self.folder / 'twice.mp4', items, items)
+        expected = [details.REPEATED + 'title']
+        self.assertEqual(details.lost(source, output), expected)
+        with patch.object(details, 'restore'), \
+                patch.dict(worker.detail_approval, {'accepted': set(expected), 'confirm': lambda _: True}), \
+                self.assertRaisesRegex(RuntimeError, 'would hold a second copy of title'):
+            worker.keep_recording_details(source, output, lambda _: None)
+
+
 class NamedBoxPlaceTests(unittest.TestCase):
     def test_the_same_box_inside_the_user_data_is_reported_as_lost(self):
         box = library.box

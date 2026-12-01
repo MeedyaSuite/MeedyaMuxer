@@ -7,6 +7,7 @@ They are held in metadata boxes on the whole file and on single tracks, and in t
 For MOV, MP4 and M4A outputs the missing boxes and the times are put back after the copy. For other
 outputs, what can be kept as text tags is checked, and everything else is named before the job runs.
 """
+from collections import Counter
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -648,7 +649,33 @@ def lost(source, output, title=None, cover=None, packaged=None):
             expected = original.get(_text_key(key))
             if place != 'movie' or not expected or not expected & held.get(_text_key(key), set()):
                 names.add(_name(key))
-    return sorted(names)
+    return sorted(names | set(doubled(source, output)))
+
+
+# Marks a detail an output would state more often than its source does. It cannot be agreed to.
+REPEATED = 'a second copy of '
+
+
+def _whole_file_tags(path):
+    result = subprocess.run((_ffprobe(), '-v', 'error', '-show_entries', 'format_tags', '-of', 'json', str(path)),
+                            capture_output=True, text=True, check=True)
+    return {key.lower(): value for key, value in json.loads(result.stdout).get('format', {}).get('tags', {}).items()}
+
+
+def doubled(source, output):
+    """Whole-file tags the output states more often than the source does.
+
+    A reader joins the places a file states one tag with semicolons, so a value written back beside a copy
+    of itself reads as "Title;Title". Nothing is missing then, and only counting finds it.
+    """
+    original, found = _whole_file_tags(source), []
+    for key, value in _whole_file_tags(output).items():
+        if key in PACKAGING_TAGS | {'creation_time'}:
+            continue
+        theirs = Counter(original.get(key, '').split(';'))
+        if any(count > 1 and count > theirs[part] for part, count in Counter(value.split(';')).items() if part):
+            found.append(REPEATED + _name(key))
+    return sorted(found)
 
 
 def _trial_losses(source, extension):
@@ -966,6 +993,76 @@ def _drop_repeats(movie, original):
     return result
 
 
+def _stated(kind, entry):
+    """Every value of one tag entry, as comparable text, or bytes when it cannot be written as text."""
+    values = [(_decoded(kind, item), item[8:]) for name, item in library.atoms(entry) if name == b'data']
+    return [raw if text is None else text.encode() for text, raw in values]
+
+
+def _list_in_own_box(movie, original, own):
+    """The output's movie index with the source's own list of tags back in the movie, and nowhere twice.
+
+    FFmpeg reads a list kept in the movie's own metadata box and writes its tags again into the user data,
+    as a list, as named keys or as QuickTime's own text entries. The list goes back where the source keeps
+    it, so those repeats go. A name the source also states in its user data, and a value the source never
+    stated, both stay.
+    """
+    said, names = set(), set()
+    for kind, entry in _keyed(own).items():
+        if kind == '©too':
+            continue
+        name = (kind[len(FREEFORM):].split(':', 1)[1] if kind.startswith(FREEFORM)
+                else FFMPEG_NAMES.get(kind, kind)).lower()
+        names.add(name)
+        said.update(_stated(kind, entry))
+    # What the source's user data states itself is put back there, so it is not a repeat.
+    kept = {kind for kind, _ in library.atoms(dict(original).get(b'udta', b''))}
+    listed = {_identity(kind, value) for kind, value in _itunes_list(original)}
+    keys = {name.lower() for box in _user_keyed(original) for name in _keyed(box)}
+
+    def name_of(kind):
+        return FFMPEG_NAMES.get(kind, kind).lower()
+
+    def repeats(values):
+        # FFmpeg joins the values it read under one name with semicolons.
+        return bool(values) and all(value in said or set(value.split(b';')) <= said for value in values)
+
+    def pruned(meta):
+        if _is_keyed(meta):
+            unwanted = {name.lower() for name, entry in _keyed(meta).items()
+                        if name.lower() in names - keys and repeats(_stated(name, entry))}
+            return _without_keys(meta, unwanted)
+        prefix, children = library._meta_parts(meta)
+        parts = dict(children)
+        if b'ilst' not in parts:
+            return meta
+        items = [(kind, value) for kind, value in library.atoms(parts[b'ilst'])
+                 if _identity(kind, value) in listed or name_of(_identity(kind, value)) not in names
+                 or not repeats(_stated(kind.decode('latin1'), value))]
+        return prefix + library.encode_boxes((kind, library.encode_boxes(items) if kind == b'ilst' else value)
+                                             for kind, value in children)
+
+    def repeated_text(kind, payload):
+        if kind[:1] != b'\xa9' or kind in kept or name_of(kind.decode('latin1')) not in names:
+            return False
+        texts = library._user_texts(payload)
+        return bool(texts) and repeats([text.rstrip(b'\0') for _, text in texts])
+
+    result = []
+    for kind, value in movie:
+        if kind == b'meta' and value != own:
+            value = pruned(value)
+        elif kind == b'udta':
+            children = [(child, pruned(payload) if child == b'meta' else payload)
+                        for child, payload in library.atoms(value) if not repeated_text(child, payload)]
+            value = library.encode_boxes((child, payload) for child, payload in children if payload is not None)
+        if value is not None:
+            result.append((kind, value))
+    if b'meta' not in dict(result):
+        result.append((b'meta', own))
+    return result
+
+
 def restore(source, output, title=None, cover=None, packaged=None):
     """Put missing or rewritten detail boxes and the original times into a MOV, MP4 or M4A output.
 
@@ -1060,9 +1157,6 @@ def restore(source, output, title=None, cover=None, packaged=None):
             rebuilt = [(key, value) for key, value in rebuilt if not (key == b'meta' and _is_keyed(value))]
             rebuilt.append((b'meta', theirs_meta))
             present = dict(rebuilt)
-    if own and not _is_keyed(own) and b'meta' not in present:
-        rebuilt.append((b'meta', own))
-        present = dict(rebuilt)
     if b'udta' in original_top:
         theirs = [(kind, value) for kind, value in library.atoms(original_top[b'udta']) if _describes(kind)]
         mine = present.get(b'udta')
@@ -1075,6 +1169,8 @@ def restore(source, output, title=None, cover=None, packaged=None):
                 rebuilt = [(key, value + extra if key == b'udta' else value) for key, value in rebuilt]
     if wanted_list := _itunes_list(original):
         rebuilt = _drop_repeats(_with_itunes_list(rebuilt, wanted_list), original)
+    if own and not _is_keyed(own):
+        rebuilt = _list_in_own_box(rebuilt, original, own)
     body = b''.join(library.box(key, value) for key, value in rebuilt)
     # A file that already holds everything is not rewritten.
     if body == before:
