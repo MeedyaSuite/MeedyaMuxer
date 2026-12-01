@@ -1,0 +1,183 @@
+# Re-compress the few pictures before a keyframe without any loss, and prove it.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""Step 4 of docs/plans/exact-starts.md (#65, D-040, D-047), parts 4.3.1 and 4.3.2.
+
+An MKV cannot hide pictures, so a section that starts between keyframes has the pictures from the chosen
+one up to the next keyframe encoded again by x265 in its lossless mode. Every decoded picture must be
+identical to the source's. Until per-picture data can be copied across (step 7), a run whose pictures
+carry any is refused.
+"""
+from fractions import Fraction
+import re
+import subprocess
+
+# Messages that describe only the old compressed data, so they are not carried over.
+SKIPPED_SEI = {0, 1, 6, 129, 130, 132, 133}
+SEI_UNITS = {39, 40}
+DOLBY_UNITS = {62, 63}
+# What the new pictures must share with the source's.
+SAME = ('profile', 'pix_fmt', 'width', 'height', 'color_range', 'color_space', 'color_transfer', 'color_primaries',
+        'sample_aspect_ratio', 'chroma_location')
+
+
+def _run(command):
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip()[-600:] or f'{command[0]} failed.')
+    return result.stdout
+
+
+def _picture_filter(times, key_time, frame):
+    """Keep the pictures shown from the first chosen time up to, but not including, the keyframe."""
+    margin = frame / 4
+    return f"select='gte(t\\,{float(times[0] - margin):.9f})*lt(t\\,{float(key_time - margin):.9f})'"
+
+
+def _decode(ffmpeg, source, index, seek, filters):
+    jump = [] if seek is None else ['-ss', f'{float(seek):.9f}']
+    return [ffmpeg, '-nostdin', '-v', 'error', '-noautorotate', '-copyts', *jump, '-i', str(source), '-map',
+            f'0:{index}', '-vf', filters, '-fps_mode', 'passthrough']
+
+
+def picture_hashes(text):
+    """[(time, hash)] from FFmpeg's framemd5 listing."""
+    base = re.search(r'^#tb 0: (\d+)/(\d+)', text, re.M)
+    if not base:
+        raise ValueError('The picture listing has no time base.')
+    unit = Fraction(int(base[1]), int(base[2]))
+    rows = [line.split(',') for line in text.splitlines() if line and not line.startswith('#')]
+    return [(int(row[2]) * unit, row[-1].strip()) for row in rows]
+
+
+def reference_hashes(ffmpeg, source, index, pixels, times, key_time, seek, frame):
+    """The source's own pictures for the run, which must be exactly those planned."""
+    listing = _run(_decode(ffmpeg, source, index, seek, _picture_filter(times, key_time, frame))
+                   + ['-frames:v', str(len(times)), '-pix_fmt', pixels, '-enc_time_base:v', 'demux', '-f',
+                      'framemd5', '-'])
+    found = picture_hashes(listing)
+    if len(found) != len(times) or any(abs(time - wanted) > frame / 4 for (time, _), wanted in zip(found, times)):
+        raise ValueError('The source did not give the planned pictures.')
+    return [digest for _, digest in found]
+
+
+def _prefixed(data, length_size):
+    """The units of a packet where each is preceded by its length, or None when it is not laid out so."""
+    units, position = [], 0
+    while position < len(data):
+        size = int.from_bytes(data[position:position + length_size], 'big')
+        position += length_size
+        # A unit has at least a two-byte header, whose first bit is always clear.
+        if size < 2 or position + size > len(data) or data[position] & 0x80:
+            return None
+        units.append(data[position:position + size])
+        position += size
+    return units
+
+
+def nal_units(data, length_size=4):
+    """The units of one HEVC packet, in either of the two ways containers hold them."""
+    # A length from 256 to 511 looks like a start code, so lengths are tried first: they must fit exactly.
+    if (units := _prefixed(data, length_size)) is not None:
+        return units
+    if data[:3] == b'\x00\x00\x01' or data[:4] == b'\x00\x00\x00\x01':
+        return [part.rstrip(b'\x00') for part in re.split(rb'\x00\x00\x01', data)[1:]]
+    raise ValueError('A video packet could not be read.')
+
+
+def sei_types(unit):
+    """The kinds of message in one SEI unit."""
+    body = unit[2:].replace(b'\x00\x00\x03', b'\x00\x00')
+    kinds, position = [], 0
+    # The unit ends with a single stop bit.
+    while position < len(body) - 1:
+        values = []
+        for _ in range(2):
+            value = 0
+            while position < len(body) and body[position] == 0xff:
+                value += 255
+                position += 1
+            if position >= len(body):
+                raise ValueError('A video message could not be read.')
+            values.append(value + body[position])
+            position += 1
+        kinds.append(values[0])
+        position += values[1]
+    return kinds
+
+
+def carried_data(units):
+    """Names of per-picture data in one packet that a re-compressed picture would lose."""
+    found = set()
+    for unit in units:
+        kind = (unit[0] >> 1) & 0x3f
+        if kind in DOLBY_UNITS:
+            found.add('Dolby Vision data')
+        elif kind in SEI_UNITS:
+            found.update(f'message type {message}' for message in sei_types(unit) if message not in SKIPPED_SEI)
+    return found
+
+
+def run_metadata(ffprobe, source, index, times, key_time, seek, frame):
+    """Per-picture data held by the source packets of the run."""
+    window = f'{float(max(seek, 0)):.6f}%{float(key_time + 8 * frame):.6f}'
+    listing = _run([ffprobe, '-v', 'error', '-select_streams', str(index), '-read_intervals', window,
+                    '-show_data', '-show_entries', 'packet=pts_time,data', '-of', 'default=nw=1', str(source)])
+    found, seen = set(), 0
+    for block in listing.split('pts_time=')[1:]:
+        time = block.split('\n', 1)[0]
+        if time == 'N/A' or not any(abs(Fraction(time) - wanted) <= frame / 4 for wanted in times):
+            continue
+        rows = re.findall(r'^[0-9a-f]{8}: ((?:[0-9a-f]{2,4} )+)', block, re.M)
+        found |= carried_data(nal_units(bytes.fromhex(''.join(rows).replace(' ', ''))))
+        seen += 1
+    if seen != len(times):
+        raise ValueError('The source packets for the planned pictures could not all be read.')
+    return found
+
+
+def encode_lossless_run(ffmpeg, ffprobe, probe, source, video, plan, folder, frame):
+    """Write folder/run.hevc holding plan['recompress'] without loss, or raise.
+
+    probe describes a file as FFprobe does; video is the source's video stream; plan comes from
+    plan_exact_start; frame is the usual length of one picture in seconds.
+    """
+    times, key_time = plan['recompress'], plan['key_pts']
+    index = video['index']
+    start = Fraction(probe(source)['format'].get('start_time') or 0)
+    # FFmpeg counts a seek from the file's start, and pictures are chosen by their own times.
+    seek = times[0] - start - frame * 4
+    seek = max(seek, Fraction(0))
+    if carried := run_metadata(ffprobe, source, index, times, key_time, times[0] - frame * 4, frame):
+        raise ValueError('The pictures to re-compress carry data that cannot yet be copied: '
+                         + ', '.join(sorted(carried)) + '.')
+    pixels = video['pix_fmt']
+    try:
+        wanted = reference_hashes(ffmpeg, source, index, pixels, times, key_time, seek, frame)
+    except ValueError:
+        # Some containers, such as transport streams, cannot be entered accurately, so read from the start.
+        seek = None
+        wanted = reference_hashes(ffmpeg, source, index, pixels, times, key_time, seek, frame)
+    quality = folder / 'run.qp'
+    quality.write_text(''.join(f'{number} {"P" if number else "I"}\n' for number in range(len(times))))
+    run = folder / 'run.hevc'
+    options = ('lossless=1:keyint=100000:min-keyint=100000:scenecut=0:open-gop=0:bframes=0:wpp=0:slices=1:'
+               f'info=0:repeat-headers=1:log-level=error:qpfile={quality}')
+    # The option list is split on colons, so a folder name must not contain one.
+    if ':' in str(quality):
+        raise ValueError('The output folder name contains a colon, which the encoder cannot accept.')
+    _run(_decode(ffmpeg, source, index, seek, _picture_filter(times, key_time, frame))
+         + ['-frames:v', str(len(times)), '-c:v', 'libx265', '-preset', 'veryfast', '-pix_fmt', pixels,
+            '-x265-params', options, '-f', 'hevc', str(run)])
+    written = next(stream for stream in probe(run)['streams'] if stream['codec_type'] == 'video')
+    for field in SAME:
+        old, new = video.get(field), written.get(field)
+        if field == 'sample_aspect_ratio':
+            old, new = (None if value in ('0:1', '1:1') else value for value in (old, new))
+        if old not in (None, 'unknown') and old != new:
+            raise ValueError(f'The re-compressed pictures differ in {field.replace("_", " ")}.')
+    listing = _run([ffmpeg, '-nostdin', '-v', 'error', '-noautorotate', '-i', str(run), '-pix_fmt', pixels, '-f',
+                    'framemd5', '-'])
+    if [digest for _, digest in picture_hashes(listing)] != wanted:
+        raise ValueError('The re-compressed pictures are not identical to the source.')
+    return run
