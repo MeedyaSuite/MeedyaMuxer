@@ -697,3 +697,7 @@ From the independent review of builds 54 to 57: camera makers' own user-data ent
 ## Video orientation (v0.19.2)
 
 D-043. Tested with generated H.264 clips turned 90°, 180°, 270° and mirrored: remux and plain copy to MP4, MOV and MKV, MKV back to MP4, whole and trimmed joins into all three. Fixed: turned clips could not join into MOV or MP4; clips turned differently joined into MKV under the first clip's setting. Not tested: HDR conversion, the metadata editor, tagging, the spatial-audio whole copy and real phone files.
+
+## Re-check fixes (v0.19.3)
+
+Joined HEVC in MOV and MP4 is now named `hvc1` (Dolby Vision profile 5 excepted); before, Apple frameworks could not decode it although verification passed. Trimmed joins also work when the source's user data is read by FFmpeg as tags. Checked with generated phone-style clips: pictures matched the sources and an AVFoundation reader opened every output (it counted 81 samples for 80 pictures in the HEVC cases, unexplained). Verification still does not itself test Apple decoding.

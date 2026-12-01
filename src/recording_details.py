@@ -467,7 +467,12 @@ def restore(source, output):
         # Replacing must lose nothing the output added. FFmpeg repeats a few user-data entries as keys, and a
         # copy that passes through MKV writes the source's own keys again in capitals.
         known = {key.lower() for key in wanted_keys} | DERIVED_KEYS
-        if differs and all(key.lower() in known for key in held):
+        extra = [key for key in held if key.lower() not in known]
+        if differs and extra:
+            # FFmpeg also reads the source's user-data entries as tags, under its own names for them.
+            known |= set(text_tags(source))
+            extra = [key for key in extra if key.lower() not in known]
+        if differs and not extra:
             if inner and _is_keyed(inner):
                 rebuilt = [(key, b''.join(library.box(kind, child) for kind, child in library.atoms(value)
                                           if kind != b'meta') if key == b'udta' else value)

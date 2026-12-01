@@ -522,5 +522,14 @@ class OrientationTests(unittest.TestCase):
         self.assertFalse(allowed(b'\x76'))
 
 
+class AppleHevcNameTests(unittest.TestCase):
+    def test_joined_hevc_gets_the_name_apple_players_need(self):
+        self.assertEqual(worker.apple_hevc_tag({'codec_type': 'video', 'codec_name': 'hevc'}), 'hvc1')
+        self.assertIsNone(worker.apple_hevc_tag({'codec_type': 'video', 'codec_name': 'h264'}))
+        five = {'codec_type': 'video', 'codec_name': 'hevc',
+                'side_data_list': [{'side_data_type': 'DOVI configuration record', 'dv_profile': 5}]}
+        self.assertIsNone(worker.apple_hevc_tag(five))
+
+
 if __name__ == '__main__':
     unittest.main()

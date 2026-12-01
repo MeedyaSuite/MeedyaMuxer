@@ -7,6 +7,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import library_metadata as library
@@ -99,6 +100,16 @@ class DetailTests(unittest.TestCase):
             data = output.read_bytes()
             self.assertEqual(data.count(b'keys'), 1)
             self.assertNotIn(b'COM.APPLE', data)
+
+    def test_user_data_read_as_tags_does_not_stop_the_original_keys_returning(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, output = Path(folder, 'a.mov'), Path(folder, 'b.mov')
+            source.write_bytes(movie(1000, 0, keyed(b'com.apple.quicktime.model', b'Phone')))
+            output.write_bytes(movie(1000, 0, keyed(b'FIRMWARE', b'1.0')))
+            with patch.object(details, 'text_tags', return_value={'firmware': {'1.0'}}):
+                details.restore(source, output)
+            self.assertIn(b'com.apple.quicktime.model', output.read_bytes())
+            self.assertNotIn(b'FIRMWARE', output.read_bytes())
 
     def test_a_file_without_a_creation_date_has_none_to_lose(self):
         with tempfile.TemporaryDirectory() as folder:

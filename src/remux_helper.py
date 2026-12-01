@@ -1028,7 +1028,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
           alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, package_cover=None, sort_tracks=False,
           confirm_text_sidecars=None, confirm_standard_placement=None,
-          hdr_conversions=None, report_statistics=None):
+          hdr_conversions=None, report_statistics=None, apple_hevc=False):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -1629,6 +1629,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         track_characteristics = {}
         track_metadata = {}
         if extension in QUICKTIME_EXTENSIONS:
+            if apple_hevc:
+                for stream in expected['streams']:
+                    if tag := apple_hevc_tag(stream):
+                        command.extend((f'-tag:{stream["index"]}', tag))
+                        stream['codec_tag_string'] = tag
             if extension == '.mov':
                 for stream in expected['streams']:
                     if stream['codec_name'] == 'mov_text':
@@ -7142,6 +7147,15 @@ def video_orientation(track):
     return 'upright'
 
 
+def apple_hevc_tag(stream):
+    """The sample entry name Apple players need for HEVC video, when FFmpeg would write another."""
+    if stream.get('codec_type') != 'video' or stream.get('codec_name') != 'hevc':
+        return None
+    # Dolby Vision profile 5 has no ordinary HEVC picture, so it keeps its own naming.
+    dolby = dovi_side_data(stream)
+    return None if dolby and dolby.get('dv_profile') == 5 else 'hvc1'
+
+
 def join_track_signature(track):
     fields = ('codec_type', 'codec_name', 'profile', 'extradata_hash', 'width', 'height',
               'sample_aspect_ratio', 'display_aspect_ratio', 'pix_fmt', 'color_range', 'color_space',
@@ -9243,7 +9257,7 @@ def run_join_job(job):
                 exported = scratch / destination.name
                 progress(f'Writing and verifying {extension[1:].upper()}…')
                 try:
-                    remux(output, exported, progress,
+                    remux(output, exported, progress, apple_hevc=True,
                           update_progress=lambda fraction: print(
                               f'MEEDYA_PROGRESS={0.70 + 0.29 * fraction:.3f}', flush=True))
                 except (RuntimeError, ValueError):
