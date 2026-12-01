@@ -3173,6 +3173,7 @@ private struct AppCommands: Commands {
             Button("Find in Report") { ReportView.find() }.keyboardShortcut("f")
                 .disabled(workflow.tab != .properties || workflow.propertiesText.isEmpty)
         }
+        CommandGroup(replacing: .help) { GuideCommand() }
         CommandMenu("Go") {
             tabButton("Remuxing", .remuxing, "1")
             tabButton("Joining", .joining, "2")
@@ -3975,6 +3976,11 @@ struct MacRemuxHelperApp: App {
                 .labelsHidden()
                 .frame(maxWidth: 560)
                 .padding(.vertical, 8)
+                .padding(.horizontal, 36)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .trailing) {
+                    GuideButton(topic: workflow.tab.rawValue.capitalized).padding(.trailing, 12)
+                }
                 Divider()
                 switch workflow.tab {
                 case .joining:
@@ -4068,6 +4074,8 @@ struct MacRemuxHelperApp: App {
         }
         .defaultSize(width: 760, height: 620)
         .commands { AppCommands(workflow: workflow) }
+        Window("MeedyaMuxer Guide", id: GuideSelection.window) { GuideView() }
+            .defaultSize(width: 820, height: 600)
         Settings {
             TabView {
                 RemuxSettings().tabItem { Label("Remuxing", systemImage: "arrow.triangle.swap") }

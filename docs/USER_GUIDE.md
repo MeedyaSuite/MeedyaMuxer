@@ -1,0 +1,229 @@
+# MeedyaMuxer Guide
+
+## Getting started
+
+MeedyaMuxer changes the container of video and audio files, joins clips, shows what is inside a file and edits its tags. Video is copied, not re-encoded, so picture quality is unchanged. Some jobs make new audio tracks or change sound when you choose that, and the app says so first.
+
+The window has five tabs:
+
+- **Remuxing**: copy files into another container, with options for tracks, subtitles and library files.
+- **Joining**: put clips, or parts of clips, one after another in a new file.
+- **Queue**: run waiting jobs and watch the current one.
+- **Properties**: read a detailed report about a file.
+- **Metadata**: view and edit tags, or look them up in an online catalog.
+
+Drop files on the window, press **Command-O**, use **Open With** in Finder, or drop files on the Dock icon.
+
+### First run
+
+The app uses free media tools that it does not all include. Click **Set Up Tools…** to check what is installed and to install what is missing. A job that needs a missing tool says which one.
+
+### Words used in this guide
+
+- **Container**: the file type that holds the tracks, such as MKV, MP4 or MOV.
+- **Track**: one stream inside a file, such as the picture, one soundtrack or one subtitle language.
+- **Remux**: copy the tracks into a new file without re-encoding them.
+- **Re-encode**: unpack and compress the picture or sound again. This takes time and can lose quality.
+- **Keyframe**: a complete picture. Other pictures are stored as changes, so a copied section has to begin on a keyframe.
+- **Sidecar**: an extra file saved beside the output, such as a subtitle file or artwork.
+
+## Remuxing
+
+1. Click **Add Files…** or drop files on the window. Each file is inspected first.
+2. Set **Batch Defaults**. They apply to every file without its own settings.
+3. To treat one file differently, click **Edit Options…** beside it. It is then marked **Custom**.
+4. Choose where to save: **Save in Same Folder as Source**, or **Choose Output Folder…**.
+5. Click **Remux Now** for one file, **Queue File** or **Queue Ready Files** to line jobs up, then **Run Queue**.
+
+**Format** lists only the containers that can hold the file's tracks without re-encoding.
+
+**Advanced…** asks about each choice in turn for a single file: track order, track names, added audio, captions, lyrics, presets, and **Tag and Package**.
+
+### Track names
+
+**Rename Video Tracks**, **Rename Audio Tracks** and **Rename Subtitle and Caption Tracks** write names from the language, format and layout. Leave them off to keep the existing names. Set the usual choice in **Settings**, under **Track Titles**.
+
+### Added audio tracks
+
+- **Add AAC Companions When Needed** adds an AAC track for players that cannot play the original. The original is kept.
+- **Allow AAC Parameter Changes** permits a lower sample rate, reduced precision or relabelled speakers.
+- **Add ALAC Companions** and **Add FLAC Companions** add a lossless copy of a lossless track. FLAC companions are offered for MKV.
+
+AAC loses some detail. ALAC and FLAC are checked against the sound they were made from.
+
+### Subtitles and captions
+
+**Keep Subtitles and Captions** copies what the new container can hold, converts text subtitles for MP4 and MOV, and saves anything it cannot convert faithfully as a sidecar. **CEA-608** and **CEA-708** make closed captions from text subtitles. They need extra tools, which the app offers to install.
+
+Picture-based subtitles (as used on DVD and Blu-ray) can be saved as sidecars when you export to MP4 or MOV. **Advanced…** can also draft text from them for you to check.
+
+### Video HDR
+
+For suitable HEVC video the app can add Dolby Vision 8.1 from HDR10+ or HDR10, or remove Dolby Vision or HDR10+. The picture is not re-encoded. Switches that do not apply to a file are greyed out with the reason.
+
+### Originals
+
+Originals are kept unless you choose otherwise:
+
+- **Replace Same-Format Sources** saves under the original name and moves the old file to the Trash.
+- **Move Source to Trash After Export** moves the source to the Trash once the new file has been checked and saved.
+
+Some jobs always keep the original, and say so.
+
+### Library files
+
+**Save Tagged Media and Sidecars** writes tags into the new file and library files beside it. Under it you can turn on catalog lookup, artwork download and Jellyfin seek previews.
+
+## Joining
+
+1. Click **Add Clips…** or drop MKV, MP4, M4V or MOV files.
+2. Put them in order by dragging, or with the arrow buttons.
+3. To use only part of a clip, type a start, an end or both, or use the trim player.
+4. Choose **MKV**, **MP4** or **MOV** under **Output**.
+5. Check **Save to**. **Choose Folder…** picks another folder or drive.
+6. Click **Join Clips…** and give the new file a name that is not in use.
+
+The Run Log shows what was joined and the result of the checks. **Add Output to Remuxing** passes the new file on for further work. **Show in Finder** reveals it.
+
+### Parts of clips
+
+Choose **Time** or **Frame**. A blank box means the very start or the very end. Times can be seconds, minutes and seconds, or hours, minutes and seconds, to the millisecond. Frames count from 1 and the end frame is included.
+
+- A **start** moves back to the nearest keyframe.
+- An **end** is exact where the video allows. Where the video stores pictures out of order, it moves a few frames later.
+
+The trim player and the Run Log show what will really be kept. A section cannot be cut through a subtitle that is on screen. Some clips cannot be trimmed at all, and the Run Log explains why.
+
+### Using a file more than once
+
+Add the same file again, or click **Use Again**, and give each entry its own section. This builds an edit such as an introduction from one file, the middle from another, and the ending from the first. Two entries of one file cannot be next to each other.
+
+### Clips that do not match
+
+If clips have different audio or subtitle tracks, a table lets you say which tracks belong together. If audio formats or speaker layouts differ, the app lists the changes and waits for your choice. Nothing is converted without it. Video must match: the same format, picture size and frame settings.
+
+### Chapters
+
+Chapters from every clip are kept and moved to their new times. MP4 and MOV hold a plain list, so the app asks before simplifying a more detailed one.
+
+### Space and time
+
+A join needs free space of several times the size of the chosen sections while it works. The app reads and checks the source files, so large files take a while even when the result is short. Any drive format can be used. A FAT32 drive cannot hold a file larger than 4 GB.
+
+## Trim player
+
+Open it with the scissors beside a clip, or select a clip and press **Command-T**.
+
+- **Space**: play or pause
+- **Left** and **Right** arrows, or comma and full stop: one frame back or forward
+- **Shift** with an arrow: ten frames
+- **Option** with an arrow: one second
+- **Up** and **Down** arrows: next or previous keyframe
+- **Home** and **End**: first and last frame
+- **I**: set the start here
+- **O**: set the end here
+- **Escape**: close
+
+Under the picture the player says which frames will be kept. If your start is not a keyframe, it offers to start at the next one instead. The arrows at the top move between clips.
+
+The preview shows HDR video without converting its colours, so it can look dull. This does not affect the saved file.
+
+## Queue
+
+**Run Queue** works through the waiting jobs one at a time. Each job keeps the settings it had when you queued it, so later changes do not affect it. Remove a waiting job with the minus button.
+
+**Current Job** shows the stage, progress, time taken and speed.
+
+A queue run does not stop to ask questions. Where a choice would be needed it takes the safe one and records it in the Run Log.
+
+## Properties
+
+Drop any media file, or click **Choose File…**. **Standard** and **Full** set how much detail is shown. **Switch File** moves between files you have already added.
+
+**Find** searches the report, **Copy Report** copies it, and **Save Report…** writes a text file.
+
+### Measure whole file
+
+- **Bit rates, timing and Dolby settings**: reads the whole file to report average, lowest and highest bit rates, timing gaps, keyframe spacing and Dolby settings.
+- **Loudness and peaks**: measures loudness, peaks and silences.
+- **Picture check**: counts picture types and notes interlacing and decoding problems.
+
+The last two take longer. **Stop** ends a measurement. Nothing in the file is changed.
+
+## Metadata
+
+Drop one MKV, MP4, M4V or MOV file. Its tags and tracks are listed.
+
+Click **Edit** to change the title, description, dates, genres, credits, rating, episode details, the video quality label, and track settings such as language and default track.
+
+- **Save Changes…** checks the edited file, keeps its name and place, and moves the earlier version to the Trash after you agree.
+- **Export Library Package…** saves a separate copy with sidecars.
+- **Look Up & Tag…** searches online catalogs and saves a tagged copy.
+
+### Catalog accounts
+
+Apple lookup needs no key. TheTVDB and TMDB need your own key, entered in **Settings** under **Catalogs**. Keys are stored in the macOS Keychain. IMDb uses data files that you download yourself.
+
+## File types and what is kept
+
+### Audio files
+
+Audio can be saved to the formats below without re-encoding. Only suitable formats are offered, the original is always kept, and the summary names anything left out.
+
+- **M4A**: AAC, Apple Lossless, Dolby Digital, Dolby Digital Plus and Apple spatial audio
+- **MP3**: a file with exactly one MP3 track
+- **OGG**: Opus, Vorbis and FLAC (some players play only the first track)
+
+### Other video and audio types
+
+Many other types, such as WebM, MPEG, transport streams, AVI and WMV, can be copied into a container that holds their tracks. Save as MKV first if you want the other options.
+
+### Recordings from a phone or camera
+
+The device, lens, location, date and other recording details are kept for QuickTime-family files. If the format you chose cannot keep something, the app lists it and asks whether to switch format, continue without it, or cancel.
+
+### Apple spatial audio and spatial video
+
+A recording with Apple spatial audio can go to MOV or MP4 as a complete copy, or to M4A for the sound only. Other formats are refused because the sound would not play. Spatial video keeps both views in MOV or MP4. Apple Immersive Video and the studio format ASAF are not supported.
+
+## Stopping, notifications and logs
+
+**Stop** (**Command-.**) ends a remux or join after asking. Unfinished files are removed and source files are not changed. If the app is already saving the result, it finishes first. A stopped queue job goes back to the front and the queue pauses.
+
+The Mac is kept awake while a job runs, but closing a laptop lid still puts it to sleep. If you are using another app, a notification tells you when a job ends.
+
+The **Run Log** records each choice and check. **Open Logs** shows saved logs.
+
+## Keyboard shortcuts
+
+- **Command-O**: open or add files
+- **Command-1** to **Command-5**: Remuxing, Joining, Queue, Properties, Metadata
+- **Shift-Command-A**: queue ready files
+- **Command-R**: run the queue
+- **Command-J**: join clips
+- **Command-T**: preview and trim the selected clip
+- **Command-.**: stop the running job
+- **Command-F**: find in the Properties report
+- **Command-S**: save the Properties report
+- **Command-comma**: settings
+- **Command-Shift-/**: this guide
+
+## Settings
+
+- **Remuxing**: whether new batches move sources to the Trash after export.
+- **Track Titles**: which kinds of track are renamed by default.
+- **Subtitles**: whether subtitles are kept, and whether captions are created.
+- **Audio**: the preferred AAC encoder and its quality.
+- **Catalogs**: keys for online catalogs and the IMDb data folder.
+- **Credits**: the services the app uses.
+
+The app also remembers the last tab, output folder, join output format, join save folder and whether you enter times or frames.
+
+## When something goes wrong
+
+- **A file is not accepted**: its type or contents are not supported. The message says why.
+- **A format is not offered**: it cannot hold one of the tracks without re-encoding. Try MKV.
+- **A join is refused**: the clips differ in a way that cannot be copied. The Run Log names the file and the difference.
+- **Not enough space**: choose another folder or drive.
+- **A tool is missing**: click **Set Up Tools…**.
+- **A job fails**: source files are left as they were. The Run Log gives the reason.
