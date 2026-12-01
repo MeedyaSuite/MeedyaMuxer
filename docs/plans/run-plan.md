@@ -221,6 +221,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Ships alone:** yes.
 
 **P07: `build_join` and fallback levels 1 and 2**
+- **State (1 December 2026):** built, not reviewed (R3). Inactive: `exact_starts.BUILT` is empty, so `join_start_choices` decides nothing and reads nothing, and `trim_join_clip` refuses any method but the keyframe start. Acceptance met with the method set by the test: injected failures at append, verification and setup data each end in attempt 2 with notice E, a missed reorder never reaches FFmpeg's joining with a re-compressed start, a failed cut falls back on its own, `Cancelled` passes through, and attempts use new folders with the first removed. Differences: `build_join` takes two more arguments (the job's settings and the notices) and returns a dictionary, because later stages also need the track baseline, chapter identifiers and section facts. For P08 and P11b: level 2 acts only on re-compressed starts; a lead-in that fails its checks after export (4.12) is not retried yet (#138).
 - **Issues:** #65.
 - **Files:** `src/remux_helper.py`, tests.
 - **Do:** exact-starts 4.4, levels 1 and 2, with the staging and setup-data stage included (4.10.4).

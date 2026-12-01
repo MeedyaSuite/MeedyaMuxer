@@ -1324,6 +1324,198 @@ class GeneratedJoinTests(unittest.TestCase):
 @unittest.skipUnless(media.has_encoder('libx265') and media.has_encoder('libx264') and shutil.which('mkvmerge')
                      and media.has_encoder('aac_at') and apple_check.SWIFTC,
                      'FFmpeg with x264, x265 and Apple AAC, MKVToolNix and swiftc are needed')
+@unittest.skipUnless(media.has_encoder('libx265') and shutil.which('mkvmerge'),
+                     'needs FFmpeg with x265 and MKVToolNix')
+class FallbackTests(unittest.TestCase):
+    """Fallback levels 1 and 2 (docs/plans/exact-starts.md 4.4). No section is re-compressed yet, so the method is
+    set here and, for level 2, the cut is made at the keyframe as before.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.clips = {kind: [media.make_clip(cls.folder / f'{kind}-{n}{extension}', kind, n, seconds=2)
+                            for n in range(2)]
+                     for kind, extension in ((media.H264, '.mp4'), (media.HEVC, '.mov'))}
+
+    def join(self, clips, name, patches=(), cuts=True, recompress=True, fails=False):
+        """Join the clips, the second starting between keyframes. cuts says the re-compressed cut succeeds.
+        Returns what was printed and, for each attempt, its folder, its methods and the folders then there.
+        """
+        output = self.folder / name
+        job = {'sources': list(map(str, clips)), 'destination': str(output),
+               'trims': [{}, {'start': '1.2'}]}
+        choice = {'method': 'recompress', 'wanted': 36, 'first_key': 30}
+        real_trim, real_build, attempts = worker.trim_join_clip, worker.build_join, []
+
+        def trim(*arguments, **named):
+            if cuts and named.get('method') == 'recompress':
+                named['method'] = 'keyframe'
+            return real_trim(*arguments, **named)
+
+        def build(sources, movies, trims, methods, folder, plan, early):
+            attempts.append((folder.name, list(methods), sorted(path.name for path in folder.parent.iterdir())))
+            return real_build(sources, movies, trims, methods, folder, plan, early)
+
+        patches = [patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)),
+                   patch.object(worker, 'close_run_log'), patch.object(worker, 'build_join', build),
+                   patch.object(worker, 'trim_join_clip', trim), patch.object(worker, 'report_failure'), *patches]
+        if recompress:
+            patches.append(patch.object(worker, 'join_start_choices', return_value=[None, choice]))
+        for each in patches:
+            each.start()
+        with patch('sys.stdout', new_callable=io.StringIO) as printed:
+            try:
+                worker.run_join_job(job)
+            except SystemExit:
+                if not fails:
+                    self.fail(printed.getvalue()[-3000:])
+            else:
+                self.assertFalse(fails, 'the join was saved')
+            finally:
+                for each in reversed(patches):
+                    each.stop()
+        self.assertEqual(output.exists(), not fails)
+        self.assertEqual(list(self.folder.glob('.meedya-join-*')), [])
+        return printed.getvalue(), attempts
+
+    def once(self, name, error):
+        """A patch that makes the named function fail the first time it is called, and then work as usual."""
+        real, calls = getattr(worker, name), []
+
+        def failing(*arguments, **named):
+            calls.append(arguments)
+            if len(calls) == 1:
+                raise error
+            return real(*arguments, **named)
+
+        return patch.object(worker, name, failing)
+
+    def notice(self, reason, clip='h264-1.mp4'):
+        return (f'Clip 2 ({clip}): the exact start could not be checked ({reason}), so it starts 6 frame(s) early, '
+                'at keyframe 31. The rest of the join was checked as usual.')
+
+    def check_second_attempt(self, text, attempts, reason, clip='h264-1.mp4'):
+        self.assertEqual([(name, methods) for name, methods, _ in attempts],
+                         [('attempt-1', ['keyframe', 'recompress']), ('attempt-2', ['keyframe', 'keyframe'])])
+        # The first attempt's files are gone before the second begins.
+        self.assertNotIn('attempt-1', attempts[1][2])
+        # The notice is given when it happens and again with the completion message.
+        self.assertEqual(text.count(self.notice(reason, clip)), 2, text[-3000:])
+        self.assertLess(text.index('Joined and verified'), text.rindex(self.notice(reason, clip)))
+
+    def test_a_failed_append_makes_the_join_again(self):
+        text, attempts = self.join(self.clips[media.H264], 'append.mkv',
+                                   [self.once('append_join_clips', RuntimeError('injected append failure.'))])
+        self.check_second_attempt(text, attempts, 'injected append failure')
+        self.assertNotIn('FFmpeg stream copy', text)
+
+    def test_a_failed_check_makes_the_join_again(self):
+        for extension in ('.mkv', '.mp4'):
+            with self.subTest(extension=extension):
+                text, attempts = self.join(self.clips[media.H264], f'checked{extension}',
+                                           [self.once('verify_join_output', ValueError('injected check failure'))])
+                self.check_second_attempt(text, attempts, 'injected check failure')
+                self.assertNotIn('FFmpeg stream copy', text)
+
+    def test_failed_setup_data_makes_the_join_again_and_is_staged_again(self):
+        real, folders = worker.add_inband_setup, []
+
+        def failing(before, folder, video_index):
+            folders.append(folder)
+            if len(folders) == 1:
+                raise ValueError('injected setup failure')
+            return real(before, folder, video_index)
+
+        text, attempts = self.join(self.clips[media.HEVC], 'setup.mkv', [patch.object(worker, 'add_inband_setup',
+                                                                                      failing)])
+        self.check_second_attempt(text, attempts, 'injected setup failure', 'hevc-1.mov')
+        self.assertNotIn('FFmpeg stream copy', text)
+        self.assertEqual({folder.parent.name for folder in folders}, {'attempt-1', 'attempt-2'})
+
+    def test_a_reorder_the_forecast_missed_never_reaches_ffmpeg_with_a_recompressed_start(self):
+        first, second = self.clips[media.H264]
+        turned = self.folder / 'turned.mp4'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', second, '-map', '0:a', '-map', '0:v', '-c',
+                  'copy', '-fflags', '+bitexact', turned)
+        used, real = [], worker.append_join_clips
+
+        def appended(sources, output, mkvmerge, *others):
+            used.append((output.parent.name, bool(mkvmerge)))
+            return real(sources, output, mkvmerge, *others)
+
+        text, attempts = self.join([first, turned], 'turned.mkv', [patch.object(worker, 'append_join_clips',
+                                                                                appended),
+                                                                   patch.object(worker, 'forecast_reordered',
+                                                                                return_value=False)])
+        self.assertEqual(used, [('attempt-2', False)])
+        self.check_second_attempt(text, attempts, 'A section that starts with re-compressed pictures cannot be '
+                                  'joined by FFmpeg (docs/plans/exact-starts.md 4.3.6)', 'turned.mp4')
+
+    def test_a_cut_that_fails_falls_back_on_its_own(self):
+        real, folders = worker.trim_join_clip, []
+
+        def seen(source, movie, start, end, folder, *others, **named):
+            folders.append((folder.name, named['method']))
+            return real(source, movie, start, end, folder, *others, **named)
+
+        # The patch is made first, so that the real cut refuses the method that is not built.
+        with patch.object(worker, 'trim_join_clip', seen):
+            text, attempts = self.join(self.clips[media.H264], 'level-1.mkv', cuts=False)
+        self.assertEqual(folders, [('cut-1', 'recompress'), ('cut-1-keyframe', 'keyframe')])
+        self.assertEqual([name for name, _, _ in attempts], ['attempt-1'])
+        self.assertEqual(text.count(self.notice('Starting a section by recompress is not built yet')), 2)
+
+    def test_a_second_failure_publishes_nothing(self):
+        text, attempts = self.join(
+            self.clips[media.H264], 'twice.mkv',
+            [patch.object(worker, 'verify_join_output', side_effect=ValueError('always'))], fails=True)
+        self.assertEqual([name for name, _, _ in attempts], ['attempt-1', 'attempt-2'])
+        # The second attempt has no re-compressed start, so FFmpeg's joining is allowed there.
+        self.assertEqual(text.count('Appending with FFmpeg stream copy'), 1)
+
+    def test_without_a_recompressed_start_a_failure_ends_the_join_as_before(self):
+        text, attempts = self.join(
+            self.clips[media.H264], 'plain.mkv',
+            [patch.object(worker, 'verify_join_output', side_effect=ValueError('always'))], recompress=False,
+            fails=True)
+        self.assertEqual([name for name, _, _ in attempts], ['attempt-1'])
+        self.assertEqual(text.count('Appending with FFmpeg stream copy'), 1)
+        self.assertNotIn('exact start', text)
+
+    def test_stop_is_never_caught(self):
+        for name in ('trim_join_clip', 'stage_for_append', 'append_join_clips', 'verify_join_output'):
+            with self.subTest(stopped_in=name):
+                stopped = patch.object(worker, name, side_effect=worker.job_control.Cancelled())
+                real_build, attempts = worker.build_join, []
+
+                def build(*arguments):
+                    attempts.append(arguments[4].name)
+                    return real_build(*arguments)
+
+                job = {'sources': list(map(str, self.clips[media.H264])),
+                       'destination': str(self.folder / f'stop-{name}.mkv'), 'trims': [{}, {'start': '1.2'}]}
+                choice = {'method': 'recompress', 'wanted': 36, 'first_key': 30}
+                with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
+                        patch.object(worker, 'close_run_log'), patch.object(worker, 'build_join', build), \
+                        patch.object(worker, 'join_start_choices', return_value=[None, choice]), stopped, \
+                        patch('sys.stdout', new_callable=io.StringIO), \
+                        self.assertRaises(worker.job_control.Cancelled):
+                    # The cut is real for the later stages, so it is asked for the keyframe.
+                    if name == 'trim_join_clip':
+                        worker.run_join_job(job)
+                    else:
+                        real = worker.trim_join_clip
+                        with patch.object(worker, 'trim_join_clip',
+                                          lambda *a, **k: real(*a, **dict(k, method='keyframe'))):
+                            worker.run_join_job(job)
+                self.assertEqual(attempts, ['attempt-1'])
+                self.assertFalse((self.folder / f'stop-{name}.mkv').exists())
+                self.assertEqual(list(self.folder.glob('.meedya-join-*')), [])
+
+
 class SoundPositionTests(unittest.TestCase):
     """Where each section's pictures and sound are in MP4 and MOV joins (docs/plans/exact-starts.md 4.12, test 2).
 

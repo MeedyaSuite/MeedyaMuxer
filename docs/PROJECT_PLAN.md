@@ -483,6 +483,12 @@ Built 1 December 2026, not reviewed, version unchanged. Replaces the aligned sou
 
 Built 1 December 2026, not reviewed, version unchanged. The join check reports where each chosen start will fall, reading the first 64 pictures and a window of 30 seconds either side (120 if no keyframe follows), not the whole file. No start between keyframes is exact yet, and the messages say so. The Run Log says how early each section starts. Tested on generated H.264 clips. The app does not show the new check results yet.
 
+### Exact starts: attempts and fallback (#65, package P07)
+
+[Design](plans/exact-starts.md) 4.4
+
+Built 1 December 2026, not reviewed, version unchanged. Everything from cutting to the check of the appended MKV is one function that works in its own new folder. A re-compressed start whose cut fails starts at its keyframe; a later failure in a join with such a start deletes the first attempt and joins again without it. Nothing uses a re-compressed start yet, so users see no change. Tested by setting the method and injecting failures.
+
 ### Sound that ends just before the pictures (#142, D-064)
 
 Built 1 December 2026, not reviewed, version unchanged. A section whose sound runs out less than one picture before its pictures ends its last picture that much early, instead of refusing the join. Measured on generated clips (AC-3 at 29.97, E-AC-3 at 23.976, DTS at 59.94 pictures a second, three whole clips): pictures at the planned times and sound within 2 samples in AVFoundation (not measured for DTS) and within 1 ms in FFmpeg by timestamps and as one run. Whole PCM clips still stop at export (#118). Not done: playback, real recordings, review.

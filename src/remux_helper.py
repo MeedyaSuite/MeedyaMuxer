@@ -7834,7 +7834,10 @@ def early_start_line(video, start, from_time):
 
 # Write the chosen section of one clip to a staged MKV without re-encoding.
 def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=False, first_section=False,
-                   joined=True):
+                   joined=True, method=exact_starts.KEYFRAME):
+    # Never cut at the keyframe while another method is expected: the section would start early without a word.
+    if method not in (exact_starts.KEYFRAME, exact_starts.COPY):
+        raise ValueError(f'Starting a section by {method} is not built yet')
     tracks = movie['streams']
     if sum(map(is_motion_video, tracks)) != 1:
         raise ValueError(f'{source.name} has more than one video track, so a section cannot be cut from it.')
@@ -10338,11 +10341,179 @@ def run_join_check(job):
         close_run_log(handler)
 
 
+# How each clip's chosen start would be made, or None where it has none to decide. Reading a clip's every packet
+# is needed only once a method other than the keyframe start is built.
+def join_start_choices(sources, movies, trims, extension, reordered):
+    choices = [None] * len(sources)
+    if not exact_starts.BUILT:
+        return choices
+    for number, (source, movie, (start, end)) in enumerate(zip(sources, movies, trims)):
+        if start is None:
+            continue
+        video = next(track for track in movie['streams'] if is_motion_video(track))
+        packets = read_clip_packets(source)[video['index']]
+        start, end = frame_range_times(packets, start, end)
+        choices[number] = exact_starts.as_built(exact_starts.choose_start_method(
+            video, extension, packets, start, end, encoder=extension != '.mkv' or has_libx265(),
+            appender=bool(find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))),
+            reordered=reordered))
+    return choices
+
+
+# Notice E: an exact start that could not be made or checked.
+def exact_start_notice(number, source, choice, error):
+    reason = str(error).rstrip('.')
+    return (f'Clip {number + 1} ({source.name}): the exact start could not be checked ({reason}), so it starts '
+            f'{choice["wanted"] - choice["first_key"]} frame(s) early, at keyframe {choice["first_key"] + 1}. The '
+            'rest of the join was checked as usual.')
+
+
+# Cut, arrange, convert, stage, append and check one attempt at the joined MKV, all in a new folder (4.4).
+# movies are this attempt's own copies. methods says how each section starts and is changed where a clip falls
+# back, with the notice added to early.
+def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
+    extension, layout, reference = plan['extension'], plan['layout'], plan['reference']
+    speakers, auro, layered = plan['speakers'], plan['auro'], plan['layered']
+    recorded, at = plan['recorded'], plan['at']
+    source_ids = [[chapter.get('id', 0) for chapter in movie.get('chapters', [])] for movie in movies]
+    # The source track each output track takes its description from.
+    templates = [(0, track['index']) for track in movies[0]['streams']]
+    staged = list(sources)
+    attempt_folder.mkdir()
+    at('Cutting the chosen sections')
+    tables = {}
+    for i, (start, end) in enumerate(trims):
+        if (start, end) != (None, None):
+            repeated = sources.count(sources[i]) > 1
+            if repeated and sources[i] not in tables:
+                tables[sources[i]] = read_clip_packets(sources[i])
+
+            def cut(movie, folder, method):
+                return trim_join_clip(
+                    sources[i], movie, start, end, folder, tables.get(sources[i]),
+                    quicktime=extension in QUICKTIME_EXTENSIONS, first_section=i == 0, joined=len(sources) > 1,
+                    method=method)
+
+            untouched = deepcopy(movies[i])
+            try:
+                staged[i], movies[i] = cut(movies[i], attempt_folder / f'cut-{i}', methods[i])
+            except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
+                if methods[i] != exact_starts.RECOMPRESS:
+                    raise
+                # Level 1 (4.4): this clip alone starts at its keyframe, cut into a new folder.
+                LOG.warning('An exact start could not be made.', exc_info=True)
+                shutil.rmtree(attempt_folder / f'cut-{i}', ignore_errors=True)
+                methods[i] = exact_starts.KEYFRAME
+                early.append(exact_start_notice(i, sources[i], plan['choices'][i], error))
+                progress(early[-1])
+                staged[i], movies[i] = cut(untouched, attempt_folder / f'cut-{i}-keyframe', methods[i])
+            source_ids[i] = movies[i]['kept_chapter_ids']
+            mark_auro_tracks(movies[i], auro[i])
+    if layout is not None:
+        at('Arranging the paired tracks')
+        check_video_counts(sources, movies)
+        rows = read_layout(layout, [movies[i] for i in range(len(movies))])
+        for line in unpaired_tracks(sources, movies, rows):
+            progress(line)
+        templates = [(0, t['index']) for t in movies[0]['streams'] if t['codec_type'] == 'video']
+        templates += [row['template'] for row in rows]
+        arranged = [arrange_join_clip(i, sources, staged, movies, rows, attempt_folder / f'tracks-{i}')
+                    for i in range(len(sources))]
+        staged, movies = [list(part) for part in zip(*arranged)]
+        for movie, ticked in zip(movies, auro):
+            mark_auro_tracks(movie, ticked)
+    if reference is not None:
+        at('Converting the approved audio')
+        if reference == LOSSLESS_AUDIO:
+            majority = clips_by_format_coverage(
+                movies, [Fraction(movie['format'].get('duration') or 0) for movie in movies])[0]
+            plans, blocked = plan_lossless_audio(sources, movies, majority, speakers)
+            reference_path = staged[majority]
+        else:
+            if reference not in range(len(sources)):
+                raise ValueError('The clip chosen as the audio format to match is not in the list.')
+            compared = [compare_join_clip(sources[i], movie, movies[reference], speakers)
+                        for i, movie in enumerate(movies)]
+            plans = [conversions for conversions, _ in compared]
+            blocked = [line for _, lines in compared for line in lines]
+            reference_path = staged[reference]
+        if blocked:
+            raise ValueError(' '.join(blocked))
+        for i, conversions in enumerate(plans):
+            if conversions:
+                staged[i], movies[i] = convert_join_audio(
+                    staged[i], movies[i], conversions, reference_path, attempt_folder / f'audio-{i}', speakers)
+                mark_auro_tracks(movies[i], auro[i])
+    at('Checking join inputs')
+    baseline = [join_track_signature(track) for track in movies[0]['streams']]
+    movies = [align_join_tracks(source, movie, baseline) for source, movie in zip(sources, movies)]
+    if extension in QUICKTIME_EXTENSIONS:
+        for source, movie in zip(sources, movies):
+            try:
+                check_mux_compatibility(movie, extension)
+            except RuntimeError as error:
+                raise ValueError(f'{source.name}: {error}') from error
+    at('Appending clips without re-encoding')
+    output = attempt_folder / 'joined.mkv'
+    reordered = any([track['index'] for track in movie['streams']] !=
+                    sorted(track['index'] for track in movie['streams']) for movie in movies)
+    mkvmerge = find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
+    facts = {}
+    # Sound tracks whose place in an MP4 or MOV join comes from the sources' own facts.
+    sound_led = extension in QUICKTIME_EXTENSIONS and len(sources) > 1
+    lined_up = {slot for slot, track in enumerate(movies[0]['streams'])
+                if sound_led and track['codec_type'] == 'audio' and can_line_up(track.get('codec_name'))}
+    failure = None
+    # Level 2 (4.4): with a re-compressed start, any failure from here on makes the whole join again without it.
+    try:
+        if mkvmerge and not reordered:
+            try:
+                parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder)
+                progress('Appending with MKVToolNix…')
+                append_join_clips(parts, output, mkvmerge, part_movies, recorded)
+                primed, ended = {}, {}
+                verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
+                                              check_chapters=not layered, primed=primed, facts=facts, ended=ended,
+                                              lined_up=lined_up)
+                # Later checks compare the output with the parts it was made from.
+                staged, movies = parts, part_movies
+                if extension == '.mkv':
+                    report_played_priming(primed, movies, ended)
+            except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+                failure = error
+                progress(f'MKVToolNix join could not be verified: {error}' + (
+                    '' if exact_starts.RECOMPRESS in methods else ' Trying FFmpeg stream copy.'))
+                output.unlink(missing_ok=True)
+        if not output.exists():
+            try:
+                refuse_ffmpeg_join(methods)
+            except ExactJoinFailed as refused:
+                # What went wrong with MKVToolNix, where it was tried, is the reason worth giving.
+                raise refused from failure
+            progress('Appending with FFmpeg stream copy…')
+            append_join_clips(staged, output, None, movies, recorded)
+            verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
+                                          restore_chapters=0 if layered else 2, check_chapters=not layered,
+                                          facts=facts, lined_up=lined_up)
+    except (ValueError, RuntimeError) as error:
+        if exact_starts.RECOMPRESS in methods and not isinstance(error, ExactJoinFailed):
+            raise ExactJoinFailed(str(error)) from error
+        raise
+    return {'output': output, 'verified': verified, 'staged': staged, 'movies': movies, 'templates': templates,
+            'baseline': baseline, 'source_ids': source_ids, 'facts': facts, 'lined_up': lined_up}
+
+
 # Dispatch a standalone verified join from the native app.
 def run_join_job(job):
     log_path, handler = start_run_log()
     progress(f'Run log: {log_path}')
     stage_name = 'Checking join inputs'
+
+    # The part of the job now running, which a failure report names.
+    def at(name):
+        nonlocal stage_name
+        stage_name = name
+
     try:
         sources = [Path(path).resolve(strict=True) for path in job['sources']]
         destination = Path(job['destination']).absolute()
@@ -10379,9 +10550,6 @@ def run_join_job(job):
         # A join that has to be made again starts from these untouched descriptions: later steps replace the entries
         # of movies and change their tracks in place.
         original_movies = deepcopy(movies)
-        source_ids = [[chapter.get('id', 0) for chapter in movie.get('chapters', [])] for movie in movies]
-        # The source track each output track takes its description from.
-        templates = [(0, track['index']) for track in movies[0]['streams']]
         with job_control.staging('.meedya-join-', destination.parent) as folder:
             scratch = Path(folder)
             reference = job.get('convertAudioTo')
@@ -10407,98 +10575,37 @@ def run_join_job(job):
                 raise RuntimeError(f'Not enough free space beside the destination. About {needed // 1_000_000_000 + 1} '
                                    f'GB is needed while the join is staged and checked, and {free // 1_000_000_000} GB '
                                    'is free. Choose another folder or drive under Save to, then join again.')
-            staged = list(sources)
-            # How each section starts. Every start between keyframes moves back to the keyframe before.
-            methods = [exact_starts.KEYFRAME] * len(sources)
-            stage_name = 'Cutting the chosen sections'
-            tables = {}
-            for i, (start, end) in enumerate(trims):
-                if (start, end) != (None, None):
-                    repeated = sources.count(sources[i]) > 1
-                    if repeated and sources[i] not in tables:
-                        tables[sources[i]] = read_clip_packets(sources[i])
-                    staged[i], movies[i] = trim_join_clip(
-                        sources[i], movies[i], start, end, scratch / f'cut-{i}', tables.get(sources[i]),
-                        quicktime=extension in QUICKTIME_EXTENSIONS, first_section=i == 0, joined=len(sources) > 1)
-                    source_ids[i] = movies[i]['kept_chapter_ids']
-                    mark_auro_tracks(movies[i], auro[i])
-            if layout is not None:
-                stage_name = 'Arranging the paired tracks'
-                check_video_counts(sources, movies)
-                rows = read_layout(layout, [movies[i] for i in range(len(movies))])
-                for line in unpaired_tracks(sources, movies, rows):
-                    progress(line)
-                templates = [(0, t['index']) for t in movies[0]['streams'] if t['codec_type'] == 'video']
-                templates += [row['template'] for row in rows]
-                arranged = [arrange_join_clip(i, sources, staged, movies, rows, scratch / f'tracks-{i}')
-                            for i in range(len(sources))]
-                staged, movies = [list(part) for part in zip(*arranged)]
-                for movie, ticked in zip(movies, auro):
-                    mark_auro_tracks(movie, ticked)
-            if reference is not None:
-                stage_name = 'Converting the approved audio'
-                if reference == LOSSLESS_AUDIO:
-                    majority = clips_by_format_coverage(
-                        movies, [Fraction(movie['format'].get('duration') or 0) for movie in movies])[0]
-                    plans, blocked = plan_lossless_audio(sources, movies, majority, speakers)
-                    reference_path = staged[majority]
-                else:
-                    if reference not in range(len(sources)):
-                        raise ValueError('The clip chosen as the audio format to match is not in the list.')
-                    compared = [compare_join_clip(sources[i], movie, movies[reference], speakers)
-                                for i, movie in enumerate(movies)]
-                    plans = [conversions for conversions, _ in compared]
-                    blocked = [line for _, lines in compared for line in lines]
-                    reference_path = staged[reference]
-                if blocked:
-                    raise ValueError(' '.join(blocked))
-                for i, conversions in enumerate(plans):
-                    if conversions:
-                        staged[i], movies[i] = convert_join_audio(
-                            staged[i], movies[i], conversions, reference_path, scratch / f'audio-{i}', speakers)
-                        mark_auro_tracks(movies[i], auro[i])
-            stage_name = 'Checking join inputs'
-            baseline = [join_track_signature(track) for track in movies[0]['streams']]
-            movies = [align_join_tracks(source, movie, baseline) for source, movie in zip(sources, movies)]
-            if extension in QUICKTIME_EXTENSIONS:
-                for source, movie in zip(sources, movies):
-                    try:
-                        check_mux_compatibility(movie, extension)
-                    except RuntimeError as error:
-                        raise ValueError(f'{source.name}: {error}') from error
-            stage_name = 'Appending clips without re-encoding'
-            output = scratch / 'joined.mkv'
-            reordered = any([track['index'] for track in movie['streams']] !=
-                            sorted(track['index'] for track in movie['streams']) for movie in movies)
-            mkvmerge = find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
-            facts = {}
-            # Sound tracks whose place in an MP4 or MOV join comes from the sources' own facts.
+            # How each section starts. Where no exact method is built, every start moves back to a keyframe.
+            choices = join_start_choices(sources, original_movies, trims, extension,
+                                         forecast_reordered(original_movies, sources, layout))
+            methods = [choice['method'] if choice else exact_starts.KEYFRAME for choice in choices]
+            plan = {'extension': extension, 'layout': layout, 'reference': reference, 'speakers': speakers,
+                    'auro': auro, 'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at}
+            early = []
+
+            def attempt(number):
+                return build_join(sources, deepcopy(original_movies), trims, methods,
+                                  scratch / f'attempt-{number}', plan, early)
+
+            try:
+                made = attempt(1)
+            except ExactJoinFailed as error:
+                if exact_starts.RECOMPRESS not in methods:
+                    raise
+                LOG.warning('The join with exact starts could not be made.', exc_info=True)
+                # The space is needed again, and nothing from this attempt is reused.
+                shutil.rmtree(scratch / 'attempt-1', ignore_errors=True)
+                for i, method in enumerate(methods):
+                    if method == exact_starts.RECOMPRESS:
+                        methods[i] = exact_starts.KEYFRAME
+                        early.append(exact_start_notice(i, sources[i], choices[i], error.__cause__ or error))
+                        progress(early[-1])
+                progress('Joining again with those sections starting at their keyframes…')
+                made = attempt(2)
+            output, verified, staged, movies, templates, baseline, source_ids, facts, lined_up = (
+                made[key] for key in ('output', 'verified', 'staged', 'movies', 'templates', 'baseline',
+                                      'source_ids', 'facts', 'lined_up'))
             sound_led = extension in QUICKTIME_EXTENSIONS and len(sources) > 1
-            lined_up = {slot for slot, track in enumerate(movies[0]['streams'])
-                        if sound_led and track['codec_type'] == 'audio' and can_line_up(track.get('codec_name'))}
-            if mkvmerge and not reordered:
-                try:
-                    parts, part_movies = stage_for_append(sources, staged, movies, scratch)
-                    progress('Appending with MKVToolNix…')
-                    append_join_clips(parts, output, mkvmerge, part_movies, recorded)
-                    primed, ended = {}, {}
-                    verified = verify_join_output(parts, output, part_movies, baseline, scratch,
-                                                  check_chapters=not layered, primed=primed, facts=facts, ended=ended,
-                                                  lined_up=lined_up)
-                    # Later checks compare the output with the parts it was made from.
-                    staged, movies = parts, part_movies
-                    if extension == '.mkv':
-                        report_played_priming(primed, movies, ended)
-                except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
-                    progress(f'MKVToolNix join could not be verified: {error} Trying FFmpeg stream copy.')
-                    output.unlink(missing_ok=True)
-            if not output.exists():
-                refuse_ffmpeg_join(methods)
-                progress('Appending with FFmpeg stream copy…')
-                append_join_clips(staged, output, None, movies, recorded)
-                verified = verify_join_output(staged, output, movies, baseline, scratch,
-                                              restore_chapters=0 if layered else 2, check_chapters=not layered,
-                                              facts=facts, lined_up=lined_up)
             chapters = [] if layered else verified
             if layered:
                 stage_name = 'Combining chapter sets'
@@ -10565,6 +10672,8 @@ def run_join_job(job):
             library.publish_file(output, destination)
         print('MEEDYA_PROGRESS=1.000', flush=True)
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
+        for line in early:
+            progress(line)
     except Exception as error:
         report_failure(stage_name, error)
         raise SystemExit(1)
