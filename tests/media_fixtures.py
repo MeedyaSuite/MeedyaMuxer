@@ -58,6 +58,34 @@ def make_clip(path, kind=H264, number=0, seconds=4, sound=True, codec='aac', sou
     return path
 
 
+def add_text(clip, path, cues=(), chapters=()):
+    """A Matroska copy of a clip with subtitles and chapters.
+
+    cues are (start, end, words) and chapters (start, end, title), with times in milliseconds.
+    """
+    def clock(value):
+        return f'{value // 3600000:02}:{value // 60000 % 60:02}:{value // 1000 % 60:02},{value % 1000:03}'
+
+    command, inputs = [FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', clip], 1
+    maps = ['-map', '0']
+    if cues:
+        subtitles = path.with_suffix('.srt')
+        subtitles.write_text(''.join(f'{number}\n{clock(start)} --> {clock(end)}\n{words}\n\n'
+                                     for number, (start, end, words) in enumerate(cues, 1)), encoding='utf-8')
+        command += ['-i', subtitles]
+        maps += ['-map', str(inputs)]
+        inputs += 1
+    if chapters:
+        listed = path.with_suffix('.ffmeta')
+        listed.write_text(';FFMETADATA1\n' + ''.join(
+            f'[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={end}\ntitle={title}\n'
+            for start, end, title in chapters), encoding='utf-8')
+        command += ['-i', listed]
+    run(*command, *maps, '-map_chapters', str(inputs) if chapters else '-1', '-c', 'copy',
+        *(('-c:s', 'srt') if cues else ()), '-fflags', '+bitexact', path)
+    return path
+
+
 def picture_hashes(path, brightness=False):
     """The MD5 of every picture FFmpeg decodes, in display order, laid out as the Apple tool hashes them.
 

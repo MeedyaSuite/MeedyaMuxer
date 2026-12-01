@@ -8,8 +8,10 @@ play and push the later sound out of step. Each section therefore gets one edit 
 every AAC sound track, after the sound's true sample durations are put back. A later section's sound edit
 starts on a whole sound packet at or before its first picture, and no sound track has an empty edit inside
 it, because FFmpeg plays the opening of the track there (E16). A section may also hide lead-in pictures
-(D-040). No packet is changed. Subtitle and chapter tracks are not re-timed yet, so a file that has them is
-refused. Times are whole ticks of the file's own clocks.
+(D-040). Subtitle and chapter tracks get no edits: their sample times, and the chapter list some players read,
+are moved with the pictures (4.5.3). No sample's data is changed, and a text sample that falls wholly where
+nothing is shown leaves the table. Any other kind of track is refused. Times are whole ticks of the file's own
+clocks.
 """
 from collections import Counter
 from fractions import Fraction
@@ -22,6 +24,11 @@ import subprocess
 import library_metadata as library
 
 CONTAINERS = {b'trak', b'mdia', b'minf', b'stbl'}
+# Subtitle and chapter tracks that can be re-timed: their handlers and the form of their samples.
+TEXT_HANDLERS = {b'sbtl', b'text'}
+TEXT_FORMATS = {b'tx3g', b'text'}
+# The sample tables such a track may hold. Any other would need re-timing too.
+TEXT_TABLES = {b'stsd', b'stts', b'stsz', b'stsc', b'stco', b'co64'}
 LARGEST_32 = 0xFFFFFFFF
 
 
@@ -224,6 +231,107 @@ def place_sound(parts, starts, total, scale, rate):
     return edits, rounding, lap
 
 
+def _is_text(handler, track):
+    description = _table(track).get(b'stsd', b'')
+    return handler in TEXT_HANDLERS and description[12:16] in TEXT_FORMATS
+
+
+def visible_map(sections):
+    """A function from a time in the file without edits to the time it has once each section is edited.
+
+    sections holds (old start, new start, length) of each, in order, in seconds. A time where nothing is shown
+    goes to the end of that range, which is where the next section starts.
+    """
+    def moved(time):
+        for old, new, length in reversed(sections):
+            if time >= old:
+                return new + min(time - old, length)
+        return sections[0][1]
+
+    return moved
+
+
+def text_samples(track):
+    """[(decode time, duration, file offset, size, description number)] of every sample of a text track."""
+    table = _table(track)
+    if set(table) - TEXT_TABLES or b'stsz' not in table:
+        raise ValueError('A subtitle or chapter track has sample tables that cannot be re-timed')
+    sizes = table[b'stsz']
+    uniform, count = struct.unpack_from('>II', sizes, 4)
+    sizes = [uniform] * count if uniform else list(struct.unpack_from(f'>{count}I', sizes, 12))
+    durations = [duration for number, duration in _runs(table[b'stts']) for _ in range(number)]
+    wide = b'co64' in table
+    chunks = table[b'co64' if wide else b'stco']
+    chunks = struct.unpack_from(f'>{struct.unpack_from(">I", chunks, 4)[0]}{"Q" if wide else "I"}', chunks, 8)
+    runs = [struct.unpack_from('>III', table[b'stsc'], 8 + 12 * number)
+            for number in range(struct.unpack_from('>I', table[b'stsc'], 4)[0])]
+    result, decode = [], 0
+    for position, (first, per_chunk, description) in enumerate(runs):
+        last = runs[position + 1][0] - 1 if position + 1 < len(runs) else len(chunks)
+        for chunk in range(first - 1, last):
+            offset = chunks[chunk]
+            for _ in range(per_chunk):
+                number = len(result)
+                if number >= len(sizes) or number >= len(durations):
+                    raise ValueError('The tables of a subtitle or chapter track disagree')
+                result.append((decode, durations[number], offset, sizes[number], description))
+                offset += sizes[number]
+                decode += durations[number]
+    if len(result) != len(sizes) or len(sizes) != len(durations):
+        raise ValueError('The tables of a subtitle or chapter track disagree')
+    return result
+
+
+def retime_text_track(track, movie_scale, moved):
+    """Where each sample of a subtitle or chapter track goes, as {kept, runs, duration, rate, ...}.
+
+    The track ends up without an edit list, so its first kept sample must start at the beginning.
+    """
+    rate = _timed(_children(track[b'mdia'])[b'mdhd'])[0]
+    offset = _offset(track, movie_scale, rate)
+    kept, runs, reached = [], [], 0
+    for number, (decode, duration, place, size, description) in enumerate(text_samples(track)):
+        time = Fraction(decode, rate) - offset
+        start = round(moved(time) * rate)
+        end = round(moved(time + Fraction(duration, rate)) * rate)
+        if end <= start:
+            continue
+        if start != reached:
+            raise ValueError('A subtitle or chapter track would not start with the video, or would have a gap')
+        reached = end
+        kept.append((number, place, size, description))
+        runs.append((1, end - start))
+    if not kept:
+        raise ValueError('A subtitle or chapter track would be left empty')
+    return {'kept': kept, 'runs': _merged(runs), 'duration': reached, 'rate': rate}
+
+
+def nero_chapters(box):
+    """(what comes before the entries, [(start in 100 ns units, the title with its length)]) of a chpl box."""
+    at = 8 if box[0] else 4
+    count, at, head = box[at], at + 1, box[:at]
+    entries = []
+    for _ in range(count):
+        start, length = struct.unpack_from('>QB', box, at)
+        entries.append((start, box[at + 8:at + 9 + length]))
+        at += 9 + length
+    if at != len(box):
+        raise ValueError('The chapter list cannot be read')
+    return head, entries
+
+
+def retime_nero(box, moved):
+    """The chapter list with every start moved. Of two that now start together, the later one stays."""
+    head, entries = nero_chapters(box)
+    result = []
+    for start, title in entries:
+        new = round(moved(Fraction(start, 10_000_000)) * 10_000_000)
+        if result and result[-1][0] >= new:
+            result.pop()
+        result.append((new, title))
+    return head + bytes([len(result)]) + b''.join(struct.pack('>Q', start) + title for start, title in result)
+
+
 def plan_join_edits(movie, sections):
     """Plan the edits of a joined file. movie is the list of boxes in moov.
 
@@ -233,17 +341,19 @@ def plan_join_edits(movie, sections):
     holds, skip and padding are start-up and end samples, lead is the seconds from the first shown picture to
     the section's first sound packet, and cut says that packet follows sound that was cut away.
 
-    Returns {scale, total, edits, visible (video samples shown), timing, samples, rounding, lap}.
+    Subtitle and chapter tracks, and the chapter list in the movie's user data, are moved with the pictures.
+
+    Returns {scale, total, edits, visible (video samples shown), timing, samples, rounding, lap, text,
+    sections (old start, new start and length of each), chapters (the new chapter list, or None)}.
     """
     tracks = _tracks(movie)
     pictures = [entry for entry in tracks if entry[1] == b'vide']
     sounds = [entry for entry in tracks if entry[1] == b'soun']
     if len(pictures) != 1:
         raise ValueError('The file does not hold exactly one video track')
-    if len(sounds) + 1 != len(tracks):
-        raise ValueError('The file has text tracks or chapters, which cannot be re-timed yet')
-    if any(kind == b'udta' and b'chpl' in _children(payload) for kind, payload in movie):
-        raise ValueError('The file has chapters, which cannot be re-timed yet')
+    texts = [entry for entry in tracks if _is_text(entry[1], entry[2])]
+    if len(sounds) + len(texts) + 1 != len(tracks):
+        raise ValueError('The file has a track that cannot be re-timed')
     if any(len(section['sound']) != len(sounds) for section in sections):
         raise ValueError('The file does not hold the expected sound tracks')
     position, _, video = pictures[0]
@@ -254,6 +364,7 @@ def plan_join_edits(movie, sections):
     times = sample_times(video)
     if sum(section['pictures'] for section in sections) != len(times):
         raise ValueError('The file does not hold the expected number of video pictures')
+    video_offset = _offset(video, movie_scale, scale)
     video_edits, shown, first = [], [], 0
     for section in sections:
         count, hidden = section['pictures'], section.get('lead_in', 0)
@@ -274,6 +385,13 @@ def plan_join_edits(movie, sections):
     plan = {'scale': scale, 'total': total, 'edits': {position: video_edits}, 'visible': {position: shown},
             'timing': {}, 'samples': {}, 'rounding': Fraction(0), 'lap': Fraction(0)}
     starts = [sum(duration for duration, _ in video_edits[:number]) for number in range(len(video_edits))]
+    plan['sections'] = [(Fraction(begin, scale) - video_offset, Fraction(start, scale), Fraction(duration, scale))
+                        for (duration, begin), start in zip(video_edits, starts)]
+    moved = visible_map(plan['sections'])
+    plan['text'] = {other: retime_text_track(boxes, movie_scale, moved) for other, _, boxes in texts}
+    lists = [_children(payload)[b'chpl'] for kind, payload in movie
+             if kind == b'udta' and b'chpl' in _children(payload)]
+    plan['chapters'] = retime_nero(lists[0], moved) if lists else None
     for number, (other, _, boxes) in enumerate(sounds):
         rate = _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]
         parts = [dict(section['sound'][number], name=section.get('name')) for section in sections]
@@ -320,6 +438,38 @@ def _time_table(runs):
             + b''.join(struct.pack('>II', count, each) for count, each in runs))
 
 
+def _retimed_text(payload, timing):
+    """A text track's media box with the new times of the samples it keeps, one sample to a chunk."""
+    kept = timing['kept']
+    # Each run of chunks that share a sample description needs one entry.
+    chunks = [(number, description) for number, (_, _, _, description) in enumerate(kept, 1)
+              if number == 1 or kept[number - 2][3] != description]
+    tables = {
+        b'stts': _time_table(timing['runs']),
+        b'stsz': bytes(4) + struct.pack(f'>II{len(kept)}I', 0, len(kept), *(size for _, _, size, _ in kept)),
+        b'stsc': (bytes(4) + struct.pack('>I', len(chunks))
+                  + b''.join(struct.pack('>III', number, 1, description) for number, description in chunks))}
+    places = [place for _, place, _, _ in kept]
+    wide = max(places) > LARGEST_32
+    offsets = (b'co64' if wide else b'stco',
+               bytes(4) + struct.pack(f'>I{len(places)}{"Q" if wide else "I"}', len(places), *places))
+    result = []
+    for name, value in library.atoms(payload):
+        if name == b'mdhd':
+            _, _, place = _timed(value)
+            form = '>Q' if value[0] == 1 else '>I'
+            if form == '>I' and timing['duration'] > LARGEST_32:
+                raise ValueError('A track is too long for its header')
+            value = value[:place] + struct.pack(form, timing['duration']) + value[place + struct.calcsize(form):]
+        elif name == b'minf':
+            value = b''.join(library.box(kind, b''.join(
+                library.box(*offsets) if inner in (b'stco', b'co64') else library.box(inner, tables.get(inner, held))
+                for inner, held in library.atoms(child)) if kind == b'stbl' else child)
+                for kind, child in library.atoms(value))
+        result.append(library.box(name, value))
+    return b''.join(result)
+
+
 def apply_edits(movie, plan):
     """The movie boxes with the planned edits, counted in the video track's clock."""
     header = dict(movie)[b'mvhd']
@@ -343,23 +493,32 @@ def apply_edits(movie, plan):
             held = struct.unpack_from(width, track[b'tkhd'], at)[0]
             # A sound track may end before the video, where its last section's sound runs out.
             length = sum(duration for duration, _ in planned) if planned else convert(held)
+            text = plan.get('text', {}).get(position)
+            if text:
+                length = round(Fraction(text['duration'] * scale, text['rate']))
             if width == '>I' and length > LARGEST_32:
                 raise ValueError('A track is too long for its header.')
             # A track without new edits keeps its own, counted in the new clock.
-            if not planned and _edits(track):
+            if not planned and not text and _edits(track):
                 planned = [(convert(duration), media) for duration, media in _edits(track)]
             rebuilt = []
             for name, value in boxes:
-                if name == b'edts' and planned:
+                # A re-timed text track has no edit list: its sample times say where each belongs.
+                if name == b'edts' and (planned or text):
                     continue
                 if name == b'tkhd':
                     value = value[:at] + struct.pack(width, length) + value[at + struct.calcsize(width):]
                 elif name == b'mdia' and position in plan.get('timing', {}):
                     value = _retimed(value, *plan['timing'][position])
+                elif name == b'mdia' and text:
+                    value = _retimed_text(value, text)
                 rebuilt.append(library.box(name, value))
                 if name == b'tkhd' and planned:
                     rebuilt.append(_edit_box(planned))
             payload = b''.join(rebuilt)
+        elif kind == b'udta' and plan.get('chapters') is not None:
+            payload = b''.join(library.box(name, plan['chapters'] if name == b'chpl' else value)
+                               for name, value in library.atoms(payload))
         result.append((kind, payload))
     return result
 
@@ -438,19 +597,21 @@ def _packets(ffprobe, path, ignore_edits):
     return json.loads(subprocess.run(command, capture_output=True, text=True, check=True).stdout)['packets']
 
 
-def _unchanged_parts(movie, retimed=()):
-    """Every part of the movie box that the edits must not touch. retimed names the sound tracks."""
+def _unchanged_parts(movie, retimed=(), texts=()):
+    """Every part of the movie box that the edits must not touch. retimed names the sound tracks, and texts the
+    subtitle and chapter tracks."""
     parts = []
 
-    def walk(path, payload, sound):
+    def walk(path, payload, sound, text):
         for key, value in library.atoms(payload):
             if key in CONTAINERS:
-                walk(path + (key,), value, sound)
-            elif key not in {b'edts', b'stco', b'co64'} and not (sound and key == b'stts'):
+                walk(path + (key,), value, sound, text)
+            elif (key not in {b'edts', b'stco', b'co64'} and not (sound and key == b'stts')
+                    and not (text and key in {b'stts', b'stsz', b'stsc'})):
                 if key == b'tkhd':
                     at, width = _track_duration_place(value)
                     value = value[:at] + value[at + struct.calcsize(width):]
-                elif key == b'mdhd' and sound:
+                elif key == b'mdhd' and (sound or text):
                     place = _timed(value)[2]
                     value = value[:place] + value[place + (8 if value[0] == 1 else 4):]
                 parts.append((path + (key,), value))
@@ -462,7 +623,9 @@ def _unchanged_parts(movie, retimed=()):
             value = value[:place - 4] + value[place + width:]
             parts.append(((key,), value))
         elif key == b'trak':
-            walk((key,), value, position in retimed)
+            walk((key,), value, position in retimed, position in texts)
+        elif key == b'udta':
+            parts.append(((key,), [entry for entry in library.atoms(value) if entry[0] != b'chpl']))
         else:
             parts.append(((key,), value))
     return parts
@@ -605,6 +768,90 @@ def typical_sample(path, number):
     raise ValueError('A sound track holds no samples')
 
 
+def _read_samples(path, track):
+    """The bytes of every sample of a text track."""
+    result = []
+    with open(path, 'rb') as file:
+        for _, _, offset, size, description in text_samples(track):
+            file.seek(offset)
+            data = file.read(size)
+            if len(data) != size:
+                raise ValueError('The file ended early.')
+            result.append((data, description))
+    return result
+
+
+def _listing(ffprobe, path, *options):
+    command = [ffprobe, '-v', 'error', *options, '-of', 'json', str(path)]
+    return json.loads(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
+
+
+def _check_text(before, after, plan, old, new, ffprobe):
+    """Check 5: chapters and subtitles read from the written file are where the pictures moved them."""
+    movie_scale = _timed(dict(old)[b'mvhd'])[0]
+    video = next(entry for entry in _tracks(old) if entry[1] == b'vide')
+    video_scale = _timed(_children(video[2][b'mdia'])[b'mdhd'])[0]
+    video_offset = _offset(video[2], movie_scale, video_scale)
+    # Worked out again here from the file before and the planned video edits, not taken from the plan's own list.
+    moves, at = [], Fraction(0)
+    for duration, media in plan['edits'][video[0]]:
+        length = Fraction(duration, plan['scale'])
+        moves.append((Fraction(media, video_scale) - video_offset, at, length))
+        at += length
+    moved = visible_map(moves)
+    millisecond = Fraction(1, 1000)
+
+    def chapters(path):
+        return [(Fraction(chapter['start_time']), Fraction(chapter['end_time']),
+                 chapter.get('tags', {}).get('title'))
+                for chapter in _listing(ffprobe, path, '-show_chapters')['chapters']]
+
+    wanted = [(moved(start), moved(end), title) for start, end, title in chapters(before)]
+    wanted = [entry for entry in wanted if entry[1] > entry[0]]
+    found = chapters(after)
+    if len(found) != len(wanted) or any(
+            title != told or abs(start - begin) > millisecond or abs(end - finish) > millisecond
+            for (start, end, title), (begin, finish, told) in zip(found, wanted)):
+        raise ValueError('The chapters are not where the pictures moved them')
+    lists = [_children(payload).get(b'chpl') for kind, payload in new if kind == b'udta']
+    held = [value for value in lists if value is not None]
+    if held:
+        starts = [Fraction(start, 10_000_000) for start, _ in nero_chapters(held[0])[1]]
+        if len(starts) != len(wanted) or any(abs(start - entry[0]) > millisecond
+                                             for start, entry in zip(starts, wanted)):
+            raise ValueError('The chapter list in the movie is not where the pictures moved it')
+    written = {position: boxes for position, _, boxes in _tracks(new)}
+    numbers = {position: number for number, (position, _, _) in enumerate(_tracks(old))}
+    options = ('-show_packets', '-show_data_hash', 'sha256', '-show_entries',
+               'packet=stream_index,pts_time,duration_time,data_hash')
+    shown = [_listing(ffprobe, path, *options)['packets'] for path in (before, after)]
+    for position, handler, boxes in _tracks(old):
+        if position not in plan['text']:
+            continue
+        timing = plan['text'][position]
+        samples = _read_samples(before, boxes)
+        if _read_samples(after, written[position]) != [samples[number] for number, _, _, _ in timing['kept']]:
+            raise ValueError('Writing the edits changed a subtitle or chapter sample')
+        if _edits(written[position]):
+            raise ValueError('A subtitle or chapter track still has an edit list')
+        # FFmpeg lists no packets for a chapter track, whose times the chapters above stand for.
+        mine, theirs = ([packet for packet in listing if packet['stream_index'] == numbers[position]]
+                        for listing in shown)
+        planned = []
+        for packet in mine:
+            start = Fraction(packet['pts_time'])
+            begin, end = moved(start), moved(start + Fraction(packet.get('duration_time', '0')))
+            if end - begin >= Fraction(1, timing['rate']):
+                planned.append((begin, end - begin, packet['data_hash']))
+        # FFprobe prints six decimal places, and the track counts in whole ticks.
+        near = max(Fraction(1, timing['rate']), Fraction(2, 1_000_000))
+        if len(theirs) != len(planned) or any(
+                packet['data_hash'] != digest or abs(Fraction(packet['pts_time']) - start) > near
+                or abs(Fraction(packet.get('duration_time', '0')) - length) > 2 * near
+                for packet, (start, length, digest) in zip(theirs, planned)):
+            raise ValueError('The subtitles are not where the pictures moved them')
+
+
 def verify_join_edits(before, after, plan, sections, ffprobe):
     """Raise unless after is before with exactly the planned edits and every section's sound in step."""
     original = _packets(ffprobe, before, True)
@@ -617,12 +864,14 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
     numbers = {position: number for number, (position, _, _) in enumerate(_tracks(old))}
     retimed = set(plan['timing'])
     sound_streams = {numbers[position] for position in retimed}
+    texts = set(plan['text'])
+    text_streams = {numbers[position] for position in texts}
 
     def plain(packets):
         # Sound times follow the corrected durations. Its packets must still be the same, in the same order.
         return sorted(((p['stream_index'], p['size'], p['data_hash'])
                        + (() if p['stream_index'] in sound_streams else (p.get('dts'), p.get('pts')))
-                       for p in packets), key=lambda packet: packet[0])
+                       for p in packets if p['stream_index'] not in text_streams), key=lambda packet: packet[0])
 
     if plain(original) != plain(stored):
         raise ValueError('Writing the edits changed a packet')
@@ -635,13 +884,16 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
         if (list(_runs(_table(written[position])[b'stts'])) != runs
                 or _timed(media[b'mdhd'])[1] != duration):
             raise ValueError('The sound durations read back differently from the plan')
-    if _unchanged_parts(old, retimed) != _unchanged_parts(new, retimed):
+    if _unchanged_parts(old, retimed, texts) != _unchanged_parts(new, retimed, texts):
         raise ValueError('Writing the edits changed more of the movie index than intended')
     _check_placement(new, sections)
+    _check_text(before, after, plan, old, new, ffprobe)
     # FFmpeg also lists packets it reads ahead and throws away, so only the ones it keeps are compared.
     presented = _packets(ffprobe, after, False)
     scale = _timed(dict(new)[b'mvhd'])[0]
     for position, handler, _ in _tracks(old):
+        if position in texts:
+            continue
         number = numbers[position]
         shown = Counter(p['data_hash'] for p in presented
                         if p['stream_index'] == number and 'D' not in p.get('flags', ''))

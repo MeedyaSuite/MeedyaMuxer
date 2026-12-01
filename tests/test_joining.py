@@ -10,6 +10,7 @@ from array import array
 from collections import Counter
 from fractions import Fraction
 import io
+import json
 from pathlib import Path
 import shutil
 import struct
@@ -951,6 +952,97 @@ class GeneratedJoinTests(unittest.TestCase):
             self.assertNotIn('Apple players play', text)
             self.assertEqual(media.picture_hashes(output), media.picture_hashes(clips[0]))
             writes.assert_not_called()
+
+    CUES = ((0, 800), (1200, 1900), (2100, 2700), (3300, 4000))
+
+    def check_text(self, output, cues, chapters):
+        """Subtitles and chapters, in seconds, and the movie's own chapter list, as the plan wants them."""
+        found = json.loads(media.run(worker.tool('ffprobe'), '-v', 'error', '-show_chapters', '-select_streams', 's',
+                                     '-show_packets', '-show_entries', 'packet=pts_time,duration_time,size', '-of',
+                                     'json', output))
+        shown = [(float(p['pts_time']), float(p['duration_time'])) for p in found.get('packets', [])
+                 if int(p['size']) > 2]
+        self.assertEqual(len(shown), len(cues), shown)
+        for (start, length), (begin, end) in zip(shown, cues):
+            self.assertAlmostEqual(start, begin, delta=0.001, msg=shown)
+            self.assertAlmostEqual(start + length, end, delta=0.001, msg=shown)
+        held = [(c['tags']['title'], float(c['start_time']), float(c['end_time'])) for c in found['chapters']]
+        self.assertEqual([title for title, _, _ in held], [title for title, _, _ in chapters])
+        for (_, start, end), (_, begin, finish) in zip(held, chapters):
+            self.assertAlmostEqual(start, begin, delta=0.001, msg=held)
+            self.assertAlmostEqual(end, finish, delta=0.001, msg=held)
+        with Path(output).open('rb') as file:
+            movie = dict(worker.library.mp4_movie_index(file)[2])
+        listed = dict(worker.library.atoms(movie.get(b'udta', b''))).get(b'chpl')
+        if chapters and output.suffix == '.mp4':
+            self.assertIsNotNone(listed)
+        if listed is not None:
+            starts = [start / 10_000_000 for start, _ in worker.mp4_edits.nero_chapters(listed)[1]]
+            self.assertEqual(len(starts), len(chapters))
+            for start, (_, begin, _) in zip(starts, chapters):
+                self.assertAlmostEqual(start, begin, delta=0.001)
+
+    def text_clips(self, name, kind, sound, last_chapter_end):
+        clips = []
+        for number in range(3):
+            base = media.make_clip(self.folder / f'{name}-base-{number}.mp4', kind, number, sound=sound)
+            chapters = [(0, 1500, f'C{number}.0'), (1500, 2500, f'C{number}.1'),
+                        (2500, last_chapter_end, f'C{number}.2')] if last_chapter_end else []
+            cues = [(start, end, f'cue {number}.{i}') for i, (start, end) in enumerate(self.CUES)]
+            clips.append(media.add_text(base, self.folder / f'{name}-{number}.mkv', cues, chapters))
+        return clips
+
+    def test_subtitles_and_chapters_follow_their_pictures_in_whole_clips(self):
+        # Each last chapter ends where the next clip starts on the joined MKV, because a gap there is #81.
+        clips = self.text_clips('text', media.H264, True, 4021)
+        cues = [(4 * n + start / 1000, 4 * n + end / 1000) for n in range(3) for start, end in self.CUES]
+        chapters = [(f'C{n}.{i}', 4 * n + start, 4 * n + end) for n in range(3)
+                    for i, (start, end) in enumerate(((0, 1.5), (1.5, 2.5), (2.5, 4)))]
+        for extension in ('.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                output, text = self.join(clips, f'text-whole{extension}')
+                self.assertIn('lined up and checked at the start of each of 3 section(s)', text)
+                self.check_text(output, cues, chapters)
+
+    def test_subtitles_and_chapters_follow_their_pictures_in_trimmed_clips(self):
+        # Without sound: a trimmed join with sound and chapters stops before this step (#81 and the issue of a
+        # first chapter that would start before the file does).
+        clips = self.text_clips('silent', media.H264, False, 4000)
+        cues = [(2 * n + start, 2 * n + end) for n in range(3) for start, end in ((0.2, 0.9), (1.1, 1.7))]
+        chapters = [(f'C{n}.{i}', 2 * n + start, 2 * n + end) for n in range(3)
+                    for i, (start, end) in enumerate(((0, 0.5), (0.5, 1.5), (1.5, 2)))]
+        for extension in ('.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                output, text = self.join(clips, f'text-trim{extension}', [{'start': '1', 'end': '3'}] * 3)
+                self.assertIn('lined up and checked at the start of each of 3 section(s)', text)
+                self.check_text(output, cues, chapters)
+
+    def test_subtitles_follow_trimmed_hevc_sections_with_sound(self):
+        clips = self.text_clips('hevc-text', media.HEVC, True, None)
+        output, text = self.join(clips, 'text-hevc.mp4', [{'start': '1', 'end': '3'}] * 3)
+        self.assertIn('lined up and checked at the start of each of 3 section(s)', text)
+        # Sections are cut to whole pictures, so each starts where the pictures before it end.
+        with Path(output).open('rb') as file:
+            movie = worker.library.mp4_movie_index(file)[2]
+        scale = worker.mp4_edits._timed(dict(movie)[b'mvhd'])[0]
+        video = next(boxes for _, handler, boxes in worker.mp4_edits._tracks(movie) if handler == b'vide')
+        starts, at = [], 0
+        for duration, _ in worker.mp4_edits._edits(video):
+            starts.append(at / scale)
+            at += duration
+        tables = [worker.read_clip_packets(clip) for clip in clips]
+        cues = []
+        for start, table in zip(starts, tables):
+            _, begin, _ = worker.plan_clip_trim(table, 0, Fraction(1), Fraction(3), quicktime=True)
+            cues += [(start + cue / 1000 - float(begin), start + end / 1000 - float(begin))
+                     for cue, end in self.CUES if cue / 1000 >= float(begin) and end / 1000 <= 3]
+        self.check_text(output, cues, [])
+
+    def test_chapters_that_cannot_be_checked_fall_back_to_the_plain_export(self):
+        clips = self.text_clips('refused', media.H264, True, 4021)
+        with patch.object(worker.mp4_edits, 'retime_nero', side_effect=lambda box, moved: box):
+            reason = self.refused(clips, 'refused.mp4')
+        self.assertIn('the chapter list in the movie is not where the pictures moved it', reason)
 
     def test_other_sound_across_a_join_point_is_still_refused(self):
         clips = [media.make_clip(self.folder / f'eac3-{n}.mp4', media.H264, n, codec='eac3') for n in range(2)]

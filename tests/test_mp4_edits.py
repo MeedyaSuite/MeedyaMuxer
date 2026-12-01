@@ -5,6 +5,7 @@
 
 The lead-in tests use video alone; joins with sound are measured in test_joining.py.
 """
+import copy
 from fractions import Fraction
 import json
 from pathlib import Path
@@ -322,16 +323,63 @@ class MediaTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, 'planned sound'):
                 mp4_edits.verify_join_edits(source, bad, plan, sections, FFPROBE)
 
-    def test_text_tracks_are_refused(self):
+    def test_subtitles_move_with_the_pictures(self):
         with tempfile.TemporaryDirectory() as folder:
             source = self.make(folder, 't.mp4')
             cues = Path(folder, 'c.srt')
-            cues.write_text('1\n00:00:01,000 --> 00:00:02,000\nWords\n', encoding='utf-8')
+            cues.write_text('1\n00:00:01,000 --> 00:00:02,000\nWords\n\n2\n00:00:03,000 --> 00:00:04,000\nMore\n',
+                            encoding='utf-8')
             titled = Path(folder, 'titled.mp4')
             subprocess.run([FFMPEG, '-v', 'error', '-i', str(source), '-i', str(cues), '-map', '0', '-map', '1',
                             '-c', 'copy', '-c:s', 'mov_text', str(titled)], check=True)
-            with self.assertRaisesRegex(ValueError, 'cannot be re-timed yet'):
-                mp4_edits.write_join_edits(titled, Path(folder, 'o.mp4'), self.sections((150, 0)))
+            sections = self.sections((150, 0))
+            output = Path(folder, 'o.mp4')
+            plan = mp4_edits.write_join_edits(titled, output, sections)
+            mp4_edits.verify_join_edits(titled, output, plan, sections, FFPROBE)
+            # A written file whose subtitle times are not the pictures' is refused.
+            moved = copy.deepcopy(plan)
+            timing = next(iter(moved['text'].values()))
+            durations = [each for count, each in timing['runs'] for _ in range(count)]
+            shift = timing['rate'] // 100
+            durations[0] += shift
+            durations[1] -= shift
+            timing['runs'] = [(1, each) for each in durations]
+            bad = Path(folder, 'bad.mp4')
+            with patch.object(mp4_edits, 'plan_join_edits', return_value=moved):
+                mp4_edits.write_join_edits(titled, bad, sections)
+            with self.assertRaisesRegex(ValueError, 'subtitles are not where'):
+                mp4_edits.verify_join_edits(titled, bad, moved, sections, FFPROBE)
+
+    def test_a_track_that_cannot_be_retimed_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = self.make(folder, 't.mp4')
+            timed = Path(folder, 'timed.mov')
+            subprocess.run([FFMPEG, '-v', 'error', '-i', str(source), '-c', 'copy', '-timecode', '01:00:00:00',
+                            str(timed)], check=True)
+            with self.assertRaisesRegex(ValueError, 'a track that cannot be re-timed'):
+                mp4_edits.write_join_edits(timed, Path(folder, 'o.mov'), self.sections((150, 0)))
+
+
+class RetimeTests(unittest.TestCase):
+    # Two sections of 4 s whose pictures start at 0.05 s and 4.10 s before the edits.
+    SECTIONS = [(Fraction('0.05'), Fraction(0), Fraction(4)), (Fraction('4.10'), Fraction(4), Fraction(4))]
+
+    def test_times_follow_their_section_and_hidden_ones_go_to_the_next(self):
+        moved = mp4_edits.visible_map(self.SECTIONS)
+        for old, new in (('0', '0'), ('0.05', '0'), ('1.05', '1'), ('4.05', '4'), ('4.075', '4'), ('4.10', '4'),
+                         ('5.10', '5'), ('8.10', '8'), ('9', '8')):
+            self.assertEqual(moved(Fraction(old)), Fraction(new), old)
+
+    def test_the_chapter_list_is_moved_and_the_later_of_two_stays(self):
+        def listed(*entries):
+            return (bytes([1, 0, 0, 0, 0, 0, 0, 0, len(entries)])
+                    + b''.join(struct.pack('>QB', start, len(title)) + title for start, title in entries))
+
+        box = listed((500_000, b'one'), (40_600_000, b'hidden'), (41_000_000, b'two'), (51_000_000, b'three'))
+        moved = mp4_edits.retime_nero(box, mp4_edits.visible_map(self.SECTIONS))
+        self.assertEqual(moved, listed((0, b'one'), (40_000_000, b'two'), (50_000_000, b'three')))
+        with self.assertRaisesRegex(ValueError, 'cannot be read'):
+            mp4_edits.nero_chapters(box + b'x')
 
 
 if __name__ == '__main__':
