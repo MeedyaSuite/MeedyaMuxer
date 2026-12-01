@@ -172,6 +172,10 @@ Apple lookup needs no key. TheTVDB and TMDB need your own key, entered in **Sett
 
 Orientation, the setting that tells a player to turn or mirror the picture (as in video from a phone held upright), is kept when files are copied or joined.
 
+### Cover pictures
+
+A remux keeps cover pictures in MKV, MP4 and MOV. MP4 and MOV show only the pictures to other players, so the app stores each picture's file name and description beside them and gives them back in a later remux. MP4 and MOV take JPEG, PNG and BMP covers; for any other kind, use MKV. Joining does not accept files with cover pictures.
+
 ### Audio files
 
 Audio can be saved to the formats below without re-encoding. Only suitable formats are offered, the original is always kept, and the summary names anything left out.

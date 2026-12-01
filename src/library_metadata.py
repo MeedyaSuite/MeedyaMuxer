@@ -530,6 +530,77 @@ def freeform(label, value, domain=b'org.meedyasuite.metadata'):
             box(b'name', bytes(4) + label.encode()) + data(value))
 
 
+# MP4 and MOV hold cover pictures without names, so the names are kept in this tag beside them.
+COVER_DETAILS_LABEL = 'Cover Attachments'
+COVER_TYPES = ((b'\xff\xd8', 13), (b'\x89PNG\r\n\x1a\n', 14), (b'BM', 27))
+
+
+def _cover_type(picture):
+    kind = next((kind for start, kind in COVER_TYPES if picture.startswith(start)), None)
+    if kind is None:
+        raise ValueError('MP4 and MOV cover pictures must be JPEG, PNG or BMP.')
+    return kind
+
+
+# Write every cover picture into a staged MP4 or MOV, with the name and description each one had.
+def write_mp4_covers(path, pictures, details):
+    with Path(path).open('r+b') as file:
+        offset, at_end, movie = mp4_movie_index(file)
+        if not at_end:
+            raise ValueError('Cover pictures require a staged tail movie index.')
+        wrappers = [index for index, (kind, _) in enumerate(movie) if kind == b'udta']
+        if len(wrappers) > 1:
+            raise ValueError('Multiple movie metadata containers need manual review.')
+        body = list(atoms(movie[wrappers[0]][1])) if wrappers else []
+        apple = [index for index, (kind, value) in enumerate(body)
+                 if kind == b'meta' and dict(atoms(value[4:])).get(b'hdlr', b'')[8:12] == b'mdir']
+        if len(apple) > 1:
+            raise ValueError('Ambiguous iTunes-style MP4 metadata.')
+        meta = (list(atoms(body[apple[0]][1][4:])) if apple
+                else [(b'hdlr', bytes(8) + b'mdirappl' + bytes(9)), (b'ilst', b'')])
+        record = [dict(entry, sha256=hashlib.sha256(picture).hexdigest())
+                  for picture, entry in zip(pictures, details)]
+        items = [(kind, value) for kind, value in atoms(dict(meta).get(b'ilst', b''))
+                 if kind != b'covr' and not (kind == b'----' and dict(atoms(value)).get(b'name', b'')[4:]
+                                             == COVER_DETAILS_LABEL.encode())]
+        items.append((b'covr', b''.join(data(picture, _cover_type(picture)) for picture in pictures)))
+        if any(details):
+            items.append((b'----', freeform(COVER_DETAILS_LABEL, json.dumps(record, ensure_ascii=False))))
+        meta = [(kind, value) for kind, value in meta if kind != b'ilst'] + [(b'ilst', encode_boxes(items))]
+        updated = b'meta', bytes(4) + encode_boxes(meta)
+        if apple:
+            body[apple[0]] = updated
+        else:
+            body.append(updated)
+        wrapper = b'udta', encode_boxes(body)
+        if wrappers:
+            movie[wrappers[0]] = wrapper
+        else:
+            movie.append(wrapper)
+        file.seek(offset)
+        file.write(box(b'moov', encode_boxes(movie)))
+        file.truncate()
+
+
+# The names and descriptions kept for the cover pictures, in picture order. Empty unless they still match.
+def mp4_cover_details(path):
+    with Path(path).open('rb') as file:
+        _, _, _, meta, _ = inspect_mp4(file)
+    pictures, record = [], []
+    for kind, value in atoms(dict(meta).get(b'ilst', b'')):
+        if kind == b'covr':
+            pictures += [entry[8:] for name, entry in atoms(value) if name == b'data']
+        elif kind == b'----':
+            item = dict(atoms(value))
+            if item.get(b'name', b'')[4:] == COVER_DETAILS_LABEL.encode():
+                record = json.loads(item.get(b'data', b'')[8:].decode('utf-8'))
+    if (not isinstance(record, list) or len(record) != len(pictures)
+            or any(not isinstance(entry, dict) or entry.pop('sha256', None) != hashlib.sha256(picture).hexdigest()
+                   for entry, picture in zip(record, pictures))):
+        return []
+    return record
+
+
 # Locate the writable iTunes metadata list while preserving unrelated container metadata.
 def inspect_mp4(file):
     top = list(find_boxes(file, 0, file.seek(0, 2)))

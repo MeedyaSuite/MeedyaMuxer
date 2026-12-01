@@ -191,5 +191,62 @@ class JoinDateTests(GeneratedFileTests):
                 self.assertTrue(self.join(extension, True, merge).startswith('2019-03-04T05:06:07'))
 
 
+class CoverArtTests(GeneratedFileTests):
+    def source(self):
+        front = self.make('front.jpg', '-f', 'lavfi', '-i', 'testsrc=s=100x150', '-frames:v', '1')
+        small = self.make('small.png', '-f', 'lavfi', '-i', 'testsrc2=s=60x60', '-frames:v', '1')
+        movie = self.make('covers.mkv', *VIDEO, *SOUND, *PICTURE, '-c:a', 'aac',
+                          '-attach', front, '-metadata:s:t:0', 'mimetype=image/jpeg',
+                          '-metadata:s:t:0', 'filename=cover.jpg', '-metadata:s:t:0', 'title=Front cover',
+                          '-attach', small, '-metadata:s:t:1', 'mimetype=image/png',
+                          '-metadata:s:t:1', 'filename=small_cover.png')
+        return movie, [front.read_bytes(), small.read_bytes()]
+
+    def check(self, output, pictures):
+        covers = [stream for stream in worker.probe(output)['streams'] if stream['disposition'].get('attached_pic')]
+        self.assertEqual([worker.picture_bytes(output, stream['index']) for stream in covers], pictures)
+        tags = [worker.user_tags(stream) for stream in covers]
+        self.assertEqual([(entry.get('filename'), entry.get('title')) for entry in tags],
+                         [('cover.jpg', 'Front cover'), ('small_cover.png', None)])
+        self.assertEqual(len(worker.video_track_streams(worker.probe(output))), 1)
+        self.assertNotIn(worker.library.COVER_DETAILS_LABEL, worker.probe(output)['format'].get('tags', {}))
+
+    def test_cover_art_and_its_names_survive_every_remux(self):
+        source, pictures = self.source()
+        for extension in ('.mkv', '.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                output = self.folder / f'out{extension}'
+                worker.remux(source, output, lambda _: None)
+                self.check(output, pictures)
+
+    @unittest.skipUnless(shutil.which('qt-faststart'), 'qt-faststart is not installed')
+    def test_cover_art_returns_from_mp4(self):
+        source, pictures = self.source()
+        middle = self.folder / 'middle.mp4'
+        worker.remux(source, middle, lambda _: None)
+        for extension in ('.mp4', '.mov', '.mkv'):
+            output = self.folder / f'again{extension}'
+            worker.remux(middle, output, lambda _: None)
+            self.check(output, pictures)
+
+    def test_audio_export_keeps_the_name_of_a_single_cover(self):
+        front = self.make('front.jpg', '-f', 'lavfi', '-i', 'testsrc=s=100x150', '-frames:v', '1')
+        source = self.make('one.mkv', *VIDEO, *SOUND, *PICTURE, '-c:a', 'aac', '-attach', front,
+                           '-metadata:s:t:0', 'mimetype=image/jpeg', '-metadata:s:t:0', 'filename=cover.jpg')
+        middle, output = self.folder / 'one.mp4', self.folder / 'one.m4a'
+        worker.remux(source, middle, lambda _: None)
+        worker.export_audio(middle, output, lambda _: None)
+        cover, = [stream for stream in worker.probe(output)['streams'] if stream['codec_type'] == 'video']
+        self.assertEqual(worker.user_tags(cover)['filename'], 'cover.jpg')
+        self.assertEqual(worker.picture_bytes(output, cover['index']), front.read_bytes())
+
+    def test_a_cover_mp4_cannot_hold_is_refused(self):
+        movie = {'format': {'format_name': 'matroska,webm'}, 'streams': [
+            {'index': 0, 'codec_type': 'video', 'codec_name': 'webp', 'disposition': {'attached_pic': 1}}]}
+        with self.assertRaisesRegex(RuntimeError, 'Use MKV'):
+            worker.check_mux_compatibility(movie, '.mp4')
+        worker.check_mux_compatibility(movie, '.mkv')
+
+
 if __name__ == '__main__':
     unittest.main()

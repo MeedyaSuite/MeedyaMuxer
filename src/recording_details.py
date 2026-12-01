@@ -338,6 +338,29 @@ def _carried_with_audio(movie):
     return carried
 
 
+def cover_names(source):
+    """The detail names that stand for cover pictures, and how many pictures there are.
+
+    An MKV remux keeps those pictures, with their names, as attachments, so they are not lost there.
+    """
+    if not applies(source):
+        return set(), 0
+    try:
+        with Path(source).open('rb') as file:
+            meta = library.inspect_mp4(file)[3]
+        items = list(library.atoms(dict(meta).get(b'ilst', b'')))
+        pictures = sum(name == b'data' for kind, value in items if kind == b'covr'
+                       for name, _ in library.atoms(value))
+        free = [dict(library.atoms(value)).get(b'name', b'')[4:] for kind, value in items if kind == b'----']
+    except (OSError, ValueError, KeyError, struct.error):
+        return set(), 0
+    if not pictures:
+        return set(), 0
+    # Free-form tags share one name here, so it counts only when the cover names are the only such tag.
+    only_names = bool(free) and set(free) == {library.COVER_DETAILS_LABEL.encode()}
+    return {'covr'} | ({'----'} if only_names else set()), pictures
+
+
 def expected_loss(source, extension, audio_only=False):
     """What an output of this type is expected to lose, so that it can be asked about beforehand."""
     if not applies(source):
@@ -361,6 +384,8 @@ def expected_loss(source, extension, audio_only=False):
         if (audio_only and isinstance(place, int) and tracks[place][0] == b'vide'
                 or not exact and (place != 'movie' or key.lower() not in original)):
             names.add(_name(key))
+    if extension == '.mkv' and Path(source).suffix.lower() in plain_copy.FULL_INPUTS:
+        names -= cover_names(source)[0]
     return sorted(names)
 
 

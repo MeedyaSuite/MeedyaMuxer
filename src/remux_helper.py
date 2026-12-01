@@ -197,7 +197,42 @@ def probe(path):
                     flags['hearing_impaired'] = 1
             if track_id in track_metadata:
                 track.setdefault('tags', {}).update(track_metadata[track_id])
+        restore_cover_details(path, media)
     return media
+
+
+# Give MP4 and MOV cover pictures back the names and descriptions kept beside them.
+def restore_cover_details(path, media):
+    pictures = [track for track in media['streams'] if track.get('disposition', {}).get('attached_pic')]
+    if not pictures:
+        return
+    try:
+        details = library.mp4_cover_details(path)
+    except (OSError, KeyError, ValueError, struct.error):
+        LOG.info('Could not read cover picture names.', exc_info=True)
+        return
+    if len(details) != len(pictures):
+        return
+    for track, entry in zip(pictures, details):
+        track.setdefault('tags', {}).update({key: value for key, value in entry.items() if isinstance(value, str)})
+    tags = media.get('format', {}).get('tags', {})
+    for key in [key for key in tags if key.casefold() == library.COVER_DETAILS_LABEL.casefold()]:
+        del tags[key]
+
+
+PICTURE_TYPES = {'mjpeg': ('image/jpeg', '.jpg'), 'png': ('image/png', '.png'), 'gif': ('image/gif', '.gif'),
+                 'bmp': ('image/bmp', '.bmp'), 'webp': ('image/webp', '.webp'), 'tiff': ('image/tiff', '.tif')}
+QUICKTIME_PICTURES = {'mjpeg', 'png', 'bmp'}
+
+
+# Read one attached picture exactly as it is stored.
+def picture_bytes(source, index):
+    ffmpeg = tool('ffmpeg')
+    result = subprocess.run((ffmpeg, '-v', 'error', '-nostdin', '-i', str(source), '-map', f'0:{index}',
+                             '-frames:v', '1', '-c', 'copy', '-f', 'image2pipe', '-'), capture_output=True)
+    if result.returncode:
+        raise command_failure(ffmpeg, result.returncode, result.stderr.decode(errors='replace'))
+    return result.stdout
 
 
 # Hash encoded packets by stream to check copied media without decoding it.
@@ -544,6 +579,12 @@ def laced_packet_groups(path, indices):
     return groups
 
 
+# The streams a container stores as video tracks, which leaves out cover pictures.
+def video_track_streams(movie):
+    return [stream for stream in movie['streams'] if stream['codec_type'] == 'video'
+            and not stream.get('disposition', {}).get('attached_pic')]
+
+
 # Compare decoder configuration and presentation signals for copied video tracks.
 def verify_video_signals(source, destination, before, after, planned, expected):
     pairs = [(original, written) for (original, _, _), written in zip(planned, after['streams'])
@@ -563,8 +604,9 @@ def verify_video_signals(source, destination, before, after, planned, expected):
     if source_mkv and dest_mkv:
         old_signals = stereo_video.mkv_video_signals(source)
         new_signals = stereo_video.mkv_video_signals(destination)
-        source_video = [stream for stream in before['streams'] if stream['codec_type'] == 'video']
-        dest_video = [stream for stream in after['streams'] if stream['codec_type'] == 'video']
+        # Cover pictures are attachments in Matroska, not video tracks.
+        source_video = video_track_streams(before)
+        dest_video = video_track_streams(after)
         old_by_index = {stream['index']: signal for stream, signal in zip(source_video, old_signals)}
         new_by_index = {stream['index']: signal for stream, signal in zip(dest_video, new_signals)}
         if len(old_signals) != len(source_video) or len(new_signals) != len(dest_video):
@@ -638,7 +680,8 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False):
         blockers = [s for s in movie['streams'] if (
             s.get('codec_name') in unsupported and not (
                 pgs_sidecars and s.get('codec_name') in BITMAP_SUBTITLE_CODECS))
-            or s['codec_type'] == 'attachment']
+            or s['codec_type'] == 'attachment' or (s.get('disposition', {}).get('attached_pic')
+                                                   and s.get('codec_name') not in QUICKTIME_PICTURES)]
         if blockers:
             names = ', '.join(f'{s["index"]+1} ({s.get("codec_name", s["codec_type"])})' for s in blockers)
             raise RuntimeError(f'These tracks cannot be kept in {container}: {names}. Use MKV to retain them.')
@@ -865,12 +908,13 @@ detail_approval = {'accepted': set(), 'confirm': None}
 
 
 # Put a recording's device, place, camera and date details back, and never drop one without agreement.
-def keep_recording_details(source, output, report, also_lost=()):
+def keep_recording_details(source, output, report, also_lost=(), kept=()):
     if not recording_details.checked(source) and not also_lost:
         return
     try:
         recording_details.restore(source, output)
-        lost = recording_details.lost(source, output)
+        # `kept` names details the caller has already proved are held in another form.
+        lost = [name for name in recording_details.lost(source, output) if name not in kept]
     except (KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError) as error:
         LOG.warning('Recording details could not be read.', exc_info=True)
         lost = [UNREADABLE_DETAILS]
@@ -1050,6 +1094,10 @@ def export_audio(source, destination, report, update_progress=None):
             run(*recording_details.with_program_tags(
                 audio_export.command(tool('ffmpeg'), source, partial, before, extension), source, extension))
         if extension == '.m4a' and not spatial:
+            # FFmpeg copies the first cover picture without the name kept for it in MP4 and MOV.
+            covers = audio_export.cover_pictures(before)[:1]
+            if covers and source_type in audio_export.APPLE_SOURCES and user_tags(covers[0]):
+                library.write_mp4_covers(partial, [picture_bytes(source, covers[0]['index'])], [user_tags(covers[0])])
             mark_described_audio(partial, kept)
         written_roles = plain_copy.media_tracks(probe(partial))
         keep_recording_details(source, partial, report, [
@@ -1189,6 +1237,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                                   if stream['index'] not in excluded | replaced]),
                             extension, pgs_sidecars)
     source_streams = {stream['index']: stream for stream in before['streams']}
+    # Cover pictures are written separately: FFmpeg turns them into video tracks in MKV and drops them from MP4.
+    covers = [stream for stream in before['streams'] if stream.get('disposition', {}).get('attached_pic')
+              and stream['index'] not in excluded]
+    cover_indices = {stream['index'] for stream in covers}
     alac_replacements = alac_replacements or {}
     valid_replacements = alac_replacement_pairs(before)
     for slot, donor in alac_replacements.items():
@@ -1214,7 +1266,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     targets = {}
     for stream in (source_streams[index] for index in track_order or source_streams):
         stream_index = stream['index']
-        if stream_index in chapter_indices | pgs_indices | caption_indices | excluded:
+        if stream_index in chapter_indices | pgs_indices | caption_indices | excluded | cover_indices:
             continue
         action = aac_actions.get(stream_index)
         add_alac = stream_index in alac_tracks
@@ -1722,7 +1774,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                             if key in library.TRACK_METADATA_KEYS}
                 if metadata:
                     track_metadata[index] = metadata
-            rewrite_index = rewrite_fallbacks or track_characteristics or track_metadata or restore_stereo or audio_start_edits or restore_dovi
+            rewrite_index = rewrite_fallbacks or track_characteristics or track_metadata or restore_stereo or audio_start_edits or restore_dovi or covers
             faststart = tool('qt-faststart') if rewrite_index else None
             command.extend(('-movflags', '+use_metadata_tags' if rewrite_index else '+faststart+use_metadata_tags'))
             if before.get('chapters') and same_container(before, '.mkv'):
@@ -1737,6 +1789,23 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                 for item in stream.get('side_data_list', [])))
                      for stream in before['streams']):
                 command.extend(('-strict', 'unofficial'))
+        cover_pictures = []
+        for number, stream in enumerate(covers):
+            # They come last in the output, after every mapped track.
+            index = len(expected['streams'])
+            picture = picture_bytes(source, stream['index'])
+            tags = user_tags(stream)
+            if extension == '.mkv':
+                mimetype, suffix = PICTURE_TYPES.get(stream.get('codec_name'), ('application/octet-stream', ''))
+                tags.setdefault('filename', f'cover{f"-{number + 1}" if number else ""}{suffix}')
+                tags.setdefault('mimetype', mimetype)
+                attached = Path(stage) / f'cover-{number}'
+                attached.write_bytes(picture)
+                command.extend(('-attach', str(attached)))
+                for key, value in tags.items():
+                    command.extend((f'-metadata:s:{index}', f'{key}={value}'))
+            cover_pictures.append((picture, tags))
+            expected['streams'].append(dict(deepcopy(stream), index=index, tags=tags))
         if update_progress:
             duration = float(before['format'].get('duration') or 0)
             if report_statistics:
@@ -1796,6 +1865,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             records = {int(staged[position]['id'], 0): hdr_staged[original['index']]['record']
                        for position, (original, _, _) in enumerate(planned) if original['index'] in hdr_staged}
             hdr_metadata.set_mp4_dovi_boxes(partial, records)
+        if extension in QUICKTIME_EXTENSIONS and cover_pictures:
+            report(f'Writing {len(cover_pictures)} cover picture(s)…')
+            library.write_mp4_covers(partial, *map(list, zip(*cover_pictures)))
         if extension in QUICKTIME_EXTENSIONS and rewrite_index:
             report(f'Writing {len(links)} {extension[1:].upper()} fallback links and track characteristics…')
             finish_mp4_fallbacks(partial, links, faststart, track_characteristics,
@@ -1921,6 +1993,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             elif original['codec_type'] == 'audio' and (is_spatial_audio(original) or original['index'] in iamf_tracks):
                 if any(original.get(field) != written.get(field) for field in ('profile', 'extradata_hash')):
                     raise RuntimeError(f'Track {original["index"] + 1} changed its spatial codec configuration.')
+        for stream, written in zip(covers, tracks[len(tracks) - len(covers):]):
+            if not source_hash.get(stream['index']) or source_hash[stream['index']] != output_hash.get(written['index']):
+                raise RuntimeError(f'Cover picture on track {stream["index"] + 1} changed.')
         if not source_hash:
             raise RuntimeError('No input packets could be verified.')
         for (original, _, _), written in zip(planned, tracks):
@@ -2017,7 +2092,13 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 report('Skipping CEA generation because no timed-text tracks could be embedded.')
         if subtitle_origins is not None:
             order_quicktime_subtitles(partial, original_language, title_languages, subtitle_origins, report)
-        keep_recording_details(source, partial, report)
+        kept_details = set()
+        if extension == '.mkv' and covers:
+            # Every picture was compared above, so MP4 cover pictures are held as Matroska attachments.
+            names, pictures = recording_details.cover_names(source)
+            if pictures == len(covers):
+                kept_details = names
+        keep_recording_details(source, partial, report, kept=kept_details)
         if pgs_tracks or text_sidecars:
             sidecars = Path(stage) / 'subtitles'
             sidecars.mkdir()
@@ -3511,7 +3592,7 @@ def video_track_titles(path, movie):
 
 def analyze_movie_hdr(path, movie):
     """Analyse the HDR content of every motion video stream: {stream index: analysis dict}."""
-    videos = [stream for stream in movie['streams'] if stream['codec_type'] == 'video']
+    videos = video_track_streams(movie)
     signals = {}
     if same_container(movie, '.mkv'):
         try:
