@@ -501,6 +501,12 @@ Built 1 December 2026, not reviewed, version unchanged. The trim player shows ho
 
 Built 1 December 2026, not reviewed, version unchanged. An MKV join re-compresses the pictures from the chosen one to the next keyframe for suitable HEVC video and copies the rest. Every section is checked against its source before it is joined, and a section or join that fails starts at its keyframe. Pictures that carry data not yet copied (HDR10+, captions, Dolby Vision, HDR10 details on keyframes) start at the keyframe until P12. Tested on generated 320x180 clips only (8 and 10-bit, open groups of pictures, variable frame rate, rotated and mirrored, MP4, MOV and MKV sources, joined again, Stop during encoding at 1920x1080). Not done: playback, hardware players, real recordings, 4K, long runs, review.
 
+### Exact starts: re-compression in MP4 and MOV, the method chain and the settings (#65, packages P11b and P11c, D-072)
+
+[Design](plans/exact-starts.md) 4.11 and 4.4, with "As built (P11b and P11c)"
+
+Built 1 December 2026, not reviewed, version unchanged. An MP4 or MOV join starts a section between keyframes by lossless re-compression for suitable HEVC (also with B-frames), up to 250 pictures and about 2 GB of room, and otherwise by a hidden lead-in, then the keyframe start. A failed cut, check or join gives way to the next method, up to three attempts. The new file is checked with FFmpeg and with Apple's decoder against the source's own pictures. Settings, Joining (Automatic, Prefer hidden lead-in, Prefer re-compression, Always keyframe; MKV: Automatic or Always keyframe) and a Start method menu for one section in the trim player. Tested on generated 320x180 clips (8 and 10-bit, MP4 and MOV, from MP4 and MKV sources, the chain under injected failures, Stop with a real signal) and the trim player's rules against the worker's. Not done: playback, 4K, long runs, HDR, real recordings, clicking through the new Swift, review. D-049 picture-shape settings are P32 and P33.
+
 ### Files that hide pictures (#151, package P09b, D-067, D-068)
 
 [Design](plans/hidden-pictures.md), with "As built (P09b)"

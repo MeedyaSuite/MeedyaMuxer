@@ -117,6 +117,44 @@ private struct RemuxSettings: View {
     }
 }
 
+/// How sections that start between keyframes are started, for joins (docs/plans/exact-starts.md 4.11, D-050).
+private struct JoiningSettings: View {
+    @AppStorage(StartChoice.mp4Key) private var mp4 = "automatic"
+    @AppStorage(StartChoice.mkvKey) private var mkv = "automatic"
+
+    var body: some View {
+        Form {
+            Picker("Exact starts in MP4 and MOV", selection: $mp4) {
+                Text("Automatic (Recommended)").tag("automatic")
+                Text("Prefer hidden lead-in").tag("lead-in")
+                Text("Prefer re-compression").tag("recompress")
+                Text("Always start at a keyframe").tag("keyframe")
+            }
+            Text("A join can start a section on the exact frame you chose, even between keyframes. Automatic "
+                 + "re-compresses the few frames in between without any loss where it can, and otherwise hides a "
+                 + "lead-in. A hidden lead-in changes nothing in the pictures and plays exactly in Apple's players "
+                 + "and FFmpeg-based players, but VLC may show a frame of the hidden part. Re-compression plays "
+                 + "exactly in more players, and is slower and larger. A method that cannot be used for a section "
+                 + "gives way to the next, and the Run Log says so.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Picker("Exact starts in MKV", selection: $mkv) {
+                Text("Automatic (Recommended)").tag("automatic")
+                Text("Always start at a keyframe").tag("keyframe")
+            }
+            Text("In MKV a section between keyframes can be started exactly by re-compressing the frames in "
+                 + "between, for HEVC video. Applies to joins started after you change it. You can also choose a "
+                 + "method for one section in the player.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+}
+
 /// Lets the user select which track roles receive generated names by default.
 private struct TrackTitleSettings: View {
     @AppStorage(TrackTitleDefaults.video) private var video = false
@@ -351,6 +389,8 @@ private struct TrimTarget: Identifiable {
 private struct JoinRange: Equatable {
     var start = ""
     var end = ""
+    /// How this section is asked to start: "" for what Settings say, or "lead-in", "recompress" or "keyframe".
+    var method = ""
 }
 
 /// One audio track of a Joining clip that can be, or by its name already is, treated as Auro-3D.
@@ -2525,9 +2565,13 @@ final class Workflow: ObservableObject {
         let sources = clips.map(\.url)
         let trims = clips.map { clip -> [String: String] in
             let range = joinRanges[clip.id] ?? JoinRange()
-            return ["start": range.start, "end": range.end, "unit": joinUnit]
+            var trim = ["start": range.start, "end": range.end, "unit": joinUnit]
+            if !range.method.isEmpty { trim["method"] = range.method }
+            return trim
         }
         var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
+                                      "exactStarts": ["mp4": StartChoice.setting(forExtension: "mp4"),
+                                                      "mkv": StartChoice.setting(forExtension: "mkv")],
                                       "auro": clips.map { (joinAuro[$0.id] ?? [:]).keys.sorted() },
                                       "auroDetected": clips.map { auroDetected($0.url).sorted() },
                                       "auroUnchecked": clips.map { auroNotChecked($0.url).sorted() },
@@ -4053,6 +4097,8 @@ struct MacRemuxHelperApp: App {
                         if let start { workflow.joinRanges[clip, default: JoinRange()].start = start }
                         if let end { workflow.joinRanges[clip, default: JoinRange()].end = end }
                     },
+                    method: { workflow.joinRanges[$0]?.method ?? "" },
+                    chooseMethod: { clip, method in workflow.joinRanges[clip, default: JoinRange()].method = method },
                     done: { workflow.trimming = nil })
             }
             .overlay {
@@ -4501,6 +4547,7 @@ struct MacRemuxHelperApp: App {
         Settings {
             TabView {
                 RemuxSettings().tabItem { Label("Remuxing", systemImage: "arrow.triangle.swap") }
+                JoiningSettings().tabItem { Label("Joining", systemImage: "rectangle.stack") }
                 TrackTitleSettings().tabItem { Label("Track Titles", systemImage: "tag") }
                 SubtitleSettings().tabItem { Label("Subtitles", systemImage: "captions.bubble") }
                 AudioSettings().tabItem { Label("Audio", systemImage: "waveform") }

@@ -308,6 +308,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Ships alone:** yes.
 
 **P11b: re-compression in MP4 and MOV, and the method chain** (exact-starts step 5b)
+- **State (1 December 2026):** built and on, not reviewed (R4); decision D-072. Tests in `tests/test_recompression_mp4.py`; differences in exact-starts, "As built (P11b and P11c)". The bundled Apple helper already existed (`src/apple_decode_check.swift`, built by `BuildApp.command`), so no build change; the new check compares against a stream copy of the source's own packets. Not covered: playback, 4K, long runs, HDR and per-picture data (P12), real recordings.
 - **Issues:** #65, #72 (Apple decoding check); D-050.
 - **Files:**
   - `src/exact_starts.py`: the 4.11 rules, limits and the `method` override per section;
@@ -326,6 +327,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Ships alone:** with P11c.
 
 **P11c: settings and per-section choice of method**
+- **State (1 December 2026):** built, not reviewed (R4). Worker: `start_preference`, `exactStarts` and `trims[i].method`, notice S. Swift: `StartChoice`, the Start method menu, Settings → Joining; type-checked and compared with the worker by `test_trim_player.py`, not launched or clicked. The D-049 picture-shape settings are P32 and P33, not part of this package, and are not built.
 - **Issues:** #65; D-050.
 - **Files:** `src/MacRemuxHelperApp.swift` (Settings → Joining, the two settings), `src/TrimPlayer.swift` (the Start method menu and the per-method texts of 4.11), the job JSON (`trims[i].method`), `docs/USER_GUIDE.md` (the methods, player notes and settings), tests.
 - **Do:** exact-starts 4.11, "The user can change the choice" and "What the trim player says".

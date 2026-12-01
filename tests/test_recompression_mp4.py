@@ -7,11 +7,14 @@ its pictures of the sources' own files. Nothing is played. The media tests need 
 swiftc and are skipped without them.
 """
 from fractions import Fraction
+import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -207,6 +210,47 @@ class Mp4Tests(unittest.TestCase):
                     self.join([(first, 13, None), (second, 40, 83)], output)
                 self.assertFalse(output.exists())
                 self.assertEqual(list(first.parent.glob('.meedya-*')), [])
+
+    def test_stop_during_encoding_in_mp4_ends_the_encoder_and_leaves_nothing(self):
+        import media_fixtures as media
+        with tempfile.TemporaryDirectory() as held:
+            folder = Path(held).resolve()
+            source = folder / 'long.mp4'
+            subprocess.run([media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
+                            'testsrc2=s=1920x1080:r=25:d=12', '-vf', 'format=yuv420p', '-c:v', 'libx265', '-preset',
+                            'ultrafast', '-x265-params', 'log-level=none:keyint=290:min-keyint=290:scenecut=0',
+                            '-tag:v', 'hvc1', source], check=True, capture_output=True, timeout=120)
+            home, out = folder / 'home', folder / 'out'
+            home.mkdir()
+            out.mkdir()
+            job = {'sources': [str(source)], 'destination': str(out / 'joined.mp4'),
+                   'trims': [{'start': '2', 'unit': 'frames'}], 'exactStarts': {'mp4': 'recompress'}}
+            printed = folder / 'printed.txt'
+            with printed.open('w') as log:
+                process = subprocess.Popen([sys.executable, '-B', str(Path(worker.__file__)), '--join',
+                                            json.dumps(job)], stdout=log, stderr=subprocess.STDOUT,
+                                           env=dict(os.environ, HOME=str(home)), start_new_session=True)
+            try:
+                encoder, deadline = None, time.monotonic() + 120
+                while encoder is None and time.monotonic() < deadline and process.poll() is None:
+                    found = subprocess.run(['/usr/bin/pgrep', '-g', str(process.pid), '-f', 'c:v libx265'],
+                                           capture_output=True, text=True).stdout.split()
+                    encoder = int(found[0]) if found else None
+                    time.sleep(0.05)
+                self.assertIsNotNone(encoder, printed.read_text()[-2000:])
+                time.sleep(0.5)
+                os.kill(process.pid, signal.SIGTERM)
+                status = process.wait(timeout=60)
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+            self.assertEqual(status, 130, printed.read_text()[-2000:])
+            with self.assertRaises(ProcessLookupError):
+                os.kill(encoder, 0)
+            self.assertEqual(subprocess.run(['/usr/bin/pgrep', '-g', str(process.pid)],
+                                            capture_output=True).stdout, b'')
+            self.assertEqual(list(out.iterdir()), [])
 
     def test_settings_and_a_sections_own_choice_change_the_method(self):
         first, second, _ = self.clips('asked', extra=':bframes=0')

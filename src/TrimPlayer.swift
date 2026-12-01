@@ -70,6 +70,31 @@ final class HelperGroup: @unchecked Sendable {
     deinit { end() }
 }
 
+/// How the user asked sections to start: in Settings, for MP4 and MOV and for MKV, and for one section in the
+/// player. A stored value that is missing means "automatic" (src/exact_starts.py, docs/plans/exact-starts.md 4.11).
+enum StartChoice {
+    static let mp4Key = "exactStartsMP4"
+    static let mkvKey = "exactStartsMKV"
+    static let all = ["automatic", "lead-in", "recompress", "keyframe"]
+
+    /// The name a person reads for a choice.
+    static func title(_ choice: String) -> String {
+        switch choice {
+        case "lead-in": return "Hidden lead-in"
+        case "recompress": return "Re-compression"
+        case "keyframe": return "Keyframe start"
+        default: return "Automatic"
+        }
+    }
+
+    /// The setting for a kind of output file.
+    static func setting(forExtension kind: String) -> String {
+        let key = ["mp4", "mov"].contains(kind.lowercased()) ? mp4Key : mkvKey
+        let stored = UserDefaults.standard.string(forKey: key) ?? "automatic"
+        return all.contains(stored) ? stored : "automatic"
+    }
+}
+
 /// What the choice of how a section starts depends on, as far as the player can read it.
 struct VideoFacts {
     var codec = ""
@@ -789,6 +814,9 @@ struct TrimPlayerView: View {
     let destinationExtension: String
     let values: (UUID) -> (start: String, end: String)
     let apply: (UUID, String?, String?) -> Void
+    /// The start method asked for this section ("" for the setting's), and a way to change it.
+    var method: (UUID) -> String = { _ in "" }
+    var chooseMethod: (UUID, String) -> Void = { _, _ in }
     let done: () -> Void
 
     @StateObject private var model = TrimModel()
@@ -910,8 +938,10 @@ struct TrimPlayerView: View {
     /// What the join will really keep, as frames and times, with a way to make an inexact start exact.
     @ViewBuilder
     private func cutSummary(_ timeline: ClipTimeline, start: Double?, end: Double?) -> some View {
+        let own = method(selected)
+        let asked = own.isEmpty ? StartChoice.setting(forExtension: destinationExtension) : own
         let method = timeline.startMethod(start: start, end: end, destinationExtension: destinationExtension,
-                                          later: position > 0)
+                                          later: position > 0, prefer: asked)
         // The same allowance as startMethod's, for the difference between a typed time and a picture's own.
         let wanted = start.map { timeline.frame(atOrBefore: $0 + 0.0005) } ?? 0
         // A section with an exact start is seen from the chosen picture.
@@ -926,6 +956,7 @@ struct TrimPlayerView: View {
         if let exact {
             Text(exact).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
+        startMenu(timeline, start: start, end: end, current: method)
         if first == wanted && last == wantedLast {
             if exact == nil {
                 Text("Exactly the frames you chose, without re-encoding.").font(.caption).foregroundStyle(.secondary)
@@ -948,6 +979,31 @@ struct TrimPlayerView: View {
             if last != wantedLast {
                 Text("This video stores pictures out of order here, so the end is \(last - wantedLast) frame(s) later.")
                     .font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    /// The "Start method" menu: Automatic, and each method that can be used for this cut as it stands.
+    @ViewBuilder
+    private func startMenu(_ timeline: ClipTimeline, start: Double?, end: Double?, current: StartMethod) -> some View {
+        if case .copy = current {} else {
+            let usable = StartChoice.all.filter { name in
+                if name == "automatic" { return true }
+                let found = timeline.startMethod(start: start, end: end, destinationExtension: destinationExtension,
+                                                 later: position > 0, prefer: name)
+                switch (name, found) {
+                case ("lead-in", .leadIn), ("recompress", .recompress), ("keyframe", .keyframe): return true
+                default: return false
+                }
+            }
+            HStack {
+                Picker("Start method", selection: Binding(get: { method(selected) },
+                                                          set: { chooseMethod(selected, $0) })) {
+                    Text("Automatic (from Settings)").tag("")
+                    ForEach(usable.filter { $0 != "automatic" }, id: \.self) { Text(StartChoice.title($0)).tag($0) }
+                }
+                .frame(maxWidth: 340)
+                Text("For this section only.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
