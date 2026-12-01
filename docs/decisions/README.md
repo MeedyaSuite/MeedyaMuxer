@@ -101,3 +101,4 @@ machine-detectable:
 | [D-056](056-chapter-gaps-in-mp4-and-mov.md) | 2026-12-01 | MP4 and MOV chapter gaps are closed and reported | in force |
 | [D-057](057-closing-chapter-gaps-is-logged-not-asked.md) | 2026-12-01 | Closing chapter gaps for MP4 and MOV is logged, not asked | in force |
 | [D-058](058-mkv-remux-keeps-editions-and-advanced-features.md) | 2026-12-01 | An MKV to MKV remux keeps editions and all other advanced features | in force |
+| [D-059](059-include-mkvtoolnix-prefer-installed.md) | 2026-12-01 | MKVToolNix is included in the app; a newer installed copy is preferred | in force |
