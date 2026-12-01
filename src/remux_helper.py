@@ -1303,6 +1303,29 @@ def check_uneven_output(source_tracks, output):
                                'the source. Nothing was saved.')
 
 
+# What Apple's copy of a file with spatial audio did not carry over: each audio track's language (the three-letter
+# code and a regional one such as en-GB) and the chapter list. Measured on generated files, it keeps both (P18); this
+# proves it for each file and names anything missing, so that D-032 can ask the user.
+def apple_copy_losses(source, before, partial, after):
+    lost = []
+    old_audio = [stream for stream in before['streams'] if stream['codec_type'] == 'audio']
+    new_audio = [stream for stream in after['streams'] if stream['codec_type'] == 'audio']
+    old_regional, new_regional = source_title_languages(source, before), source_title_languages(partial, after)
+    for number, (old, new) in enumerate(zip(old_audio, new_audio), 1):
+        if user_tags(old).get('language', 'und') != user_tags(new).get('language', 'und'):
+            lost.append(f'the language of audio track {number}')
+        elif old_regional.get(old['index']) != new_regional.get(new['index']):
+            lost.append(f'the regional language of audio track {number}')
+
+    def chapter_list(movie):
+        return [(round(Fraction(chapter['start_time']), 2), user_tags(chapter).get('title', ''))
+                for chapter in movie.get('chapters', [])]
+
+    if chapter_list(before) != chapter_list(after):
+        lost.append('the chapters')
+    return lost
+
+
 # Copy every track of a file with Apple spatial audio into MOV or MP4 using macOS, then prove nothing changed.
 def copy_spatial_movie(source, destination, report, update_progress=None):
     source, destination = Path(source).resolve(), Path(destination)
@@ -1325,6 +1348,8 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
             report('Copying every track with macOS, which keeps Apple spatial audio and timed data…')
             run(apple_audio_copy(), 'copy', str(source), str(partial), 'all')
         keep_recording_details(source, partial, report)
+        agree_to_losses(apple_copy_losses(source, before, partial, probe(partial)), report,
+                        'Choose another output, or agree to leave these out.')
         if update_progress:
             update_progress(0.6)
         report('Verifying every track, link and packet…')
@@ -1511,7 +1536,10 @@ def export_audio(source, destination, report, update_progress=None):
         if lost := audio_export.lost_tags(before, written, extension, source_type):
             report(f'These tags are not in the new file: {", ".join(lost)}.')
         if spatial:
-            report('macOS may not keep track languages, default choices or QuickTime chapters. Check the new file.')
+            lost = apple_copy_losses(source, before, partial, written)
+            agree_to_losses(lost, report, 'Choose MOV or MP4 to keep a complete copy.')
+            if not lost:
+                report('Track languages and chapters were checked in the new file.')
         with job_control.unstoppable():
             library.publish_file(partial, destination)
     return f'Saved and verified {len(kept)} audio track(s) without re-encoding.\n{destination}'

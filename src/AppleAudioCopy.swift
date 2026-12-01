@@ -2,7 +2,7 @@
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
 // Usage:
-//   AppleAudioCopy copy <source> <destination> audio   copies the audio tracks and the timed data not tied to the picture
+//   AppleAudioCopy copy <source> <destination> audio   copies the audio tracks, the chapter list and the timed data not tied to the picture
 //   AppleAudioCopy copy <source> <destination> all     copies every track
 //   AppleAudioCopy decode <file>                       checks that every audio track decodes from start to end
 // A destination ending in .mov is written as QuickTime. Any other name holds MPEG-4 data.
@@ -63,6 +63,14 @@ struct AppleAudioCopy {
         let audio = tracks.filter { $0.mediaType == .audio }
         let pictureIDs = Set(tracks.filter { $0.mediaType == .video }.map(\.trackID))
         var result = audio
+        // The chapter list belongs to the file, whichever track points to it, so a sound-only copy keeps it too (P18).
+        var chapterIDs = Set<CMPersistentTrackID>()
+        for track in tracks {
+            for target in try await track.loadAssociatedTracks(ofType: .chapterList) { chapterIDs.insert(target.trackID) }
+        }
+        for track in tracks where chapterIDs.contains(track.trackID) && !result.contains(where: { $0.trackID == track.trackID }) {
+            result.append(track)
+        }
         for track in tracks where track.mediaType == .metadata {
             var aboutPicture = false
             for kind in try await track.load(.availableTrackAssociationTypes) {

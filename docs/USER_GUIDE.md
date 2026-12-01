@@ -363,7 +363,7 @@ MP4 and MOV can state a file's creation date twice. MKV holds one: a second, dif
 
 ### Apple spatial audio and spatial video
 
-A recording with Apple spatial audio can go to MOV or MP4 as a complete copy, or to M4A for the sound only. Other formats are refused because the sound would not play. Spatial video keeps both views in MOV or MP4. Apple Immersive Video and the studio format ASAF are not supported.
+A recording with Apple spatial audio can go to MOV or MP4 as a complete copy, or to M4A for the sound only. Other formats are refused because the sound would not play. Apple's own copy keeps each sound track's language, including a regional one such as en-GB, and the chapters, also in the sound-only M4A. After every such copy the app reads the languages and chapters back, and if any is missing it names it and asks you to agree before saving. Spatial video keeps both views in MOV or MP4. Apple Immersive Video and the studio format ASAF are not supported.
 
 ## Stopping, notifications and logs
 

@@ -438,6 +438,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R5.
 - **After:** R2.
 - **Ships alone:** yes.
+- **State (1 December 2026):** built, not reviewed (R5), D-081. Measured with a generated first-order ambisonic APAC file (AVAssetWriter, `tests/apac_fixture.swift`) with language eng, en-GB and two chapters: Apple's copy kept the language and en-GB in every copy to M4A, MOV and MP4, and kept the chapters in a copy of every track, but left the chapter text track out of the sound-only copy (the M4A export). `AppleAudioCopy` now carries it. `apple_copy_losses` reads languages and chapters back after each copy and names what is missing (D-032). Not tested: real iPhone APAC, several audio tracks, player behaviour. Tests: `tests/test_apple_copy_details.py`.
 
 **P19: lesser findings, Python** (#72 items 2 to 6, #74 items 1 and 2)
 - **Issues:** #72, #74.

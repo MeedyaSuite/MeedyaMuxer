@@ -80,7 +80,10 @@ def plan(movie, extension, source_type=None):
         left_out.append('cover art')
     elif len(covers) > 1:
         left_out.append('all but the first cover picture')
-    if any(stream['codec_type'] not in {'video', 'audio', 'subtitle'} for stream in movie['streams']):
+    # The chapter list is kept in a text track of the movie, so that track is not left out.
+    chapters = movie.get('chapters') and extension == '.m4a'
+    if any(stream['codec_type'] not in {'video', 'audio', 'subtitle'}
+           and not (chapters and stream.get('codec_tag_string') in {'text', 'tx3g'}) for stream in movie['streams']):
         left_out.append('attachments and data tracks')
     return kept, left_out
 
