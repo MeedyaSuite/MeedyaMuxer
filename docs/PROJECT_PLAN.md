@@ -501,6 +501,20 @@ Opus review of builds 48–52: Joining to MKV dropped whole-file details unasked
 
 Ends are cut after the first stored picture where everything kept is shown before everything left out. On generated clips, a join of sections without B-frames matched the chosen frames picture for picture; B-frame H.264 and MPEG-2 kept 1 and 5 extra frames. Starts still need a keyframe. Open: re-encoding boundary pictures (needs a decision against D-002); staging uses up to four times the section sizes and could release intermediate files sooner.
 
+### Starting on any frame: experiment results
+
+[#34](https://github.com/MeedyaSuite/MacRemuxHelper/issues/34) · Decision D-037 · 1 December 2026
+
+Video only, on short HEVC excerpts (no reordered pictures, 4K) from two matching encodes, one seam starting two frames before a keyframe.
+
+| Method | FFmpeg decode | Apple frameworks (macOS 27.2) |
+|---|---|---|
+| Hidden lead-in: copy from the earlier keyframe, MP4 with a two-part edit list | all 205 frames identical | all identical; seeking correct |
+| Lossless re-compression (x265 lossless) of the 2 frames, in MKV | all identical, also with `-hwaccel videotoolbox` | not applicable (no MKV) |
+| The same in MP4 | identical when tagged `hev1`; wrong when `hvc1` | cannot decode at the seam |
+
+The two re-compressed 4K frames took 2.5 MB. Not tested: audio, IINA, VLC, H.264, MPEG-2, several seams, more than one sample description per MP4 track (which might let Apple decode the re-compressed seam). H.264 lossless needs the High 4:4:4 Predictive profile and MPEG-2 has no lossless mode, so lossless re-compression looks practical for HEVC only (not tested). Recommendation to the owner: hidden lead-in for MP4 and MOV; lossless re-compression for HEVC in MKV, offered only after playback checks; otherwise keyframe starts.
+
 ## Publish locally built GitHub releases
 
 Use a separate local archive build to preserve the FDK-enabled developer build. Version 0.5.0 marks the Joining workflow. Build with `./BuildApp.command --release`, verify the extracted signature and version, exercise the worker and AAC availability check, then publish the matching version from the approved pushed commit. The archive uses external FFmpeg and excludes the local FDK-enabled binary. See the [release instructions](../README.md#build-and-publish-a-github-release).
