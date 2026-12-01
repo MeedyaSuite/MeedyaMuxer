@@ -95,6 +95,14 @@ An MP4 or MOV file can carry an edit list, a short table telling players which s
 
 Other tools that copy into MKV, such as MKVToolNix, show the hidden pictures of any such file.
 
+Some files cut from a longer one begin with a few pictures that need earlier pictures which are no longer there. No player can show them, so they do not count as hidden.
+
+An edit list can also make a sound or subtitle track play several separate stretches, or play it at another speed, while hiding no picture. This app writes such sound in some MP4 and MOV joins (see **Sound at join points**), and some files edited in other apps have it. The app treats such a file in the same way:
+
+- **MP4** and **MOV** copy it with its own edit lists, so that it plays as it does now. Added or converted sound or subtitles are not possible for now.
+- **MKV** and **WebM** are refused, with nothing saved.
+- Joining cannot use such a file yet.
+
 ### Originals
 
 Originals are kept unless you choose otherwise:
@@ -121,7 +129,7 @@ The Run Log shows what was joined and the result of the checks. **Add Output to 
 
 ### Files that hide pictures in a join
 
-A clip whose edit list hides some of its stored pictures cannot be joined yet, whole or trimmed, into any output: what players skip would come back. Such a clip may come from an exact start made by this app, or from a trim in QuickTime Player, Photos or another app. The app names the clip and saves nothing. Join the original clips instead. To keep such a file as it is in another container, remux it to MP4 or MOV (see **Files that hide pictures** under Remuxing).
+A clip whose edit list hides some of its stored pictures cannot be joined yet, whole or trimmed, into any output: what players skip would come back. Such a clip may come from an exact start made by this app, or from a trim in QuickTime Player, Photos or another app. The same applies to a clip whose sound or subtitles play several separate stretches or at another speed, such as some MP4 and MOV files this app has joined. The app names the clip, gives the reason and saves nothing. Join the original clips instead. To keep such a file as it is in another container, remux it to MP4 or MOV (see **Files that hide pictures** under Remuxing).
 
 ### Parts of clips
 
@@ -192,7 +200,7 @@ AAC and most other compressed sound needs a short start-up stretch before the fi
 - **MP3** sound in MP4 or MOV files made this way is not played by Apple's players, and it is not played from the source MP4 clips by them either. Choose **MKV**, or check the file in the player you will use.
 - A clip's sound often ends a few thousandths of a second before its pictures, above all at 29.97, 23.976 and 59.94 pictures a second. The last picture of that clip then ends that much early, so that the next clip starts with its sound. That picture stays in the file, but it may be too brief to see. The Run Log names the clip and the time by which it ends early.
 - A clip whose sound stops a whole picture or more before its pictures do, or starts after them while the clip before has no sound left over to cover it, cannot be joined into MP4 or MOV. The app names the clip and suggests **MKV**. **PCM** clips whose sound ends even slightly early are refused too.
-- With two sound tracks that do not end together, such as AAC beside Dolby Digital, the pictures follow the track that ends first. A longer AAC track is lined up with edit lists (notes in the file that say which part of the sound to play), and the Run Log says so. Apple players, and players that follow the file's timing, keep that track in step, though FFmpeg-based players can lose about the first fiftieth of a second of it after a join. A player that plays sound as one continuous run could let it drift later, by up to the figure the Run Log gives. A longer track of any other kind stops the join.
+- With two sound tracks that do not end together, such as AAC beside Dolby Digital, the pictures follow the track that ends first. A longer AAC track is lined up with edit lists (notes in the file that say which part of the sound to play), and the Run Log says so. Apple players, and players that follow the file's timing, keep that track in step, though FFmpeg-based players can lose about the first fiftieth of a second of it after a join. A player that plays sound as one continuous run could let it drift later, by up to the figure the Run Log gives. For now, such a file cannot be used in another join or remuxed to MKV; it can be remuxed to MP4 or MOV. A longer track of any other kind stops the join.
 - Cut sections of MP3 or Dolby sound sampled below 48,000 times a second can run too far past their pictures. The join then stops and suggests **MKV**.
 - Before an MP4 or MOV join is saved, the app checks the finished file. If a check fails, nothing is saved and the app suggests **MKV**.
 - A single clip on its own, with no join and no hidden pictures, is saved with its AAC sound lined up with its pictures. Other sound stays where the export put it, and the file is saved only if that is within half a picture.

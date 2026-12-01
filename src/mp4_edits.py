@@ -18,6 +18,7 @@ from collections import Counter
 from fractions import Fraction
 import json
 import math
+import os
 import shutil
 import struct
 import subprocess
@@ -92,9 +93,36 @@ def _runs(table):
         yield count, struct.unpack_from(value, table, 12 + 8 * number)[0]
 
 
+def sample_count(table):
+    """How many samples a track's sample-size table lists, or None when it has no such table. Raises ValueError for
+    a table too short for the number it gives.
+    """
+    if box := table.get(b'stsz'):
+        uniform, count = struct.unpack_from('>II', box, 4)
+        bits = 0 if uniform else 32
+    elif box := table.get(b'stz2'):
+        bits, count = box[7], struct.unpack_from('>I', box, 8)[0]
+    else:
+        return None
+    if count * bits > 8 * (len(box) - 12):
+        raise ValueError('The table of sample sizes is shorter than it says.')
+    return count
+
+
+def _check_counts(table, kinds=(b'stts', b'ctts')):
+    """Raise ValueError unless each timing table covers as many samples as the size table lists. This is checked
+    before any table is expanded, so that a damaged one cannot ask for billions of entries.
+    """
+    count = sample_count(table)
+    for kind in kinds:
+        if count is not None and kind in table and sum(number for number, _ in _runs(table[kind])) != count:
+            raise ValueError('The video track timing tables disagree.')
+
+
 def sample_times(track):
     """[(display time, duration)] of every sample, in stored order and the media's own ticks."""
     table = _children(_children(_children(track[b'mdia'])[b'minf'])[b'stbl'])
+    _check_counts(table)
     decode, times = 0, []
     for count, duration in _runs(table[b'stts']):
         for _ in range(count):
@@ -250,6 +278,8 @@ def text_samples(track):
         raise ValueError('A subtitle or chapter track has sample tables that cannot be re-timed')
     sizes = table[b'stsz']
     uniform, count = struct.unpack_from('>II', sizes, 4)
+    if sum(number for number, _ in _runs(table[b'stts'])) != count:
+        raise ValueError('The tables of a subtitle or chapter track disagree')
     sizes = [uniform] * count if uniform else list(struct.unpack_from(f'>{count}I', sizes, 12))
     durations = [duration for number, duration in _runs(table[b'stts']) for _ in range(number)]
     wide = b'co64' in table
@@ -1383,11 +1413,138 @@ def _fragments_hide(path, movie, number, entries, movie_scale):
     return earliest is None or media > earliest
 
 
+# The formats of a sample description for HEVC and for H.264 video.
+HEVC_FORMATS = {b'hvc1', b'hev1', b'dvh1', b'dvhe'}
+H264_FORMATS = {b'avc1', b'avc3', b'dva1', b'dvav'}
+# HEVC picture types that nothing can decode when decoding starts at the keyframe they follow (RASL).
+HEVC_SKIPPED_LEADING = {8, 9}
+H264_RESTART = 5
+
+
+def _sample_places(table, wanted):
+    """{sample number: (place in the file, size)} of the wanted samples, counted from 0."""
+    sizes = table[b'stsz']
+    uniform = struct.unpack_from('>I', sizes, 4)[0]
+    size = lambda number: uniform or struct.unpack_from('>I', sizes, 12 + 4 * number)[0]
+    wide = b'co64' in table
+    chunks = table[b'co64' if wide else b'stco']
+    count = struct.unpack_from('>I', chunks, 4)[0]
+    runs = [struct.unpack_from('>III', table[b'stsc'], 8 + 12 * number)
+            for number in range(struct.unpack_from('>I', table[b'stsc'], 4)[0])]
+    result, number, last = {}, 0, max(wanted)
+    for position, (first, per_chunk, _) in enumerate(runs):
+        following = runs[position + 1][0] if position + 1 < len(runs) else count + 1
+        for chunk in range(first, following):
+            place = struct.unpack_from('>Q' if wide else '>I', chunks, 8 + (8 if wide else 4) * (chunk - 1))[0]
+            for _ in range(per_chunk):
+                if number > last:
+                    return result
+                if number in wanted:
+                    result[number] = place, size(number)
+                place += size(number)
+                number += 1
+    return result
+
+
+def _unit_types(data, length_size, kind):
+    """The types of the units of one H.264 or HEVC sample, each of which follows its length."""
+    at = 0
+    while at + length_size < len(data):
+        length = int.from_bytes(data[at:at + length_size], 'big')
+        if length <= 0:
+            return
+        head = data[at + length_size]
+        yield head & 0x1F if kind == 'h264' else head >> 1 & 0x3F
+        at += length_size + length
+
+
+# What an esds box calls MPEG-4 Part 2 video.
+MPEG4_VISUAL = 0x20
+
+
+def _object_type(esds):
+    """The kind of stream an esds box describes, or None."""
+    at = 4
+    while at + 2 <= len(esds):
+        tag = esds[at]
+        at += 1
+        # A descriptor's length takes one byte for each seven bits.
+        while at < len(esds) - 1 and esds[at] & 0x80:
+            at += 1
+        at += 1
+        if tag == 4:
+            return esds[at] if at < len(esds) else None
+        if tag != 3 or at + 3 > len(esds):
+            return None
+        flags = esds[at + 2]
+        at += 3 + (2 if flags & 0x80 else 0)
+        if flags & 0x40:
+            at += 1 + esds[at]
+        at += 2 if flags & 0x20 else 0
+    return None
+
+
+def _undecodable_leading(path, boxes, times):
+    """The numbers of the pictures that are stored after the first stored picture, a keyframe, but shown before it,
+    and that cannot be decoded because they need pictures from before that keyframe (an "open GOP" cut). No player
+    shows them, whatever the edit list says. Empty when that cannot be told.
+    """
+    table = _table(boxes)
+    listed = [table[kind] for kind in (b'stss', b'stps') if kind in table]
+    syncs = {number - 1 for box in listed
+             for number in struct.unpack_from(f'>{struct.unpack_from(">I", box, 4)[0]}I', box, 8)}
+    if not times or b'stss' in table and 0 not in syncs:
+        return set()
+    following = min((number for number in syncs if number), default=len(times))
+    leading = [number for number in range(1, following) if times[number][0] < times[0][0]]
+    if not leading or b'stsz' not in table:
+        return set()
+    entry = table[b'stsd'][8:]
+    form = entry[4:8]
+    places = _sample_places(table, {0, *leading})
+    with open(path, 'rb') as file:
+        def sample(number):
+            place, size = places[number]
+            file.seek(place)
+            return file.read(size)
+
+        if form in HEVC_FORMATS or form in H264_FORMATS:
+            kind = 'hevc' if form in HEVC_FORMATS else 'h264'
+            # The visual sample description holds 78 bytes before its own boxes.
+            setup = dict(library.atoms(entry[8 + 78:struct.unpack_from('>I', entry)[0]]))
+            length_size = (setup[b'hvcC'][21] if kind == 'hevc' else setup[b'avcC'][4]) % 4 + 1
+            if kind == 'h264':
+                # Nothing after a restart picture (IDR) can need a picture from before it.
+                if H264_RESTART in _unit_types(sample(0), length_size, kind):
+                    return set()
+                return set(leading)
+            result = set()
+            for number in leading:
+                types = [unit for unit in _unit_types(sample(number), length_size, kind) if unit < 32]
+                if types and all(unit in HEVC_SKIPPED_LEADING for unit in types):
+                    result.add(number)
+            return result
+        # MPEG-2 and MPEG-4 Part 2 say in a group header whether the pictures before its first keyframe stand alone:
+        # the header's start code, where the flags are after it, and the "closed" and "broken" bits.
+        first = sample(0)
+        headers = [(b'\x00\x00\x01\xb8', 7, 0x40, 0x20)]
+        if form == b'mp4v':
+            setup = dict(library.atoms(entry[8 + 78:struct.unpack_from('>I', entry)[0]]))
+            if _object_type(setup.get(b'esds', b'')) == MPEG4_VISUAL:
+                headers = [(b'\x00\x00\x01\xb3', 6, 0x20, 0x10)]
+        for code, place, closed, broken in headers:
+            at = first.find(code)
+            if at >= 0 and len(first) > at + place:
+                flags = first[at + place]
+                return set(leading) if flags & broken or not flags & closed else set()
+    return set()
+
+
 def hidden_pictures(path):
     """What each video track of an MP4, M4V, MOV, 3GP or 3G2 file keeps from view, read from its index alone.
 
-    Returns, for each video track, {track (its number among the file's tracks), pictures (stored), hidden (pictures
-    that no edit shows at all), stretches (edits that play pictures), speed_change, unknown (a fragmented file whose
+    Returns, for each video track, {track (its number among the file's tracks), kind ('video'), pictures (stored),
+    hidden (pictures that no edit shows at all, apart from leading pictures that nothing can decode), stretches (edits that play pictures), speed_change, unknown (a fragmented file whose
     hidden pictures cannot be counted), edits [(seconds, media time in seconds or -1, speed)]}. A file of another
     kind gives an empty list. Raises ValueError, KeyError, IndexError or struct.error for a damaged index.
     """
@@ -1397,16 +1554,23 @@ def hidden_pictures(path):
     movie_scale = _timed(dict(movie)[b'mvhd'])[0]
     tracks = _tracks(movie)
     chapters = _chapter_pictures(tracks)
+    size = os.path.getsize(path)
     result = []
     for number, (_, handler, boxes) in enumerate(tracks):
         if handler != b'vide' or _track_number(boxes) in chapters:
             continue
         scale = _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]
+        if not movie_scale or not scale:
+            raise ValueError('A clock in the movie index is zero.')
+        count = sample_count(_table(boxes))
+        if count is None or count > size:
+            raise ValueError('The file cannot hold the number of pictures its index lists.')
         entries = edit_entries(boxes)
         real = [entry for entry in entries if entry[1] != -1]
         fragmented = b'mvex' in dict(movie)
         times = sample_times(boxes)
-        hidden, unknown = 0, False
+        unknown = False
+        unshown = []
         if fragmented and _fragments_hide(path, movie, _track_number(boxes), entries, movie_scale):
             unknown = True
         if real:
@@ -1416,15 +1580,22 @@ def hidden_pictures(path):
                       for duration, media, _ in real]
             if fragmented:
                 ranges = [(media, None) for media, _ in ranges]
-            for time, length in times:
+            for picture, (time, length) in enumerate(times):
                 last = time + max(length, 1)
                 if not any(last > begin and (end is None or time < end) for begin, end in ranges):
-                    hidden += 1
+                    unshown.append(picture)
         elif entries:
             # Only empty edits: nothing of the track is played.
-            hidden = len(times)
+            unshown = range(len(times))
+        hidden = len(unshown)
+        if real and hidden:
+            try:
+                hidden -= len(_undecodable_leading(path, boxes, times).intersection(unshown))
+            except (ValueError, KeyError, IndexError, struct.error):
+                # Their setup or places cannot be read, so they stay counted.
+                pass
         result.append({
-            'track': number, 'pictures': len(times), 'hidden': hidden, 'stretches': len(real),
+            'track': number, 'kind': 'video', 'pictures': len(times), 'hidden': hidden, 'stretches': len(real),
             'speed_change': any(rate != NORMAL_SPEED for _, _, rate in real), 'unknown': unknown,
             'edits': [(Fraction(duration, movie_scale), -1 if media == -1 else Fraction(media, scale), rate)
                       for duration, media, rate in entries]})
@@ -1434,6 +1605,45 @@ def hidden_pictures(path):
 def hides(track):
     """Whether one entry of hidden_pictures is a track that keeps something from view."""
     return bool(track['hidden'] or track['stretches'] > 1 or track['speed_change'] or track['unknown'])
+
+
+# What a track other than video holds, by its handler.
+TRACK_KINDS = {b'soun': 'sound', b'sbtl': 'subtitle', b'text': 'subtitle', b'subt': 'subtitle', b'clcp': 'subtitle'}
+
+
+def uneven_tracks(path):
+    """The tracks other than video whose edit lists play more than one stretch, or play at another speed (#160).
+
+    FFmpeg's copy of such a track does not keep it as the file plays it. A single stretch at normal speed, with or
+    without a wait before it, is not listed. Read from the movie index alone. Each entry is {track (its number among
+    the file's tracks), kind ('sound', 'subtitle' or 'other'), stretches, speed_change, unknown (the file is
+    fragmented), hidden (0), edits [(seconds, media time in seconds or -1, speed)]}. A file that is not MP4, M4V,
+    MOV or the like gives an empty list. Raises ValueError, KeyError, IndexError or struct.error for a damaged index.
+    """
+    movie = read_movie(path)
+    if movie is None:
+        return []
+    tracks = _tracks(movie)
+    chapters = _chapter_pictures(tracks)
+    result = []
+    for number, (_, handler, boxes) in enumerate(tracks):
+        if handler == b'vide' or _track_number(boxes) in chapters:
+            continue
+        entries = edit_entries(boxes)
+        real = [entry for entry in entries if entry[1] != -1]
+        speed = any(rate != NORMAL_SPEED for _, _, rate in real)
+        if len(real) < 2 and not speed:
+            continue
+        movie_scale = _timed(dict(movie)[b'mvhd'])[0]
+        scale = _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]
+        if not movie_scale or not scale:
+            raise ValueError('A clock in the movie index is zero.')
+        result.append({
+            'track': number, 'kind': TRACK_KINDS.get(handler, 'other'), 'stretches': len(real),
+            'speed_change': speed, 'unknown': b'mvex' in dict(movie), 'hidden': 0,
+            'edits': [(Fraction(duration, movie_scale), -1 if media == -1 else Fraction(media, scale), rate)
+                      for duration, media, rate in entries]})
+    return result
 
 
 def _same_timing(source, copy):
@@ -1582,7 +1792,19 @@ def _stored(ffprobe, path):
     return result
 
 
-def verify_carried(source, destination, sources, ffprobe):
+# The formats of a sample description for uncompressed sound.
+PCM_FORMATS = {b'sowt', b'twos', b'in24', b'in32', b'fl32', b'fl64', b'lpcm', b'raw ', b'NONE', b'ipcm', b'fpcm',
+               b'ulaw', b'alaw'}
+
+
+def _track_bytes(ffmpeg, path, number):
+    """A hash of all the stored bytes of one track, read without the edit lists."""
+    command = [ffmpeg, '-v', 'error', '-nostdin', '-ignore_editlist', '1', '-i', str(path), '-map', f'0:{number}',
+               '-c', 'copy', '-f', 'hash', '-hash', 'sha256', 'pipe:1']
+    return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def verify_carried(source, destination, sources, ffprobe, ffmpeg):
     """Raise unless every copied track holds the source's samples and plays the same stretches of them."""
     old, new = read_movie(source), read_movie(destination)
     originals, copies = _tracks(old), _tracks(new)
@@ -1594,7 +1816,13 @@ def verify_carried(source, destination, sources, ffprobe):
                 # An empty subtitle sample holds two bytes. Those at the end only say that nothing follows.
                 while samples and samples[-1][0] in ('2', 2):
                     samples.pop()
-        if not held.get(origin) or held[origin] != written.get(number):
+        if (originals[origin][1] == b'soun'
+                and _table(originals[origin][2]).get(b'stsd', b'')[12:16] in PCM_FORMATS):
+            same = bool(held.get(origin)) and (_track_bytes(ffmpeg, source, origin)
+                                               == _track_bytes(ffmpeg, destination, number))
+        else:
+            same = bool(held.get(origin)) and held[origin] == written.get(number)
+        if not same:
             raise ValueError(f'track {number + 1} does not hold the same stored samples as the source')
         boxes = originals[origin][2], copies[number][2]
         shift = _same_timing(*boxes)

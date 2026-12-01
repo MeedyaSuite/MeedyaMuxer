@@ -3,7 +3,8 @@
 //
 // The dump tool of docs/plans/exact-starts.md 9.8 (#45, #72). Nothing is played.
 //   swiftc -parse-as-library -O applecheck.swift -o applecheck
-//   applecheck FILE PREFIX
+//   applecheck FILE PREFIX [SOUND]
+// SOUND picks the sound track to dump, counted from 0; without it the first is dumped.
 // PREFIX.frames: for every decoded picture (8-bit 4:2:0): its time, the MD5 of the whole picture and
 // the MD5 of its brightness plane alone. Apple's colour planes need not match other decoders' byte for
 // byte, so compare whole pictures only between Apple decodes.
@@ -96,7 +97,8 @@ func chapters(_ asset: AVURLAsset) async throws -> String {
             catch { fail("The tagged copy could not be written: \(error.localizedDescription)") }
             return
         }
-        guard args.count == 3 else { fail("Use: applecheck FILE PREFIX") }
+        guard args.count == 3 || args.count == 4 else { fail("Use: applecheck FILE PREFIX [SOUND]") }
+        let wanted = args.count == 4 ? Int(args[3]) ?? 0 : 0
         let asset = AVURLAsset(url: URL(fileURLWithPath: args[1]))
         do {
             try await tags(asset).write(toFile: args[2] + ".meta", atomically: true, encoding: .utf8)
@@ -122,7 +124,7 @@ func chapters(_ asset: AVURLAsset) async throws -> String {
                 try lines.write(toFile: args[2] + ".frames", atomically: true, encoding: .utf8)
                 print("video completed")
             }
-            if let track = try await asset.loadTracks(withMediaType: .audio).first {
+            if let track = try await asset.loadTracks(withMediaType: .audio).dropFirst(wanted).first {
                 let reader = try AVAssetReader(asset: asset)
                 let rate = try await track.load(.formatDescriptions).first
                     .flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mSampleRate } ?? 48000

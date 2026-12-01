@@ -269,7 +269,8 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 
 **P09b: files that hide pictures** ([design](hidden-pictures.md) section 2; release blocker, before P10)
 - **State (1 December 2026):** built, not reviewed (review R3b); decisions D-067 and D-068. Differences: "As built (P09b)" in the design.
-- **Issues:** #151.
+- **Review fixes (1 December 2026, not reviewed):** sound and other tracks with several stretches (#160, D-070), open-GOP leading pictures (#162), and points 1 to 3 and 5 of #163; "As built (after review)" in the design.
+- **Issues:** #151, #160, #162, #163.
 - **Files:** `src/mp4_edits.py` (`hidden_pictures`, `carry_edits`, `verify_carried`), `src/remux_helper.py` (`remux`, `copy_plain`, `copy_spatial_movie`, `read_join_inputs`, the completion message), tests, `docs/USER_GUIDE.md`.
 - **Do:** design section 2.
 - **Accept:** design section 2.5.

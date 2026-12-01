@@ -112,3 +112,4 @@ machine-detectable:
 | [D-067](067-exact-starts-stay-on-while-their-files-cannot-be-reused.md) | 2026-12-01 | Exact starts stay on although the joined file cannot yet be joined again | in force |
 | [D-068](068-files-that-hide-pictures.md) | 2026-12-01 | Files that hide pictures: kept hidden in MP4 and MOV, refused for MKV and joins until supported | in force |
 | [D-069](069-protect-auro-3d-tracks-that-cannot-be-checked.md) | 2026-12-01 | A track that cannot be checked for Auro-3D is protected unless a setting says otherwise | in force |
+| [D-070](070-sound-that-plays-several-stretches.md) | 2026-12-01 | Sound that plays several stretches is copied as it is to MP4 and MOV, and refused for MKV and joins | in force |

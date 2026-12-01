@@ -11,6 +11,7 @@ import io
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -271,6 +272,50 @@ class HiddenPictureTests(unittest.TestCase):
             with self.subTest(name):
                 self.refused(self.hiding[name], f'no-{name}.mkv', ('hidden', 'Choose MP4 or MOV'))
 
+    def test_trimmed_uncompressed_sound_is_compared_byte_for_byte(self):
+        """#163: FFmpeg groups PCM into packets as it likes, so QuickTime Player's trims of it were refused."""
+        for b_frames in (0, 3):
+            clip = media.make_clip(self.folder / f'pcm{b_frames}.mov', media.H264, 7, codec='pcm', bursts=True,
+                                   b_frames=b_frames)
+            source = self.folder / f'pcm{b_frames}-trim.mov'
+            subprocess.run((str(self.trim), str(clip), str(source), '1.4', '3.6'), check=True, timeout=120)
+            for extension in ('.mov', '.mp4'):
+                with self.subTest(b_frames=b_frames, output=extension):
+                    output = self.remux(source, f'pcm{b_frames}-kept{extension}')
+                    self.same_to_players(source, output, apple=not b_frames)
+                    self.assertEqual(video(output), video(source))
+        # The bytes are really compared: another clip's sound does not pass.
+        other = media.make_clip(self.folder / 'pcm-other.mov', media.H264, 9, codec='pcm', b_frames=0)
+        self.assertNotEqual(mp4_edits._track_bytes(media.FFMPEG, clip, 1),
+                            mp4_edits._track_bytes(media.FFMPEG, other, 1))
+
+    def test_a_conversion_that_would_change_the_pictures_says_what_to_do(self):
+        """#163: QuickTime Player's trim of video with B-frames, which FFmpeg's own copy does not keep."""
+        clip = media.make_clip(self.folder / 'advice.mp4', media.H264, 6, codec='ac3')
+        source = self.folder / 'advice-trim.mp4'
+        subprocess.run((str(self.trim), str(clip), str(source), '1.4', '3.6'), check=True, timeout=120)
+        self.refused(source, 'advice-out.mp4', ('remux it without adding or converting any track',),
+                     aac_actions={1: 'add'})
+        self.same_to_players(source, self.remux(source, 'advice-plain.mp4'), apple=False)
+
+    def test_a_zero_clock_is_handled_as_before(self):
+        """#163: it used to stop the worker."""
+        source = self.folder / 'zero-clock.mp4'
+        shutil.copyfile(self.ordinary[0], source)
+        with open(source, 'r+b') as file:
+            offset, at_end, movie = library.mp4_movie_index(file)
+            self.assertTrue(at_end)
+            index = next(number for number, (kind, _) in enumerate(movie) if kind == b'mvhd')
+            header = movie[index][1]
+            movie[index] = b'mvhd', header[:12] + bytes(4) + header[16:]
+            file.seek(offset)
+            file.write(library.box(b'moov', library.encode_boxes(movie)))
+            file.truncate()
+        with self.assertRaisesRegex(ValueError, 'clock'):
+            mp4_edits.hidden_pictures(source)
+        with self.assertLogs(worker.LOG, 'WARNING'):
+            self.assertIsNone(worker.picture_edits(source))
+
     def test_conversions_depend_on_what_the_file_plays(self):
         ac3 = media.make_clip(self.folder / 'ac3.mp4', media.H264, 6, codec='ac3')
         trimmed = self.ffmpeg('ac3-trim.mp4', '-ss', '1.4', '-i', ac3, '-c', 'copy')
@@ -380,6 +425,302 @@ class HiddenPictureTests(unittest.TestCase):
         library.write_mp4_track_dates(copied, {1: 3_000_000_000})
         self.assertEqual(video(copied), (22, 3))
         self.same_to_players(self.hiding['A'], copied)
+
+
+class SampleTableTests(unittest.TestCase):
+    """#163: counts are checked before any table is expanded. No media is needed."""
+
+    def track(self, timed, listed, uniform=1, offsets=None):
+        def table(*numbers):
+            return bytes(4) + struct.pack(f'>{len(numbers)}I', *numbers)
+
+        boxes = library.box(b'stts', table(1, timed, 1)) + library.box(b'stsz', table(uniform, listed))
+        if offsets:
+            boxes += library.box(b'ctts', table(1, offsets, 0))
+        return {b'mdia': library.box(b'minf', library.box(b'stbl', boxes))}
+
+    def test_a_table_claiming_billions_of_samples_is_not_expanded(self):
+        for track in (self.track(2_000_000_000, 3), self.track(3, 3, offsets=2_000_000_000),
+                      self.track(2_000_000_000, 2_000_000_000, uniform=0)):
+            with self.assertRaises(ValueError):
+                mp4_edits.sample_times(track)
+        self.assertEqual(mp4_edits.sample_times(self.track(3, 3)), [(0, 1), (1, 1), (2, 1)])
+
+    @unittest.skipUnless(media.has_encoder('libx264'), 'FFmpeg with x264 is needed')
+    def test_a_file_too_small_for_its_samples_is_refused_at_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = media.make_clip(Path(folder, 'huge.mp4'), b_frames=0, sound=False, seconds=1)
+            with open(source, 'r+b') as file:
+                offset, _, movie = library.mp4_movie_index(file)
+
+                def claim(payload):
+                    result = b''
+                    for kind, value in library.atoms(payload):
+                        if kind in {b'trak', b'mdia', b'minf', b'stbl'}:
+                            value = claim(value)
+                        elif kind == b'stts':
+                            value = bytes(4) + struct.pack('>III', 1, 2_000_000_000, 1)
+                        elif kind == b'stsz':
+                            value = bytes(4) + struct.pack('>II', 100, 2_000_000_000)
+                        elif kind == b'ctts':
+                            continue
+                        result += library.box(kind, value)
+                    return result
+
+                changed = [(kind, claim(value) if kind == b'trak' else value) for kind, value in movie]
+                file.seek(offset)
+                file.write(library.box(b'moov', library.encode_boxes(changed)))
+                file.truncate()
+            with self.assertRaisesRegex(ValueError, 'cannot hold'):
+                mp4_edits.hidden_pictures(source)
+
+
+@unittest.skipUnless(media.has_encoder('libx264') and media.has_encoder('libx265') and shutil.which('mkvmerge')
+                     and apple_check.SWIFTC, 'FFmpeg with x264 and x265, MKVToolNix and swiftc are needed')
+class UnevenSoundTests(unittest.TestCase):
+    """#160: sound that plays several stretches, as in the app's own join of AAC beside AC-3 (notice J)."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = folder = Path(folder.name).resolve()
+        cls.clips = []
+        for number in range(3):
+            aac, ac3 = (media.make_clip(folder / f'{codec}{number}.mp4', media.H264, number, codec=codec,
+                                        bursts=True, b_frames=0) for codec in ('aac', 'ac3'))
+            cls.clips.append(media.add_sound(aac, ac3, folder / f'two{number}.mp4'))
+        cls.joined = {}
+        for extension in ('.mp4', '.mov'):
+            cls.joined[extension] = folder / f'joined{extension}'
+            cls.said = HiddenPictureTests.join.__func__(cls, cls.clips, cls.joined[extension])[0]
+
+    def same(self, source, output, ffmpeg_tracks=(0, 1)):
+        self.assertEqual(shown(output), shown(source))
+        for number in range(2):
+            heard_by = [media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-i', path, '-map', f'0:a:{number}',
+                                  '-f', 'md5', '-') for path in (source, output)]
+            if number in ffmpeg_tracks:
+                self.assertEqual(heard_by[1], heard_by[0], f'FFmpeg, sound track {number + 1}')
+            before, after = (apple_check.decode(path, 48000, number)[1] for path in (source, output))
+            self.assertTrue(before)
+            self.assertEqual(after, before, f'AVFoundation, sound track {number + 1}')
+        self.assertEqual([track['edits'] for track in mp4_edits.uneven_tracks(output)],
+                         [track['edits'] for track in mp4_edits.uneven_tracks(source)])
+
+    def test_the_join_has_several_sound_edits_and_one_video_edit_and_says_what_that_means(self):
+        for source in self.joined.values():
+            (track,) = mp4_edits.uneven_tracks(source)
+            self.assertEqual((track['track'], track['kind'], track['stretches']), (1, 'sound', 3))
+            self.assertFalse(mp4_edits.hides(mp4_edits.hidden_pictures(source)[0]))
+        self.assertIn('cannot yet use this file in another join or remux it to MKV', self.said)
+
+    def test_remuxes_play_the_same_sound(self):
+        for kind, source in self.joined.items():
+            for extension in ('.mp4', '.mov'):
+                with self.subTest(source=kind, output=extension):
+                    output = self.folder / f'from-{kind[1:]}{extension}'
+                    quietly(worker.remux, source, output, lambda _: None)
+                    self.same(source, output)
+
+    def test_replacing_the_original_plays_the_same_sound(self):
+        for extension, source in self.joined.items():
+            with self.subTest(extension):
+                replaced, original = (self.folder / f'{name}{extension}' for name in ('replaced', 'original'))
+                shutil.copyfile(source, replaced)
+                shutil.copyfile(source, original)
+                quietly(worker.remux, replaced, replaced, lambda _: None,
+                        replace_revision=worker.file_revision(replaced))
+                self.same(original, replaced)
+
+    def test_the_copy_made_by_macos_keeps_the_sound_or_is_refused(self):
+        binary = self.folder / 'AppleAudioCopy'
+        subprocess.run((apple_check.SWIFTC, '-parse-as-library', '-suppress-warnings', '-module-cache-path',
+                        str(self.folder / 'cache'), str(Path(worker.__file__).with_name('AppleAudioCopy.swift')),
+                        '-o', str(binary)), check=True, capture_output=True)
+        output = self.folder / 'apple.mp4'
+        try:
+            with patch.dict(os.environ, {'MEEDYA_APPLE_COPY': str(binary)}):
+                quietly(worker.copy_spatial_movie, self.joined['.mp4'], output, lambda _: None)
+        except RuntimeError:
+            self.assertFalse(output.exists())
+        else:
+            # The macOS copy changes how FFmpeg decodes the one-edit AC-3 track of any such file (#163).
+            self.same(self.joined['.mp4'], output, ffmpeg_tracks=(0,))
+
+    def refused(self, call, *words):
+        with self.assertRaises(RuntimeError) as caught:
+            quietly(call)
+        for word in words:
+            self.assertIn(word, str(caught.exception))
+        self.assertEqual(list(self.folder.glob('.meedya-*')), [])
+        return str(caught.exception)
+
+    def test_matroska_and_conversions_are_refused(self):
+        source = self.joined['.mp4']
+        output = self.folder / 'no.mkv'
+        text = self.refused(lambda: worker.remux(source, output, lambda _: None), source.name,
+                            'plays its sound in several separate stretches', 'Choose MP4 or MOV')
+        self.assertNotIn('picture', text)
+        self.assertFalse(output.exists())
+        output = self.folder / 'no-aac.mp4'
+        self.refused(lambda: worker.remux(source, output, lambda _: None, aac_actions={2: 'add'}),
+                     'converting or adding sound')
+        self.assertFalse(output.exists())
+
+    def test_joins_give_the_true_reason(self):
+        source = self.joined['.mp4']
+        for extension in ('.mp4', '.mkv'):
+            with self.subTest(extension):
+                output = self.folder / f'again{extension}'
+                _, why = HiddenPictureTests.join.__func__(type(self), [self.clips[0], source], output, fails=True)
+                self.assertIn(f'Clip 2 ({source.name}) plays its sound in several separate stretches', why)
+                self.assertIn('Join the original clips instead', why)
+                self.assertIn('remux it to MP4 or MOV', why)
+                self.assertNotIn('skip', why)
+
+    def split_sound(self, source, name, change):
+        """A copy whose first sound track's edit list is replaced by change(duration, media time, ticks to media)."""
+        output = self.folder / name
+        shutil.copyfile(source, output)
+        with open(output, 'r+b') as file:
+            offset, at_end, movie = library.mp4_movie_index(file)
+            self.assertTrue(at_end)
+            scale = mp4_edits._timed(dict(movie)[b'mvhd'])[0]
+            position, _, boxes = next(entry for entry in mp4_edits._tracks(movie) if entry[1] == b'soun')
+            media_scale = mp4_edits._timed(mp4_edits._children(boxes[b'mdia'])[b'mdhd'])[0]
+            duration, start, rate = mp4_edits.edit_entries(boxes)[-1]
+            entries = change(duration, start, rate, Fraction(media_scale, scale))
+            movie[position] = b'trak', b''.join(
+                mp4_edits._full_edit_box(entries) if kind == b'edts' else library.box(kind, value)
+                for kind, value in library.atoms(movie[position][1]))
+            file.seek(offset)
+            file.write(library.box(b'moov', library.encode_boxes(movie)))
+            file.truncate()
+        return output
+
+    def test_a_plain_copy_keeps_them_too(self):
+        clip = self.folder / 'plain.3gp'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', self.folder / 'aac0.mp4', '-c', 'copy', clip)
+
+        def halves(duration, start, rate, ticks):
+            first = duration // 2
+            return [(first, start, rate), (duration - first, start + int(first * ticks), rate)]
+
+        source = self.split_sound(clip, 'split.3gp', halves)
+        self.refused(lambda: worker.copy_plain(source, self.folder / 'gp.mkv', lambda _: None), 'sound', 'MKV')
+        for extension in ('.mp4', '.mov'):
+            with self.subTest(extension):
+                output = self.folder / f'split-gp{extension}'
+                quietly(worker.copy_plain, source, output, lambda _: None)
+                self.assertEqual(heard(output), heard(source))
+                self.assertEqual(mp4_edits.uneven_tracks(output)[0]['edits'],
+                                 mp4_edits.uneven_tracks(source)[0]['edits'])
+
+    def test_sound_at_another_speed_is_carried(self):
+        source = self.split_sound(self.folder / 'aac1.mp4', 'slow-sound.mp4',
+                                  lambda duration, start, rate, ticks: [(duration, start, 0x8000)])
+        self.assertTrue(mp4_edits.uneven_tracks(source)[0]['speed_change'])
+        output = self.folder / 'slow-sound-out.mov'
+        quietly(worker.remux, source, output, lambda _: None)
+        self.assertEqual(mp4_edits.uneven_tracks(output)[0]['edits'], mp4_edits.uneven_tracks(source)[0]['edits'])
+        self.refused(lambda: worker.remux(source, self.folder / 'slow-sound.mkv', lambda _: None), 'another speed')
+
+
+@unittest.skipUnless(media.has_encoder('libx264') and media.has_encoder('libx265') and shutil.which('mkvmerge')
+                     and apple_check.SWIFTC, 'FFmpeg with x264 and x265, MKVToolNix and swiftc are needed')
+class OpenGopTests(unittest.TestCase):
+    """#162: pictures that nothing can decode, left before the first keyframe of a cut, are not hidden pictures."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = folder = Path(folder.name).resolve()
+        cls.whole = {kind: {extension: media.make_clip(folder / f'{kind}{extension}', kind, 1, open_gop=True)
+                            for extension in ('.mkv', '.mp4')} for kind in (media.H264, media.HEVC)}
+
+    def ffmpeg(self, name, *arguments):
+        output = self.folder / name
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', *arguments, '-fflags', '+bitexact', output)
+        return output
+
+    def same_pictures(self, source, output):
+        self.assertEqual([picture for _, picture in shown(output)], [picture for _, picture in shown(source)])
+
+    def test_matroska_and_transport_stream_cuts_go_to_mp4_and_mov(self):
+        sources = []
+        for kind, whole in self.whole.items():
+            sources.append(self.ffmpeg(f'cut-{kind}.mkv', '-ss', '1.5', '-i', whole['.mkv'], '-c', 'copy'))
+        # Without sound: a split file with AAC is refused for its sound's start, before and after this change.
+        subprocess.run((shutil.which('mkvmerge'), '-q', '-o', str(self.folder / 'split.mkv'), '--split',
+                        'duration:1500ms', '--no-audio', str(self.whole[media.HEVC]['.mkv'])), check=True,
+                       timeout=120)
+        sources.append(self.folder / 'split-002.mkv')
+        sources.append(self.ffmpeg('cut.ts', '-ss', '1.5', '-i', self.whole[media.HEVC]['.mkv'], '-c', 'copy'))
+        for source in sources:
+            for extension in ('.mp4', '.mov'):
+                with self.subTest(source=source.name, output=extension):
+                    output = self.folder / f'{source.stem}-{source.suffix[1:]}{extension}'
+                    copy = worker.copy_plain if source.suffix == '.ts' else worker.remux
+                    quietly(copy, source, output, lambda _: None)
+                    self.same_pictures(source, output)
+
+    def test_an_mp4_cut_on_a_keyframe_goes_to_matroska(self):
+        left_out = 0
+        for kind, at in ((media.H264, '1'), (media.H264, '2'), (media.HEVC, '1.001'), (media.HEVC, '2.002')):
+            source = self.ffmpeg(f'key-{kind}-{at}.mp4', '-ss', at, '-i', self.whole[kind]['.mp4'], '-c', 'copy')
+            track = mp4_edits.hidden_pictures(source)[0]
+            with self.subTest(kind=kind, at=at):
+                self.assertFalse(mp4_edits.hides(track), track)
+                left_out += track['pictures'] - len(shown(source))
+                output = self.folder / f'{source.stem}.mkv'
+                quietly(worker.remux, source, output, lambda _: None)
+                self.same_pictures(source, output)
+        # Without pictures that cannot be decoded, this test would prove nothing.
+        self.assertGreater(left_out, 0)
+
+    def test_keyframe_cuts_of_mpeg_video_go_to_matroska(self):
+        for codec in ('mpeg2video', 'mpeg4'):
+            whole = self.ffmpeg(f'{codec}.mp4', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=4', '-pix_fmt',
+                                'yuv420p', '-c:v', codec, '-g', '24', '-bf', '2', '-b:v', '1M')
+            source = self.ffmpeg(f'key-{codec}.mp4', '-ss', '2', '-i', whole, '-c', 'copy')
+            with self.subTest(codec):
+                track = mp4_edits.hidden_pictures(source)[0]
+                self.assertFalse(mp4_edits.hides(track), track)
+                output = self.folder / f'key-{codec}.mkv'
+                quietly(worker.remux, source, output, lambda _: None)
+                self.same_pictures(source, output)
+
+    def test_a_real_lead_in_on_open_gop_video_is_still_hidden(self):
+        trim = self.folder / 'Trim.swift'
+        trim.write_text(TRIM)
+        binary = self.folder / 'trim'
+        subprocess.run((apple_check.SWIFTC, '-parse-as-library', '-suppress-warnings', '-module-cache-path',
+                        str(self.folder / 'cache'), str(trim), '-o', str(binary)), check=True, capture_output=True)
+        for kind, whole in self.whole.items():
+            cut = self.ffmpeg(f'lead-{kind}.mp4', '-ss', '1.5', '-i', whole['.mp4'], '-c', 'copy')
+            trimmed = self.folder / f'apple-{kind}.mp4'
+            subprocess.run((str(binary), str(whole['.mp4']), str(trimmed), '1.4', '3.6'), check=True, timeout=120)
+            for source in (cut, trimmed):
+                with self.subTest(source.name):
+                    self.assertGreater(mp4_edits.hidden_pictures(source)[0]['hidden'], 0)
+                    with self.assertRaisesRegex(RuntimeError, 'hidden'):
+                        quietly(worker.remux, source, self.folder / f'{source.stem}.mkv', lambda _: None)
+                    output = self.folder / f'{source.stem}-kept.mov'
+                    quietly(worker.remux, source, output, lambda _: None)
+                    self.same_pictures(source, output)
+
+    def test_leading_pictures_that_can_be_decoded_still_count(self):
+        """HEVC may store pictures before a keyframe that need nothing earlier (RADL). A cut that hides them would
+        have them shown in MKV."""
+        whole = self.ffmpeg('radl.mp4', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24000/1001:d=4', '-pix_fmt',
+                            'yuv420p', '-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params',
+                            'log-level=none:keyint=24:min-keyint=24:scenecut=0:bframes=3:open-gop=0:radl=3')
+        source = self.ffmpeg('radl-cut.mp4', '-ss', '1.001', '-i', whole, '-c', 'copy')
+        self.assertEqual(mp4_edits.hidden_pictures(source)[0]['hidden'], 3)
+        with self.assertRaisesRegex(RuntimeError, 'keeps 3 pictures hidden'):
+            quietly(worker.remux, source, self.folder / 'radl.mkv', lambda _: None)
 
 
 if __name__ == '__main__':

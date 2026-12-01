@@ -1,6 +1,6 @@
 # Files that hide pictures: remux and join (#151): design
 
-Status: P09b (section 2) built 1 December 2026, not reviewed; see "As built (P09b)" at the end. P13a to P13c (section 3) are not built. Designed on Opus from commit `c9ef89a`. Issue #151 (release blocker), with #152 for context. Applies D-038, D-040, D-042, D-044, D-050, D-060, D-065. The owner answered section 4 (D-067: exact starts stay on); the rules of section 5 are recorded as D-068.
+Status: P09b (section 2) built 1 December 2026; its review found #160, #162 and #163, fixed since (not yet reviewed); see "As built (P09b)" and "As built (after review)" at the end. P13a to P13c (section 3) are not built. Designed on Opus from commit `c9ef89a`. Issue #151 (release blocker), with #152 for context. Applies D-038, D-040, D-042, D-044, D-050, D-060, D-065. The owner answered section 4 (D-067: exact starts stay on); the rules of section 5 are recorded as D-068.
 
 **Words used here.**
 
@@ -206,4 +206,15 @@ Built 1 December 2026, not reviewed. Measured on generated 320x180 clips only; n
 7. **WebM** is refused like MKV. M1 and M3 have other wording where no picture is counted as hidden; M3 does not count places.
 8. **Wording:** the completion message of 2.4 names Apple's video reader and FFmpeg as what was tested, instead of "Apple's players" (#152 point 3).
 9. **Not covered:** only video tracks are judged. A file whose video plays once but whose sound has several edits (a join with notice J) is handled as before, and FFmpeg's copy of such a file was measured writing more sound than the source plays (#160).
+
+## As built (after review)
+
+Built 1 December 2026, not reviewed. Replaces point 9 above. Measured on generated 320x180 clips; nothing was played.
+
+1. **Sound and other tracks (#160, D-070).** `mp4_edits.uneven_tracks` lists every track other than video and chapter tracks whose edit list has more than one non-empty edit or another speed. Remux and plain copy carry the source's edit lists for such a file (speed included) and check them; MKV, WebM, joins, and added or converted sound or subtitles are refused. A data track counts only where it is written to MP4 or MOV, and never in a join. The macOS copy must give such tracks the same edits. A join that lines a sound track up with edit lists (notice J) now says that the file cannot be joined again or remuxed to MKV.
+2. **Pictures nothing can decode (#162).** Not counted as hidden: pictures stored after the first stored picture, a keyframe, but shown before it, where they need earlier pictures. HEVC: only the types that say so (RASL; the decodable kind, RADL, still counts). H.264: all of them unless the first picture is a restart picture (IDR). MPEG-2 and MPEG-4 Part 2: all of them unless the group header says the group stands alone. Other formats: counted as before, so a cut that hides such pictures is still refused for MKV and joins. Other hidden pictures, a lead-in on the same video included, count as before.
+3. **PCM (#163 point 1).** A PCM track is compared by one hash of all its bytes, since FFmpeg groups its samples into packets differently in the two files.
+4. **Damaged indexes (#163 points 2 and 3).** A zero clock is an unreadable index (handled as before). Sample counts of the timing tables must match the sample-size table, and a video track may not list more samples than the file has bytes, before any table is expanded.
+5. **Message (#163 point 5).** Where adding or converting a track would change which pictures play (measured: QuickTime-style trims of H.264 and some HEVC B-frame video), the refusal now says to remux the file without adding or converting any track.
+6. **Measured.** The app's own AAC beside AC-3 join (AAC longer), remuxed to MOV and MP4 and replaced in place: both sound tracks decode to the same samples as the source in FFmpeg and AVFoundation, with the same edits. Before the change FFmpeg's decode differed (and AVFoundation's for the AAC track). Cuts of open-GOP H.264 and HEVC (FFmpeg MKV and TS, mkvmerge split) copy to MP4 and MOV; MP4 cuts on a keyframe copy to MKV with the same pictures.
 

@@ -893,7 +893,7 @@ Lead-ins are on for MP4 and MOV (D-065). Where the build differs from the design
 
 ## 6. Limits that remain
 
-- **Using the joined file again** (#151, D-067, D-068): until P13a to P13c, a join with hidden lead-ins cannot be joined again or remuxed to MKV or WebM. The app refuses with the reason and says so when the join finishes. It remuxes to MP4 and MOV with the pictures still hidden ([hidden-pictures](hidden-pictures.md)).
+- **Using the joined file again** (#151, D-067, D-068): until P13a to P13c, a join with hidden lead-ins cannot be joined again or remuxed to MKV or WebM. The app refuses with the reason and says so when the join finishes. It remuxes to MP4 and MOV with the pictures still hidden ([hidden-pictures](hidden-pictures.md)). The same holds for a join that lines a sound track up with edit lists (notice J; #160, D-070).
 - **FFmpeg-based players and lead-ins:** withdrawn (E17 c). With the decode-delay rule of 4.12, FFmpeg shows lead-in joins exactly, B-frames included. The earlier lateness came from unequal decode delays, not from edit lists as such.
 - **H.264 with B-frames and a lead-in:** AVFoundation's reader stalled in 12 of 99 decodes (E17 h). Automatic uses a keyframe start (notice K) until a person has played such joins in QuickTime Player.
 - **VLC 3**: about one extra picture at each lead-in seam in software, and a brief flash of hidden pictures with hardware decoding.
