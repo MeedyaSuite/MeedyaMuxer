@@ -35,8 +35,8 @@ class ParsingTests(unittest.TestCase):
         light = bytes([39 << 1, 1, 144, 1, 7, 0x80])
         dolby = bytes([62 << 1, 1, 0])
         self.assertEqual(lossless.carried_data([timing]), set())
-        # Messages are copied (P12), so they are no longer refused; Dolby Vision units are, until #74 is settled.
-        self.assertEqual(lossless.carried_data([light, dolby]), {'Dolby Vision data'})
+        # Messages and Dolby Vision per-picture units (type 62) are copied (P12, D-077); only a second layer (63) is not.
+        self.assertEqual(lossless.carried_data([light, dolby]), set())
         self.assertEqual(lossless.carried_data([bytes([63 << 1, 1, 0])]), {'Dolby Vision data'})
         self.assertEqual(lossless.lasting_data([timing, light]), {'HDR light levels (message type 144)'})
         # A second layer, such as the other eye of spatial video, and a unit of no known kind are lost too.
