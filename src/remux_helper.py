@@ -8524,8 +8524,12 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
                 # section are written to a SubRip file at their final times and added as this track (P16).
                 cues = cues_in_section(source, track['index'], zero, [packets[track['index']][i]['pts']
                                                                        for i in kept[track['index']]])
-                listing = folder / f'text-{track["index"]}.srt'
-                write_srt(listing, cues)
+                # FFmpeg refuses an empty SubRip file but reads a WebVTT file with no cues (#173 point 4).
+                listing = folder / f'text-{track["index"]}.{"srt" if cues else "vtt"}'
+                if cues:
+                    write_srt(listing, cues)
+                else:
+                    listing.write_text('WEBVTT\n\n', encoding='utf-8')
                 wanted_text[track['index']] = (listing, cues)
                 text_input = len(wanted_text)
                 command.extend(('-i', str(listing)))

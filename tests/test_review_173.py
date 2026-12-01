@@ -73,6 +73,35 @@ class Finding173Tests(unittest.TestCase):
                 top = [kind for kind, _ in worker.library.atoms(output.read_bytes())]
                 self.assertLess(top.index(b'moov'), top.index(b'mdat'), top)
 
+    def make_text_clip(self, name, number, cues):
+        base = media.make_clip(self.folder / f'{name}-base.mp4', media.H264, number)
+        listing = self.folder / f'{name}.srt'
+        listing.write_text(''.join(f'{n}\n00:00:0{a // 1000},{a % 1000:03} --> 00:00:0{b // 1000},{b % 1000:03}\n{w}\n\n'
+                                   for n, (a, b, w) in enumerate(cues, 1)), encoding='utf-8')
+        clip = self.folder / f'{name}.mp4'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', base, '-i', listing, '-map', '0', '-map', '1',
+                  '-c', 'copy', '-c:s', 'mov_text', '-metadata:s:s:0', 'language=eng', clip)
+        return clip
+
+    def test_4_a_section_with_no_cue_still_joins(self):
+        first = self.make_text_clip('cue-a', 0, [(200, 900, 'hello'), (1100, 1700, 'second')])
+        second = self.make_text_clip('cue-b', 1, [(200, 900, 'only early')])
+        for destination in ('mkv', 'mp4', 'mov'):
+            with self.subTest(output=destination):
+                output = self.folder / f'nocue.{destination}'
+                # The second clip's chosen part (from 2 s) holds none of its cues.
+                job = {'sources': [str(first), str(second)], 'destination': str(output), 'acceptDetailLoss': True,
+                       'trims': [{'start': '0', 'end': '2'}, {'start': '2', 'end': '3'}]}
+                with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
+                        patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO) as shown:
+                    try:
+                        worker.run_join_job(job)
+                    except SystemExit:
+                        self.fail(shown.getvalue()[-1500:])
+                movie = worker.join_probe(output)
+                [text] = [t for t in movie['streams'] if t['codec_type'] == 'subtitle']
+                self.assertEqual([w for _, _, w in worker.text_track_cues(output, text['index'])], ['hello', 'second'])
+
 
 if __name__ == '__main__':
     unittest.main()
