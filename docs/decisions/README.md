@@ -93,3 +93,4 @@ machine-detectable:
 | [D-048](048-scope-of-the-fix-and-join-run.md) | 2026-12-01 | This run covers every known fault, exact joins and the new format work | in force |
 | [D-049](049-picture-shape-changes-in-mkv-and-mp4.md) | 2026-12-01 | Picture shape changes: longest-running shape in MKV by default, kept in the stream for MP4 and MOV | in force |
 | [D-050](050-mp4-and-mov-cut-method-chosen-per-case.md) | 2026-12-01 | Hidden lead-in is not the fixed method for MP4 and MOV | in force |
+| [D-051](051-detect-auro-3d-automatically.md) | 2026-12-01 | Auro-3D is detected automatically, with a manual override | in force |

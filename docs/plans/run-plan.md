@@ -711,3 +711,11 @@ P01 is being built. Next, in order:
 3. **P03**: 2a-i (Sonnet, then R2 later).
 
 After those come P01-fix (if R1 finds anything serious), then P04 and P05. The Opus diagnosis sessions DS1 (a) to (c) can run alongside.
+
+## Added after the plan was written (1 December 2026)
+
+These join the queue; the orchestrating session orders them.
+
+- **A1 · Auro-3D detection (D-051, #38).** Decode a few seconds of each lossless candidate track (TrueHD, DTS-HD MA, FLAC, ALAC, 24-bit PCM) with FFmpeg to 24-bit samples and look for the Auro-Codec block pattern in the low bits, accepting a block only when its checksum matches. Source of the method: the MIT-licensed detector at github.com/cinema-ONE/auro3d-detector (read its LICENSE and that of its upstream before reusing code; credit it). Only 24-bit, unaltered samples can carry it. Run it where conversion could be offered (join check and remux inspection), show "Auro-3D detected" on the clip, remove the tick box, add the right-click "Treat as Auro-3D". Any detection error means "not checked", shown as such, never "not Auro-3D" silently. No Auro-3D sample is available here, so positive detection is unverified until the owner supplies one: say so in the guide and the issue. Opus review required.
+- **A2 · Ordinary tags refused on MP4 remux (#100).** Serious; ahead of the join packages.
+- **A3 · Keep the replaced front cover (applied from D-044 and the keep-both principle).** When a supplied poster becomes the front picture in an MP4, MOV or MKV package, the old front picture stays as a further picture with its name and description.
