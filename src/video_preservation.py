@@ -232,24 +232,34 @@ def only_orientation(projection):
             and angle(0x7674) == 0 and abs(angle(0x7673)) in (0.0, 180.0))
 
 
-def normalized_hevc_configuration(data):
-    """Account for FFmpeg rewriting the hvcC array-completeness flags."""
+def hevc_configuration_without_completeness(data):
+    """HEVC setup data with each parameter-set list's "complete" mark cleared, or None when it cannot be read.
+
+    MP4 and MKV set that mark differently for the same parameter sets, so it is cleared before comparing.
+    This is the one place that does it (P19, #72).
+    """
     if len(data) < 23 or data[0] != 1:
-        return data
+        return None
     result = bytearray(data)
     offset = 23
     for _ in range(data[22]):
         if offset + 3 > len(data):
-            return data
+            return None
         result[offset] &= 0x7f
         count = int.from_bytes(data[offset + 1:offset + 3], 'big')
         offset += 3
         for _ in range(count):
             if offset + 2 > len(data):
-                return data
+                return None
             size = int.from_bytes(data[offset:offset + 2], 'big')
             offset += 2 + size
-    return bytes(result) if offset == len(data) else data
+    return bytes(result) if offset == len(data) else None
+
+
+def normalized_hevc_configuration(data):
+    """Account for FFmpeg rewriting the hvcC array-completeness flags; unreadable data is returned as it is."""
+    cleared = hevc_configuration_without_completeness(data)
+    return data if cleared is None else cleared
 
 
 # Identify the basic stereo arrangement that can be represented in an MP4 output.

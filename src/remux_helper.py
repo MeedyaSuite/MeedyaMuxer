@@ -7984,6 +7984,19 @@ def video_orientation(track):
     return 'upright'
 
 
+# Where a video's picture sits in its frame, the part of the display matrix that only moves it (the seventh and
+# eighth numbers, in sixteenths of a thousandth), as (x, y) in pixels. Absent or unreadable means (0, 0).
+def video_placement(track):
+    for item in track.get('side_data_list', []):
+        if item.get('side_data_type') != 'Display Matrix':
+            continue
+        numbers = [int(value) for line in item.get('displaymatrix', '').splitlines() if ':' in line
+                   for value in line.split(':', 1)[1].split()]
+        if len(numbers) == 9:
+            return tuple(round(numbers[place] / 65536, 3) for place in (6, 7))
+    return (0, 0)
+
+
 def apple_hevc_tag(stream):
     """The sample entry name Apple players need for HEVC video, when FFmpeg would write another."""
     if stream.get('codec_type') != 'video' or stream.get('codec_name') != 'hevc':
@@ -8009,6 +8022,10 @@ def join_track_signature(track):
         signature['extradata_hash'] = track['join_setup_hash']
     # One file holds one orientation per track, so clips that are turned differently cannot share it.
     signature['orientation'] = video_orientation(track) if signature['codec_type'] == 'video' else None
+    # A Dolby Vision picture and a plain one with the same setup data are not the same kind of track (P19, #72).
+    item = dovi_side_data(track) if signature['codec_type'] == 'video' else None
+    signature['dolby_vision'] = (None if item is None else
+                                 (item.get('dv_profile'), item.get('dv_level'), item.get('dv_bl_signal_compatibility_id')))
     signature['language'] = user_tags(track).get('language', 'und')
     signature['roles'] = tuple(role for role in
                                ('original', 'forced', 'hearing_impaired', 'visual_impaired',
@@ -8040,23 +8057,8 @@ def ffprobe_bytes(text):
 
 
 # HEVC setup data marks each list of parameter sets as complete or not. MP4 and MKV set that mark
-# differently for the same parameter sets, so it is cleared before comparing.
-def hevc_setup_without_completeness(data):
-    if len(data) < 23 or data[0] != 1:
-        return None
-    result = bytearray(data)
-    position = 23
-    for _ in range(result[22]):
-        if position + 3 > len(result):
-            return None
-        result[position] &= 0x7f
-        count = int.from_bytes(result[position + 1:position + 3], 'big')
-        position += 3
-        for _ in range(count):
-            position += 2 + int.from_bytes(result[position:position + 2], 'big')
-        if position > len(result):
-            return None
-    return bytes(result)
+# differently for the same parameter sets, so it is cleared before comparing (one function, in video_preservation).
+hevc_setup_without_completeness = stereo_video.hevc_configuration_without_completeness
 
 
 # Probe a clip for joining. MPEG-2 clips that repeat their sequence header inside the video
@@ -11165,6 +11167,7 @@ def read_join_inputs(sources):
                 or track.get('disposition', {}).get('attached_pic') for track in tracks):
             raise ValueError(f'{source.name} needs a video track and can only contain video, audio and subtitle tracks.')
     refuse_mixed_dolby_vision(sources, movies)
+    refuse_mixed_placement(sources, movies)
     return movies
 
 
@@ -11196,6 +11199,23 @@ def refuse_mixed_dolby_vision(sources, movies):
         f'{words(kinds[first])}. A joined file can declare only one Dolby Vision setting, and a television that '
         'trusts it could show the other clip wrongly, so nothing was joined. Join clips that match, or remove '
         'Dolby Vision from the others first.')
+
+
+# Clips turned the same way but placed differently in their frame cannot share one file: a track holds one placement
+# and D-043 rules out joining under only one of two settings (#74 point 1). When unsure, change nothing.
+def refuse_mixed_placement(sources, movies):
+    places = []
+    for movie in movies:
+        video = next((track for track in movie['streams'] if is_motion_video(track)), None)
+        places.append(video_placement(video) if video else (0, 0))
+    if all(place == places[0] for place in places):
+        return
+    first = next(position for position, place in enumerate(places) if place != places[0])
+    raise ValueError(
+        f'Clip 1 ({sources[0].name}) places its picture {places[0][0]:g} across and {places[0][1]:g} down in the '
+        f'frame, but clip {first + 1} ({sources[first].name}) places it {places[first][0]:g} across and '
+        f'{places[first][1]:g} down. A joined file holds one placement, so nothing was joined. Join clips that '
+        'match, or remove the placement from the others first.')
 
 
 def check_video_counts(sources, movies):
@@ -11240,7 +11260,7 @@ def join_detail_losses(job, sources):
                      if recording_details.applies(sources[0]) else {})
             held = {(key, value) for (_, key), value in first.items()}
             own = recording_details.inventory(source) if recording_details.applies(source) else {}
-            different = (sorted({recording_details.NAMES.get(key, key) for (place, key), value in own.items()
+            different = (sorted({recording_details.detail_name(key) for (place, key), value in own.items()
                                  if place != 'timed' and key != recording_details.CREATED
                                  and (key, value) not in held})
                          if own else mine)
@@ -11261,6 +11281,25 @@ def join_detail_losses(job, sources):
 
 
 TEXT_STYLING = 'the styling of MP4 text subtitles'
+
+
+# Details that say when or where the recording began. The joined file keeps the first clip's, so a first clip that
+# starts later than its own start leaves them describing a moment before the section (P19, #72). Nothing is dropped
+# or changed, because the date or place that is kept is still true of the recording; the log says so.
+MOMENT_DETAILS = (recording_details.CREATED, 'com.apple.quicktime.creationdate', 'com.apple.quicktime.location.ISO6709',
+                  '©xyz')
+
+
+def trimmed_detail_note(source, start):
+    if not start or not recording_details.applies(source):
+        return None
+    try:
+        found = sorted({recording_details.detail_name(key) for (place, key) in recording_details.inventory(source)
+                        if place == 'movie' and key in MOMENT_DETAILS})
+    except (OSError, KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError):
+        return None
+    return (f'{source.name}: the joined file keeps its {", ".join(found)} as the file states them. They tell when or '
+            'where the whole clip began, not the chosen start.') if found else None
 
 
 # Whether a clip has MP4 text subtitles (mov_text), which a join carries as plain text (P16, D-079).
@@ -11909,6 +11948,8 @@ def run_join_job(job):
                              + ' '.join(details))
         detail_approval.update(accepted=given_up if job.get('acceptDetailLoss') else set(), confirm=None)
         trims = join_job_trims(job, len(sources))
+        if note := trimmed_detail_note(sources[0], trims[0][0]):
+            LOG.info(note)
         movies = read_join_inputs(sources)
         if extension in QUICKTIME_EXTENSIONS:
             for source, movie in zip(sources, movies):

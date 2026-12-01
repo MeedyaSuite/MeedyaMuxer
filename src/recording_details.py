@@ -58,6 +58,26 @@ NAMES = {
     '©day': 'release date',
     'hdvd': 'video quality tag',
     'stik': 'media kind',
+    '©mak': 'device maker',
+    '©mod': 'device model',
+    '©swr': 'device software version',
+    '©too': 'the program that wrote the file',
+    '©alb': 'album',
+    '©gen': 'genre',
+    '©wrt': 'composer',
+    '©cpy': 'copyright',
+    'cprt': 'copyright',
+    'desc': 'description',
+    'ldes': 'long description',
+    '©dir': 'director',
+    '©prd': 'producer',
+    '©inf': 'information',
+    '©lyr': 'lyrics',
+    'name': 'name',
+    'titl': 'title',
+    'auth': 'author',
+    'perf': 'performer',
+    'dscp': 'description',
 }
 # Free-form tags in an iTunes-style list share one box name, so each is known here by its own domain and name.
 FREEFORM = '----:'
@@ -82,14 +102,26 @@ def _describes(kind):
     return kind != b'meta' and kind not in NOT_DETAILS
 
 
+def _readable(text):
+    """Text that can be shown and passed on: control characters (such as a four-byte kind of zeros) are spelt out."""
+    return ''.join(char if char.isprintable() else f'\\x{ord(char):02x}' for char in text)
+
+
 def _name(key):
     key = key.removeprefix(USER_TEXT)
     if key.startswith(FREEFORM):
         domain, name = key[len(FREEFORM):].split(':', 1)
         if name == library.COVER_DETAILS_LABEL:
             return 'cover picture names'
-        return f'the custom tag “{name}” ({domain})'
-    return NAMES.get(key, key)
+        # An entry whose name is empty or only spaces is still shown, and says so (P19, #72).
+        shown = _readable(name) if name.strip() else '(no name)'
+        return f'the custom tag “{shown}” ({_readable(domain)})' if domain else f'the custom tag “{shown}”'
+    return NAMES.get(key) or _readable(key)
+
+
+# The name a person would use for a detail, by the key the inventory holds it under.
+def detail_name(key):
+    return _name(key)
 
 
 # The name under which FFmpeg reports a detail as a text tag.
@@ -142,6 +174,8 @@ def _recording_keys(meta):
             if key.lower() not in PACKAGING_TAGS | {'creation_time', '©too', library.COVER_DETAILS_LABEL.lower()}}
 
 
+# Keys that name the file's own brand, which a copy must not take from its source.
+FILE_BRAND_KEYS = {'major_brand', 'minor_version', 'compatible_brands'}
 # Keys FFmpeg writes to repeat user-data entries.
 DERIVED_KEYS = {name + suffix for name in ('make', 'model', 'location', 'software') for suffix in ('', '-eng')}
 
@@ -575,6 +609,10 @@ def tag_options(source, extension):
     for key, values in details.items():
         if key.startswith(FREEFORM) and key.endswith(':' + library.COVER_DETAILS_LABEL):
             continue
+        # An entry with no name, or a name of control characters, cannot be passed to FFmpeg as a tag name.
+        if any(not char.isprintable() for char in key) or (
+                key.startswith(FREEFORM) and not key[len(FREEFORM):].split(':', 1)[1].strip()):
+            continue
         names = _tag_names(key)
         # FFmpeg copies what it reads, except the writing program's name, which it replaces with its own.
         if names[0] != 'encoder' and _holds(carried, names[:1], values):
@@ -916,6 +954,11 @@ def _keys_in_own_box(source, original, rebuilt):
     mixes up two of them.
     """
     theirs = dict(original)[b'meta']
+    # The file's own wrapping keys (written by FFmpeg's use_metadata_tags) are not put back: the output's muxer
+    # writes its own brand, and a stale one fails the container check (#74 point 2).
+    theirs = _without_keys(theirs, FILE_BRAND_KEYS)
+    if theirs is None:
+        return rebuilt
     present = dict(rebuilt)
     mine = present.get(b'meta')
     mine = [box for box in (mine, *_user_keyed(rebuilt)) if box and _is_keyed(box)]
