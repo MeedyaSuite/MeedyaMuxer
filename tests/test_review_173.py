@@ -54,6 +54,25 @@ class Finding173Tests(unittest.TestCase):
         self.assertIn('on screen across the cut', str(caught.exception))
         self.assertFalse(output.exists())
 
+    def test_3_a_regional_language_keeps_the_index_at_the_front(self):
+        mkv = self.folder / 'gb.mkv'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', self.base, '-map', '0', '-c', 'copy',
+                  '-metadata:s:a:0', 'language=eng', mkv)
+        subprocess.run(['mkvpropedit', str(mkv), '--edit', 'track:a1', '--set', 'language=en-GB'], check=True,
+                       capture_output=True)
+        for extension in ('mp4', 'mov'):
+            with self.subTest(extension=extension):
+                output = self.folder / f'gb.{extension}'
+                worker.remux(mkv, output, lambda _: None)
+                held = [value for track in worker.library.mp4_track_properties(output).values()
+                        for key, value in track['language_boxes'] if key == b'elng']
+                self.assertEqual([v[4:].rstrip(b'\0') for v in held], [b'en-GB'])
+                layout = worker.library.movie_layout(output)
+                self.assertTrue(layout['fast_start'], layout)
+                # The index box really comes before the media box.
+                top = [kind for kind, _ in worker.library.atoms(output.read_bytes())]
+                self.assertLess(top.index(b'moov'), top.index(b'mdat'), top)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -4458,6 +4458,13 @@ def put_back_regional_languages(path, extension, planned, regional, report):
             held = dict(found[track_id]['language_boxes']).get(b'elng')
             if held is None or held[4:].split(b'\0', 1)[0].decode('ascii') != change['language'][0]:
                 raise ValueError('A regional language did not read back after it was written.')
+        # Writing the language box can move the index (moov) to the end. Put it at the front again (#173 point 3).
+        if not library.movie_layout(path)['fast_start']:
+            optimized = Path(path).parent / 'regional-faststart.mp4'
+            run(tool('qt-faststart'), str(path), str(optimized))
+            if not library.movie_layout(optimized)['fast_start']:
+                raise RuntimeError('The index could not be put back at the front after writing a regional language.')
+            optimized.replace(path)
     elif extension == '.mkv':
         edit = tool('mkvpropedit')
         identified = json.loads(run(tool('mkvmerge'), '-J', str(path)))['tracks']
