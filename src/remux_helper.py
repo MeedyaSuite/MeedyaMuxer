@@ -29,12 +29,14 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import unicodedata
 from urllib.error import HTTPError, URLError
 from xml.etree import ElementTree
 
 import audio_export
+import auro_detect
 import caption_tracks
 import embedded_captions
 import flac_removal
@@ -1408,6 +1410,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         raise ValueError('Track order must list each original track exactly once.')
     if (set(aac_actions) | alac_tracks | flac_tracks | matrix_tracks) - (source_streams.keys() - chapter_indices):
         raise ValueError('An audio conversion refers to an unknown track.')
+    # Auro-3D (D-012, D-051): examine every track this export would make a copy from or replace.
+    copied_from = ({index for index, action in aac_actions.items() if action} | alac_tracks | flac_tracks
+                   | matrix_tracks | set(alac_replacements) | set(alac_replacements.values()))
+    detect_auro(source.name, source, before, [source_streams[index] for index in sorted(copied_from)], report)
+    for slot in alac_replacements:
+        if is_auro_audio(source_streams[slot]):
+            raise ValueError(f'Track {slot + 1} has Auro-3D audio. Replacing it would remove that sound from the new '
+                             'file, so it cannot be replaced. Choose not to replace this track.')
     layouts = {}
     if alac_tracks or alac_replacements:
         layouts['alac'] = encoder_layouts('alac')
@@ -1433,6 +1443,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 raise ValueError(reason or 'ALAC replacement requires exact sample parameters.')
             if target['depth'] < int(stream.get('bits_per_raw_sample') or 0):
                 raise ValueError('The replacement would reduce the existing ALAC bit depth.')
+            if holds_auro(donor) and (blocker := auro_copy_blocker(donor, 'alac', target)):
+                raise ValueError(blocker)
             targets[len(planned)] = target
             planned.append((stream, 'alac', True))
             continue
@@ -1457,6 +1469,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             target, reason = companion_parameters(stream, codec, layouts[codec])
             if reason:
                 raise ValueError(f'Track {stream_index + 1}: {reason}')
+            if holds_auro(stream) and (blocker := auro_copy_blocker(stream, codec, target)):
+                raise ValueError(blocker)
             if target['changes'] and approved_audio_changes.get((stream_index, codec)) != target:
                 raise ValueError(f'Track {stream_index + 1}: Confirm the {codec.upper()} parameter changes first.')
             if action == 'replace' and target['changes']:
@@ -1464,6 +1478,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             targets[len(planned)] = target
             planned.append((stream, codec, codec == 'aac' and action == 'replace'))
         if stream_index in matrix_tracks:
+            if holds_auro(stream) and (blocker := auro_copy_blocker(stream, 'ac3', {})):
+                raise ValueError(blocker)
             if action or not matrix_source(stream, iamf_tracks):
                 raise ValueError('Matrix companions need a supported multichannel source without another AAC conversion.')
             rate = int(stream['sample_rate'])
@@ -4487,6 +4503,12 @@ def choose_aac(source, output_extension='.mp4', approved_audio_changes=None):
             continue
         spatial = is_spatial_audio(track)
         lossless = is_lossless_source(track)
+        if lossless:
+            detect_auro(Path(source).name, source, movie, [track])
+        if holds_auro(track):
+            progress(f'Track {number} has Auro-3D audio, which no lossy copy can hold. The original track is kept '
+                     'without an AAC copy.')
+            continue
         if layouts is None:
             layouts = optional_encoder_layouts('aac', 'AAC')
             if layouts is None:
@@ -5957,6 +5979,8 @@ def library_ui(source, log_path, *, metadata_only=False):
                 and track.get('sample_rate') == flac.get('sample_rate')
                 and user_tags(track).get('language', 'und') == user_tags(flac).get('language', 'und')]
         if alac and flac['index'] not in iamf_tracks and not is_spatial_audio(flac):
+            detect_auro(source.name, source, info, [flac])
+        if alac and flac['index'] not in iamf_tracks and not is_spatial_audio(flac) and not holds_auro(flac):
             choice = dialog('return button returned of (display dialog (item 1 of argv) '
                             'buttons {"Cancel", "Remove FLAC", "Keep Both"} '
                             'default button "Keep Both" cancel button "Cancel")',
@@ -6143,6 +6167,12 @@ def main(source_path=None):
         pairs = [(slot, donor) for slot, donor in alac_replacement_pairs(movie)
                  if slot not in options and slot not in flac_tracks]
         if not preset and pairs:
+            # A track with Auro-3D is never offered for replacement.
+            slots = {slot for slot, _ in pairs}
+            detect_auro(source.name, source, movie, [track for track in movie['streams'] if track['index'] in slots])
+            kept = {track['index'] for track in movie['streams'] if track['index'] in slots and is_auro_audio(track)}
+            pairs = [(slot, donor) for slot, donor in pairs if slot not in kept]
+        if not preset and pairs:
             selection = choose_catalog_result(
                 'Optional ALAC replacement. Choose only tracks you know contain the same mix. '
                 'The old slot is replaced in the new output and the donor track is kept. Skip keeps all tracks.',
@@ -6154,6 +6184,9 @@ def main(source_path=None):
         matrix_candidates = [track for track in movie['streams']
                              if matrix_source(track, iamf_track_indices(movie))
                              and track['index'] not in options and track['index'] not in alac_replacements]
+        if not preset and matrix_candidates:
+            detect_auro(source.name, source, movie, matrix_candidates)
+            matrix_candidates = [track for track in matrix_candidates if not holds_auro(track)]
         if not preset and matrix_candidates:
             selection = choose_catalog_result(
                 'Optional Pro Logic II stereo downmix. Choose a source to add Dolby Digital and AAC '
@@ -7070,6 +7103,10 @@ def queued_aac_companions(movie, layouts, allow_changes, report, languages=None)
                 or needs_spatial_render(stream, spatial)):
             continue
         number = stream['index'] + 1
+        if holds_auro(stream):
+            report(f'Skipping AAC for track {number}. It has Auro-3D audio, which no lossy copy can hold. The '
+                   'original track is kept.')
+            continue
         target, reason = companion_parameters(stream, 'aac', layouts)
         if not reason and target['channels'] < stream['channels']:
             reason = 'Automatic AAC preserves channel count. Use Advanced to approve a downmix.'
@@ -7280,6 +7317,8 @@ def run_native_job(job, batch=False):
             except RuntimeError as error:
                 progress(f'Skipping AAC companions. {error}')
         if aac_layouts is not None:
+            detect_auro(source.name, source, movie,
+                        [track for track in movie['streams'] if track['codec_type'] == 'audio'])
             targets = queued_aac_companions(movie, aac_layouts, job['audio_changes'], progress, languages)
             for index, target in targets.items():
                 audio[index] = 'add'
@@ -7987,10 +8026,96 @@ def has_object_audio(track):
     return 'atmos' in profile or 'dts:x' in profile
 
 
-# Auro-3D hides height channels in the low bits of lossless audio. It is recognised only by name or by the user.
+# Auro-3D hides height channels in the low bits of lossless audio. A track is recognised by its name, by the user
+# or by examining its sound (auro_detect); the last two set the track's own mark.
 def is_auro_audio(track):
     text = ' '.join([str(track.get('profile', '')), *map(str, user_tags(track).values())])
     return bool(track.get('auro')) or bool(re.search(r'auro[ _-]?(?:3d|\d)|\bauro\b', text, re.I))
+
+
+# Only the exact 24-bit samples of a lossless track can hold Auro-3D. A track whose depth is not given is examined.
+def may_carry_auro(track):
+    if not is_lossless_source(track):
+        return False
+    depth = int(track.get('bits_per_raw_sample') or 0) or int(track.get('bits_per_sample') or 0)
+    return not depth or depth >= 24
+
+
+# A track a remux must not lose quality from: it is treated as Auro-3D, and its samples could hold it.
+def holds_auro(track):
+    return is_auro_audio(track) and may_carry_auro(track)
+
+
+# The longest the app spends examining one file's tracks for Auro-3D, in seconds.
+FILE_AURO_SECONDS = 90
+# Results already found in this run, for a file that has not changed since.
+_auro_results = {}
+
+
+# Examine these tracks of a file for Auro-3D. Returns a state and reason for each one that could carry it.
+def examine_auro_tracks(path, movie, tracks):
+    deadline = time.monotonic() + FILE_AURO_SECONDS
+    results = {}
+    for track in tracks:
+        if not may_carry_auro(track):
+            continue
+        index = track['index']
+        try:
+            key = (str(path), file_revision(Path(path)), index)
+            if key not in _auro_results:
+                found = auro_detect.check_track(tool('ffmpeg'), path, index,
+                                                float(movie.get('format', {}).get('duration') or 0), deadline)
+                if found[0] == auro_detect.NOT_CHECKED:
+                    results[index] = found
+                    continue
+                _auro_results[key] = found
+            results[index] = _auro_results[key]
+        except (OSError, RuntimeError, ValueError) as error:
+            LOG.info('Auro-3D check of track %s could not run.', index + 1, exc_info=True)
+            results[index] = auro_detect.NOT_CHECKED, str(error).rstrip('.')
+    return results
+
+
+# Mark the tracks among these whose sound holds Auro-3D, and say which could not be examined. Tracks already
+# protected are not examined again. Returns the lines to show.
+def detect_auro(label, path, movie, tracks, report=None):
+    report = report or progress
+    wanted = [track for track in tracks if may_carry_auro(track) and not is_auro_audio(track)]
+    if not wanted:
+        return []
+    report(f'{label}: examining {len(wanted)} lossless audio track(s) for Auro-3D…')
+    results = examine_auro_tracks(path, movie, wanted)
+    lines = []
+    for track in wanted:
+        state, reason = results[track['index']]
+        if state == auro_detect.DETECTED:
+            track['auro'] = True
+            lines.append(f'{label}: Auro-3D detected on track {track["index"] + 1}. It is protected.')
+        elif state == auro_detect.NOT_CHECKED:
+            lines.append(f'{label}: track {track["index"] + 1} was not checked for Auro-3D ({reason}). It is not '
+                         'protected unless its name says Auro-3D or you choose it in Joining.')
+    for line in lines:
+        report(line)
+    return lines
+
+
+# What the app shows for each track that could carry Auro-3D.
+def auro_detection_list(path):
+    movie = probe(path)
+    results = examine_auro_tracks(path, movie, [t for t in movie['streams'] if t.get('codec_type') == 'audio'])
+    return [{'index': index, 'state': state} for index, (state, _) in results.items()]
+
+
+# Say why a copy made from a protected track would lose Auro-3D, or None. Only unchanged channels and sample rate
+# in 24 bits without loss keep it.
+def auro_copy_blocker(source, codec, target):
+    if (codec in {'alac', 'flac'} and target.get('depth', 0) >= 24
+            and target.get('rate') == int(source.get('sample_rate') or 0)
+            and target.get('channels') == source.get('channels')):
+        return None
+    return (f'Track {source["index"] + 1} has Auro-3D audio, which survives only an untouched copy or a lossless '
+            '24-bit copy with the same channels and sample rate. Keep the original track and do not make this copy '
+            'from it.')
 
 
 # The name of a track's format where the user may mark it as Auro-3D by hand, or None: TrueHD, DTS-HD MA,
@@ -10178,6 +10303,25 @@ def mark_auro_tracks(source, movie, chosen):
         progress(f'{source.name}: treating track {index + 1} as Auro-3D, as you chose.')
 
 
+# Examine each clip's tracks for Auro-3D and mark those that have it. Returns the lines to show.
+def detect_join_auro(sources, movies):
+    return [line for number, (source, movie) in enumerate(zip(sources, movies), 1)
+            for line in detect_auro(f'Clip {number} ({source.name})', source, movie,
+                                    [t for t in movie['streams'] if t.get('codec_type') == 'audio'])]
+
+
+# Tracks the app has already found to hold Auro-3D, one list of track numbers for each clip. They stay protected
+# even if looking again here gives no result. A number that is no longer an audio track is ignored.
+def mark_found_auro(job, movies):
+    found = job.get('auroDetected')
+    if not isinstance(found, list) or len(found) != len(movies):
+        return
+    for movie, indices in zip(movies, found):
+        for track in movie['streams']:
+            if track.get('codec_type') == 'audio' and isinstance(indices, list) and track['index'] in indices:
+                track['auro'] = True
+
+
 # The job holds one list of track numbers for each clip.
 def mark_auro_clips(job, sources, movies):
     chosen = job.get('auro')
@@ -10470,6 +10614,7 @@ def run_join_check(job):
         movies = read_join_inputs(sources)
         trees = check_joinable_chapters(sources)
         mark_auro_clips(job, sources, movies)
+        mark_found_auro(job, movies)
         notices = join_chapter_notices(job, sources, trees) + join_detail_losses(job, sources)[0]
         durations = []
         for movie, (start, end) in zip(movies, trims):
@@ -10486,12 +10631,18 @@ def run_join_check(job):
             check_video_counts(sources, movies)
             result['pairing'] = pairing_table(sources, movies, suggest_layout(movies, durations))
         else:
+            # Sound can only be converted where the clips' audio differs or its tracks are paired by hand.
+            found = []
+            if job.get('layout') is not None or len({join_audio_format(movie) for movie in movies}) > 1:
+                found = detect_join_auro(sources, movies)
             if job.get('layout') is not None:
                 check_video_counts(sources, movies)
                 rows = read_layout(job['layout'], movies)
                 notices.extend(unpaired_tracks(sources, movies, rows))
                 movies = [planned_clip(movies, rows, i) for i in range(len(movies))]
             result = check_join_clips(sources, movies, durations, job.get('speakers') or 'keep')
+            if found:
+                result['information'] = [*result.get('information', []), *found]
         result['notices'] = notices
         result['starts'] = starts
         print('MEEDYA_JOIN_CHECK=' + json.dumps(result), flush=True)
@@ -10717,6 +10868,9 @@ def run_join_job(job):
                     raise ValueError(f'{source.name} has chapters that cannot be combined with chapter sets.')
         speakers = job.get('speakers') or 'keep'
         mark_auro_clips(job, sources, movies)
+        mark_found_auro(job, movies)
+        if job.get('convertAudioTo') is not None:
+            detect_join_auro(sources, movies)
         # A join that has to be made again starts from these untouched descriptions: later steps replace the entries
         # of movies and change their tracks in place.
         original_movies = deepcopy(movies)
@@ -11309,7 +11463,7 @@ def dispatch():
     batch = sys.argv[1:2] == ['--batch']
     if batch:
         del sys.argv[1]
-    if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check']):
+    if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect']):
         job_control.enable()
     if len(sys.argv) == 3 and sys.argv[1] == '--job':
         run_native_job(json.loads(sys.argv[2]), batch=batch)
@@ -11331,6 +11485,8 @@ def dispatch():
         run_join_check(json.loads(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == '--auro-tracks':
         print(json.dumps(auro_track_list(probe(sys.argv[2]))))
+    elif len(sys.argv) == 3 and sys.argv[1] == '--auro-detect':
+        print(json.dumps(auro_detection_list(Path(sys.argv[2]))))
     elif len(sys.argv) == 3 and sys.argv[1] in ('--inspect', '--queue-inspect'):
         info = queue_inspection(probe(sys.argv[2]), sys.argv[2])
         print(json.dumps(info if sys.argv[1] == '--queue-inspect' else info['capabilities']))
@@ -11344,13 +11500,13 @@ if __name__ == '__main__':
         try:
             dispatch()
         finally:
-            if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check']):
+            if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect']):
                 job_control.finish()
     except job_control.Cancelled:
         print('Stopped at your request. Nothing was saved.', flush=True)
         raise SystemExit(job_control.STOPPED)
     except Exception as error:
-        reading = sys.argv[1:2] in (['--inspect'], ['--queue-inspect'], ['--auro-tracks'])
+        reading = sys.argv[1:2] in (['--inspect'], ['--queue-inspect'], ['--auro-tracks'], ['--auro-detect'])
         operation = 'Inspecting the input file' if reading else 'Starting the worker'
         try:
             log_path, handler = start_run_log()

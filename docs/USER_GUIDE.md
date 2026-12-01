@@ -51,6 +51,14 @@ The app uses free media tools that it does not all include. Click **Set Up Tools
 
 AAC loses some detail. ALAC and FLAC are checked against the sound they were made from.
 
+### Auro-3D when remuxing
+
+The app examines lossless 24-bit sound for Auro-3D when a file is added, and a line under the file says **Auro-3D detected** or **Auro-3D not checked**. The limits are those described under Joining; real Auro-3D material has not been tried.
+
+- A remux copies the original track untouched.
+- No AAC or Dolby Pro Logic II copy is made from a track that was detected, or whose name says Auro-3D, and **Advanced…** does not offer to replace such a track. An added ALAC or FLAC copy is made only in 24 bits with the same channels and sample rate.
+- A track that could not be checked is treated as usual, and the Run Log says it was not checked.
+
 ### Subtitles and captions
 
 **Keep Subtitles and Captions** copies what the new container can hold, converts text subtitles for MP4 and MOV, and saves anything it cannot convert faithfully as a sidecar. **CEA-608** and **CEA-708** make closed captions from text subtitles. They need extra tools, which the app offers to install.
@@ -123,16 +131,20 @@ If clips have different audio or subtitle tracks, a table lets you say which tra
 
 ### Auro-3D audio
 
-Auro-3D hides extra height speakers inside ordinary lossless sound. Re-encoding such a track, or reducing it to fewer bits, destroys them. A track the app knows to be Auro-3D is copied untouched, or converted only from a lossless source to 24-bit PCM at the same sample rate, with the same number of channels.
+Auro-3D hides extra height speakers inside ordinary lossless sound. Re-encoding such a track, or reducing it to fewer bits, destroys them. A track the app treats as Auro-3D is copied untouched, or converted only from a lossless source to 24-bit PCM at the same sample rate, with the same number of channels.
 
-- A track whose name or description says Auro-3D is protected without any action.
-- The app does **not** examine the sound for Auro-3D. A track that is not labelled is protected only if you say so.
-- To say so, right-click the clip, choose **Treat as Auro-3D** and choose the track. The list shows the clip's TrueHD, DTS-HD MA, FLAC, ALAC and 24-bit PCM tracks, with each one's number, language, format, channels and title. Choose each track that is Auro-3D; choose it again to stop. Other tracks of the clip are treated as usual.
-- A line under the clip says which tracks are treated as Auro-3D, and whether that comes from the name or from your choice. A track recognised by its name cannot be switched off.
-- The choice belongs to that entry in the list. **Use Again** copies it to the new entry. It is not kept after the entry is removed or the app is closed.
+**This has not been tried on real Auro-3D material.** Detection has been tested only on test sound made to the same data format. The method was worked out by others by studying how Auro-3D behaves, not from its makers' specification. Do not rely on it alone: if you know a track is Auro-3D, check the line under the clip, and choose the track yourself if it is not listed.
+
+- The app examines lossless 24-bit sound (TrueHD, DTS-HD MA, FLAC, ALAC, PCM and other lossless formats) when a clip is added, and again when clips are compared and joined. A 16-bit or 20-bit track, or compressed sound that loses detail, cannot hold Auro-3D and is not examined.
+- It reads short parts of the track: a short file from start to end, a longer one in a few places. A track counts as detected only when several Auro-3D data blocks pass their checksum. A track with Auro-3D data only in places that were not read would be missed.
+- A detected track is protected without any action, and the line under the clip says **detected**. It cannot be switched off.
+- **Not checked** means the app has no answer for the track: for example it could not be decoded, the time limit was reached, or the parts read were silent. It does not mean the track is not Auro-3D. Such a track is not protected unless its name says Auro-3D or you choose it. Right-click the clip and choose **Check for Auro-3D Again** to retry.
+- While the line says the sound is being examined, you can carry on. A join examines the sound itself before converting anything. **Stop** ends it.
+- A track whose name or description says Auro-3D is also protected without any action.
+- To protect a track the app did not detect, right-click the clip, choose **Treat as Auro-3D** and choose the track. The list shows the clip's TrueHD, DTS-HD MA, FLAC, ALAC and 24-bit PCM tracks, with each one's number, language, format, channels and title. Choose each track that is Auro-3D; choose it again to stop. Other tracks of the clip are treated as usual.
+- A line under the clip says which tracks are treated as Auro-3D, and whether each was detected, comes from its name, or is your choice.
+- Your choice belongs to that entry in the list. **Use Again** copies it to the new entry. It is not kept after the entry is removed or the app is closed.
 - Before a join starts, the app reads the chosen tracks again. If the file has changed so that a track is no longer the one you chose, the join stops, the choice for that clip is cleared and you are asked to choose again.
-
-This has not been tried on real Auro-3D material.
 
 ### Sound at join points
 

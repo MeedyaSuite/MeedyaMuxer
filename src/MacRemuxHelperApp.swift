@@ -371,6 +371,37 @@ private struct AuroTrack: Decodable, Identifiable {
     }
 }
 
+/// What examining one track's sound for Auro-3D found: "detected", "not found" or "not checked".
+private struct AuroState: Decodable {
+    let index: Int
+    let state: String
+
+    /// The worker that examines a file. Ending it also ends the media tool it is using.
+    static func worker(_ source: URL, script: URL) -> (Process, Pipe) {
+        let worker = Process()
+        let pipe = Pipe()
+        worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        worker.arguments = ["-B", "-X", "faulthandler", script.path, "--auro-detect", source.path]
+        var environment = ProcessInfo.processInfo.environment
+        environment["MEEDYA_APP_VERSION"] = appVersion
+        worker.environment = environment
+        worker.standardOutput = pipe
+        worker.standardError = FileHandle.nullDevice
+        return (worker, pipe)
+    }
+
+    /// Wait for a started worker. Nil means the file could not be examined.
+    static func results(_ worker: Process, _ pipe: Pipe) async -> [Int: String]? {
+        await Task.detached {
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            worker.waitUntilExit()
+            guard worker.terminationStatus == 0,
+                  let states = try? JSONDecoder().decode([AuroState].self, from: data) else { return nil }
+            return Dictionary(states.map { ($0.index, $0.state) }, uniquingKeysWith: { first, _ in first })
+        }.value
+    }
+}
+
 /// The worker's comparison of the Joining clips.
 private struct JoinCheck: Decodable {
     struct Option: Decodable {
@@ -1043,6 +1074,14 @@ final class Workflow: ObservableObject {
     // The tracks of each clip's file that can be listed for Auro-3D, and the files that could not be read.
     @Published fileprivate var joinAuroTracks: [URL: [AuroTrack]] = [:]
     @Published fileprivate var joinAuroUnread: Set<URL> = []
+    // What examining each file's sound for Auro-3D found, for both Joining and Remuxing: a state for each track
+    // that could carry it. A file in auroUnchecked could not be examined at all.
+    @Published fileprivate var auroDetection: [URL: [Int: String]] = [:]
+    @Published fileprivate var auroUnchecked: Set<URL> = []
+    @Published fileprivate var auroPending: [URL] = []
+    // The file being examined now, and its worker. One file is examined at a time.
+    @Published fileprivate var auroExamining: URL?
+    private var auroWorker: Process?
     @Published fileprivate var joinedFile: URL?
     // Something to know about the current join that needs no approval.
     @Published fileprivate var joinInformation: [String] = []
@@ -1485,6 +1524,7 @@ final class Workflow: ObservableObject {
                 return (found, failures)
             }.value
             inspections.merge(results) { _, latest in latest }
+            detectAuro(files.filter { hasLosslessAudio($0) && sources.contains($0) })
             chooseUsableFormats(for: files)
             for (url, detail) in failures {
                 inspectionFailures.append(url)
@@ -1499,7 +1539,9 @@ final class Workflow: ObservableObject {
 
     /// Clear staged inputs and overrides while keeping jobs already queued.
     func clear() {
+        let removed = Set(sources)
         sources.removeAll()
+        releaseAuroChecks(removed)
         inspections.removeAll()
         overrides.removeAll()
         alacOverrides.removeAll()
@@ -1524,6 +1566,11 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// Only a file with lossless sound can hold Auro-3D.
+    private func hasLosslessAudio(_ source: URL) -> Bool {
+        inspections[source]?.capabilities.contains { $0.hasPrefix("companion-") } ?? false
+    }
+
     /// Discard staging and inspection data belonging to removed inputs.
     private func removeSources(_ removed: Set<URL>) {
         sources.removeAll { removed.contains($0) }
@@ -1534,6 +1581,7 @@ final class Workflow: ObservableObject {
             overrides.removeValue(forKey: source)
             alacOverrides.removeValue(forKey: source)
         }
+        releaseAuroChecks(removed)
     }
 
     /// Remove a waiting job and release the reserved destination path.
@@ -1892,6 +1940,7 @@ final class Workflow: ObservableObject {
         inspections[job.source] = inspection
         overrides[job.source] = job.override
         alacOverrides[job.source] = job.alacOverride
+        if hasLosslessAudio(job.source) { detectAuro([job.source]) }
     }
 
     private func clearStop() {
@@ -2166,6 +2215,7 @@ final class Workflow: ObservableObject {
         joinList.append(contentsOf: added)
         if joinSelection == nil { joinSelection = joinList.first?.id }
         readAuroTracks(added.map(\.url))
+        detectAuro(added.map(\.url))
         // Several clips give no single file to show.
         if !added.isEmpty && joinList.count == 1 { offerToFileTabs(joinList[0].url) }
     }
@@ -2207,6 +2257,7 @@ final class Workflow: ObservableObject {
         guard let index = joinList.firstIndex(where: { $0.id == joinSelection }) else { return }
         let removed = joinList.remove(at: index)
         if !joinSources.contains(removed.url) { withdraw([removed.url]) }
+        releaseAuroChecks([removed.url])
         joinRanges[removed.id] = nil
         joinAuro[removed.id] = nil
         joinSelection = joinList.isEmpty ? nil : joinList[min(index, joinList.count - 1)].id
@@ -2215,11 +2266,13 @@ final class Workflow: ObservableObject {
     /// Empty the join list. Files already joined are not touched.
     func clearJoinClips() {
         guard !joining else { return }
-        withdraw(Set(joinSources))
+        let removed = Set(joinSources)
+        withdraw(removed)
         joinList = []
         joinRanges = [:]
         joinAuro = [:]
         joinSelection = nil
+        releaseAuroChecks(removed)
     }
 
     /// Read which tracks of these files can be treated as Auro-3D.
@@ -2248,14 +2301,114 @@ final class Workflow: ObservableObject {
         joinAuro[clip] = tracks.isEmpty ? nil : tracks
     }
 
+    /// Examine the sound of these files for Auro-3D, one at a time, unless already done or waiting.
+    fileprivate func detectAuro(_ files: [URL]) {
+        for file in files where auroDetection[file] == nil && auroExamining != file && !auroPending.contains(file) {
+            auroUnchecked.remove(file)
+            auroPending.append(file)
+        }
+        examineNextForAuro()
+    }
+
+    /// Examine these files again, after a check that gave no result.
+    fileprivate func detectAuroAgain(_ file: URL) {
+        guard auroExamining != file else { return }
+        auroDetection[file] = nil
+        detectAuro([file])
+    }
+
+    private func examineNextForAuro() {
+        guard auroWorker == nil, let script = engine, !auroPending.isEmpty else { return }
+        let file = auroPending.removeFirst()
+        let (worker, pipe) = AuroState.worker(file, script: script)
+        do {
+            // Started here, so that a worker which can be asked to end is always running.
+            try worker.run()
+        } catch {
+            auroUnchecked.insert(file)
+            return examineNextForAuro()
+        }
+        try? pipe.fileHandleForWriting.close()
+        auroWorker = worker
+        auroExamining = file
+        Task {
+            let states = await AuroState.results(worker, pipe)
+            // A worker that was ended because its file was removed reports nothing.
+            guard auroWorker === worker else { return }
+            auroWorker = nil
+            auroExamining = nil
+            if let states { auroDetection[file] = states } else { auroUnchecked.insert(file) }
+            examineNextForAuro()
+        }
+    }
+
+    /// Stop examining files that are in neither list any more, and forget what was found in them.
+    private func releaseAuroChecks(_ removed: Set<URL>) {
+        let gone = removed.subtracting(joinSources).subtracting(sources)
+        auroPending.removeAll { gone.contains($0) }
+        for file in gone {
+            auroDetection[file] = nil
+            auroUnchecked.remove(file)
+        }
+        if let file = auroExamining, gone.contains(file) {
+            if auroWorker?.isRunning == true { auroWorker?.terminate() }
+            auroWorker = nil
+            auroExamining = nil
+        }
+        examineNextForAuro()
+    }
+
+    /// End an unfinished Auro-3D check as the app closes.
+    fileprivate func stopAuroChecks() {
+        auroPending = []
+        if auroWorker?.isRunning == true { auroWorker?.terminate() }
+    }
+
+    fileprivate func auroDetected(_ file: URL) -> Set<Int> {
+        Set((auroDetection[file] ?? [:]).filter { $0.value == "detected" }.keys)
+    }
+
+    fileprivate func auroNotChecked(_ file: URL) -> Set<Int> {
+        Set((auroDetection[file] ?? [:]).filter { $0.value == "not checked" }.keys)
+    }
+
+    /// What is still unknown about a file's sound, or nil when every track that could carry Auro-3D was examined.
+    fileprivate func auroCheckNote(_ file: URL, protected: Set<Int> = []) -> String? {
+        if auroExamining == file { return "Examining the sound for Auro-3D…" }
+        if auroPending.contains(file) { return "Auro-3D not checked yet" }
+        if auroUnchecked.contains(file) { return "Auro-3D not checked" }
+        let tracks = auroNotChecked(file).subtracting(protected).sorted()
+        return tracks.isEmpty ? nil
+            : "Auro-3D not checked: " + tracks.map { "track \($0 + 1)" }.joined(separator: ", ")
+    }
+
+    /// The line under a Remuxing file about Auro-3D, or nil when there is nothing to say.
+    fileprivate func remuxAuroNote(_ source: URL) -> String? {
+        let detected = auroDetected(source).sorted().map { "track \($0 + 1)" }
+        let parts = [detected.isEmpty ? nil : "Auro-3D detected: " + detected.joined(separator: ", "),
+                     auroCheckNote(source)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// The tracks of a clip protected as Auro-3D without the user's choice or because of it.
+    private func auroProtected(_ clip: JoinClip) -> (detected: Set<Int>, named: Set<Int>, chosen: Set<Int>) {
+        (auroDetected(clip.url), Set((joinAuroTracks[clip.url] ?? []).filter(\.named).map(\.index)),
+         Set((joinAuro[clip.id] ?? [:]).keys))
+    }
+
     /// The line under a clip that says which of its tracks are treated as Auro-3D.
     fileprivate func auroNote(_ clip: JoinClip) -> String? {
-        let chosen = joinAuro[clip.id] ?? [:]
-        let named = Set((joinAuroTracks[clip.url] ?? []).filter(\.named).map(\.index))
-        let parts = named.union(chosen.keys).sorted().map {
-            "track \($0 + 1) (\(named.contains($0) ? "from its name" : "your choice"))"
+        let (detected, named, chosen) = auroProtected(clip)
+        let parts = detected.union(named).union(chosen).sorted().map {
+            "track \($0 + 1) (\(detected.contains($0) ? "detected" : named.contains($0) ? "from its name" : "your choice"))"
         }
         return parts.isEmpty ? nil : "Treated as Auro-3D: " + parts.joined(separator: ", ")
+    }
+
+    /// The line under a clip about tracks whose sound has not been examined.
+    fileprivate func auroCheckNote(_ clip: JoinClip) -> String? {
+        let (_, named, chosen) = auroProtected(clip)
+        return auroCheckNote(clip.url, protected: named.union(chosen))
     }
 
     /// Check that every chosen track is still the track that was chosen, since a file can change after it is
@@ -2341,7 +2494,8 @@ final class Workflow: ObservableObject {
             return ["start": range.start, "end": range.end, "unit": joinUnit]
         }
         var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
-                                      "auro": clips.map { (joinAuro[$0.id] ?? [:]).keys.sorted() }]
+                                      "auro": clips.map { (joinAuro[$0.id] ?? [:]).keys.sorted() },
+                                      "auroDetected": clips.map { auroDetected($0.url).sorted() }]
         clearStop()
         prepareNotifications()
         running = true
@@ -2747,6 +2901,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Leave no preview tool running behind the app.
     func applicationWillTerminate(_ notification: Notification) {
+        Workflow.shared.stopAuroChecks()
         HelperGroup.quit()
     }
 
@@ -3521,6 +3676,14 @@ struct MacRemuxHelperApp: App {
                                             .lineLimit(1)
                                             .truncationMode(.tail)
                                             .help(workflow.queueSummary(for: source))
+                                        if let note = workflow.remuxAuroNote(source) {
+                                            Text(note)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .help(note + ". A track with Auro-3D is copied untouched, and no "
+                                                      + "lossy copy is made from it.")
+                                        }
                                         if let note = workflow.hdrApplicability(for: source) {
                                             Text(note)
                                                 .font(.caption)
@@ -3708,10 +3871,18 @@ struct MacRemuxHelperApp: App {
                     Text("No TrueHD, DTS-HD MA, FLAC, ALAC or 24-bit PCM track")
                 }
                 ForEach(selectable) { track in
-                    Toggle(track.named ? track.label + " (recognised from its name)" : track.label, isOn: Binding(
-                        get: { track.named || workflow.joinAuro[entry.id]?[track.index] != nil },
+                    let detected = workflow.auroDetected(entry.url).contains(track.index)
+                    let unchecked = workflow.auroUnchecked.contains(entry.url)
+                        || workflow.auroNotChecked(entry.url).contains(track.index)
+                    let suffix = detected ? " (detected)" : track.named ? " (recognised from its name)"
+                        : unchecked ? " (not checked)" : ""
+                    Toggle(track.label + suffix, isOn: Binding(
+                        get: { detected || track.named || workflow.joinAuro[entry.id]?[track.index] != nil },
                         set: { workflow.setAuro($0, track: track, clip: entry.id) }))
-                    .disabled(track.named)
+                    .disabled(detected || track.named)
+                }
+                if workflow.auroUnchecked.contains(entry.url) || !workflow.auroNotChecked(entry.url).isEmpty {
+                    Button("Check for Auro-3D Again") { workflow.detectAuroAgain(entry.url) }
                 }
             } else if workflow.joinAuroUnread.contains(entry.url) {
                 Text("The tracks could not be read")
@@ -3763,6 +3934,12 @@ struct MacRemuxHelperApp: App {
                                     .fixedSize(horizontal: false, vertical: true)
                                     .help("These tracks are copied untouched, or converted only to same-rate "
                                           + "24-bit PCM from a lossless source")
+                            }
+                            if let note = workflow.auroCheckNote(entry) {
+                                Text(note).font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .help("A track that has not been examined is protected only if its name says "
+                                          + "Auro-3D or you choose it by right-clicking the clip")
                             }
                             if let note = workflow.joinStartNotes[entry.id] {
                                 Text(note).font(.caption).foregroundStyle(.secondary)
