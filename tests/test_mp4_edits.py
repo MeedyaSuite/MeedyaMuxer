@@ -222,6 +222,82 @@ class PlacementCheckTests(unittest.TestCase):
         self.check(sound, 'too far from its first picture')
 
 
+def as_exported(times, parts):
+    """The tables a file already has, in the form decode_delay_tables returns them: nothing is rebuilt."""
+    decode, clock = [], 0
+    for _, duration in times:
+        decode.append(clock)
+        clock += duration
+    return {'stts': mp4_edits._merged((1, duration) for _, duration in times),
+            'offsets': [shown - at for (shown, _), at in zip(times, decode)],
+            'media': [media for _, media, _ in parts], 'duration': clock, 'delay': None}
+
+
+class DecodeDelayTests(unittest.TestCase):
+    """The decode-delay rule (docs/plans/exact-starts.md 4.12, E17 a)."""
+
+    # Two sections of six pictures, 10 ticks each, in stored order I P B B P B with two ticks of delay: pictures
+    # are shown 20 ticks after the start of their section's decoding. The second section's export gave it 15 ticks
+    # more delay, and it hides its first two shown pictures.
+    SHOWN = (0, 30, 10, 20, 50, 40)
+
+    def times(self, extra=15):
+        result = [(20 + shown, 10) for shown in self.SHOWN]
+        result[-1] = result[-1][0], 10 + extra
+        return result + [(80 + shown + extra, 10) for shown in self.SHOWN]
+
+    def rebuilt(self, hidden=2, extra=15):
+        second = sorted(time for time, _ in self.times(extra)[6:])[hidden]
+        return mp4_edits.decode_delay_tables(self.times(extra), [(6, 20, 60), (6, second, 60 - 10 * hidden)])
+
+    def check(self, tables, hidden):
+        """Every edit's delay is the same, no offset is negative and decode times increase."""
+        decode, clock = [], 0
+        for count, duration in tables['stts']:
+            for _ in range(count):
+                self.assertGreater(duration, 0)
+                decode.append(clock)
+                clock += duration
+        shown = [at + offset for at, offset in zip(decode, tables['offsets'])]
+        self.assertTrue(all(offset >= 0 for offset in tables['offsets']))
+        delays = {media - next(at for at, time in zip(decode, shown) if time >= media) for media in tables['media']}
+        self.assertEqual(delays, {tables['delay']})
+        # Display times inside each section keep their spacing.
+        for first in (0, 6):
+            self.assertEqual([time - shown[first] for time in shown[first:first + 6]], list(self.SHOWN))
+        return shown
+
+    def test_a_lead_in_section_gets_the_same_delay_as_a_whole_one(self):
+        tables = self.rebuilt()
+        # Section 2's first stored picture that is shown is its second, 10 ticks before the edit starts in order of
+        # display (eps), and a picture is shown at most 10 ticks before the one stored in its place (r).
+        self.assertEqual(tables['delay'], 20)
+        shown = self.check(tables, 2)
+        # Section 1 starts at the decode delay. Section 2's hidden pictures follow the end of section 1's edit.
+        self.assertEqual(tables['media'], [20, 80 + 20])
+        self.assertEqual(min(shown[6:]), 80)
+        self.assertEqual(tables['stts'][-1][1], 10)
+
+    def test_whole_sections_continue_in_the_media_so_that_their_edits_can_be_one(self):
+        tables = self.rebuilt(hidden=0)
+        self.assertEqual(tables['delay'], 10)
+        self.assertEqual(tables['media'], [10, 70])
+        self.check(tables, 0)
+
+    def test_a_longer_edit_holds_the_last_picture(self):
+        tables = mp4_edits.decode_delay_tables(self.times(0), [(6, 20, 75), (6, 80, 60)])
+        self.assertEqual(tables['media'], [10, 85])
+        durations = [each for count, each in tables['stts'] for _ in range(count)]
+        # The picture stored last in section 1 carries the hold of 15 ticks.
+        self.assertEqual((durations[5], durations[4], durations[11]), (25, 10, 10))
+
+    def test_unreadable_sections_are_refused(self):
+        with self.assertRaisesRegex(ValueError, 'first shown picture'):
+            mp4_edits.decode_delay_tables(self.times(), [(6, 21, 60), (6, 95, 60)])
+        with self.assertRaisesRegex(ValueError, 'expected number'):
+            mp4_edits.decode_delay_tables(self.times(), [(6, 20, 60)])
+
+
 @unittest.skipUnless(FFMPEG and FFPROBE, 'FFmpeg is not installed')
 class MediaTests(unittest.TestCase):
     def make(self, folder, name, video=('-c:v', 'libx264', '-bf', '3'), extra=(), rotate=False):
@@ -322,6 +398,70 @@ class MediaTests(unittest.TestCase):
             with patch.object(mp4_edits, '_check_placement'), \
                     self.assertRaisesRegex(ValueError, 'planned sound'):
                 mp4_edits.verify_join_edits(source, bad, plan, sections, FFPROBE)
+
+    def late_second_section(self, source, output, first=50, ticks_ms=21):
+        """A copy of source whose pictures from number first on are decoded earlier, with the same display times, so
+        that they have a longer decode delay, as an export that gives each section its own delay does (R2)."""
+        with source.open('rb') as file:
+            movie = library.mp4_movie_index(file)[2]
+        position, video, scale = mp4_edits._video(movie)
+        times = mp4_edits.sample_times(video)
+        bump = scale * ticks_ms // 1000
+        durations = [duration for _, duration in times]
+        decode = [sum(durations[:number]) for number in range(len(durations))]
+        offsets = [shown - at for (shown, _), at in zip(times, decode)]
+        durations[first - 1] -= bump
+        self.assertGreater(durations[first - 1], 0)
+        offsets = [offset + (bump if number >= first else 0) for number, offset in enumerate(offsets)]
+        tables = {'stts': mp4_edits._merged((1, each) for each in durations), 'offsets': offsets,
+                  'duration': sum(durations)}
+        plan = {'scale': scale, 'total': round(len(times) / 25 * scale), 'video': {position: tables},
+                'edits': {position: mp4_edits._edits(video)}}
+        with source.open('rb') as file:
+            size = file.seek(0, 2)
+            _, start, length, _ = next(e for e in library.find_boxes(file, 0, size) if e[0] == b'moov')
+            index = mp4_edits.new_index(mp4_edits.apply_edits(movie, plan), start + length, length)
+            file.seek(0)
+            head = file.read(start)
+            file.seek(start + length)
+            output.write_bytes(head + index + file.read())
+        return output
+
+    def test_unequal_decode_delays_are_rebuilt_and_the_checks_catch_them(self):
+        """R2: an export that gives later sections their own decode delay (docs/plans/exact-starts.md 4.12, test 6)."""
+        with tempfile.TemporaryDirectory() as folder:
+            clean = self.make(folder, 'u.mp4')
+            source = self.late_second_section(clean, Path(folder, 'late.mp4'))
+            sections = self.sections((50, 0), (50, 0), (50, 0))
+            output = Path(folder, 'fixed.mp4')
+            self.write(source, output, sections)
+            self.assertEqual(self.frames(output), self.frames(clean))
+            bad = Path(folder, 'bad.mp4')
+            with patch.object(mp4_edits, 'decode_delay_tables', as_exported):
+                plan = mp4_edits.write_join_edits(source, bad, sections)
+                # Check 2 finds the unequal delays in the tables.
+                with self.assertRaisesRegex(ValueError, 'same decode delay'):
+                    mp4_edits.verify_join_edits(source, bad, plan, sections, FFPROBE)
+                # Check 3 finds what FFmpeg then does: later sections are shown late.
+                with patch.object(mp4_edits, '_check_decode_delay'), \
+                        self.assertRaisesRegex(ValueError, r'would show section 2 2[01]\.\d ms from'):
+                    mp4_edits.verify_join_edits(source, bad, plan, sections, FFPROBE)
+
+    def test_a_negative_composition_offset_is_caught(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = self.make(folder, 'n.mp4')
+            output = Path(folder, 'o.mp4')
+            sections = self.sections((150, 0))
+            self.write(source, output, sections)
+            data = bytearray(output.read_bytes())
+            at = data.index(b'ctts', data.index(b'moov')) + 4
+            data[at] = 1
+            struct.pack_into('>i', data, at + 12, -1)
+            output.write_bytes(data)
+            with output.open('rb') as file:
+                movie = library.mp4_movie_index(file)[2]
+            with self.assertRaisesRegex(ValueError, 'negative composition offset'):
+                mp4_edits._check_decode_delay(movie)
 
     def test_subtitles_move_with_the_pictures(self):
         with tempfile.TemporaryDirectory() as folder:

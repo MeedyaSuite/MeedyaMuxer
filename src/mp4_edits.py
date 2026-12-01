@@ -332,6 +332,59 @@ def retime_nero(box, moved):
     return head + bytes([len(result)]) + b''.join(struct.pack('>Q', start) + title for start, title in result)
 
 
+def decode_delay_tables(times, parts):
+    """New decode times for the video, so that every edit has the same decode delay (4.12, E17 a).
+
+    FFmpeg shows an edit late by as much as its decode delay (the edit's media time minus the decode time of the
+    first picture, in stored order, that is shown inside it) exceeds that of the first edit. times is
+    sample_times of the video: [(display time, duration)] in stored order. parts holds, for each section in
+    order, (pictures, media, duration): its number of pictures, the display time of its first shown picture and
+    how long its edit lasts, in the media's ticks.
+
+    Only decode times and composition offsets change. Returns {stts: [(count, duration)], offsets: [composition
+    offset of each picture], media: [each section's new edit media time], duration, delay}.
+    """
+    shown, found, first = [], [], 0
+    for count, media, duration in parts:
+        display = [time for time, _ in times[first:first + count]]
+        order = sorted(display)
+        if len(display) != count or not count or len(set(order)) != count:
+            raise ValueError('Two pictures of a section are shown at the same time, or pictures are missing')
+        at = next((number for number, time in enumerate(display) if time >= media), None)
+        if at is None or media not in order:
+            raise ValueError('A section does not hold its first shown picture')
+        hidden = media - order[at]
+        reorder = max(placed - time for placed, time in zip(order, display))
+        found.append((display, order, media, duration, hidden, reorder))
+        first += count
+    if first != len(times):
+        raise ValueError('The file does not hold the expected number of video pictures')
+    delay = max(hidden + reorder for *_, hidden, reorder in found)
+    decode, composed, media_times, end = [], [], [], 0
+    for number, (display, order, media, duration, hidden, _) in enumerate(found):
+        placed = [time - (delay - hidden) for time in order]
+        if number == 0:
+            shift = -placed[0]
+        else:
+            # The media carries on where the edit before ends, so that the two can be one edit. Hidden pictures
+            # come after that end instead, and decode times must always increase.
+            shift = max(end - media, end - order[0], decode[-1] + 1 - placed[0])
+        decode.extend(time + shift for time in placed)
+        composed.extend(time + shift for time in display)
+        media_times.append(media + shift)
+        end = media + shift + duration
+    # The last picture of the file lasts as long as pictures usually do.
+    order = found[-1][1]
+    steps = Counter(later - earlier for earlier, later in zip(order, order[1:]))
+    last = steps.most_common(1)[0][0] if steps else times[-1][1]
+    durations = [later - earlier for earlier, later in zip(decode, decode[1:])] + [last]
+    offsets = [time - clock for time, clock in zip(composed, decode)]
+    if min(durations) <= 0 or min(offsets) < 0 or max(durations + offsets) > LARGEST_32:
+        raise ValueError('The video decode times could not be rebuilt')
+    return {'stts': _merged((1, each) for each in durations), 'offsets': offsets, 'media': media_times,
+            'duration': sum(durations), 'delay': delay}
+
+
 def plan_join_edits(movie, sections):
     """Plan the edits of a joined file. movie is the list of boxes in moov.
 
@@ -382,7 +435,10 @@ def plan_join_edits(movie, sections):
         shown.extend(visible)
         first += count
     total = sum(duration for duration, _ in video_edits)
-    plan = {'scale': scale, 'total': total, 'edits': {position: video_edits}, 'visible': {position: shown},
+    tables = decode_delay_tables(times, [(section['pictures'], media, duration)
+                                         for section, (duration, media) in zip(sections, video_edits)])
+    plan = {'scale': scale, 'total': total, 'visible': {position: shown}, 'video': {position: tables},
+            'edits': {position: [(duration, media) for (duration, _), media in zip(video_edits, tables['media'])]},
             'timing': {}, 'samples': {}, 'rounding': Fraction(0), 'lap': Fraction(0)}
     starts = [sum(duration for duration, _ in video_edits[:number]) for number in range(len(video_edits))]
     plan['sections'] = [(Fraction(begin, scale) - video_offset, Fraction(start, scale), Fraction(duration, scale))
@@ -436,6 +492,40 @@ def _retimed(payload, runs, duration):
 def _time_table(runs):
     return (bytes(4) + struct.pack('>I', len(runs))
             + b''.join(struct.pack('>II', count, each) for count, each in runs))
+
+
+def _retimed_video(payload, tables):
+    """The video track's media box with its new decode times and composition offsets."""
+    result = []
+    offsets = _merged((1, each) for each in tables['offsets'])
+    for name, value in library.atoms(payload):
+        if name == b'mdhd':
+            _, _, place = _timed(value)
+            form = '>Q' if value[0] == 1 else '>I'
+            if form == '>I' and tables['duration'] > LARGEST_32:
+                raise ValueError('A track is too long for its header')
+            value = (value[:place] + struct.pack(form, tables['duration'])
+                     + value[place + struct.calcsize(form):])
+        elif name == b'minf':
+            parts = []
+            for kind, child in library.atoms(value):
+                if kind == b'stbl':
+                    boxes = b''
+                    for inner, held in library.atoms(child):
+                        # ctts is written again beside stts. cslg describes the old offsets, and is optional.
+                        if inner in (b'ctts', b'cslg'):
+                            continue
+                        if inner != b'stts':
+                            boxes += library.box(inner, held)
+                            continue
+                        boxes += library.box(b'stts', _time_table(tables['stts']))
+                        if any(tables['offsets']):
+                            boxes += library.box(b'ctts', _time_table(offsets))
+                    child = boxes
+                parts.append(library.box(kind, child))
+            value = b''.join(parts)
+        result.append(library.box(name, value))
+    return b''.join(result)
 
 
 def _retimed_text(payload, timing):
@@ -510,6 +600,8 @@ def apply_edits(movie, plan):
                     value = value[:at] + struct.pack(width, length) + value[at + struct.calcsize(width):]
                 elif name == b'mdia' and position in plan.get('timing', {}):
                     value = _retimed(value, *plan['timing'][position])
+                elif name == b'mdia' and position in plan.get('video', {}):
+                    value = _retimed_video(value, plan['video'][position])
                 elif name == b'mdia' and text:
                     value = _retimed_text(value, text)
                 rebuilt.append(library.box(name, value))
@@ -592,26 +684,28 @@ def write_join_edits(source, destination, sections):
 
 def _packets(ffprobe, path, ignore_edits):
     command = [ffprobe, '-v', 'error', *(('-ignore_editlist', '1') if ignore_edits else ()), '-show_packets',
-               '-show_data_hash', 'sha256', '-show_entries', 'packet=stream_index,size,data_hash,dts,pts,duration,flags',
+               '-show_data_hash', 'sha256', '-show_entries',
+               'packet=stream_index,size,data_hash,dts,pts,pts_time,duration,flags,pos',
                '-of', 'json', str(path)]
     return json.loads(subprocess.run(command, capture_output=True, text=True, check=True).stdout)['packets']
 
 
-def _unchanged_parts(movie, retimed=(), texts=()):
-    """Every part of the movie box that the edits must not touch. retimed names the sound tracks, and texts the
-    subtitle and chapter tracks."""
+def _unchanged_parts(movie, retimed=(), texts=(), pictures=()):
+    """Every part of the movie box that the edits must not touch. retimed names the sound tracks, texts the
+    subtitle and chapter tracks, and pictures the video track."""
     parts = []
 
-    def walk(path, payload, sound, text):
+    def walk(path, payload, sound, text, video):
         for key, value in library.atoms(payload):
             if key in CONTAINERS:
-                walk(path + (key,), value, sound, text)
+                walk(path + (key,), value, sound, text, video)
             elif (key not in {b'edts', b'stco', b'co64'} and not (sound and key == b'stts')
+                    and not (video and key in {b'stts', b'ctts', b'cslg'})
                     and not (text and key in {b'stts', b'stsz', b'stsc'})):
                 if key == b'tkhd':
                     at, width = _track_duration_place(value)
                     value = value[:at] + value[at + struct.calcsize(width):]
-                elif key == b'mdhd' and (sound or text):
+                elif key == b'mdhd' and (sound or text or video):
                     place = _timed(value)[2]
                     value = value[:place] + value[place + (8 if value[0] == 1 else 4):]
                 parts.append((path + (key,), value))
@@ -623,7 +717,7 @@ def _unchanged_parts(movie, retimed=(), texts=()):
             value = value[:place - 4] + value[place + width:]
             parts.append(((key,), value))
         elif key == b'trak':
-            walk((key,), value, position in retimed, position in texts)
+            walk((key,), value, position in retimed, position in texts, position in pictures)
         elif key == b'udta':
             parts.append(((key,), [entry for entry in library.atoms(value) if entry[0] != b'chpl']))
         else:
@@ -694,6 +788,86 @@ def _check_placement(movie, sections):
         # Shorter only where the last section's sound has run out, to within one movie tick.
         if at < clock and before - (played[-1][2] + played[-1][1] * rate) >= Fraction(rate, scale) + 1:
             raise ValueError('The sound edits end before the video although sound is left')
+
+
+def _video(movie):
+    """(position, boxes, media timescale) of the video track."""
+    position, _, boxes = next(entry for entry in _tracks(movie) if entry[1] == b'vide')
+    return position, boxes, _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]
+
+
+def _written_starts(movie, sections):
+    """When the written edits show each section's first picture, in seconds, read from the tables alone."""
+    scale = _timed(dict(movie)[b'mvhd'])[0]
+    _, video, media_scale = _video(movie)
+    times = sample_times(video)
+    if sum(section['pictures'] for section in sections) != len(times):
+        raise ValueError('The written file does not hold the expected number of video pictures')
+    starts, first = [], 0
+    for number, section in enumerate(sections, 1):
+        chosen = sorted(time for time, _ in times[first:first + section['pictures']])[section.get('lead_in', 0)]
+        at = Fraction(0)
+        for duration, media in _edits(video):
+            length = Fraction(duration, scale)
+            if media != -1 and 0 <= Fraction(chosen - media, media_scale) < length:
+                starts.append(at + Fraction(chosen - media, media_scale))
+                break
+            at += length
+        else:
+            raise ValueError(f'No video edit shows the first picture of section {number}')
+        first += section['pictures']
+    return starts
+
+
+def _check_decode_delay(movie):
+    """Check 2: every video edit has the same decode delay, and no composition offset is negative."""
+    _, video, _ = _video(movie)
+    table = _table(video)
+    if b'ctts' in table and (table[b'ctts'][0] != 0 or any(value < 0 for _, value in _runs(table[b'ctts']))):
+        raise ValueError('The written video has a negative composition offset')
+    times = sample_times(video)
+    decode, clock = [], 0
+    for count, duration in _runs(table[b'stts']):
+        for _ in range(count):
+            decode.append(clock)
+            clock += duration
+    if len(decode) != len(times):
+        raise ValueError('The written video timing tables disagree')
+    delays = []
+    for _, media in _edits(video):
+        first = next((clock for clock, (time, _) in zip(decode, times) if time >= media), None)
+        if media == -1 or first is None:
+            raise ValueError('A written video edit shows no picture')
+        delays.append(media - first)
+    if len(set(delays)) != 1:
+        raise ValueError('The video edits do not all have the same decode delay, so some players would show later '
+                         'sections late')
+
+
+def _check_shown(movie, sections, stored, presented, stream):
+    """Check 3: FFmpeg, reading the edit lists, shows each section's first picture where the tables put it.
+
+    stored and presented are the packets without and with edit lists; stream is the video's number. A packet is
+    matched to its picture by its place in the file.
+    """
+    places = [packet.get('pos') for packet in stored if packet['stream_index'] == stream]
+    numbers = {place: number for number, place in enumerate(places)}
+    if None in numbers or len(numbers) != len(places):
+        raise ValueError('The places of the video pictures in the file could not be read')
+    shown = {}
+    for packet in presented:
+        if packet['stream_index'] == stream and 'D' not in packet.get('flags', ''):
+            number, time = numbers.get(packet.get('pos')), packet.get('pts_time')
+            if number is None or time in (None, 'N/A'):
+                raise ValueError('A shown picture could not be placed')
+            shown.setdefault(number, []).append(Fraction(time))
+    first = 0
+    for number, (section, start) in enumerate(zip(sections, _written_starts(movie, sections)), 1):
+        times = [time for sample in range(first, first + section['pictures']) for time in shown.get(sample, ())]
+        if not times or abs(min(times) - start) > Fraction(1, 1000):
+            late = f'{float((min(times) - start) * 1000):.1f} ms from' if times else 'nowhere near'
+            raise ValueError(f'FFmpeg-based players would show section {number} {late} its planned time')
+        first += section['pictures']
 
 
 def plain_export_lags(path, sections):
@@ -786,18 +960,21 @@ def _listing(ffprobe, path, *options):
     return json.loads(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
 
 
-def _check_text(before, after, plan, old, new, ffprobe):
+def _check_text(before, after, plan, sections, old, new, ffprobe):
     """Check 5: chapters and subtitles read from the written file are where the pictures moved them."""
     movie_scale = _timed(dict(old)[b'mvhd'])[0]
     video = next(entry for entry in _tracks(old) if entry[1] == b'vide')
     video_scale = _timed(_children(video[2][b'mdia'])[b'mdhd'])[0]
     video_offset = _offset(video[2], movie_scale, video_scale)
     # Worked out again here from the file before and the planned video edits, not taken from the plan's own list.
-    moves, at = [], Fraction(0)
-    for duration, media in plan['edits'][video[0]]:
+    times = sample_times(video[2])
+    moves, at, first = [], Fraction(0), 0
+    for (duration, _), section in zip(plan['edits'][video[0]], sections):
         length = Fraction(duration, plan['scale'])
+        media = sorted(time for time, _ in times[first:first + section['pictures']])[section.get('lead_in', 0)]
         moves.append((Fraction(media, video_scale) - video_offset, at, length))
         at += length
+        first += section['pictures']
     moved = visible_map(moves)
     millisecond = Fraction(1, 1000)
 
@@ -868,9 +1045,8 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
     text_streams = {numbers[position] for position in texts}
 
     def plain(packets):
-        # Sound times follow the corrected durations. Its packets must still be the same, in the same order.
+        # Picture and sound times follow the new tables. Their packets must still be the same, in the same order.
         return sorted(((p['stream_index'], p['size'], p['data_hash'])
-                       + (() if p['stream_index'] in sound_streams else (p.get('dts'), p.get('pts')))
                        for p in packets if p['stream_index'] not in text_streams), key=lambda packet: packet[0])
 
     if plain(original) != plain(stored):
@@ -884,12 +1060,22 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
         if (list(_runs(_table(written[position])[b'stts'])) != runs
                 or _timed(media[b'mdhd'])[1] != duration):
             raise ValueError('The sound durations read back differently from the plan')
-    if _unchanged_parts(old, retimed, texts) != _unchanged_parts(new, retimed, texts):
+    for position, tables in plan['video'].items():
+        table = _table(written[position])
+        offsets = ([value for count, value in _runs(table[b'ctts']) for _ in range(count)] if b'ctts' in table
+                   else [0] * len(tables['offsets']))
+        if (list(_runs(table[b'stts'])) != tables['stts'] or offsets != tables['offsets']
+                or _timed(_children(written[position][b'mdia'])[b'mdhd'])[1] != tables['duration']):
+            raise ValueError('The video times read back differently from the plan')
+    pictures = set(plan['video'])
+    if _unchanged_parts(old, retimed, texts, pictures) != _unchanged_parts(new, retimed, texts, pictures):
         raise ValueError('Writing the edits changed more of the movie index than intended')
+    _check_decode_delay(new)
     _check_placement(new, sections)
-    _check_text(before, after, plan, old, new, ffprobe)
+    _check_text(before, after, plan, sections, old, new, ffprobe)
     # FFmpeg also lists packets it reads ahead and throws away, so only the ones it keeps are compared.
     presented = _packets(ffprobe, after, False)
+    _check_shown(new, sections, stored, presented, numbers[_video(old)[0]])
     scale = _timed(dict(new)[b'mvhd'])[0]
     for position, handler, _ in _tracks(old):
         if position in texts:
