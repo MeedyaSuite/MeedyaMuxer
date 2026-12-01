@@ -75,6 +75,9 @@ struct VideoFacts {
     var codec = ""
     var pixelFormat = ""
     var fieldOrder: String?
+    /// The size of the pictures, in pixels, which says how much room re-compressing some would need.
+    var width = 0
+    var height = 0
     /// FFmpeg says the video has B-frames.
     var hasBFrames = false
     var dolbyVision = false
@@ -109,6 +112,8 @@ extension VideoFacts {
                 let codec_name: String?
                 let pix_fmt: String?
                 let field_order: String?
+                let width: Int?
+                let height: Int?
                 let has_b_frames: Int?
                 let disposition: [String: Int]?
                 let side_data_list: [Side]?
@@ -122,6 +127,8 @@ extension VideoFacts {
             codec = video.codec_name ?? ""
             pixelFormat = video.pix_fmt ?? ""
             fieldOrder = video.field_order
+            width = video.width ?? 0
+            height = video.height ?? 0
             hasBFrames = (video.has_b_frames ?? 0) > 0
             dolbyVision = video.side_data_list?.contains { $0.side_data_type == "DOVI configuration record" } ?? false
         }
@@ -242,8 +249,10 @@ struct ClipTimeline {
     /// How a section starting at a time will begin: a copy of the rules in src/exact_starts.py, for showing before
     /// the join. The join reads more of the file than this and has the last word.
     /// later says the section is not the first of the join.
+    /// prefer is what the user asked for in Settings or for this section: "automatic", "lead-in", "recompress" or
+    /// "keyframe". A method that cannot be used gives way to the next in the chain.
     func startMethod(start: Double?, end: Double? = nil, destinationExtension: String,
-                     later: Bool = false) -> StartMethod {
+                     later: Bool = false, prefer: String = "automatic") -> StartMethod {
         guard let start, start > 0, !pictures.isEmpty else { return .copy }
         let at = origin + start + 0.001
         let wanted = pictures.lastIndex { $0.time <= at } ?? 0
@@ -262,30 +271,54 @@ struct ClipTimeline {
         let notKeyframe = "Frame \(frame) is not a keyframe."
         let otherCodec = "\(notKeyframe) Exact starts are available for H.264 and HEVC video, so this section starts "
             + "\(early) frame(s) early, at keyframe \(first + 1)."
+        if prefer == "keyframe" {
+            return .keyframe("\(notKeyframe) You asked for sections to start at a keyframe, so \(starts)")
+        }
         if video.dolbyVision {
             return .keyframe("\(notKeyframe) Exact starts for Dolby Vision video wait for a fix to how Dolby Vision "
                              + "clips are joined (#74), so \(starts)")
         }
         if quickTime {
+            guard known else { return .keyframe(otherCodec) }
+            // Why a hidden lead-in cannot be used, as the message of the keyframe start it would give.
+            var leadStop: String?
             if heldBack {
                 let kind = video.codec == "h264" ? "H.264" : "HEVC"
-                return .keyframe("\(notKeyframe) Exact starts for \(kind) video with B-frames in MP4 or MOV are not yet "
-                                 + "confirmed to play smoothly in Apple's players, so this section starts "
-                                 + "\(early) frame(s) early, at keyframe \(first + 1).")
+                leadStop = "\(notKeyframe) Exact starts for \(kind) video with B-frames in MP4 or MOV are not yet "
+                    + "confirmed to play smoothly in Apple's players, so this section starts "
+                    + "\(early) frame(s) early, at keyframe \(first + 1)."
+            } else if let sound = video.unlinedSound {
+                leadStop = "\(notKeyframe) An exact start is not available because its \(sound) sound cannot "
+                    + "be lined up around hidden pictures, so \(starts)"
+            } else if latePCM {
+                leadStop = "\(notKeyframe) An exact start is not available because its PCM sound cannot be "
+                    + "lined up around hidden pictures in a section after the first, so \(starts)"
             }
-            guard known else { return .keyframe(otherCodec) }
-            if let sound = video.unlinedSound {
-                return .keyframe("\(notKeyframe) An exact start is not available because its \(sound) sound cannot "
-                                 + "be lined up around hidden pictures, so \(starts)")
+            let lead: StartMethod? = leadStop == nil ? .leadIn(early, "\(notKeyframe) The join keeps the "
+                + "\(early) frame(s) before it hidden, so this section starts exactly at frame \(frame). Nothing is "
+                + "re-encoded. That was exact in tests with Apple's video reader and with FFmpeg, which players such "
+                + "as IINA are built on. VLC may show a frame or two of the hidden part where the section starts.") : nil
+            var recompress: StartMethod?
+            if video.codec == "hevc", let count = nextKeyframe(after: wanted).map({ $0 - wanted }) {
+                let reaches = end.map { pictures[wanted + count].time - origin < $0 - 0.001 } ?? true
+                let deep = video.pixelFormat.replacingOccurrences(of: "yuv420p", with: "").contains("10") ? 2 : 1
+                let bytes = count * video.width * video.height * 3 / 2 * deep * 3 / 2
+                let possible = usable(video: video, ends: reaches) && video.unappendedSound == nil
+                    && video.unlinedSound == nil && !latePCM
+                    && (prefer == "recompress" || (count <= 250 && bytes <= 2_000_000_000))
+                if possible {
+                    let alternative = lead == nil
+                        ? "keyframe \(first + 1) instead and says so."
+                        : "a hidden lead-in of \(early) frame(s) instead."
+                    recompress = .recompress(count, "\(notKeyframe) The join re-compresses frames \(frame) to "
+                        + "\(frame + count - 1) (\(count) frame(s)) without any loss of quality and copies the rest, so "
+                        + "this section starts exactly at frame \(frame). It plays exactly in Apple's players, "
+                        + "FFmpeg-based players such as IINA, and VLC. Where that cannot be done or checked, for "
+                        + "example for frames that carry HDR10+ or caption data, the join uses \(alternative)")
+                }
             }
-            if latePCM {
-                return .keyframe("\(notKeyframe) An exact start is not available because its PCM sound cannot be "
-                                 + "lined up around hidden pictures in a section after the first, so \(starts)")
-            }
-            return .leadIn(early, "\(notKeyframe) The join keeps the \(early) frame(s) before it hidden, so this "
-                           + "section starts exactly at frame \(frame). Nothing is re-encoded. That was exact in "
-                           + "tests with Apple's video reader and with FFmpeg, which players such as IINA are built on. VLC "
-                           + "may show a frame or two of the hidden part where the section starts.")
+            if let chosen = prefer == "lead-in" ? (lead ?? recompress) : (recompress ?? lead) { return chosen }
+            return .keyframe(leadStop ?? "\(notKeyframe) \(starts)")
         }
         if video.codec == "hevc" {
             let reason: String?
@@ -325,6 +358,13 @@ struct ClipTimeline {
                              + "players decode wrongly, so \(starts)\(advice)")
         }
         return .keyframe(otherCodec)
+    }
+
+    /// Whether HEVC of this kind and a run to its next keyframe can be re-compressed at all (src/exact_starts.py,
+    /// _reason_against_recompression).
+    func usable(video: VideoFacts, ends: Bool) -> Bool {
+        ["yuv420p", "yuv420p10le"].contains(video.pixelFormat)
+            && ["progressive", "unknown"].contains(video.fieldOrder ?? "progressive") && ends
     }
 
     /// The first keyframe after a frame, if there is one.

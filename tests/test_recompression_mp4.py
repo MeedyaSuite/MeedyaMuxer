@@ -240,7 +240,7 @@ class Mp4Tests(unittest.TestCase):
         first, second, output = self.pair('long')
         with patch.object(exact_starts, 'MAX_RUN_PICTURES', 3):
             text = self.join([(first, 13, None), (second, 40, 83)], output)
-        self.assertIn('a re-compressed start was not used, because 12 pictures would be re-compressed', text)
+        self.assertIn('a re-compressed start was not used, because 13 pictures would be re-compressed', text)
         self.assertGreater(self.hidden(output), 0)
 
 

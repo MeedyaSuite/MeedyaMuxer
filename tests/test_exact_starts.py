@@ -140,6 +140,15 @@ EXACT_START_CASES = (
     ('hevc', 'yuv420p', '.mp4', {'has_b_frames': 2}, 'recompress'),
     ('hevc', 'yuv420p', '.mp4', {}, 'recompress'),
     ('hevc', 'yuv422p10le', '.mov', {}, 'lead-in'),
+    ('hevc', 'yuv420p', '.mp4', {'prefer': 'lead-in'}, 'lead-in'),
+    ('hevc', 'yuv420p', '.mp4', {'prefer': 'recompress'}, 'recompress'),
+    ('hevc', 'yuv420p', '.mp4', {'prefer': 'keyframe'}, 'keyframe'),
+    ('hevc', 'yuv420p', '.mov', {'width': 100000, 'height': 100000}, 'lead-in'),
+    ('hevc', 'yuv420p', '.mov', {'width': 100000, 'height': 100000, 'prefer': 'recompress'}, 'recompress'),
+    ('hevc', 'yuv420p', '.mp4', {'has_b_frames': 2, 'prefer': 'lead-in'}, 'recompress'),
+    ('hevc', 'yuv422p10le', '.mp4', {'has_b_frames': 2}, 'keyframe'),
+    ('hevc', 'yuv420p', '.mkv', {'prefer': 'keyframe'}, 'keyframe'),
+    ('hevc', 'yuv420p', '.mkv', {'prefer': 'lead-in'}, 'recompress'),
     ('hevc', 'yuv420p', '.mkv', {}, 'recompress'),
     ('hevc', 'yuv420p10le', '.mkv', {}, 'recompress'),
     ('hevc', 'yuv420p12le', '.mkv', {}, 'keyframe'),
@@ -157,7 +166,7 @@ EXACT_START_CASES = (
 
 class TableTests(unittest.TestCase):
     def test_every_row_of_the_method_table(self):
-        job = {'reordered', 'encoder', 'appender', 'dolby'}
+        job = {'reordered', 'encoder', 'appender', 'dolby', 'prefer'}
         for codec, pixels, extension, flags, method in EXACT_START_CASES:
             with self.subTest(codec=codec, pixels=pixels, extension=extension, flags=flags):
                 video = {'codec_name': codec, 'pix_fmt': pixels,
@@ -166,7 +175,7 @@ class TableTests(unittest.TestCase):
                 self.assertEqual(choice['method'], method)
 
     def test_every_row_says_what_the_join_will_do(self):
-        job = {'reordered', 'encoder', 'appender', 'dolby'}
+        job = {'reordered', 'encoder', 'appender', 'dolby', 'prefer'}
         for codec, pixels, extension, flags, method in EXACT_START_CASES:
             with self.subTest(codec=codec, extension=extension, flags=flags):
                 video = {'codec_name': codec, 'pix_fmt': pixels,
