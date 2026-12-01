@@ -10,6 +10,10 @@
 // PREFIX.pcm: the first sound track, mono 16-bit at the track's own rate.
 // PREFIX.blocks: for each decoded block of sound, its time and its number of samples, so that sound
 // can be placed where the file says it belongs.
+// PREFIX.meta: every whole-file tag AVFoundation reads, as identifier, tab, value, and the recording
+// date it reports, as creationDate, tab, seconds since 1970.
+//   applecheck --tag IN OUT mov|mp4
+// writes a copy of IN carrying Apple's named camera tags, as an iPhone recording does (#104).
 
 import AVFoundation
 import CryptoKit
@@ -33,12 +37,53 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
+// The camera tags the tests write and expect to read back by name.
+let cameraTags = [("make", "Apple"), ("model", "iPhone 99"), ("software", "17.0"),
+                  ("creationdate", "2024-05-06T07:08:09+0100"),
+                  ("location.ISO6709", "+51.5074-000.1278+010.000/"), ("title", "Holiday")]
+
+func tag(_ input: String, _ output: String, _ type: AVFileType) async throws {
+    let asset = AVURLAsset(url: URL(fileURLWithPath: input))
+    guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+        fail("No export session.")
+    }
+    session.metadata = cameraTags.map { name, value in
+        let item = AVMutableMetadataItem()
+        item.keySpace = .quickTimeMetadata
+        item.key = "com.apple.quicktime.\(name)" as NSString
+        item.value = value as NSString
+        return item
+    }
+    try await session.export(to: URL(fileURLWithPath: output), as: type)
+}
+
+func tags(_ asset: AVURLAsset) async throws -> String {
+    var lines = ""
+    for format in try await asset.load(.availableMetadataFormats) {
+        for item in try await asset.loadMetadata(for: format) {
+            if let value = try? await item.load(.stringValue) {
+                lines += "\(item.identifier?.rawValue ?? "?")\t\(value)\n"
+            }
+        }
+    }
+    if let created = try await asset.load(.creationDate), let date = try await created.load(.dateValue) {
+        lines += "creationDate\t\(Int(date.timeIntervalSince1970))\n"
+    }
+    return lines
+}
+
 @main struct Dump {
     static func main() async {
         let args = CommandLine.arguments
+        if args.count == 5 && args[1] == "--tag" {
+            do { try await tag(args[2], args[3], args[4] == "mov" ? .mov : .mp4) }
+            catch { fail("The tagged copy could not be written: \(error.localizedDescription)") }
+            return
+        }
         guard args.count == 3 else { fail("Use: applecheck FILE PREFIX") }
         let asset = AVURLAsset(url: URL(fileURLWithPath: args[1]))
         do {
+            try await tags(asset).write(toFile: args[2] + ".meta", atomically: true, encoding: .utf8)
             if let track = try await asset.loadTracks(withMediaType: .video).first {
                 let reader = try AVAssetReader(asset: asset)
                 let output = AVAssetReaderTrackOutput(track: track, outputSettings: [

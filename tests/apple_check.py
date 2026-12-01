@@ -51,3 +51,26 @@ def decode(path, rate=None):
                         sound[start + offset] = raw[position + offset]
                 position += count
     return pictures, sound
+
+
+def tag(source, output):
+    """A copy of a file carrying Apple's named camera tags, written by AVFoundation."""
+    result = subprocess.run((str(tool()), '--tag', str(source), str(output), Path(output).suffix[1:].lower()),
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(f'AVFoundation could not tag {Path(source).name}: {result.stderr.strip()}')
+    return output
+
+
+def tags(path):
+    """The whole-file tags AVFoundation reads, as {identifier: [values]}, with the recording date it reports."""
+    with tempfile.TemporaryDirectory() as folder:
+        prefix = Path(folder, 'dump')
+        result = subprocess.run((str(tool()), str(path), str(prefix)), capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError(f'AVFoundation could not read {Path(path).name}: {result.stderr.strip()}')
+        found = {}
+        for line in Path(f'{prefix}.meta').read_text().splitlines():
+            name, _, value = line.partition('\t')
+            found.setdefault(name, []).append(value)
+        return found

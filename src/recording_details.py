@@ -150,6 +150,51 @@ def _is_keyed(meta):
     return b'keys' in dict(library.atoms(body))
 
 
+def _own_box(movie):
+    """The recording keys of the movie's own metadata box, as {key: value digest}.
+
+    Apple software reads named camera tags only from this box. The same box inside the user data is not
+    read by name, so the two places are not the same.
+    """
+    meta = dict(movie).get(b'meta')
+    return {key: hashlib.sha256(value).hexdigest() for key, value in _recording_keys(meta).items()} if meta else {}
+
+
+def _user_keyed(movie):
+    """The metadata boxes with named keys inside the movie's user data."""
+    return [value for kind, value in library.atoms(dict(movie).get(b'udta', b''))
+            if kind == b'meta' and _is_keyed(value)]
+
+
+def _key_entries(meta):
+    """Each recording key of a keyed box, as {name: (its key box, its value)}."""
+    parts = dict(library._meta_parts(meta)[1])
+    keys = list(library.atoms(parts[b'keys'][8:]))
+    values = dict(library.atoms(parts.get(b'ilst', b'')))
+    wanted = _recording_keys(meta)
+    return {name: (key, values[number.to_bytes(4, 'big')]) for number, key in enumerate(keys, 1)
+            if (name := key[1].decode('utf-8', 'replace')) in wanted}
+
+
+def _with_keys(meta, entries):
+    """A keyed metadata box with further (key box, value) entries after its own."""
+    if not entries:
+        return meta
+    prefix, children = library._meta_parts(meta)
+    parts = dict(children)
+    keys = list(library.atoms(parts[b'keys'][8:]))
+    items = list(library.atoms(parts.get(b'ilst', b'')))
+    for key, value in entries:
+        keys.append(key)
+        items.append((len(keys).to_bytes(4, 'big'), value))
+    parts[b'keys'] = parts[b'keys'][:4] + len(keys).to_bytes(4, 'big') + library.encode_boxes(keys)
+    parts[b'ilst'] = library.encode_boxes(items)
+    if b'ilst' not in dict(children):
+        children = [*children, (b'ilst', b'')]
+    return prefix + library.encode_boxes((kind, parts[kind] if kind in (b'keys', b'ilst') else value)
+                                         for kind, value in children)
+
+
 def _movie(path):
     with Path(path).open('rb') as file:
         return library.mp4_movie_index(file)[2]
@@ -558,6 +603,11 @@ def lost(source, output, title=None, cover=None, packaged=None):
         copies = {origin: position for position, origin in enumerate(match_tracks(original, written))
                   if origin is not None}
         names = set()
+        # What the source holds in the movie's own metadata box must be there again, not only somewhere.
+        placed = _own_box(_movie(output))
+        for key, value in _own_box(_intended(_movie(source), title, cover, packaged)).items():
+            if placed.get(key) != value:
+                names.add(_name(key))
         for (place, key), value in wanted.items():
             if place == 'timed':
                 if held.get((place, key)) != value:
@@ -825,6 +875,54 @@ def _without_keys(meta, unwanted):
                                          for kind, value in children)
 
 
+def _keys_in_own_box(source, original, rebuilt):
+    """The output's movie index with the source's own metadata box where Apple software reads it.
+
+    The box is the source's, byte for byte, with any further key that only the output (or the source's
+    user data) holds added to it. A second keyed box in the user data is then removed, because a reader
+    mixes up two of them.
+    """
+    theirs = dict(original)[b'meta']
+    present = dict(rebuilt)
+    mine = present.get(b'meta')
+    mine = [box for box in (mine, *_user_keyed(rebuilt)) if box and _is_keyed(box)]
+    placed = _own_box(rebuilt)
+    if not _user_keyed(rebuilt) and all(placed.get(key) == value for key, value in _own_box(original).items()):
+        return rebuilt
+    known = {key.lower() for key in _recording_keys(theirs)}
+    added = []
+    for box in _user_keyed(original):
+        for name, entry in _key_entries(box).items():
+            if name.lower() not in known:
+                known.add(name.lower())
+                added.append(entry)
+    known |= DERIVED_KEYS
+    stated = None
+    for box in mine:
+        for name, entry in _key_entries(box).items():
+            if name.lower() in known:
+                continue
+            # FFmpeg also reads the source's user-data entries as tags and writes them as keys. Those are
+            # repeats of entries that are put back where they were. A value the source never stated stays.
+            if stated is None:
+                stated = text_tags(source)
+            texts = {data[8:].decode('utf-8', 'replace') for kind, data in library.atoms(entry[1]) if kind == b'data'}
+            if texts and texts <= stated.get(name.lower(), set()):
+                continue
+            known.add(name.lower())
+            added.append(entry)
+    result = []
+    for kind, value in rebuilt:
+        if kind == b'meta' and _is_keyed(value):
+            continue
+        if kind == b'udta':
+            value = b''.join(library.box(child, payload) for child, payload in library.atoms(value)
+                             if child != b'meta' or not _is_keyed(payload))
+        result.append((kind, value))
+    result = [entry for entry in result if entry[0] != b'meta']
+    return [*result, (b'meta', _with_keys(theirs, added))]
+
+
 def _drop_repeats(movie, original):
     """Remove tags that only repeat the source's iTunes-style list, which is now in place.
 
@@ -929,12 +1027,17 @@ def restore(source, output, title=None, cover=None, packaged=None):
                 value = b''.join(library.box(kind, child) for kind, child in children)
         rebuilt.append((key, value))
     present = dict(rebuilt)
-    # Keyed details sit on the movie or inside its user data. A reader mixes up two keyed boxes, so the
-    # output ends with one: the source's, which keeps the original value types.
-    theirs_meta = original_top.get(b'meta') or dict(library.atoms(original_top.get(b'udta', b''))).get(b'meta')
-    if theirs_meta and _is_keyed(theirs_meta):
+    # Keyed details sit on the movie or inside its user data, and stay where the source keeps them. A reader
+    # mixes up two keyed boxes, so the output ends with one: the source's, which keeps the original value types.
+    own = original_top.get(b'meta')
+    theirs_meta = own or next(iter(_user_keyed(original)), None)
+    if own and _is_keyed(own):
+        if _recording_keys(own):
+            rebuilt = _keys_in_own_box(source, original, rebuilt)
+            present = dict(rebuilt)
+    elif theirs_meta and _is_keyed(theirs_meta):
         theirs_meta = theirs_meta if theirs_meta[4:8] == b'hdlr' else theirs_meta[4:]
-        inner = dict(library.atoms(present[b'udta'])).get(b'meta') if b'udta' in present else None
+        inner = next(iter(_user_keyed(rebuilt)), None)
         mine = [box for box in (present.get(b'meta'), inner) if box and _is_keyed(box)]
         held = {}
         for found in reversed(mine):
@@ -950,13 +1053,16 @@ def restore(source, output, title=None, cover=None, packaged=None):
             known |= set(text_tags(source))
             extra = [key for key in extra if key.lower() not in known]
         if differs and not extra:
-            if inner and _is_keyed(inner):
+            if inner:
                 rebuilt = [(key, b''.join(library.box(kind, child) for kind, child in library.atoms(value)
                                           if kind != b'meta' or not _is_keyed(child)) if key == b'udta' else value)
                            for key, value in rebuilt]
             rebuilt = [(key, value) for key, value in rebuilt if not (key == b'meta' and _is_keyed(value))]
             rebuilt.append((b'meta', theirs_meta))
             present = dict(rebuilt)
+    if own and not _is_keyed(own) and b'meta' not in present:
+        rebuilt.append((b'meta', own))
+        present = dict(rebuilt)
     if b'udta' in original_top:
         theirs = [(kind, value) for kind, value in library.atoms(original_top[b'udta']) if _describes(kind)]
         mine = present.get(b'udta')

@@ -212,6 +212,8 @@ When copying other file types, the app writes the channel name of a TV recording
 
 The device, lens, location, date and other recording details are kept for QuickTime-family files. If the format you chose cannot keep something, the app lists it and asks whether to switch format, continue without it, or cancel.
 
+An iPhone, and other Apple software, keeps the camera maker, model, software, location, title and recording date in one particular place in the file, where apps read them by name. MOV, MP4 and M4A copies, joins included, keep them in that place, and the app checks for it. A file that has been through MKV holds the same words, but Apple apps cannot read them by name in a MOV or MP4 made from that MKV, so keep the original recording.
+
 Ordinary tags such as the title, artist, comment and release date, and the tags a library package adds, are kept the same way. MOV, MP4 and M4A copies hold them as the source did. An MKV remux writes them as tags; one that MKV software has no usual name for gets a name starting with “quicktime_”. A value that is neither text nor a number cannot be written to MKV, so the app asks about it.
 
 MP4 and MOV can state a file's creation date twice. MKV holds one: a second, different date, or one naming a time zone, is kept as a tag named quicktime_creation_time. Each track's own creation date goes back in place when an MKV is remuxed to MP4 or MOV again.

@@ -501,6 +501,12 @@ Built 30 November 2026. On generated MPEG-2, H.264 and HEVC (open GOP) clips, a 
 
 Opus review of builds 48–52: Joining to MKV dropped whole-file details unasked; text details of other inputs were never checked; numeric details blocked MP4 and MOV remuxes; track details could move between tracks; the player showed wrong pictures for files with hidden lead-ins and took keys meant for other windows. Fixed, with one regression found and fixed while verifying (M4A from recordings failed on an uncopied timed track). A second keyed metadata box garbles tag reading, so a copy now keeps exactly one. Next: independent review of these fixes, then the owner's trial.
 
+### Named camera tags stay where Apple reads them
+
+[#104](https://github.com/MeedyaSuite/MacRemuxHelper/issues/104) · Decision D-044
+
+1 December 2026. A recording's named tags live in the movie's own metadata box (`moov/meta`). A copy could leave them only inside the user data, where AVFoundation cannot read them by name, and the check passed. The box is now put back byte for byte (further keys the output holds are added to it), and the check compares that place on its own. Measured with AVFoundation on generated files tagged by AVFoundation: MOV, MP4 and M4A from remux and audio export, plain copy, the macOS whole copy and joins show all six named tags and the recording date. Not covered: files passed through MKV, and 3GPP tags in AVFoundation-written MP4 files (separate issues). Not tested on a real recording. Not reviewed.
+
 ### Frame-accurate section ends (v0.17.0)
 
 [#34](https://github.com/MeedyaSuite/MacRemuxHelper/issues/34) · Decision D-036 · 1 December 2026
