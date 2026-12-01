@@ -36,6 +36,8 @@ COMMON_FORM = {
     'h264': ('-bsf:v', 'h264_mp4toannexb,filter_units=remove_types=6|7|8|9'),
     'hevc': ('-bsf:v', 'hevc_mp4toannexb,filter_units=remove_types=32|33|34|35|39|40'),
     'aac': ('-bsf:a', 'aac_adtstoasc'),
+    # A raw AV1 stream marks the start of each picture with an empty temporal delimiter, which containers leave out.
+    'av1': ('-bsf:v', 'filter_units=remove_types=2'),
 }
 TEXT_SUBTITLES = {'subrip', 'ass', 'ssa', 'mov_text', 'webvtt', 'text'}
 # Track flags that say what a track is for. In sound and subtitles, the last two mean the same thing.
