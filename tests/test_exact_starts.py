@@ -68,6 +68,27 @@ class MethodTests(unittest.TestCase):
         # MKV has no lead-in to fall back to, so it has no limit.
         self.assertEqual(rules.choose_start_method(big, '.mkv', many, Fraction(16, 25), None)['method'], 'recompress')
 
+    def test_a_preference_that_cannot_be_used_says_why(self):
+        # Prefer re-compression for H.264: it gets a lead-in, and says why.
+        chosen = choose(H264, '.mp4', 17, prefer=rules.RECOMPRESS)
+        self.assertEqual(chosen['method'], 'lead-in')
+        self.assertIn('H.264 cannot be re-compressed', chosen['preference_note'])
+        # Prefer a lead-in for HEVC with B-frames: it is re-compressed, and says why.
+        packets = [{'pts': Fraction(n, 25) + 1, 'duration': Fraction(1, 25), 'key': n % 10 == 0} for n in range(40)]
+        video = dict(HEVC, has_b_frames=2)
+        with patch.object(rules, 'reordered_pictures', return_value=True):
+            held = rules.choose_start_method(video, '.mp4', packets, Fraction(16, 25), None, prefer=rules.LEAD_IN)
+        self.assertEqual(held['method'], 'recompress')
+        self.assertIn('hidden lead-in was asked for but not used', held['preference_note'])
+        # Nothing to say when the preference is met.
+        self.assertIsNone(choose(HEVC, '.mp4', 17, prefer=rules.LEAD_IN)['preference_note'])
+
+    def test_a_long_run_asked_for_says_what_it_costs(self):
+        many = [{'pts': Fraction(n, 25) + 1, 'duration': Fraction(1, 25), 'key': n % 300 == 0} for n in range(600)]
+        asked = rules.choose_start_method(HEVC, '.mov', many, Fraction(16, 25), None, prefer=rules.RECOMPRESS)
+        self.assertEqual(asked['method'], 'recompress')
+        self.assertIn('This run is long', asked['message'])
+
     def test_what_stops_re_compression_in_mp4_leaves_the_lead_in(self):
         for tools in ({'encoder': False}, {'appender': False}, {'reordered': True},
                       {'append_obstacle': 'MKVToolNix cannot append the PCM sound in this join'}):

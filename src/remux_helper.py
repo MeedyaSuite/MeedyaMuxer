@@ -11388,6 +11388,8 @@ def join_start_choices(sources, movies, trims, extension, reordered, layout=None
         if choices[number]['passed_over']:
             progress(f'Clip {number + 1} ({source.name}): a re-compressed start was not used, because '
                      f'{choices[number]["passed_over"]}.')
+        if choices[number].get('preference_note'):
+            progress(f'Clip {number + 1} ({source.name}): {choices[number]["preference_note"]}, so another method is used.')
     return choices
 
 

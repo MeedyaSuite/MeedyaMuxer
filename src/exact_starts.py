@@ -20,6 +20,7 @@ AUTOMATIC = 'automatic'
 # lead-in instead (docs/plans/exact-starts.md 4.11). MKV has no lead-in to fall back to, so it has no limit.
 MAX_RUN_PICTURES = 250
 MAX_RUN_BYTES = 2_000_000_000
+APPLE_CHECK_SECONDS = 60  # the limit lead_in_checks.APPLE_LIMIT puts on Apple's decoder
 ADVICE = ' Choose MP4 or MOV for an exact start.'
 
 
@@ -95,7 +96,7 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
     elsewhere = codec in {'h264', 'hevc'} and not (records or held_back or obstacle)
     result = {'method': COPY, 'message': '', 'notice': None, 'wanted': wanted, 'first_key': first_key,
               'next_key': next_key, 'frames': 0, 'elsewhere': elsewhere, 'alternative': None,
-              'passed_over': None}
+              'passed_over': None, 'preference_note': None}
     advice = ADVICE if elsewhere else ''
     frame, keyframe = first_frame + wanted + 1, first_frame + first_key + 1
     early = wanted - first_key
@@ -158,6 +159,8 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
             elif prefer != RECOMPRESS and run_bytes(video, count) > MAX_RUN_BYTES:
                 why = 'it would need more than 2 GB of space'
             if not why:
+                # Asked for by preference, so the limits do not hold. Say what that costs (#170 point 6).
+                long_run = count > MAX_RUN_PICTURES or run_bytes(video, count) > MAX_RUN_BYTES
                 recompress = dict(result, method=RECOMPRESS, frames=count, alternative=lead_choice, message=(
                     f'Frame {frame} is not a keyframe. The join re-compresses frames {frame} to {frame + count - 1} '
                     f'({count} frame(s)) without any loss of quality and copies the rest, so this section starts '
@@ -165,13 +168,26 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
                     'IINA, and VLC. Where that cannot be done or checked, for example for frames that carry HDR10+ '
                     'or caption data, the join uses '
                     + (f'a hidden lead-in of {early} frame(s) instead.' if lead_choice else
-                       f'keyframe {keyframe} instead and says so.')))
+                       f'keyframe {keyframe} instead and says so.')
+                    + (' This run is long: encoding it takes a while, and if Apple\'s decoder cannot check it within '
+                       f'{APPLE_CHECK_SECONDS} seconds the join gives way to the next method only after that work.'
+                       if long_run else '')))
             elif prefer in (RECOMPRESS, AUTOMATIC):
                 passed_over = why
         first, second = (lead_choice, recompress) if prefer == LEAD_IN else (recompress, lead_choice)
         chosen = first or second
         if chosen:
-            result.update(chosen, passed_over=passed_over)
+            # The method the user asked for could not be used: say why (D-072 rules out doing it silently).
+            note = None
+            if prefer == LEAD_IN and chosen is recompress:
+                note = ('its video has B-frames, and hidden lead-ins are not yet confirmed to play smoothly in '
+                        'Apple\'s players' if held_back else obstacle)
+                note = f'a hidden lead-in was asked for but not used, because {note}' if note else None
+            elif prefer == RECOMPRESS and chosen is lead_choice:
+                note = ('H.264 cannot be re-compressed in a way common players show correctly' if codec == 'h264'
+                        else passed_over)
+                note = f're-compression was asked for but not used, because {note}' if note else None
+            result.update(chosen, passed_over=passed_over, preference_note=note)
             return result
         return fallback(*(lead or ('L', f'Frame {frame} is not a keyframe, so {_early(early, keyframe)}')))
     if extension == '.mkv' and codec == 'hevc':

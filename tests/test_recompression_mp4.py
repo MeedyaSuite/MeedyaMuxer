@@ -200,6 +200,25 @@ class Mp4Tests(unittest.TestCase):
         self.assertIn('lead-in', methods)
         self.assertNotIn('Joining again', text)
 
+    def test_not_enough_room_stops_a_join_before_anything_is_made(self):
+        first, second, output = self.pair('room')
+        chosen = [(first, 13, None), (second, 40, 83)]
+        room = type('Room', (), {'free': 1})
+        with patch.object(worker.shutil, 'disk_usage', return_value=room), self.assertRaises(AssertionError) as error:
+            self.join(chosen, output)
+        self.assertIn('Not enough free space', str(error.exception))
+        self.assertFalse(output.exists())
+        self.assertEqual(list(first.parent.glob('.meedya-*')), [])
+        # The same join, with room, is made, so the refusal was about room and nothing else.
+        self.join(chosen, output)
+        self.assertTrue(output.exists())
+
+    def test_the_estimate_counts_a_re_compressed_start(self):
+        movie = {'streams': [{'codec_type': 'video', 'codec_name': 'hevc', 'width': 1920, 'height': 1080,
+                              'pix_fmt': 'yuv420p10le', 'disposition': {}}]}
+        self.assertEqual(worker.recompression_bytes(movie, 10), exact_starts.run_bytes(movie['streams'][0], 10))
+        self.assertGreater(worker.recompression_bytes(movie, 10), 10 * 1920 * 1080 * 3)
+
     def test_stop_leaves_nothing_behind(self):
         first, second, output = self.pair('stop')
         for name in ('check_recompressions', 'check_apple_runs'):
