@@ -184,12 +184,14 @@ def _track_details(boxes):
     return {key: hashlib.sha256(value).hexdigest() for key, value in _keyed(boxes[b'meta']).items()}
 
 
-def inventory(path):
+def inventory(path, title=None):
     """Every recording detail in a QuickTime file, as {(place, key): value digest}.
 
     A place is 'movie', 'timed' for a timed data track, or the position of a track.
     """
     movie = _movie(path)
+    if title is not None:
+        movie = library.retitled_movie(movie, title)
     found = {}
     top = dict(movie)
     digest = lambda value: hashlib.sha256(value).hexdigest()
@@ -271,12 +273,19 @@ def all_names(source):
     return sorted({_timed_name(key) if place == 'timed' else _name(key) for place, key in inventory(source)})
 
 
-def lost(source, output):
-    """Names of source details the output does not hold."""
+# Tag names that state the whole file's title.
+TITLE_KEYS = {'title', 'titl', '©nam', 'com.apple.quicktime.title'}
+
+
+def lost(source, output, title=None):
+    """Names of source details the output does not hold.
+
+    `title` is a new title deliberately given to the output, so the earlier one is not counted as lost.
+    """
     if not applies(source):
         # Other files record details as text tags, such as a recorder's name and date.
         return _tag_losses(source, output)
-    wanted = inventory(source)
+    wanted = inventory(source, title)
     if Path(output).suffix.lower() in EXACT_OUTPUTS:
         held = inventory(output)
         original, written = _tracks(_movie(source)), _tracks(_movie(output))
@@ -295,6 +304,8 @@ def lost(source, output):
         for place, key in wanted:
             if place == 'timed':
                 names.add(_timed_name(key))
+                continue
+            if title is not None and place == 'movie' and key in TITLE_KEYS and title in held.get('title', set()):
                 continue
             if key == CREATED:
                 expected = original.get('creation_time')
@@ -436,7 +447,7 @@ def _set_matrix(header, original):
     return header[:mine] + wanted + header[mine + 36:]
 
 
-def restore(source, output):
+def restore(source, output, title=None):
     """Put missing or rewritten detail boxes and the original times into a MOV, MP4 or M4A output.
 
     Nothing the output holds beyond the source is removed, so deliberate additions survive.
@@ -445,6 +456,8 @@ def restore(source, output):
     if not applies(source) or output.suffix.lower() not in EXACT_OUTPUTS:
         return
     original = _movie(source)
+    if title is not None:
+        original = library.retitled_movie(original, title)
     if original == _movie(output):
         return
     original_top, original_tracks = dict(original), _tracks(original)
@@ -520,7 +533,7 @@ def restore(source, output):
         if differs and not extra:
             if inner and _is_keyed(inner):
                 rebuilt = [(key, b''.join(library.box(kind, child) for kind, child in library.atoms(value)
-                                          if kind != b'meta') if key == b'udta' else value)
+                                          if kind != b'meta' or not _is_keyed(child)) if key == b'udta' else value)
                            for key, value in rebuilt]
             rebuilt = [(key, value) for key, value in rebuilt if not (key == b'meta' and _is_keyed(value))]
             rebuilt.append((b'meta', theirs_meta))

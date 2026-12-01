@@ -5,6 +5,7 @@
 import io
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -246,6 +247,68 @@ class CoverArtTests(GeneratedFileTests):
         with self.assertRaisesRegex(RuntimeError, 'Use MKV'):
             worker.check_mux_compatibility(movie, '.mp4')
         worker.check_mux_compatibility(movie, '.mkv')
+
+
+class RetitleTests(unittest.TestCase):
+    def test_earlier_titles_go_and_other_languages_stay(self):
+        library = worker.library
+        box, boxes = library.box, library.encode_boxes
+
+        def text(*entries):
+            return b''.join(struct.pack('>HH', len(value), language) + value for language, value in entries)
+
+        keys = box(b'keys', bytes(4) + struct.pack('>I', 2) + box(b'mdta', b'title') + box(b'mdta', b'other'))
+        listed = box(b'ilst', box(struct.pack('>I', 1), library.data('Old'))
+                     + box(struct.pack('>I', 2), library.data('Kept')))
+        keyed = box(b'hdlr', bytes(8) + b'mdta' + bytes(13)) + keys + listed
+        user = boxes([(b'\xa9nam', text((0x15c7, b'Old'), (0x1a41, b'Ancien'))), (b'\xa9mak', text((0, b'Maker')))])
+        movie = [(b'meta', keyed), (b'udta', user)]
+        changed = library.retitled_movie(movie, 'New')
+        self.assertEqual(library.movie_titles(changed), ['Ancien'])
+        self.assertNotIn(b'Old', boxes(changed))
+        for value in (b'Ancien', b'Maker', b'Kept', b'other'):
+            self.assertIn(value, boxes(changed))
+
+
+class MetadataTitleTests(GeneratedFileTests):
+    def test_an_edited_title_replaces_the_old_one(self):
+        cases = (('plain.mov', ()), ('keyed.mov', ('-movflags', 'use_metadata_tags')),
+                 ('keyed.mp4', ('-movflags', 'use_metadata_tags')))
+        for name, flags in cases:
+            with self.subTest(name=name):
+                source = self.make(name, *VIDEO, *SOUND, *PICTURE, '-c:a', 'aac', '-metadata', 'title=Old title',
+                                   *flags)
+                movie = worker.probe(source)
+                record = worker.library.from_embedded(source, lambda _: movie)
+                document = worker.metadata_editor_document(source, movie, record)
+                state = worker.track_editor_state(source, movie, document['tracks'])
+                folder = self.folder / f'out-{name}'
+                folder.mkdir()
+                edits = {'revision': document['revision'], 'destination': str(folder),
+                         'fields': {'title': 'New title'}, 'tracks': {}}
+                with patch.object(worker, 'confirm_completion'), patch('sys.stdout', new_callable=io.StringIO):
+                    worker.save_metadata_editor(source, record, document, edits, None, None, state)
+                output, = folder.glob(f'*/{name}')
+                self.assertEqual(worker.probe(output)['format']['tags']['title'], 'New title')
+                self.assertNotIn(b'Old title', output.read_bytes())
+
+    def test_a_looked_up_title_is_not_put_back_or_counted_as_lost(self):
+        for flags in ((), ('-movflags', 'use_metadata_tags')):
+            with self.subTest(flags=flags):
+                name = f'looked{len(flags)}.mov'
+                source = self.make(name, *VIDEO, *SOUND, *PICTURE, '-c:a', 'aac', '-metadata', 'title=Old title',
+                                   '-metadata', 'com.apple.quicktime.model=Phone', *flags)
+                target = self.folder / f'remux-{name}'
+                worker.remux(source, target, lambda _: None)
+                record = worker.library.from_embedded(source, worker.probe)
+                record['title'] = 'New title'
+                folder = self.folder / f'package-{name}'
+                worker.library.package(target, folder, record, worker.probe, faststart=worker.tool('qt-faststart'))
+                packaged = folder / target.name
+                worker.keep_recording_details(source, packaged, lambda _: None,
+                                              title=worker.new_title(source, record))
+                self.assertEqual(worker.probe(packaged)['format']['tags']['title'], 'New title')
+                self.assertNotIn(b'Old title', packaged.read_bytes().split(b'Library Metadata')[0])
 
 
 if __name__ == '__main__':

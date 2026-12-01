@@ -542,6 +542,20 @@ def _cover_type(picture):
     return kind
 
 
+# Apple software reads only the first metadata box in the user data, so the iTunes-style one goes first.
+def apple_metadata_first(body):
+    apple = [(kind, value) for kind, value in body
+             if kind == b'meta' and value[:4] == bytes(4)
+             and dict(atoms(value[4:])).get(b'hdlr', b'')[8:12] == b'mdir']
+    if len(apple) != 1:
+        return body
+    others = [entry for entry in body if entry != apple[0]]
+    first = next((index for index, (kind, _) in enumerate(others) if kind == b'meta'), None)
+    if first is None:
+        return body
+    return others[:first] + apple + others[first:]
+
+
 # Write every cover picture into a staged MP4 or MOV, with the name and description each one had.
 def write_mp4_covers(path, pictures, details):
     with Path(path).open('r+b') as file:
@@ -572,7 +586,7 @@ def write_mp4_covers(path, pictures, details):
             body[apple[0]] = updated
         else:
             body.append(updated)
-        wrapper = b'udta', encode_boxes(body)
+        wrapper = b'udta', encode_boxes(apple_metadata_first(body))
         if wrappers:
             movie[wrappers[0]] = wrapper
         else:
@@ -599,6 +613,150 @@ def mp4_cover_details(path):
                    for entry, picture in zip(record, pictures))):
         return []
     return record
+
+
+# The names under which MP4 and MOV keep a whole-file title. The last is Apple's own keyed name.
+APPLE_TITLE_KEY = b'com.apple.quicktime.title'
+
+
+# The text of the first value in a tagged data box, or None when it is not text.
+def _tag_text(value):
+    entry = dict(atoms(value)).get(b'data', b'')
+    codec = {1: 'utf-8', 2: 'utf-16-be'}.get(int.from_bytes(entry[:4], 'big'))
+    return entry[8:].decode(codec, 'replace') if codec and len(entry) >= 8 else None
+
+
+# QuickTime user-data text: any number of (language, text) entries, one after another.
+def _user_texts(value):
+    entries, cursor = [], 0
+    while cursor + 4 <= len(value):
+        length, language = struct.unpack_from('>HH', value, cursor)
+        if cursor + 4 + length > len(value):
+            return None
+        entries.append((language, value[cursor + 4:cursor + 4 + length]))
+        cursor += 4 + length
+    return entries if cursor == len(value) else None
+
+
+# Split a metadata box into its version bytes, which QuickTime leaves out, and its child boxes.
+def _meta_parts(meta):
+    start = 0 if meta[4:8] == b'hdlr' else 4
+    return meta[:start], list(atoms(meta[start:]))
+
+
+def _key_names(keys):
+    return [name for _, name in atoms(keys[8:])]
+
+
+# Every title a movie index states for the whole file.
+def movie_titles(movie):
+    titles = []
+
+    def from_meta(meta):
+        parts = dict(_meta_parts(meta)[1])
+        names = _key_names(parts[b'keys']) if b'keys' in parts else None
+        for kind, value in atoms(parts.get(b'ilst', b'')):
+            if names is None:
+                if kind == b'\xa9nam':
+                    titles.append(_tag_text(value))
+            else:
+                number = int.from_bytes(kind, 'big') - 1
+                if 0 <= number < len(names) and names[number] in (b'title', APPLE_TITLE_KEY):
+                    titles.append(_tag_text(value))
+
+    for kind, value in movie:
+        if kind == b'meta':
+            from_meta(value)
+        elif kind == b'udta':
+            for child, payload in atoms(value):
+                if child == b'meta':
+                    from_meta(payload)
+                elif child == b'\xa9nam':
+                    if entries := _user_texts(payload):
+                        titles.append(entries[0][1].decode('utf-8', 'replace'))
+                elif child == b'titl' and len(payload) > 6:
+                    titles.append(payload[6:].split(b'\0')[0].decode('utf-8', 'replace'))
+    return [title for title in titles if title is not None]
+
+
+def retitled_movie(movie, title):
+    """The movie index with one new whole-file title in place of every earlier one.
+
+    The iTunes-style title and Apple's keyed title take the new text. Other places holding the earlier
+    title are removed, because a second one beside them is what players would show. A title in another
+    language that differs from it is kept.
+    """
+    earlier = set(movie_titles(movie))
+
+    def in_meta(meta):
+        prefix, children = _meta_parts(meta)
+        parts = dict(children)
+        if b'ilst' not in parts:
+            return meta
+        entries = list(atoms(parts[b'ilst']))
+        if b'keys' not in parts:
+            entries = [(kind, data(title) if kind == b'\xa9nam' else value) for kind, value in entries]
+        else:
+            names = list(atoms(parts[b'keys'][8:]))
+            kept = [number for number, (_, name) in enumerate(names) if name != b'title']
+            renumbered = {old + 1: new + 1 for new, old in enumerate(kept)}
+            result = []
+            for kind, value in entries:
+                number = int.from_bytes(kind, 'big')
+                if 1 <= number <= len(names) and number not in renumbered:
+                    continue
+                if 1 <= number <= len(names) and names[number - 1][1] == APPLE_TITLE_KEY:
+                    value = data(title)
+                result.append((renumbered.get(number, number).to_bytes(4, 'big'), value))
+            entries = result
+            parts[b'keys'] = (parts[b'keys'][:4] + len(kept).to_bytes(4, 'big')
+                              + encode_boxes(names[number] for number in kept))
+        parts[b'ilst'] = encode_boxes(entries)
+        return prefix + encode_boxes((kind, parts[kind] if kind in (b'ilst', b'keys') else value)
+                                     for kind, value in children)
+
+    result = []
+    for kind, value in movie:
+        if kind == b'meta':
+            value = in_meta(value)
+        elif kind == b'udta':
+            children = []
+            for child, payload in atoms(value):
+                if child == b'meta':
+                    payload = in_meta(payload)
+                elif child == b'\xa9nam' and (entries := _user_texts(payload)) is not None:
+                    others = [(language, text) for language, text in entries
+                              if text.decode('utf-8', 'replace') not in earlier | {title}]
+                    if not others:
+                        continue
+                    payload = b''.join(struct.pack('>HH', len(text), language) + text for language, text in others)
+                elif (child == b'titl' and len(payload) > 6
+                      and payload[6:].split(b'\0')[0].decode('utf-8', 'replace') in earlier | {title}):
+                    continue
+                children.append((child, payload))
+            value = encode_boxes(children)
+        result.append((kind, value))
+    return result
+
+
+# Write one new title into a staged copy's movie index without moving any media.
+def write_mp4_title(path, title):
+    with Path(path).open('r+b') as file:
+        offset, at_end, movie = mp4_movie_index(file)
+        updated = retitled_movie(movie, title)
+        if updated == movie:
+            return
+        index = box(b'moov', encode_boxes(updated))
+        if at_end:
+            file.seek(offset)
+            file.write(index)
+            file.truncate()
+        else:
+            # Leave the old index's space in place, so every media offset stays correct.
+            file.seek(0, 2)
+            file.write(index)
+            file.seek(offset + 4)
+            file.write(b'free')
 
 
 # Locate the writable iTunes metadata list while preserving unrelated container metadata.
@@ -801,7 +959,7 @@ def write_mp4(path, record, resolution, cover=None, *, edited_fields=()):
                     for index, (k, v) in enumerate(body)]
         if apple_index is None:
             replaced.append((b'meta', updated_meta))
-        updated = box(b'udta', encode_boxes(replaced))
+        updated = box(b'udta', encode_boxes(apple_metadata_first(replaced)))
         end = start + size
         if end != file.seek(0, 2):
             file.seek(start + 8)
@@ -1793,6 +1951,10 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
                 raise ValueError('Media packet verification failed after Matroska tagging.')
         else:
             write_mp4(target, record, resolution, chosen_cover, edited_fields=edited_fields)
+            with source.open('rb') as file:
+                titles = movie_titles(mp4_movie_index(file)[2])
+            if titles and ('title' in edited_fields or record['title'] not in titles):
+                write_mp4_title(target, record['title'])
             if track_selectors:
                 write_mp4_track_names(target, track_selectors, relocate=True)
             write_mp4_track_properties(target, property_selectors)

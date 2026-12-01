@@ -907,14 +907,26 @@ UNREADABLE_DETAILS = 'recording details that could not be read'
 detail_approval = {'accepted': set(), 'confirm': None}
 
 
+# The title a library package deliberately put in place of the source's own, or None when it kept it.
+def new_title(source, record):
+    if not recording_details.applies(source):
+        return None
+    try:
+        with Path(source).open('rb') as file:
+            titles = library.movie_titles(library.mp4_movie_index(file)[2])
+    except (OSError, ValueError, KeyError, struct.error):
+        return None
+    return record['title'] if titles and record['title'] not in titles else None
+
+
 # Put a recording's device, place, camera and date details back, and never drop one without agreement.
-def keep_recording_details(source, output, report, also_lost=(), kept=()):
+def keep_recording_details(source, output, report, also_lost=(), kept=(), title=None):
     if not recording_details.checked(source) and not also_lost:
         return
     try:
-        recording_details.restore(source, output)
+        recording_details.restore(source, output, title)
         # `kept` names details the caller has already proved are held in another form.
-        lost = [name for name in recording_details.lost(source, output) if name not in kept]
+        lost = [name for name in recording_details.lost(source, output, title) if name not in kept]
     except (KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError) as error:
         LOG.warning('Recording details could not be read.', exc_info=True)
         lost = [UNREADABLE_DETAILS]
@@ -7215,7 +7227,7 @@ def run_native_job(job, batch=False):
                                 update_progress=fraction)
                 packaged = output / destination.name
                 if packaged.is_file():
-                    keep_recording_details(source, packaged, progress)
+                    keep_recording_details(source, packaged, progress, title=new_title(source, record))
                 publish = (lambda media: trash_original_and_publish(media, source, revision)) if overwrite else None
                 stage_name = 'Publishing the verified library package'
                 statistics(stage_name)

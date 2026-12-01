@@ -164,6 +164,8 @@ Click **Edit** to change the title, description, dates, genres, credits, rating,
 - **Export Library Package…** saves a separate copy with sidecars.
 - **Look Up & Tag…** searches online catalogs and saves a tagged copy.
 
+In MP4, M4V and MOV, a new title replaces the earlier one in each place the file records it, so players do not show both. A title the file also holds in another language is kept.
+
 ### Catalog accounts
 
 Apple lookup needs no key. TheTVDB and TMDB need your own key, entered in **Settings** under **Catalogs**. Keys are stored in the macOS Keychain. IMDb uses data files that you download yourself.
