@@ -14,9 +14,6 @@ RECOMPRESS_PIXEL_FORMATS = {'yuv420p', 'yuv420p10le'}
 SLACK = Fraction(1, 1000)
 
 COPY, LEAD_IN, RECOMPRESS, KEYFRAME = 'copy', 'lead-in', 'recompress', 'keyframe'
-# The exact methods joins can use. Lossless re-compression is not built yet, so an MKV start between keyframes moves
-# back to the keyframe before.
-BUILT = frozenset({LEAD_IN})
 ADVICE = ' Choose MP4 or MOV for an exact start.'
 
 
@@ -51,7 +48,7 @@ def reordered_pictures(video, packets):
 
 
 def choose_start_method(video, extension, packets, start, end, dolby=None, encoder=True, appender=True,
-                        reordered=False, first_frame=0, obstacle=None):
+                        reordered=False, first_frame=0, obstacle=None, append_obstacle=None):
     """How the section from start to end (seconds from the clip's first picture) can begin.
 
     packets is the video track's table in stored order; dolby is its Dolby Vision configuration, if any;
@@ -59,7 +56,8 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
     pairing tracks changes their order, which only FFmpeg's joining handles. first_frame is the number of
     pictures shown before the table's first, where it holds only part of the video; messages count from the
     video's first picture, while the positions returned count from the table's. obstacle says, in words, why this
-    join cannot hide pictures before this clip's start, or is None.
+    join cannot hide pictures before this clip's start, or is None; append_obstacle says why MKVToolNix cannot
+    append this join, which a re-compressed start in MKV relies on, or is None.
     Returns {method, message, notice, wanted, first_key, next_key, frames, elsewhere}; notice is the letter the
     design gives the message (section 2), or None. elsewhere says that MP4 or MOV would start this section exactly.
     """
@@ -121,28 +119,21 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
         if reason := _reason_against_recompression(video, next_time, end_time):
             return fallback('B', f'Frame {frame} is not a keyframe, and this video {reason}, so it cannot be started '
                             f'exactly in MKV yet: {_early(early, keyframe)}{advice}')
+        if append_obstacle:
+            return fallback('M', f'Frame {frame} is not a keyframe. An exact start in MKV is not available because '
+                            f'{append_obstacle}, so {_early(early, keyframe)}')
         if not encoder or not appender:
             return fallback('D', 'An exact start in MKV needs FFmpeg with the x265 encoder and MKVToolNix. Use Set Up '
                             f'Tools, or choose MP4 or MOV. For now {_early(early, keyframe)}')
-        result.update(method=RECOMPRESS, frames=next_key - wanted)
+        count = next_key - wanted
+        result.update(method=RECOMPRESS, frames=count, message=(
+            f'Frame {frame} is not a keyframe. The join re-compresses frames {frame} to {frame + count - 1} ({count} '
+            'frame(s)) without any loss of quality and copies the rest, so this section starts exactly at frame '
+            f'{frame}. Where that cannot be done or checked, for example for frames that carry HDR10+ or caption '
+            f'data, it starts at keyframe {first_frame + first_key + 1} instead, and the join says so.'))
         return result
     if extension == '.mkv' and codec == 'h264':
         return fallback('C', f'Frame {frame} is not a keyframe. An exact H.264 start in MKV would need a kind of '
                         f'H.264 that common players decode wrongly, so {_early(early, keyframe)}{advice}')
     return fallback('A', _unsupported(frame, early, keyframe))
 
-
-def as_built(choice, first_frame=0):
-    """The choice as a join carries it out today. Lossless re-compression is not built yet, so a start that would use
-    it moves back to the keyframe, and the message says only what happens. first_frame is as for
-    choose_start_method.
-    """
-    unbuilt = choice['method'] == RECOMPRESS and RECOMPRESS not in BUILT
-    # Notice D offers tools for an exact start in MKV, which joins cannot make with them either.
-    if not unbuilt and not (choice['notice'] == 'D' and RECOMPRESS not in BUILT):
-        return choice
-    early = choice['wanted'] - choice['first_key']
-    return dict(choice, method=KEYFRAME, frames=early, message=(
-        f'Frame {first_frame + choice["wanted"] + 1} is not a keyframe, so this section starts {early} frame(s) '
-        f'early, at keyframe {first_frame + choice["first_key"] + 1}. Exact starts in MKV are not available yet.'
-        + (ADVICE if choice['elsewhere'] else '')))

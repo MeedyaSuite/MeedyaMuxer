@@ -282,6 +282,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 ### Block D: exact starts in MKV (exact-starts steps 5, 7 and 8)
 
 **P10: assembling and checking a re-compressed section (functions only)**
+- **State (1 December 2026):** built, not reviewed (R4). `src/exact_sections.py`; differences in exact-starts, "As built (P10 and P11)".
 - **Issues:** #65.
 - **Files:** new `src/exact_sections.py`, so that `remux_helper.py` does not grow; tests.
 - **Do:** exact-starts 4.3.4 and 4.3.7, using the built `src/lossless.py`. Not wired into joins.
@@ -292,6 +293,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Ships alone:** yes (unused).
 
 **P11: re-compression switched on for MKV**
+- **State (1 December 2026):** built and on, not reviewed (R4); decision D-071. Tests in `tests/test_exact_sections.py`. #146 point 3 done. Not covered: section 5 test 5 (per-picture metadata, P12), real recordings, 4K, long runs, playback.
 - **Issues:** #65.
 - **Files:** `src/remux_helper.py`, `src/exact_sections.py`, tests.
 - **Do:**

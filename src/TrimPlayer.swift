@@ -82,6 +82,14 @@ struct VideoFacts {
     var unlinedSound: String?
     /// The clip has PCM sound, which a join can place around hidden pictures in its first section only.
     var pcmSound = false
+    /// The first sound MKVToolNix does not append, which an exact start in MKV needs.
+    var unappendedSound: String?
+
+    /// Sound that stops an exact start in MKV (src/remux_helper.py, append_obstacle), by the name the app gives it.
+    static func unappended(_ codec: String) -> String? {
+        if codec.hasPrefix("pcm_") { return "PCM" }
+        return ["flac", "vorbis"].contains(codec) ? codec.uppercased() : nil
+    }
 
     /// Sound whose packets an MP4 or MOV join can place (src/remux_helper.py, can_line_up).
     static func unlined(_ codec: String) -> String? {
@@ -120,6 +128,8 @@ extension VideoFacts {
         pcmSound = found.streams.contains { $0.codec_type == "audio" && ($0.codec_name ?? "").hasPrefix("pcm_") }
         unlinedSound = found.streams.filter { $0.codec_type == "audio" }
             .compactMap { VideoFacts.unlined($0.codec_name ?? "") }.first
+        unappendedSound = found.streams.filter { $0.codec_type == "audio" }
+            .compactMap { VideoFacts.unappended($0.codec_name ?? "") }.first
     }
 }
 
@@ -129,13 +139,17 @@ enum StartMethod: Equatable {
     case copy
     /// On the chosen picture, with this many pictures before it kept and hidden.
     case leadIn(Int, String)
+    /// On the chosen picture, by encoding this many pictures from it again without loss.
+    case recompress(Int, String)
     /// Earlier, at the keyframe before, and why.
     case keyframe(String)
 
-    /// Whether pictures before the chosen one are kept in the file and hidden.
-    var hidesPictures: Bool {
-        if case .leadIn = self { return true }
-        return false
+    /// What the join does to start on the chosen picture, or nil where it needs to do nothing or cannot.
+    var exactMessage: String? {
+        switch self {
+        case .leadIn(_, let message), .recompress(_, let message): return message
+        case .copy, .keyframe: return nil
+        }
     }
 }
 
@@ -228,7 +242,8 @@ struct ClipTimeline {
     /// How a section starting at a time will begin: a copy of the rules in src/exact_starts.py, for showing before
     /// the join. The join reads more of the file than this and has the last word.
     /// later says the section is not the first of the join.
-    func startMethod(start: Double?, destinationExtension: String, later: Bool = false) -> StartMethod {
+    func startMethod(start: Double?, end: Double? = nil, destinationExtension: String,
+                     later: Bool = false) -> StartMethod {
         guard let start, start > 0, !pictures.isEmpty else { return .copy }
         let at = origin + start + 0.001
         let wanted = pictures.lastIndex { $0.time <= at } ?? 0
@@ -272,8 +287,6 @@ struct ClipTimeline {
                            + "tests with Apple's video reader and with FFmpeg, which players such as IINA are built on. VLC "
                            + "may show a frame or two of the hidden part where the section starts.")
         }
-        let plain = "Frame \(frame) is not a keyframe, so this section starts \(early) frame(s) early, at keyframe "
-            + "\(first + 1). Exact starts in MKV are not available yet.\(advice)"
         if video.codec == "hevc" {
             let reason: String?
             if !["yuv420p", "yuv420p10le"].contains(video.pixelFormat) {
@@ -286,16 +299,26 @@ struct ClipTimeline {
                 }
             } else if let order = video.fieldOrder, !["progressive", "unknown"].contains(order) {
                 reason = "is interlaced"
-            } else if nextKeyframe(after: wanted) == nil {
-                reason = "ends before its next keyframe"
-            } else {
+            } else if let next = nextKeyframe(after: wanted),
+                      end.map({ pictures[next].time - origin < $0 - 0.001 }) ?? true {
                 reason = nil
+            } else {
+                reason = "ends before its next keyframe"
             }
             if let reason {
                 return .keyframe("Frame \(frame) is not a keyframe, and this video \(reason), so it cannot be started "
                                  + "exactly in MKV yet: \(starts)\(advice)")
             }
-            return .keyframe(plain)
+            if let sound = video.unappendedSound {
+                return .keyframe("\(notKeyframe) An exact start in MKV is not available because MKVToolNix cannot "
+                                 + "append the \(sound) sound in this join, so \(starts)")
+            }
+            let count = (nextKeyframe(after: wanted) ?? wanted) - wanted
+            return .recompress(count, "\(notKeyframe) The join re-compresses frames \(frame) to \(frame + count - 1) "
+                               + "(\(count) frame(s)) without any loss of quality and copies the rest, so this "
+                               + "section starts exactly at frame \(frame). Where that cannot be done or checked, for "
+                               + "example for frames that carry HDR10+ or caption data, it starts at keyframe "
+                               + "\(first + 1) instead, and the join says so.")
         }
         if video.codec == "h264" {
             return .keyframe("\(notKeyframe) An exact H.264 start in MKV would need a kind of H.264 that common "
@@ -847,24 +870,24 @@ struct TrimPlayerView: View {
     /// What the join will really keep, as frames and times, with a way to make an inexact start exact.
     @ViewBuilder
     private func cutSummary(_ timeline: ClipTimeline, start: Double?, end: Double?) -> some View {
-        let method = timeline.startMethod(start: start, destinationExtension: destinationExtension,
+        let method = timeline.startMethod(start: start, end: end, destinationExtension: destinationExtension,
                                           later: position > 0)
         // The same allowance as startMethod's, for the difference between a typed time and a picture's own.
         let wanted = start.map { timeline.frame(atOrBefore: $0 + 0.0005) } ?? 0
-        // A section that hides the pictures before its start is seen from the chosen picture.
-        let hides = method.hidesPictures
-        let from = hides ? timeline.time(of: wanted) : timeline.cutStart(start)
+        // A section with an exact start is seen from the chosen picture.
+        let exact = method.exactMessage
+        let from = exact != nil ? timeline.time(of: wanted) : timeline.cutStart(start)
         let to = timeline.cutEnd(end, start: start)
         let first = timeline.frame(atOrBefore: from), last = timeline.frame(atOrBefore: to - 0.001)
         let wantedLast = end.map { timeline.frame(atOrBefore: $0 - 0.001) } ?? timeline.count - 1
         Text("The join will keep frames \(first + 1) to \(last + 1) (\(ClipTimeline.label(from)) to "
              + "\(ClipTimeline.label(to))).")
             .monospacedDigit()
-        if case .leadIn(_, let message) = method {
-            Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if let exact {
+            Text(exact).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         if first == wanted && last == wantedLast {
-            if !hides {
+            if exact == nil {
                 Text("Exactly the frames you chose, without re-encoding.").font(.caption).foregroundStyle(.secondary)
             }
         } else {

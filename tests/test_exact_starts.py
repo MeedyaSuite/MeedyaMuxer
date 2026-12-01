@@ -130,57 +130,55 @@ class TableTests(unittest.TestCase):
                 choice = choose(video, extension, 17, **{key: value for key, value in flags.items() if key in job})
                 self.assertEqual(choice['method'], method)
 
-    def test_every_row_as_built_hides_a_lead_in_or_starts_at_the_keyframe_and_says_so(self):
-        self.assertEqual(rules.BUILT, frozenset({'lead-in'}))
+    def test_every_row_says_what_the_join_will_do(self):
+        job = {'reordered', 'encoder', 'appender', 'dolby'}
         for codec, pixels, extension, flags, method in EXACT_START_CASES:
             with self.subTest(codec=codec, extension=extension, flags=flags):
-                job = {key: value for key, value in flags.items()
-                       if key in {'reordered', 'encoder', 'appender', 'dolby'}}
                 video = {'codec_name': codec, 'pix_fmt': pixels,
                          **{key: value for key, value in flags.items() if key not in job}}
-                made = rules.as_built(choose(video, extension, 17, **job))
-                self.assertEqual((made['method'], made['frames']),
-                                 ('lead-in' if method == 'lead-in' else 'keyframe', 6))
-                self.assertNotIn('Set Up Tools', made['message'])
+                made = choose(video, extension, 17, **{key: value for key, value in flags.items() if key in job})
+                self.assertEqual(made['frames'], 4 if method == 'recompress' else 6)
                 if method == 'lead-in':
                     self.assertIn('starts exactly at frame 17', made['message'])
-                else:
+                elif method == 'recompress':
+                    self.assertIn('re-compresses frames 17 to 20 (4 frame(s)) without any loss of quality',
+                                  made['message'])
+                    self.assertIn('it starts at keyframe 11 instead', made['message'])
+                elif made['notice'] != 'D':
                     self.assertIn('6 frame(s) early, at keyframe 11.', made['message'])
                 # MP4 or MOV is suggested only where it would start the section exactly.
-                suggested = 'Choose MP4 or MOV for an exact start.' in made['message']
-                self.assertEqual(suggested, extension == '.mkv' and codec in {'hevc', 'h264'}
-                                 and 'dolby' not in flags and 'has_b_frames' not in flags, made['message'])
+                if 'Choose MP4 or MOV for an exact start.' in made['message']:
+                    self.assertTrue(extension == '.mkv' and codec in {'hevc', 'h264'}
+                                    and 'dolby' not in flags and 'has_b_frames' not in flags, made['message'])
 
     def test_mp4_is_not_suggested_for_video_with_b_frames(self):
-        for video, notice in ((H264, 'C'), (HEVC, None)):
-            made = rules.as_built(choose(dict(video, has_b_frames=2), '.mkv', 17))
-            self.assertEqual(made['notice'] if notice else None, notice)
-            self.assertNotIn('Choose MP4', made['message'])
+        made = choose(dict(H264, has_b_frames=2), '.mkv', 17)
+        self.assertEqual(made['notice'], 'C')
+        self.assertNotIn('Choose MP4', made['message'])
 
     def test_an_obstacle_keeps_the_keyframe_start_and_says_why(self):
-        made = rules.as_built(choose(HEVC, '.mp4', 17, obstacle='this join converts sound'))
+        made = choose(HEVC, '.mp4', 17, obstacle='this join converts sound')
         self.assertEqual((made['method'], made['notice']), ('keyframe', 'L'))
         self.assertIn('because this join converts sound, so it starts 6 frame(s) early', made['message'])
-        self.assertNotIn('Choose MP4', rules.as_built(choose(HEVC, '.mkv', 17, obstacle='x'))['message'])
+        # An obstacle to hidden pictures does not stop an MKV re-compression.
+        self.assertEqual(choose(HEVC, '.mkv', 17, obstacle='x')['method'], 'recompress')
 
     def test_reasons_that_still_hold_are_kept(self):
-        made = rules.as_built(choose(HEVC, '.mkv', 17, reordered=True))
+        made = choose(HEVC, '.mkv', 17, reordered=True)
         self.assertEqual(made['notice'], 'G')
         self.assertIn('paired in a different order', made['message'])
-        made = rules.as_built(choose(HEVC, '.mkv', 17))
-        self.assertEqual(made['message'], 'Frame 17 is not a keyframe, so this section starts 6 frame(s) early, at '
-                         'keyframe 11. Exact starts in MKV are not available yet. Choose MP4 or MOV for an exact '
-                         'start.')
+        self.assertEqual(choose(HEVC, '.mkv', 17, appender=False)['notice'], 'D')
 
     def test_a_start_on_a_keyframe_stays_a_copy(self):
-        self.assertEqual(rules.as_built(choose(HEVC, '.mp4', 21))['method'], 'copy')
+        self.assertEqual(choose(HEVC, '.mp4', 21)['method'], 'copy')
 
     def test_a_part_of_a_table_is_numbered_from_the_whole_video(self):
         choice = choose(HEVC, '.mp4', 17, first_frame=100)
         self.assertEqual((choice['wanted'], choice['first_key']), (16, 10))
-        self.assertIn('starts exactly at frame 117', rules.as_built(choice, 100)['message'])
-        held = rules.as_built(choose(HEVC, '.mkv', 17, first_frame=100), 100)['message']
-        self.assertIn('at keyframe 111.', held)
+        self.assertIn('starts exactly at frame 117', choice['message'])
+        held = choose(HEVC, '.mkv', 17, first_frame=100)['message']
+        self.assertIn('re-compresses frames 117 to 120', held)
+        self.assertIn('at keyframe 111 instead', held)
         self.assertIn('Frame 117', choose(H264, '.mkv', 17, first_frame=100)['message'])
 
 

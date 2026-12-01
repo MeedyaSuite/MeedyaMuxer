@@ -2,7 +2,7 @@
 
 ## Getting started
 
-MeedyaMuxer changes the container of video and audio files, joins clips, shows what is inside a file and edits its tags. Video is copied, not re-encoded, so picture quality is unchanged. Some jobs make new audio tracks or change sound when you choose that, and the app says so first.
+MeedyaMuxer changes the container of video and audio files, joins clips, shows what is inside a file and edits its tags. Video is copied, not re-encoded, so picture quality is unchanged. The one exception loses no quality: an MKV join may re-compress the few pictures at an exact start (see **Starting a section on any frame** under Joining). Some jobs make new audio tracks or change sound when you choose that, and the app says so first.
 
 The window has five tabs:
 
@@ -135,7 +135,7 @@ A clip whose edit list hides some of its stored pictures cannot be joined yet, w
 
 Choose **Time** or **Frame**. A blank box means the very start or the very end. Times can be seconds, minutes and seconds, or hours, minutes and seconds, to the millisecond. Frames count from 1 and the end frame is included.
 
-- A **start** on a keyframe is copied as it is. In **MP4** and **MOV**, a start between keyframes is exact for some video: see **Starting a section on any frame** below. Otherwise the start moves back to the nearest keyframe, and the app says how many frames early the section then starts.
+- A **start** on a keyframe is copied as it is. A start between keyframes is exact for some video: see **Starting a section on any frame** below. Otherwise the start moves back to the nearest keyframe, and the app says how many frames early the section then starts.
 - An **end** is exact where the video allows. Where the video stores pictures out of order, it moves a few frames later.
 
 The trim player and the Run Log show what will really be kept. A section cannot be cut through a subtitle that is on screen. Some clips cannot be trimmed at all, and the Run Log explains why.
@@ -149,17 +149,24 @@ In an **MP4** or **MOV** join, including a single trimmed clip, the app can star
 - This is done for H.264 and HEVC video **without B-frames** (pictures stored out of the order they are shown). Much camera and film video has B-frames. Such a section starts at the keyframe before, because Apple's video reader was seen to stall on some hidden starts in it.
 - A section also starts at the keyframe when the join converts sound or adds a silent track to that clip, when the clip's sound cannot be lined up (such as ALAC, FLAC, Opus or Dolby TrueHD, or **PCM** in any section but the first), and for Dolby Vision video. Other video formats start at the keyframe too.
 
-An **MKV** join starts at the keyframe before. An MKV cannot hide pictures this way. For H.264, the other way to start exactly would need a kind of H.264 that common players decode wrongly. For HEVC it is planned but not available yet. Where MP4 or MOV would start the section exactly, the app says so.
+An **MKV** cannot hide pictures this way. Instead, for **HEVC** video, the app can start exactly by re-compressing without loss: the pictures from your frame up to the next keyframe are encoded again, so that each one decodes exactly as before, and everything from that keyframe on is copied. Sound and subtitles are copied, starting at your frame as they would at a keyframe. Nothing is hidden in the new file, and it can be joined again.
+
+- This is done for 8-bit and 10-bit HEVC with ordinary (4:2:0) colour that is not interlaced, where the section runs past its next keyframe. It needs FFmpeg with the x265 encoder, and MKVToolNix: use **Set Up Tools**.
+- It is not done for **Dolby Vision**, nor where the pictures carry data that cannot yet be copied onto the new ones, such as **HDR10+** or captions, or where the keyframe before sets **HDR10** mastering and light-level details, 3D packing or a display turn inside the video. Those sections start at the keyframe, and the app says why.
+- It is not done in a join holding **PCM**, **FLAC** or **Vorbis** sound, or converting sound to PCM: MKVToolNix cannot join those packet for packet, which this method needs.
+- It is not done where pairing tracks changes their order. **H.264** in MKV starts at the keyframe, because the only way to start it exactly would need a kind of H.264 that common players decode wrongly. Other video formats start at the keyframe too. Where MP4 or MOV would start the section exactly, the app says so.
+- The re-compressed pictures take far more room than the originals and may exceed what some televisions and streaming boxes can play. These were not tested. If a file must play on a television, choose MP4 or MOV, or start on keyframes.
+- The encoding takes a short while: longer for large pictures and for keyframes that are far apart. **Stop** ends it and nothing is saved.
 
 **Where you see what will happen.** The trim player says it under the picture, and offers the next keyframe where your start cannot be exact. When you click **Join Clips…**, a note under each clip with a start says what the join expects to do. The join reads more of the file than these previews and has the last word: the Run Log says how each section starts.
 
-**Checks.** The app checks the pictures where each exact start falls, with FFmpeg and with Apple's own video reader. If a join with hidden pictures fails or fails a check, the app makes it again with those sections starting at their keyframes, and says so. These checks look at a short stretch and cannot rule out every fault in a player.
+**Checks.** For hidden pictures, the app checks the pictures where each exact start falls, with FFmpeg and with Apple's own video reader. For a re-compressed start, it checks that every new picture decodes the same as the original, that the copied pictures up to the keyframe after the next one do too, and that sound and text keep their packets and times. A section that cannot be made or fails these checks starts at its keyframe, and the app says so. If the join as a whole then fails with an exact start in it, the app makes it again with those sections starting at their keyframes. These checks look at a short stretch and cannot rule out every fault in a player.
 
-**Players.** Apple's video reader and FFmpeg, which players such as IINA are built on, gave exactly the chosen pictures in tests; no player was watched. VLC may show a frame or two of the hidden part where the section starts. Players and televisions that ignore this instruction show the hidden pictures. Seeking in an FFmpeg-based player to the very end of the section before may jump to the next section. If a file must play on a television, start on keyframes.
+**Players.** For MKV, tests compared pictures decoded by FFmpeg; no player was watched. For hidden pictures, Apple's video reader and FFmpeg, which players such as IINA are built on, gave exactly the chosen pictures in tests; no player was watched. VLC may show a frame or two of the hidden part where the section starts. Players and televisions that ignore this instruction show the hidden pictures. Seeking in an FFmpeg-based player to the very end of the section before may jump to the next section. If a file must play on a television, start on keyframes.
 
 **Using the new file again.** For now, a file with hidden pictures cannot be used in another join in this app, or remuxed to MKV: the app refuses and says why. It can be remuxed to MP4 or MOV, which keep the pictures hidden. Keep the original clips if you may want to join again. The app says this when such a join finishes.
 
-**Space.** A join with hidden pictures needs room for one more copy of the output while it works.
+**Space.** A join with hidden pictures needs room for one more copy of the output while it works. A re-compressed start needs room for the new pictures and several working copies of its section.
 
 ### Using a file more than once
 

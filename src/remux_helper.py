@@ -5,6 +5,7 @@
 
 """Local macOS GUI for verified remuxing and audio companions."""
 from collections import Counter
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from fractions import Fraction
@@ -40,8 +41,10 @@ import auro_detect
 import caption_tracks
 import embedded_captions
 import flac_removal
+import exact_sections
 import exact_starts
 import lead_in_checks
+import lossless
 import hdr_metadata
 import job_control
 import library_metadata as library
@@ -8166,14 +8169,19 @@ def early_start_line(video, start, from_time):
             f'keyframe {first}.')
 
 
-# Write the chosen section of one clip to a staged MKV without re-encoding. choice, which a lead-in needs, is what
-# exact_starts.choose_start_method decided from the whole video table.
+# Write the chosen section of one clip to a staged MKV. Nothing is re-encoded, except that a start by lossless
+# re-compression encodes the pictures from the chosen one to the next keyframe again, identically. choice, which
+# both exact methods need, is what exact_starts.choose_start_method decided from the whole video table.
 def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=False, first_section=False,
                    joined=True, method=exact_starts.KEYFRAME, choice=None):
     lead = method == exact_starts.LEAD_IN
+    recompress = method == exact_starts.RECOMPRESS
     # Never cut at the keyframe while another method is expected: the section would start early without a word.
-    if method not in (exact_starts.KEYFRAME, exact_starts.COPY, exact_starts.LEAD_IN) or lead and not quicktime:
+    if (method not in (exact_starts.KEYFRAME, exact_starts.COPY, exact_starts.LEAD_IN, exact_starts.RECOMPRESS)
+            or lead and not quicktime):
         raise ValueError(f'Starting a section by {method} is not built yet')
+    if recompress and quicktime:
+        raise ValueError('Re-compressing the first pictures of a section is not built for MP4 and MOV yet')
     tracks = movie['streams']
     if sum(map(is_motion_video, tracks)) != 1:
         raise ValueError(f'{source.name} has more than one video track, so a section cannot be cut from it.')
@@ -8201,9 +8209,9 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         covered = math.ceil(Fraction(skips[index], sound_frame_length(source, track))) if skips[index] else 0
         primed[index] = max(covered, join_priming(codecs[index]) if several else 0)
     subtitles = {track['index'] for track in tracks if track['codec_type'] == 'subtitle'}
-    if lead:
-        if choice is None or choice['method'] != exact_starts.LEAD_IN:
-            raise ValueError(f'{source.name}: it is not known where the hidden pictures end.')
+    if lead or recompress:
+        if choice is None or choice['method'] != method:
+            raise ValueError(f'{source.name}: it is not known where the exact start falls.')
         planned = plan_exact_start(packets, video_index, start, end, subtitles, choice, primed, led, quicktime,
                                    first_section)
         kept, from_time, until = planned['kept'], planned['from_time'], planned['until']
@@ -8223,6 +8231,12 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
                  'where chosen; an end is exact where the video allows).')
         progress(f'{source.name}: starting exactly at frame {choice["wanted"] + 1} by hiding {hidden} lead-in '
                  'frame(s) (edit list).')
+    elif recompress:
+        number, count = choice['wanted'] + 1, len(planned['recompress'])
+        progress(f'{source.name}: using {clip_time_label(shown_from)} to {clip_time_label(until)} (it starts exactly '
+                 'where chosen; an end is exact where the video allows).')
+        progress(f'{source.name}: starting exactly at frame {number} by re-compressing frames {number}–'
+                 f'{number + count - 1} without loss ({count} frame(s))…')
     else:
         progress(f'{source.name}: using {clip_time_label(from_time)} to {clip_time_label(until)} '
                  '(a start moves back to a keyframe; an end is exact where the video allows).')
@@ -8246,23 +8260,36 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
                 first = zero
             chapters.append(dict(chapter, start_time=str(first - zero), end_time=str(last - zero)))
             kept_ids.append(chapter.get('id', 0))
-    command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-copyts', '-i', str(source)]
-    mapping = [option for track in tracks for option in ('-map', f'0:{track["index"]}')]
-    filters = []
-    for number, track in enumerate(tracks):
-        drop = packet_drop_expression(kept[track['index']])
-        filters.extend((f'-bsf:{number}', f'noise=drop={drop},'
-                        f'setts=pts=PTS-({float(zero)})/TB:dts=DTS-({float(zero)})/TB'))
-    run(*command, *mapping, '-c', 'copy', '-map_chapters', '-1', '-avoid_negative_ts', 'disabled',
-        *filters, *stale_statistic_options(tracks), str(output))
+    host = sys.modules[__name__]
+    if recompress:
+        mkvmerge = find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
+        if not mkvmerge:
+            raise ValueError('MKVToolNix is not installed')
+        made = exact_sections.assemble_section(host, mkvmerge, source, movie, packets, planned, folder)
+    else:
+        command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-copyts', '-i', str(source)]
+        mapping = [option for track in tracks for option in ('-map', f'0:{track["index"]}')]
+        filters = []
+        for number, track in enumerate(tracks):
+            drop = packet_drop_expression(kept[track['index']])
+            filters.extend((f'-bsf:{number}', f'noise=drop={drop},'
+                            f'setts=pts=PTS-({float(zero)})/TB:dts=DTS-({float(zero)})/TB'))
+        run(*command, *mapping, '-c', 'copy', '-map_chapters', '-1', '-avoid_negative_ts', 'disabled',
+            *filters, *stale_statistic_options(tracks), str(output))
     if chapters:
         # Times count from the first picture, which is at 0. Sound kept from before the cut is before it, so
         # the rewrite must not move the timeline to start at that sound.
         restore_join_chapters(output, [(chapter, Fraction(0)) for chapter in chapters], keep_times=True)
     positions = {track['index']: number for number, track in enumerate(tracks)}
-    written = read_clip_packets(output)
-    verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()},
-                          output, positions, written)
+    if recompress:
+        # Every picture, packet and time of the finished section is compared with the source's (4.3.7).
+        written = exact_sections.verify_section(host, source, movie, packets, planned, made)
+        shutil.rmtree(made['parts'])
+        progress(f'{source.name}: the re-compressed pictures match the original pictures exactly.')
+    else:
+        written = read_clip_packets(output)
+        verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()},
+                              output, positions, written)
     for track in tracks:
         index = track['index']
         # Only a section that starts after the track's first packet is affected.
@@ -8282,7 +8309,9 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         new.update({key: old[key] for key in AURO_FACTS if key in old})
     result['kept_chapter_ids'] = kept_ids
     result['trim_window'] = (zero, until - from_time)
-    shown = sorted(packets[video_index][i]['pts'] for i in kept[video_index])
+    # Re-compressed pictures come before the copied ones.
+    shown = sorted([*(planned['recompress'] if recompress else ()),
+                    *(packets[video_index][i]['pts'] for i in kept[video_index])])
     steps = Counter(later - earlier for earlier, later in zip(shown, shown[1:]) if later > earlier)
     picture = steps.most_common(1)[0][0] if steps else packets[video_index][kept[video_index][0]]['duration']
     # The section's length and its sound's place count from the first picture seen.
@@ -10103,15 +10132,39 @@ def report_played_priming(primed, movies, ended=()):
              f'{what} is played while the previous picture stays on screen. Sound and pictures stay in step.')
 
 
+# After a re-compressed start MKVToolNix can place a clip's pictures late against its sound. The places are measured
+# in the uncorrected file and all corrected in one further append (docs/plans/exact-starts.md 4.3.6).
+def correct_join_timing(parts, output, mkvmerge, movies, recorded):
+    offsets = exact_sections.measure_join_offsets(sys.modules[__name__], parts, output, movies)
+    # Up to two milliseconds is the rounding of Matroska's clock.
+    offsets = [offset if abs(offset) > 2 else 0 for offset in offsets]
+    if not any(offsets):
+        return
+    progress('Correcting where the pictures sit against the sound and appending again: '
+             + ', '.join(f'clip {number}, {offset} ms' for number, offset in enumerate(offsets, 1) if offset) + '.')
+    output.unlink()
+    append_join_clips(parts, output, mkvmerge, movies, recorded, [-offset for offset in offsets])
+
+
 # Stage a copy-only Matroska append before checking the joined output.
-def append_join_clips(sources, output, mkvmerge, movies, recorded=None):
-    """Write the clips one after another. `recorded` is the date the joined file should carry, if any."""
+def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sync=None):
+    """Write the clips one after another. `recorded` is the date the joined file should carry, if any.
+    video_sync lists, for MKVToolNix, how many milliseconds later each clip's pictures are to be placed.
+    """
     first_tracks = movies[0]['streams']
     if mkvmerge:
         # Left alone, MKVToolNix dates the file with the time of the join, which reads as a recording date.
         dating = ('--date', recorded) if recorded else ('--no-date',)
-        command = (mkvmerge, '--gui-mode', '--append-mode', 'file', '-o', str(output), *dating,
-                   str(sources[0]), *('+' + str(source) for source in sources[1:]))
+        inputs = []
+        for number, source in enumerate(sources):
+            if video_sync and video_sync[number]:
+                # MKVToolNix numbers a file's tracks in its own way.
+                video = next(track['id'] for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']
+                             if track['type'] == 'video')
+                inputs.extend((*(('+',) if number else ()), '--sync', f'{video}:{video_sync[number]}', str(source)))
+            else:
+                inputs.append(f'+{source}' if number else str(source))
+        command = (mkvmerge, '--gui-mode', '--append-mode', 'file', '-o', str(output), *dating, *inputs)
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
             for line in process.stdout:
                 line = line.strip()
@@ -10898,6 +10951,13 @@ def section_bytes(source, movie, trim):
     return int(size * min(Fraction(1), (max(kept, Fraction(0)) + 20) / length))
 
 
+# Room for re-compressing pictures without loss: about half their uncompressed size, in each of three staged files.
+def recompression_bytes(movie, pictures):
+    video = next(track for track in movie['streams'] if is_motion_video(track))
+    deep = 2 if '10' in str(video.get('pix_fmt')).replace('yuv420p', '') else 1
+    return int(pictures * video.get('width', 0) * video.get('height', 0) * Fraction(3, 2) * deep * Fraction(3, 2))
+
+
 # A file may be used again, for another section, but not twice in a row.
 def check_clip_order(sources):
     for position, (first, second) in enumerate(zip(sources, sources[1:]), 1):
@@ -10916,6 +10976,18 @@ def refuse_ffmpeg_join(used_methods):
     if exact_starts.RECOMPRESS in used_methods:
         raise ExactJoinFailed('A section that starts with re-compressed pictures cannot be joined by FFmpeg '
                               '(docs/plans/exact-starts.md 4.3.6).')
+
+
+# Report a failure of a join that holds a re-compressed start as one that making it again without that start may
+# cure. A request to stop is not caught.
+@contextmanager
+def falling_back(methods):
+    try:
+        yield
+    except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
+        if exact_starts.RECOMPRESS in methods and not isinstance(error, ExactJoinFailed):
+            raise ExactJoinFailed(str(error)) from error
+        raise
 
 
 # Whether FFmpeg can re-compress HEVC, which an exact start in MKV needs.
@@ -11000,9 +11072,24 @@ def lead_in_obstacle(movie, number, rows, converting):
     return None
 
 
+# Sound that MKVToolNix does not append packet for packet, as measured with MKVToolNix 103: a join holding it is
+# put together by FFmpeg, which cannot take a re-compressed start.
+UNAPPENDED_SOUND = ('flac', 'vorbis')
+
+
+# Why MKVToolNix cannot append this join, or None. converting_to_pcm says the join turns sound into PCM.
+def append_obstacle(movies, converting_to_pcm=False):
+    for movie in movies:
+        for track in movie['streams']:
+            codec = str(track.get('codec_name'))
+            if track['codec_type'] == 'audio' and (codec.startswith('pcm_') or codec in UNAPPENDED_SOUND):
+                return f'MKVToolNix cannot append the {sound_name(track)} sound in this join'
+    return 'MKVToolNix cannot append the PCM sound this join converts to' if converting_to_pcm else None
+
+
 # What a clip's chosen start will do, read from the pictures around it only, not the whole file. Frame numbers
 # are estimated from the frame rate; the join itself reads every picture and has the last word.
-def forecast_start(source, movie, start, end, extension, reordered, obstacle=None):
+def forecast_start(source, movie, start, end, extension, reordered, obstacle=None, unappended=None):
     video = next(track for track in movie['streams'] if is_motion_video(track))
     rate = next((Fraction(video[name]) for name in ('avg_frame_rate', 'r_frame_rate')
                  if video.get(name) not in (None, '0/0')), Fraction(25))
@@ -11026,14 +11113,35 @@ def forecast_start(source, movie, start, end, extension, reordered, obstacle=Non
         video, extension, packets, chosen - shown_from, None if end is None else origin + end - shown_from,
         encoder=extension != '.mkv' or has_libx265(),
         appender=bool(find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))),
-        reordered=reordered, first_frame=first_frame, obstacle=obstacle,
+        reordered=reordered, first_frame=first_frame, obstacle=obstacle, append_obstacle=unappended,
         dolby=dolby_in_pictures(source, video))
-    choice = exact_starts.as_built(choice, first_frame)
+    if choice['method'] == exact_starts.RECOMPRESS:
+        choice = recompression_forecast(source, video, packets, choice, first_frame)
     message = choice['message']
     if message.startswith('Frame '):
         message = 'About f' + message[1:]
     return {'frame': first_frame + choice['wanted'] + 1, 'method': choice['method'], 'frames': choice['frames'],
-            'extraBytes': 0, 'message': message}
+            'extraBytes': (recompression_bytes(movie, choice['frames'])
+                           if choice['method'] == exact_starts.RECOMPRESS else 0), 'message': message}
+
+
+# Where the pictures to re-compress carry something that cannot be copied yet, the join starts at the keyframe, and
+# the check says so. packets is a part of the video's table that holds the run and the keyframes either side.
+def recompression_forecast(source, video, packets, choice, first_frame):
+    shown = sorted(packets, key=lambda packet: packet['pts'])
+    key_time, first_key = (shown[choice[name]]['pts'] for name in ('next_key', 'first_key'))
+    times = [packet['pts'] for packet in shown[choice['wanted']:choice['next_key']]]
+    steps = [later['pts'] - earlier['pts'] for earlier, later in
+             zip(shown[choice['first_key']:], shown[choice['first_key'] + 1:choice['next_key'] + 1])]
+    step = min((value for value in steps if value > 0), default=Fraction(1, 25))
+    found = lossless.uncopied_data(tool('ffprobe'), source, video['index'], times, key_time, first_key, step)
+    if not found:
+        return choice
+    early = choice['wanted'] - choice['first_key']
+    return dict(choice, method=exact_starts.KEYFRAME, frames=early, message=(
+        f'Frame {first_frame + choice["wanted"] + 1} is not a keyframe, and the pictures to re-compress carry data '
+        f'that cannot be copied yet ({", ".join(sorted(found))}), so this section starts {early} frame(s) early, at '
+        f'keyframe {first_frame + choice["first_key"] + 1}.'))
 
 
 # The join check's entry for each clip that has a start.
@@ -11042,12 +11150,13 @@ def forecast_starts(job, sources, movies, trims):
     reordered = forecast_reordered(movies, sources, job.get('layout'))
     rows = pairing_rows(job.get('layout'), movies)
     result = []
+    unappended = append_obstacle(movies)
     for number, (source, movie, (start, end)) in enumerate(zip(sources, movies, trims)):
         if start is None:
             continue
         try:
             entry = forecast_start(source, movie, start, end, extension, reordered,
-                                   lead_in_obstacle(movie, number, rows, False))
+                                   lead_in_obstacle(movie, number, rows, False), unappended)
         except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError):
             LOG.warning('Where a start falls could not be read.', exc_info=True)
             entry = {'frame': None, 'method': None, 'frames': None, 'extraBytes': 0,
@@ -11112,9 +11221,11 @@ def run_join_check(job):
 
 # How each clip's chosen start is made, or None where it has none to decide. layout is the chosen track pairing and
 # converting says that the join converts sound.
-def join_start_choices(sources, movies, trims, extension, reordered, layout=None, converting=False):
+def join_start_choices(sources, movies, trims, extension, reordered, layout=None, converting=False,
+                       converting_to_pcm=False):
     choices = [None] * len(sources)
     rows = pairing_rows(layout, movies)
+    unappended = append_obstacle(movies, converting_to_pcm)
     for number, (source, movie, (start, end)) in enumerate(zip(sources, movies, trims)):
         if start is None:
             continue
@@ -11128,11 +11239,11 @@ def join_start_choices(sources, movies, trims, extension, reordered, layout=None
         # Times that make no section are refused by the cut itself, which says why.
         if start is None or start >= length or end is not None and end <= start:
             continue
-        choices[number] = exact_starts.as_built(exact_starts.choose_start_method(
+        choices[number] = exact_starts.choose_start_method(
             video, extension, packets, start, end, encoder=extension != '.mkv' or has_libx265(),
             appender=bool(find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))),
             reordered=reordered, dolby=dolby_in_pictures(source, video),
-            obstacle=lead_in_obstacle(movie, number, rows, converting)))
+            obstacle=lead_in_obstacle(movie, number, rows, converting), append_obstacle=unappended)
     return choices
 
 
@@ -11251,12 +11362,14 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 if sound_led and track['codec_type'] == 'audio' and can_line_up(track.get('codec_name'))}
     failure = None
     # Level 2 (4.4): with a re-compressed start, any failure from here on makes the whole join again without it.
-    try:
+    with falling_back(methods):
         if mkvmerge and not reordered:
             try:
                 parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder)
                 progress('Appending with MKVToolNix…')
                 append_join_clips(parts, output, mkvmerge, part_movies, recorded)
+                if exact_starts.RECOMPRESS in methods:
+                    correct_join_timing(parts, output, mkvmerge, part_movies, recorded)
                 primed, ended = {}, {}
                 verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
                                               check_chapters=not layered, primed=primed, facts=facts, ended=ended,
@@ -11281,10 +11394,6 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
                                           restore_chapters=0 if layered else 2, check_chapters=not layered,
                                           facts=facts, lined_up=lined_up)
-    except (ValueError, RuntimeError) as error:
-        if exact_starts.RECOMPRESS in methods and not isinstance(error, ExactJoinFailed):
-            raise ExactJoinFailed(str(error)) from error
-        raise
     return {'output': output, 'verified': verified, 'staged': staged, 'movies': movies, 'templates': templates,
             'baseline': baseline, 'source_ids': source_ids, 'facts': facts, 'lined_up': lined_up,
             'sound_led': sound_led}
@@ -11372,12 +11481,20 @@ def run_join_job(job):
             # How each section starts. A start between keyframes that no method can make moves back to one.
             choices = join_start_choices(sources, original_movies, trims, extension,
                                          forecast_reordered(original_movies, sources, layout), layout,
-                                         reference is not None)
+                                         reference is not None, reference == LOSSLESS_AUDIO)
             methods = [choice['method'] if choice else exact_starts.KEYFRAME for choice in choices]
             # Writing the edit lists makes one more copy of the output.
             if exact_starts.LEAD_IN in methods:
                 needed += sum(section_bytes(source, movie, trim)
                               for source, movie, trim in zip(sources, movies, trims))
+            if exact_starts.RECOMPRESS in methods:
+                for source, movie, trim, choice, method in zip(sources, movies, trims, choices, methods):
+                    if method == exact_starts.RECOMPRESS:
+                        # The new pictures, and the pieces a section is put together from.
+                        needed += recompression_bytes(movie, choice['frames']) + 4 * section_bytes(source, movie, trim)
+                    elif trim == (None, None):
+                        # Any whole clip may be copied once more so that its keyframes carry their setup data.
+                        needed += section_bytes(source, movie, trim)
             if shutil.disk_usage(scratch).free < needed:
                 free = shutil.disk_usage(scratch).free
                 raise RuntimeError(f'Not enough free space beside the destination. About {needed // 1_000_000_000 + 1} '
@@ -11394,7 +11511,8 @@ def run_join_job(job):
             def attempt(number):
                 folder = scratch / f'attempt-{number}'
                 made = build_join(sources, deepcopy(original_movies), trims, methods, folder, plan, early)
-                return finish(made, folder)
+                with falling_back(methods):
+                    return finish(made, folder)
 
             def finish(made, folder):
                 output, verified, staged, movies, templates, baseline, source_ids, facts, lined_up, sound_led = (
@@ -11466,9 +11584,9 @@ def run_join_job(job):
 
             try:
                 output = attempt(1)
-            except (ValueError, RuntimeError, subprocess.CalledProcessError) as error:
-                # A re-compressed start is given up when the joined MKV cannot be made or checked; a hidden lead-in
-                # when anything about the join with it cannot (4.4).
+            except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
+                # A re-compressed start is given up when the joined file cannot be made or checked; a hidden lead-in
+                # when anything about the join with it cannot (4.4). The whole join is made again once.
                 if exact_starts.LEAD_IN not in methods and not (
                         isinstance(error, ExactJoinFailed) and exact_starts.RECOMPRESS in methods):
                     raise

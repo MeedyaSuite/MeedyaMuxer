@@ -1475,8 +1475,9 @@ class GeneratedJoinTests(unittest.TestCase):
 @unittest.skipUnless(media.has_encoder('libx265') and media.has_encoder('libx264') and shutil.which('mkvmerge'),
                      'needs FFmpeg with x264 and x265, and MKVToolNix')
 class FallbackTests(unittest.TestCase):
-    """Fallback levels 1 and 2 (docs/plans/exact-starts.md 4.4). No section is re-compressed yet, so the method is
-    set here and, for level 2, the cut is made at the keyframe as before.
+    """Fallback levels 1 and 2 (docs/plans/exact-starts.md 4.4), with injected failures. The method is set here, on
+    clips of either kind, and for level 2 the cut itself is made at the keyframe. test_exact_sections.py makes real
+    re-compressed starts.
     """
 
     @classmethod
@@ -1495,7 +1496,7 @@ class FallbackTests(unittest.TestCase):
         output = self.folder / name
         job = {'sources': list(map(str, clips)), 'destination': str(output),
                'trims': [{}, {'start': '1.2'}]}
-        choice = {'method': 'recompress', 'wanted': 36, 'first_key': 30}
+        choice = {'method': 'recompress', 'wanted': 36, 'first_key': 30, 'frames': 24}
         real_trim, real_build, attempts = worker.trim_join_clip, worker.build_join, []
 
         def trim(*arguments, **named):
@@ -1610,15 +1611,23 @@ class FallbackTests(unittest.TestCase):
             folders.append((folder.name, named['method']))
             return real(source, movie, start, end, folder, *others, **named)
 
-        # The patch is made first, so that the real cut refuses the method that is not built.
-        with patch.object(worker, 'trim_join_clip', seen):
+        def failing(*arguments, **named):
+            if named['method'] == 'recompress':
+                seen_only(*arguments, **named)
+                raise ValueError('injected cut failure')
+            return seen(*arguments, **named)
+
+        def seen_only(source, movie, start, end, folder, *others, **named):
+            folders.append((folder.name, named['method']))
+
+        with patch.object(worker, 'trim_join_clip', failing):
             text, attempts = self.join(self.clips[media.H264], 'level-1.mkv', cuts=False)
         self.assertEqual(folders, [('cut-1', 'recompress'), ('cut-1-keyframe', 'keyframe')])
         self.assertEqual([name for name, _, _ in attempts], ['attempt-1'])
         # Here the clip's own cut failed, so the notice is about that clip.
-        self.assertEqual(text.count('Clip 2 (h264-1.mp4): the exact start could not be checked (Starting a section by '
-                                    'recompress is not built yet), so it starts 6 frame(s) early, at keyframe 31. The '
-                                    'rest of the join was checked as usual.'), 2)
+        self.assertEqual(text.count('Clip 2 (h264-1.mp4): the exact start could not be checked (injected cut failure), '
+                                    'so it starts 6 frame(s) early, at keyframe 31. The rest of the join was checked '
+                                    'as usual.'), 2)
 
     def test_a_second_failure_publishes_nothing(self):
         text, attempts = self.join(
@@ -1649,7 +1658,7 @@ class FallbackTests(unittest.TestCase):
 
                 job = {'sources': list(map(str, self.clips[media.H264])),
                        'destination': str(self.folder / f'stop-{name}.mkv'), 'trims': [{}, {'start': '1.2'}]}
-                choice = {'method': 'recompress', 'wanted': 36, 'first_key': 30}
+                choice = {'method': 'recompress', 'wanted': 36, 'first_key': 30, 'frames': 24}
                 with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
                         patch.object(worker, 'close_run_log'), patch.object(worker, 'build_join', build), \
                         patch.object(worker, 'join_start_choices', return_value=[None, choice]), stopped, \

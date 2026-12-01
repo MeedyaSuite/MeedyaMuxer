@@ -495,6 +495,12 @@ Built 1 December 2026, not reviewed, version unchanged. Everything from cutting 
 
 Built 1 December 2026, not reviewed, version unchanged. The trim player shows how each start will begin by its own copy of the rules, and the Joining tab shows the join check's note under each clip. A section of an MP4 or MOV join, one clip alone included, starts on the chosen frame where its H.264 or HEVC video has no B-frames: the pictures from the keyframe before are copied and hidden, and its sound is cut at the chosen picture. FFmpeg and, in the built app, Apple's decoder check the pictures where such sections start; a join that fails is made again from the keyframes. Video with B-frames starts at the keyframe because Apple's reader stalled on some such joins, HEVC as well as H.264 (#147). Measured on generated 320x180 clips (H.264 and HEVC, MP4 and MOV, lead-ins in one or all sections, rotated and mirrored copies, chapters and subtitles; HEVC with an open group of pictures and B-frames chosen by the test, FFmpeg readings only): the shown pictures are the chosen source pictures, and sound is within 0.03 ms (0.34 ms from Matroska sources). Also open: #148, #149. Not done: playback, QuickTime Player, VLC, IINA, real recordings, large files, review.
 
+### Exact starts: lossless re-compression in MKV (#65, packages P10 and P11, D-071)
+
+[Design](plans/exact-starts.md) 4.3 and 4.4, with "As built (P10 and P11)"
+
+Built 1 December 2026, not reviewed, version unchanged. An MKV join re-compresses the pictures from the chosen one to the next keyframe for suitable HEVC video and copies the rest. Every section is checked against its source before it is joined, and a section or join that fails starts at its keyframe. Pictures that carry data not yet copied (HDR10+, captions, Dolby Vision, HDR10 details on keyframes) start at the keyframe until P12. Tested on generated 320x180 clips only (8 and 10-bit, open groups of pictures, variable frame rate, rotated and mirrored, MP4, MOV and MKV sources, joined again, Stop during encoding at 1920x1080). Not done: playback, hardware players, real recordings, 4K, long runs, review.
+
 ### Files that hide pictures (#151, package P09b, D-067, D-068)
 
 [Design](plans/hidden-pictures.md), with "As built (P09b)"

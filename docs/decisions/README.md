@@ -113,3 +113,4 @@ machine-detectable:
 | [D-068](068-files-that-hide-pictures.md) | 2026-12-01 | Files that hide pictures: kept hidden in MP4 and MOV, refused for MKV and joins until supported | in force |
 | [D-069](069-protect-auro-3d-tracks-that-cannot-be-checked.md) | 2026-12-01 | A track that cannot be checked for Auro-3D is protected unless a setting says otherwise | in force |
 | [D-070](070-sound-that-plays-several-stretches.md) | 2026-12-01 | Sound that plays several stretches is copied as it is to MP4 and MOV, and refused for MKV and joins | in force |
+| [D-071](071-exact-starts-in-mkv-by-lossless-re-compression.md) | 2026-12-01 | MKV joins start HEVC sections exactly by lossless re-compression | in force |

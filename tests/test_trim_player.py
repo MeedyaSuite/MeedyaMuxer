@@ -98,32 +98,36 @@ class TrimPlayerStartTests(unittest.TestCase):
     def worker_says(self, choice):
         if choice is None or choice['method'] == 'copy':
             return 'copy', ''
-        method = f'lead-in {choice["frames"]}' if choice['method'] == 'lead-in' else choice['method']
+        method = choice['method'] if choice['method'] == 'keyframe' else f'{choice["method"]} {choice["frames"]}'
         return method, choice['message']
 
     def test_every_row_the_player_can_see_matches_the_worker(self):
         # Track pairing and the tools present are the worker's to know. No row's outcome as built depends on them
         # in a way the player shows, so those rows are left to the worker.
         seen = [row for row in EXACT_START_CASES if not {'reordered', 'encoder', 'appender'} & set(row[3])]
-        # And two starts beyond the table: sound the join cannot line up, and a frame after the last keyframe.
+        # And starts beyond the table: sound the join cannot line up, and a frame after the last keyframe.
         extra = [('hevc', 'yuv420p', '.mp4', {}, 17, 'alac'), ('hevc', 'yuv420p', '.mkv', {}, 37, None),
                  ('h264', 'yuv420p', '.mp4', {}, 21, None)]
         cases = [(*row[:4], 17, None, False) for row in seen] + [(*row, False) for row in extra]
         # PCM sound can be placed in a first section only (#152).
         cases += [('hevc', 'yuv420p', extension, {}, 17, 'pcm_s16le', later)
                   for extension in ('.mp4', '.mkv') for later in (False, True)]
+        cases += [('hevc', 'yuv420p', '.mkv', {}, 17, sound, False) for sound in ('flac', 'vorbis', 'aac')]
+        # Ends either side of the keyframe after the start, which an MKV re-compression has to reach.
+        cases = [(*case, None) for case in cases]
+        cases += [('hevc', 'yuv420p', '.mkv', {}, 17, None, False, end) for end in (18, 20, 21, 30)]
         rows, wanted = [], []
-        for codec, pixels, extension, flags, frame, sound, later in cases:
+        for codec, pixels, extension, flags, frame, sound, later, end in cases:
             rows.append({'codec': codec, 'pixels': pixels, 'output': extension[1:], 'frame': frame,
                          'bFrames': 'has_b_frames' in flags, 'fieldOrder': flags.get('field_order'),
-                         'dolby': 'dolby' in flags, 'sound': sound, 'later': later})
+                         'dolby': 'dolby' in flags, 'sound': sound, 'later': later, 'end': end})
             video = {'codec_name': codec, 'pix_fmt': pixels,
                      **{key: value for key, value in flags.items() if key != 'dolby'}}
             movie = {'streams': [{'codec_type': 'audio', 'codec_name': sound}] if sound else []}
             obstacle = worker.lead_in_obstacle(movie, int(later), None, False)
-            wanted.append(self.worker_says(rules.as_built(rules.choose_start_method(
-                video, extension, PACKETS, Fraction(frame - 1, 25), None, dolby=flags.get('dolby'),
-                obstacle=obstacle))))
+            wanted.append(self.worker_says(rules.choose_start_method(
+                video, extension, PACKETS, Fraction(frame - 1, 25), None if end is None else Fraction(end, 25),
+                dolby=flags.get('dolby'), obstacle=obstacle, append_obstacle=worker.append_obstacle([movie]))))
         for row, found, expected in zip(rows, self.player('table', rows), wanted, strict=True):
             with self.subTest(**row):
                 self.assertEqual(found, expected)
@@ -146,7 +150,7 @@ class TrimPlayerStartTests(unittest.TestCase):
         for case, got, expected in zip(cases, found, wanted, strict=True):
             with self.subTest(clip=Path(case[0]).name, output=case[2]):
                 self.assertEqual(got, expected)
-        self.assertEqual({method.split()[0] for method, _ in found}, {'lead-in', 'keyframe'})
+        self.assertEqual({method.split()[0] for method, _ in found}, {'lead-in', 'recompress', 'keyframe'})
 
 
 if __name__ == '__main__':

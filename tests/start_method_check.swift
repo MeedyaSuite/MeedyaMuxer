@@ -18,6 +18,7 @@ struct Row: Decodable {
     var dolby: Bool?
     var sound: String?
     var later: Bool?
+    var end: Int?
 }
 
 @main
@@ -26,6 +27,7 @@ struct StartMethodCheck {
         switch method {
         case .copy: return "copy\t"
         case .leadIn(let hidden, let message): return "lead-in \(hidden)\t\(message)"
+        case .recompress(let count, let message): return "recompress \(count)\t\(message)"
         case .keyframe(let message): return "keyframe\t\(message)"
         }
     }
@@ -40,8 +42,10 @@ struct StartMethodCheck {
                 timeline.video = VideoFacts(codec: row.codec, pixelFormat: row.pixels, fieldOrder: row.fieldOrder,
                                             hasBFrames: row.bFrames ?? false, dolbyVision: row.dolby ?? false,
                                             unlinedSound: row.sound.flatMap { VideoFacts.unlined($0) },
-                                            pcmSound: row.sound?.hasPrefix("pcm_") ?? false)
+                                            pcmSound: row.sound?.hasPrefix("pcm_") ?? false,
+                                            unappendedSound: row.sound.flatMap { VideoFacts.unappended($0) })
                 print(line(timeline.startMethod(start: Double(row.frame - 1) / 25,
+                                                end: row.end.map { Double($0) / 25 },
                                                 destinationExtension: row.output, later: row.later ?? false)))
             }
         } else {

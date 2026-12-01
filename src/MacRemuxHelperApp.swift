@@ -517,7 +517,7 @@ private final class ConversionPrompt: NSObject {
         stack.setFrameSize(stack.fittingSize)
         radios.first?.state = .on
         alert.messageText = "Choose how to join the audio"
-        alert.informativeText = "The audio formats differ. Video is never re-encoded and your original files "
+        alert.informativeText = "The audio formats differ. Converting them changes no picture, and your original files "
             + "are not changed."
         alert.accessoryView = stack
         action = alert.addButton(withTitle: "")
@@ -4093,9 +4093,10 @@ struct MacRemuxHelperApp: App {
             Text("Blank uses the very start and very end of a clip. "
                  + (workflow.joinUnit == "frames" ? "Frames count from 1, and the end frame is included. "
                                                   : "Enter seconds, mm:ss or hh:mm:ss, to the millisecond. ")
-                 + "Video is never re-encoded. In MP4 and MOV most starts between keyframes are exact, with the "
-                 + "pictures before them hidden; otherwise a start moves back to a keyframe. An end is exact where the "
-                 + "video allows. "
+                 + "Video is copied, with one exception: in MKV, an HEVC start between keyframes can be exact by "
+                 + "re-compressing the frames up to the next keyframe without any loss. In MP4 and MOV most starts "
+                 + "between keyframes are exact, with the pictures before them hidden. Otherwise a start moves back to "
+                 + "a keyframe. An end is exact where the video allows. "
                  + "Drag clips to change their order.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
