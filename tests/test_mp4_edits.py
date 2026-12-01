@@ -179,7 +179,7 @@ class SectionStartTests(unittest.TestCase):
                     last=last, **options)
 
     def test_sound_a_few_milliseconds_short_ends_the_last_picture_early(self):
-        # D-063: 125 AC-3 frames last 4 s. Each section's pictures last exactly that, so nothing drifts.
+        # D-064: 125 AC-3 frames last 4 s. Each section's pictures last exactly that, so nothing drifts.
         sections = [self.short(125) for _ in range(4)]
         starts, total = mp4_edits.section_starts(sections, 30000)
         self.assertEqual((starts, total), ([0, 120000, 240000, 360000], 480120))
@@ -318,7 +318,7 @@ class RunningSoundCheckTests(unittest.TestCase):
 
 
 class ShortenedSectionCheckTests(unittest.TestCase):
-    """Check 4 expects a section whose sound runs out first to be shown for exactly that long (D-063)."""
+    """Check 4 expects a section whose sound runs out first to be shown for exactly that long (D-064)."""
 
     def test_only_the_exact_shortened_time_passes(self):
         # 125 AC-3 packets last 4 s; the pictures last 4.025 s, the last of them for 65 ms.

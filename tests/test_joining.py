@@ -1471,7 +1471,7 @@ class SoundPositionTests(unittest.TestCase):
                     self.assertEqual(set(worst), set(tracks))
 
     def test_sound_ending_before_the_last_picture_does_ends_that_picture_early(self):
-        """D-063: four seconds of sound beside 4.004 s of pictures, as at 29.97, 23.976 and 59.94 a second."""
+        """D-064: four seconds of sound beside 4.004 s of pictures, as at 29.97, 23.976 and 59.94 a second."""
         cases = ((Fraction(30000, 1001), 'ac3', ('.mp4', '.mov')), (Fraction(24000, 1001), 'eac3', ('.mp4',)),
                  (Fraction(60000, 1001), 'dts', ('.mp4',)))
         for rate, codec, outputs in cases:

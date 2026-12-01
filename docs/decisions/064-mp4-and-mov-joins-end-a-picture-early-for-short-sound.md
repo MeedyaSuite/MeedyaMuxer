@@ -1,4 +1,4 @@
-# D-063 · MP4 and MOV joins end the last picture early when a section's sound runs out first
+# D-064 · MP4 and MOV joins end the last picture early when a section's sound runs out first
 
 **Date:** 2026-12-01
 **Status:** in force

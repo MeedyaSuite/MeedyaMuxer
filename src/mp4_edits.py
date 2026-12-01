@@ -6,7 +6,7 @@
 Sound is never cut at a join. Each sound track plays as one run, with one edit that skips the first section's
 start-up samples, and each section's pictures are placed where their own sound plays in that run. The picture
 before a join is held until then, or ends early by less than its own length when the sound runs out first
-(D-063). The video's decode times are rebuilt so that every video edit has the same
+(D-064). The video's decode times are rebuilt so that every video edit has the same
 decode delay, which FFmpeg-based players need (E17 a). A sound track that runs longer than the pictures' layout
 allows gets one edit per section instead, if it is AAC (4.10.5's planner). A section may also hide lead-in
 pictures (D-040). Subtitle and chapter tracks get no edits: their sample times, and the chapter list some
@@ -426,7 +426,7 @@ def section_starts(sections, scale):
     the seconds its last picture is shown and, for each sound track, {rate, packets, frame, lead, cut}. scale is
     the video's clock. Returns (starts, total): each section's start and the length of the video, in ticks. A
     section whose sound runs out less than one picture before its pictures do ends its last picture that much
-    early (D-063). Raises LayoutError when a sound track would have a longer gap between two sections.
+    early (D-064). Raises LayoutError when a sound track would have a longer gap between two sections.
     """
     tracks = len(sections[0]['sound'])
     if any(len(section['sound']) != tracks for section in sections):

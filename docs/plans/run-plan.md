@@ -195,7 +195,7 @@ Each package gives these fields:
 - **After:** P05 (built). It needs no other package.
 - **Ships alone:** yes, and it should ship before any release: without step 1, MP4 and MOV joins published today are out of step in FFmpeg-based players.
 
-**R2b result (1 December 2026):** it found that whole MP4 and MOV joins with AC-3, E-AC-3 or DTS sound ending a few milliseconds before the pictures were refused, which `origin/main` saved. Fixed under D-063 (#142), not reviewed.
+**R2b result (1 December 2026):** it found that whole MP4 and MOV joins with AC-3, E-AC-3 or DTS sound ending a few milliseconds before the pictures were refused, which `origin/main` saved. Fixed under D-064 (#142), not reviewed.
 
 **R2b: Opus review of P04c.** It re-runs E17 (exact-starts 9.11) and R2's measurements on the built code. When clean, close #45 and #129 if every case passes.
 
