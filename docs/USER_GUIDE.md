@@ -180,7 +180,7 @@ An MKV file can hold a segment title and a separate TITLE tag. A remux to MKV ke
 
 ### Cover pictures
 
-A remux keeps cover pictures in MKV, MP4 and MOV. MP4 and MOV show only the pictures to other players, so the app stores each picture's file name and description beside them and gives them back in a later remux. MP4 and MOV take JPEG, PNG and BMP covers; for any other kind, use MKV. Joining does not accept files with cover pictures.
+A remux keeps cover pictures in MKV, MP4 and MOV. MP4 and MOV show only the pictures to other players, so the app stores each picture's file name and description beside them and gives them back in a later remux. A library package made by the queue keeps them too. MP4 and MOV take JPEG, PNG and BMP covers; for any other kind, use MKV. Joining does not accept files with cover pictures.
 
 ### Audio files
 

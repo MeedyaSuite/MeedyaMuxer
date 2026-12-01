@@ -596,15 +596,19 @@ def write_mp4_covers(path, pictures, details):
         file.truncate()
 
 
+# Every cover picture in an iTunes-style metadata box, in order. The first is the front cover.
+def mp4_pictures(meta):
+    return [entry[8:] for kind, value in atoms(dict(meta).get(b'ilst', b'')) if kind == b'covr'
+            for name, entry in atoms(value) if name == b'data']
+
+
 # The names and descriptions kept for the cover pictures, in picture order. Empty unless they still match.
 def mp4_cover_details(path):
     with Path(path).open('rb') as file:
         _, _, _, meta, _ = inspect_mp4(file)
-    pictures, record = [], []
+    pictures, record = mp4_pictures(meta), []
     for kind, value in atoms(dict(meta).get(b'ilst', b'')):
-        if kind == b'covr':
-            pictures += [entry[8:] for name, entry in atoms(value) if name == b'data']
-        elif kind == b'----':
+        if kind == b'----':
             item = dict(atoms(value))
             if item.get(b'name', b'')[4:] == COVER_DETAILS_LABEL.encode():
                 record = json.loads(item.get(b'data', b'')[8:].decode('utf-8'))

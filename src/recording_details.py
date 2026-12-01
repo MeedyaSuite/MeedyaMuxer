@@ -47,7 +47,16 @@ NAMES = {
     'com.apple.quicktime.camera.focal_length.35mm_equivalent': 'focal length',
     'com.apple.VoiceMemos.tsrp': 'Voice Memos transcript',
     '©xyz': 'location (GPS)',
+    'covr': 'cover pictures',
+    '©nam': 'title',
+    '©ART': 'artist',
+    '©cmt': 'comment',
+    '©day': 'release date',
+    'hdvd': 'video quality tag',
+    'stik': 'media kind',
 }
+# Free-form tags in an iTunes-style list share one box name, so each is known here by its own domain and name.
+FREEFORM = '----:'
 
 
 def applies(source):
@@ -70,7 +79,34 @@ def _describes(kind):
 
 
 def _name(key):
+    if key.startswith(FREEFORM):
+        domain, name = key[len(FREEFORM):].split(':', 1)
+        if name == library.COVER_DETAILS_LABEL:
+            return 'cover picture names'
+        return f'the custom tag “{name}” ({domain})'
     return NAMES.get(key, key)
+
+
+# The name under which FFmpeg reports a detail as a text tag.
+def _text_key(key):
+    if key.startswith(FREEFORM):
+        key = key[len(FREEFORM):].split(':', 1)[1]
+    return key.lower()
+
+
+def _listed(entries):
+    """An iTunes-style list as {tag: value}, with every free-form tag under its own domain and name."""
+    found = {}
+    for kind, value in entries:
+        key = kind.decode('latin1')
+        if kind == b'----':
+            parts = dict(library.atoms(value))
+            key = FREEFORM + ':'.join(parts.get(part, b'')[4:].decode('utf-8', 'replace')
+                                      for part in (b'mean', b'name'))
+            # The same tag written twice counts as both values together.
+            value = found.get(key, b'') + value
+        found[key] = value
+    return found
 
 
 def _timed_name(keys):
@@ -83,7 +119,7 @@ def _keyed(meta):
     boxes = dict(library.atoms(body))
     if b'keys' not in boxes or b'ilst' not in boxes:
         # An iTunes-style list: each child box is named by its tag.
-        return {key.decode('latin1'): value for key, value in library.atoms(boxes.get(b'ilst', b''))}
+        return _listed(library.atoms(boxes.get(b'ilst', b'')))
     names = [entry.decode('utf-8', 'replace') for _, entry in library.atoms(boxes[b'keys'][8:])]
     values = {}
     for number, value in library.atoms(boxes[b'ilst']):
@@ -95,8 +131,9 @@ def _keyed(meta):
 
 def _recording_keys(meta):
     """Keys that say something about the recording, leaving out those about how the file was written."""
+    # A keyed copy of the cover names is a leftover of copying that record as an ordinary tag.
     return {key: value for key, value in _keyed(meta).items()
-            if key.lower() not in PACKAGING_TAGS | {'creation_time', '©too'}}
+            if key.lower() not in PACKAGING_TAGS | {'creation_time', '©too', library.COVER_DETAILS_LABEL.lower()}}
 
 
 # Keys FFmpeg writes to repeat user-data entries.
@@ -232,7 +269,7 @@ def with_program_tags(command, source, extension):
     if extra and extension in EXACT_OUTPUTS:
         # Without this, MP4 and MOV silently drop tags they have no standard place for.
         extra += ['-movflags', '+use_metadata_tags']
-    return [*command[:-1], *extra, command[-1]]
+    return [*command[:-1], *extra, *without_cover_record(source), command[-1]]
 
 
 def text_tags(path):
@@ -312,8 +349,8 @@ def lost(source, output, title=None):
                 if expected and not expected & held.get('creation_time', set()):
                     names.add(CREATED)
                 continue
-            expected = original.get(key.lower())
-            if place != 'movie' or not expected or not expected & held.get(key.lower(), set()):
+            expected = original.get(_text_key(key))
+            if place != 'movie' or not expected or not expected & held.get(_text_key(key), set()):
                 names.add(_name(key))
     return sorted(names)
 
@@ -349,27 +386,47 @@ def _carried_with_audio(movie):
     return carried
 
 
+def cover_record(source):
+    """The names and descriptions a source keeps beside its cover pictures, if they still match them."""
+    if not applies(source):
+        return []
+    try:
+        return library.mp4_cover_details(source)
+    except (OSError, ValueError, KeyError, struct.error):
+        return []
+
+
+def without_cover_record(source):
+    """FFmpeg options that stop the cover names being copied as an ordinary tag.
+
+    The names are read from the record and written again in the form each output uses.
+    """
+    return ('-metadata', f'{library.COVER_DETAILS_LABEL}=') if cover_record(source) else ()
+
+
+def cover_pictures(source):
+    """The cover pictures of an MP4 or MOV file, in order."""
+    if not applies(source):
+        return []
+    try:
+        with Path(source).open('rb') as file:
+            return library.mp4_pictures(library.inspect_mp4(file)[3])
+    except (OSError, ValueError, KeyError, struct.error):
+        return []
+
+
 def cover_names(source):
     """The detail names that stand for cover pictures, and how many pictures there are.
 
     An MKV remux keeps those pictures, with their names, as attachments, so they are not lost there.
     """
-    if not applies(source):
-        return set(), 0
-    try:
-        with Path(source).open('rb') as file:
-            meta = library.inspect_mp4(file)[3]
-        items = list(library.atoms(dict(meta).get(b'ilst', b'')))
-        pictures = sum(name == b'data' for kind, value in items if kind == b'covr'
-                       for name, _ in library.atoms(value))
-        free = [dict(library.atoms(value)).get(b'name', b'')[4:] for kind, value in items if kind == b'----']
-    except (OSError, ValueError, KeyError, struct.error):
-        return set(), 0
+    pictures = len(cover_pictures(source))
     if not pictures:
         return set(), 0
-    # Free-form tags share one name here, so it counts only when the cover names are the only such tag.
-    only_names = bool(free) and set(free) == {library.COVER_DETAILS_LABEL.encode()}
-    return {'covr'} | ({'----'} if only_names else set()), pictures
+    names = {_name('covr')}
+    if cover_record(source):
+        names.add(_name(f'{FREEFORM}org.meedyasuite.metadata:{library.COVER_DETAILS_LABEL}'))
+    return names, pictures
 
 
 def expected_loss(source, extension, audio_only=False):
@@ -393,7 +450,7 @@ def expected_loss(source, extension, audio_only=False):
             continue
         # Details on the picture track go when the picture goes. Other file types keep only whole-file text tags.
         if (audio_only and isinstance(place, int) and tracks[place][0] == b'vide'
-                or not exact and (place != 'movie' or key.lower() not in original)):
+                or not exact and (place != 'movie' or _text_key(key) not in original)):
             names.add(_name(key))
     if extension == '.mkv' and Path(source).suffix.lower() in plain_copy.FULL_INPUTS:
         names -= cover_names(source)[0]

@@ -920,14 +920,34 @@ def new_title(source, record):
     return record['title'] if titles and record['title'] not in titles else None
 
 
+# The cover picture details an MKV copy of an MP4 or MOV file holds as attachments, with their names.
+def covers_held_as_attachments(source, output):
+    if Path(output).suffix.lower() != '.mkv':
+        return set()
+    names, count = recording_details.cover_names(source)
+    if not count:
+        return set()
+    held = [stream for stream in probe(output)['streams'] if stream.get('disposition', {}).get('attached_pic')]
+    pictures = recording_details.cover_pictures(source)
+    if [picture_bytes(output, stream['index']) for stream in held] != pictures:
+        return set()
+    record = recording_details.cover_record(source)
+    if any(user_tags(stream).get(key) != value for stream, entry in zip(held, record)
+           for key, value in entry.items() if isinstance(value, str)):
+        return set()
+    return names
+
+
 # Put a recording's device, place, camera and date details back, and never drop one without agreement.
-def keep_recording_details(source, output, report, also_lost=(), kept=(), title=None):
+def keep_recording_details(source, output, report, also_lost=(), title=None):
     if not recording_details.checked(source) and not also_lost:
         return
     try:
         recording_details.restore(source, output, title)
-        # `kept` names details the caller has already proved are held in another form.
-        lost = [name for name in recording_details.lost(source, output, title) if name not in kept]
+        lost = recording_details.lost(source, output, title)
+        # Matroska holds MP4 and MOV cover pictures as attachments, which count only once they are compared.
+        if kept := covers_held_as_attachments(source, output):
+            lost = [name for name in lost if name not in kept]
     except (KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError) as error:
         LOG.warning('Recording details could not be read.', exc_info=True)
         lost = [UNREADABLE_DETAILS]
@@ -1137,7 +1157,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
-          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, package_cover=None, sort_tracks=False,
+          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, sort_tracks=False,
           confirm_text_sidecars=None, confirm_standard_placement=None,
           hdr_conversions=None, report_statistics=None, apple_hevc=False):
     if replace_revision is not None:
@@ -1216,15 +1236,6 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     excluded = {stream['index'] for stream in before['streams']
                 if exclude_subtitles and (stream['codec_type'] == 'subtitle'
                                           or stream.get('codec_tag_string') in {'c608', 'c708'})}
-    packaged_cover_index = None
-    if package_cover is not None:
-        pictures = [stream['index'] for stream in before['streams']
-                    if stream.get('disposition', {}).get('attached_pic')]
-        if len(pictures) != 1 or extension not in QUICKTIME_EXTENSIONS:
-            raise ValueError('Could not safely transfer the existing cover to the package.')
-        packaged_cover_index = pictures[0]
-        excluded.add(packaged_cover_index)
-        report('Staging the existing cover artwork for verified packaging.')
     iamf_tracks = iamf_track_indices(before)
     preserved_captions = [stream for stream in before['streams']
                           if not exclude_subtitles and extension in QUICKTIME_EXTENSIONS and any(same_container(before, ext) for ext in QUICKTIME_EXTENSIONS)
@@ -1539,6 +1550,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             command.extend(('-f', 'ffmetadata', '-i', str(listing)))
         command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', chapter_input,
                         '-map_metadata', '0', '-c', 'copy'))
+        command.extend(recording_details.without_cover_record(source))
         if extension in QUICKTIME_EXTENSIONS:
             # The selected muxer writes ftyp. Do not duplicate the source brand in mdta.
             for key in ('major_brand', 'minor_version', 'compatible_brands'):
@@ -1944,10 +1956,6 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             verify_video_signals(source, partial, before, actual, planned, expected)
         tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks)
         source_hash, output_hash = packet_hashes(source), packet_hashes(partial)
-        if packaged_cover_index is not None:
-            cover_hash = hashlib.sha256(hashlib.sha256(package_cover).digest()).hexdigest()
-            if source_hash.get(packaged_cover_index) != cover_hash:
-                raise ValueError('The package cover does not match the original attached picture.')
         reviewed_indices = [written['index'] for written in tracks[len(planned):len(planned) + len(reviewed_inputs)]]
         converted_indices = [tracks[index]['index'] for index in converted_subrip]
         written_text = read_subtitle_tracks(partial, converted_indices + reviewed_indices, Path(stage))
@@ -2115,13 +2123,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 report('Skipping CEA generation because no timed-text tracks could be embedded.')
         if subtitle_origins is not None:
             order_quicktime_subtitles(partial, original_language, title_languages, subtitle_origins, report)
-        kept_details = set()
-        if extension == '.mkv' and covers:
-            # Every picture was compared above, so MP4 cover pictures are held as Matroska attachments.
-            names, pictures = recording_details.cover_names(source)
-            if pictures == len(covers):
-                kept_details = names
-        keep_recording_details(source, partial, report, kept=kept_details)
+        keep_recording_details(source, partial, report)
         if pgs_tracks or text_sidecars:
             sidecars = Path(stage) / 'subtitles'
             sidecars.mkdir()
@@ -6230,27 +6232,6 @@ def confirm_standard_subtitle_placement(stream):
     return choice == 'Use Standard Placement'
 
 
-# Use a single verified JPEG or PNG source for QuickTime cover art.
-def cover_for_quicktime_package(source, movie):
-    pictures = [stream for stream in movie['streams'] if stream.get('disposition', {}).get('attached_pic')]
-    if len(pictures) != 1:
-        return None
-    picture = pictures[0]
-    if any(same_container(movie, extension) for extension in QUICKTIME_EXTENSIONS):
-        candidate = library.read_apple_tags(source).get(b'covr', b'')
-    elif picture.get('codec_name') in {'mjpeg', 'png'}:
-        ffmpeg = tool('ffmpeg')
-        result = subprocess.run((ffmpeg, '-v', 'error', '-nostdin', '-i', str(source),
-                                 '-map', f'0:{picture["index"]}', '-frames:v', '1', '-c', 'copy',
-                                 '-f', 'image2pipe', '-'), capture_output=True)
-        if result.returncode:
-            raise command_failure(ffmpeg, result.returncode, result.stderr.decode(errors='replace'))
-        candidate = result.stdout
-    else:
-        return None
-    return candidate if candidate.startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')) else None
-
-
 # Recheck the source revision and call the bundled system Trash helper.
 def trash_original(source, revision):
     if not can_replace_source(source) or file_revision(source) != revision:
@@ -7163,7 +7144,6 @@ def run_native_job(job, batch=False):
                 if not cea:
                     progress('Continuing with timed text because CEA encoding is unavailable.')
             package = job.get('package', False)
-            package_cover = cover_for_quicktime_package(source, movie) if package and quicktime else None
             work = stage / 'remux'
             work.mkdir()
             target = (work / f'{destination.stem} - remux{extension}' if overwrite
@@ -7175,7 +7155,7 @@ def run_native_job(job, batch=False):
                             auto_titles=job['titles'], pgs_sidecars=bool(quicktime and include and bitmap),
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
                             exclude_subtitles=not include,
-                            update_progress=fraction, bitmap_ocr_results=bitmap_results, package_cover=package_cover,
+                            update_progress=fraction, bitmap_ocr_results=bitmap_results,
                             sort_tracks=True, confirm_standard_placement=(
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics)
@@ -7211,9 +7191,6 @@ def run_native_job(job, batch=False):
                     target.rename(final_name)
                     target = final_name
                 artwork = library.local_artwork(source)
-                if package_cover is not None and not ({'poster.jpg', 'poster.png'} & artwork.keys()):
-                    suffix = '.jpg' if package_cover.startswith(b'\xff\xd8') else '.png'
-                    artwork['poster' + suffix] = package_cover
                 catalog = record.pop('catalog_artwork', {})
                 if job.get('catalog_artwork'):
                     for role, url in catalog.items():

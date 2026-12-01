@@ -249,6 +249,100 @@ class CoverArtTests(GeneratedFileTests):
         worker.check_mux_compatibility(movie, '.mkv')
 
 
+class CoverPackageTests(GeneratedFileTests):
+    def source(self, count):
+        front = self.make('front.jpg', '-f', 'lavfi', '-i', 'testsrc=s=100x150', '-frames:v', '1')
+        small = self.make('small.png', '-f', 'lavfi', '-i', 'testsrc2=s=60x60', '-frames:v', '1')
+        attached = ('-attach', front, '-metadata:s:t:0', 'mimetype=image/jpeg',
+                    '-metadata:s:t:0', 'filename=cover.jpg', '-metadata:s:t:0', 'title=Front cover')
+        if count == 2:
+            attached += ('-attach', small, '-metadata:s:t:1', 'mimetype=image/png',
+                         '-metadata:s:t:1', 'filename=small_cover.png')
+        movie = self.make(f'covers{count}.mkv', *VIDEO, *SOUND, *PICTURE, '-c:a', 'aac', *attached)
+        source = self.folder / f'covers{count}.mp4'
+        worker.remux(movie, source, lambda _: None)
+        return source, [front.read_bytes(), small.read_bytes()][:count]
+
+    # The steps the queue takes for a library package.
+    def package(self, source, extension, artwork=None):
+        work = self.folder / f'{source.stem}-{extension[1:]}'
+        work.mkdir()
+        target = work / (source.stem + extension)
+        worker.remux(source, target, lambda _: None, sort_tracks=True)
+        record = worker.library.from_embedded(source if source.suffix == extension else target, worker.probe,
+                                              shutil.which('mkvextract'))
+        tools = worker.matroska_package_tools() if extension == '.mkv' else None
+        folder = work / 'package'
+        artwork = dict(artwork or {})
+        worker.library.package(target, folder, record, worker.probe, artwork, matroska_tools=tools,
+                               faststart=None if tools else worker.tool('qt-faststart'))
+        packaged = folder / target.name
+        worker.keep_recording_details(source, packaged, lambda _: None, title=worker.new_title(source, record))
+        return packaged
+
+    def covers(self, path):
+        streams = [s for s in worker.probe(path)['streams'] if s['disposition'].get('attached_pic')]
+        return ([worker.picture_bytes(path, s['index']) for s in streams],
+                [worker.user_tags(s).get('filename') for s in streams])
+
+    def check_record_stays_out_of_tags(self, path):
+        if path.suffix == '.mkv':
+            self.assertNotIn(b'COVER_ATTACHMENTS', path.read_bytes().upper().replace(b' ', b'_'))
+        else:
+            # Only the movie index counts. A rewritten file may keep an old index as unused space.
+            with path.open('rb') as file:
+                index = worker.library.encode_boxes(worker.library.mp4_movie_index(file)[2])
+            self.assertEqual(index.count(worker.library.COVER_DETAILS_LABEL.encode()), 1)
+
+    def test_a_later_remux_writes_the_cover_record_once(self):
+        source, pictures = self.source(2)
+        for extension in ('.mp4', '.mov', '.mkv'):
+            with self.subTest(extension=extension):
+                output = self.folder / f'later{extension}'
+                worker.remux(source, output, lambda _: None)
+                self.check_record_stays_out_of_tags(output)
+                self.assertEqual(self.covers(output)[0], pictures)
+
+    def test_audio_export_writes_the_cover_record_once(self):
+        source, _ = self.source(1)
+        output = self.folder / 'sound.m4a'
+        worker.export_audio(source, output, lambda _: None)
+        self.check_record_stays_out_of_tags(output)
+
+    @unittest.skipUnless(shutil.which('qt-faststart'), 'qt-faststart is not installed')
+    def test_named_covers_pass_through_a_library_package(self):
+        extensions = ['.mp4', '.mov']
+        if all(map(shutil.which, ('mkvmerge', 'mkvextract', 'mkvpropedit'))):
+            extensions.append('.mkv')
+        for count in (1, 2):
+            source, pictures = self.source(count)
+            for extension in extensions:
+                with self.subTest(count=count, extension=extension):
+                    packaged = self.package(source, extension)
+                    self.assertEqual(self.covers(packaged),
+                                     (pictures, ['cover.jpg', 'small_cover.png'][:count]))
+                    self.check_record_stays_out_of_tags(packaged)
+
+    def test_custom_tags_are_compared_one_by_one_and_named_in_words(self):
+        source, _ = self.source(2)
+        tagged = self.folder / 'tagged.mp4'
+        shutil.copy(source, tagged)
+        movie = worker.probe(source)
+        record = worker.library.from_embedded(source, lambda _: movie)
+        worker.library.write_mp4(tagged, record, worker.library.dimensions(movie))
+        details = worker.recording_details
+        # Extra tags in the output are not losses, and the cover names are still found beside them.
+        self.assertNotIn('cover picture names', details.lost(source, tagged))
+        self.assertFalse([name for name in details.lost(source, tagged) if 'custom tag' in name])
+        missing = details.lost(tagged, source)
+        for label in ('Library Metadata', 'Video Resolution'):
+            self.assertIn(f'the custom tag “{label}” (org.meedyasuite.metadata)', missing)
+        self.assertNotIn('cover picture names', missing)
+        plain = self.make('plain.mp4', *VIDEO, *SOUND, *PICTURE, '-c:a', 'aac')
+        missing = details.lost(source, plain)
+        self.assertEqual([name for name in missing if 'cover' in name], ['cover picture names', 'cover pictures'])
+        self.assertNotIn('----', ' '.join(missing))
+
 class RetitleTests(unittest.TestCase):
     def test_earlier_titles_go_and_other_languages_stay(self):
         library = worker.library
