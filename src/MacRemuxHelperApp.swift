@@ -2591,6 +2591,14 @@ final class Workflow: ObservableObject {
                                                         output: workerOutput) + "\n")
             return false
         } catch {
+            // Reading may have given up while the worker still writes. Read the rest, so that it cannot wait on a
+            // full pipe for ever and no other job starts while it is still working.
+            if worker.isRunning {
+                await Task.detached {
+                    while let block = try? pipe.fileHandleForReading.read(upToCount: 65_536), !block.isEmpty {}
+                    worker.waitUntilExit()
+                }.value
+            }
             if stoppable && lastRunStopped { return false }
             transcript.append(WorkerDiagnostics.record("\(stage) for \(name)",
                                                         reason: WorkerDiagnostics.reason(error),
@@ -2606,6 +2614,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Receive files from Open With and the Dock icon.
     func application(_ application: NSApplication, open urls: [URL]) {
         Workflow.shared.openFiles(urls)
+    }
+
+    /// Leave no preview tool running behind the app.
+    func applicationWillTerminate(_ notification: Notification) {
+        HelperGroup.quit()
     }
 
     /// Ask before quitting with a worker operation still running.

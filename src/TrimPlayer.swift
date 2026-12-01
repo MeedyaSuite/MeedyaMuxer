@@ -24,6 +24,52 @@ enum MediaTools {
     }
 }
 
+/// The FFmpeg tools one part of the trim player has started, so that none outlives what asked for it.
+///
+/// They write only to a pipe, so ending one at once loses nothing. A polite request to stop is not enough:
+/// FFmpeg that is waiting for its pipe to be read does not act on it. Ending the tool also ends the read
+/// waiting on it, so a pipe is never closed under the thread that reads it.
+final class HelperGroup: @unchecked Sendable {
+    private static let lock = NSLock()
+    /// Every tool still running, for quitting.
+    private static var running: [Process] = []
+    private static var quitting = false
+    private var processes: [Process] = []
+    private var ended = false
+
+    /// Start a tool, unless this group has been ended or the app is quitting.
+    func start(_ process: Process) throws {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        guard !ended, !Self.quitting else { throw TrimError("The preview was stopped.") }
+        try process.run()
+        processes.append(process)
+        Self.running.removeAll { !$0.isRunning }
+        Self.running.append(process)
+    }
+
+    /// End this group's tools and start no more.
+    func end() {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        ended = true
+        processes.forEach(Self.endNow)
+        processes = []
+    }
+
+    /// End every group's tools, for quitting the app.
+    static func quit() {
+        lock.lock(); defer { lock.unlock() }
+        quitting = true
+        running.forEach(endNow)
+        running = []
+    }
+
+    private static func endNow(_ process: Process) {
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+    }
+
+    deinit { end() }
+}
+
 /// Every picture of a clip's video, in the order shown, and the cuts a join would really make.
 struct ClipTimeline {
     struct Picture {
@@ -115,12 +161,14 @@ struct ClipTimeline {
                       milliseconds / 1000 % 60, milliseconds % 1000)
     }
 
-    /// Read the clip's packet table. Nothing is decoded.
-    static func read(_ source: URL) throws -> ClipTimeline {
+    /// Read the clip's packet table. Nothing is decoded. Ending the group abandons the reading.
+    static func read(_ source: URL, in helpers: HelperGroup) throws -> ClipTimeline {
         guard let ffprobe = MediaTools.find("ffprobe") else { throw TrimError("FFmpeg is not installed. Use Set Up Tools.") }
-        let start = try output(ffprobe, ["-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", source.path])
+        let start = try output(ffprobe, ["-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", source.path],
+                               in: helpers)
         let table = try output(ffprobe, ["-v", "error", "-select_streams", "V:0", "-show_entries",
-                                         "packet=pts_time,dts_time,duration_time,flags", "-of", "compact=p=0", source.path])
+                                         "packet=pts_time,dts_time,duration_time,flags", "-of", "compact=p=0", source.path],
+                               in: helpers)
         var stored: [(Double, Double, Bool)] = []
         var hidden: Set<Int> = []
         for line in table.split(separator: "\n") {
@@ -143,13 +191,13 @@ struct ClipTimeline {
                             hidden: hidden)
     }
 
-    private static func output(_ tool: URL, _ arguments: [String]) throws -> String {
+    private static func output(_ tool: URL, _ arguments: [String], in helpers: HelperGroup) throws -> String {
         let process = Process(), pipe = Pipe()
         process.executableURL = tool
         process.arguments = arguments
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
-        try process.run()
+        try helpers.start(process)
         try? pipe.fileHandleForWriting.close()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
@@ -197,14 +245,15 @@ enum PictureDecoder {
         return found
     }
 
-    static func decode(_ source: URL, timeline: ClipTimeline, from frame: Int, count: Int) -> [Data] {
+    static func decode(_ source: URL, timeline: ClipTimeline, from frame: Int, count: Int,
+                       in helpers: HelperGroup) -> [Data] {
         guard let ffmpeg = MediaTools.find("ffmpeg") else { return [] }
         let process = Process(), pipe = Pipe()
         process.executableURL = ffmpeg
         process.arguments = arguments(source, timeline: timeline, from: frame, count: count)
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return [] }
+        guard (try? helpers.start(process)) != nil else { return [] }
         try? pipe.fileHandleForWriting.close()
         var data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
@@ -214,11 +263,13 @@ enum PictureDecoder {
 
 /// Plays a clip: pictures and the first audio track, both decoded by FFmpeg from the same position.
 private final class Playback: @unchecked Sendable {
-    private var processes: [Process] = []
+    private let helpers = HelperGroup()
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
     private let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
     private let lock = NSLock()
+    /// Keeps sound from being started while, or after, the engine is stopped.
+    private let soundLock = NSLock()
     private var pictures: [Data] = []
     private var ended = false
     private var stopped = false
@@ -235,9 +286,8 @@ private final class Playback: @unchecked Sendable {
         process.arguments = arguments
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return nil }
+        guard (try? helpers.start(process)) != nil else { return nil }
         try? pipe.fileHandleForWriting.close()
-        processes.append(process)
         return pipe.fileHandleForReading
     }
 
@@ -263,8 +313,11 @@ private final class Playback: @unchecked Sendable {
         let seek = timeline.pictures[frame].time - timeline.fileStart
         let sound = ["-v", "error", "-nostdin", "-ss", String(format: "%.6f", max(seek, 0)), "-i", source.path,
                      "-map", "0:a:0?", "-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"]
-        guard !muted, let audio = launch(sound), (try? engine.start()) != nil else { return }
-        let slots = DispatchSemaphore(value: 8)
+        // The engine starts first, so no sound is decoded when it cannot be played.
+        guard !muted, (try? engine.start()) != nil, let audio = launch(sound) else { return }
+        // Eight buffers may wait. Counting up from none allows release while some are still held.
+        let slots = DispatchSemaphore(value: 0)
+        for _ in 0..<8 { slots.signal() }
         Thread.detachNewThread { [weak self] in
             var buffer = Data()
             let chunk = 4800 * 8
@@ -284,8 +337,12 @@ private final class Playback: @unchecked Sendable {
                     }
                     buffer.removeFirst(chunk)
                     while slots.wait(timeout: .now() + 0.1) == .timedOut { if self.isStopped { return } }
-                    self.node.scheduleBuffer(sound) { slots.signal() }
-                    if !self.node.isPlaying && !self.isStopped { self.node.play() }
+                    self.soundLock.lock()
+                    if !self.isStopped {
+                        self.node.scheduleBuffer(sound) { slots.signal() }
+                        if !self.node.isPlaying && self.engine.isRunning { self.node.play() }
+                    }
+                    self.soundLock.unlock()
                 }
             }
         }
@@ -305,7 +362,8 @@ private final class Playback: @unchecked Sendable {
 
     func stop() {
         lock.lock(); stopped = true; pictures = []; lock.unlock()
-        processes.forEach { if $0.isRunning { $0.terminate() } }
+        helpers.end()
+        soundLock.lock(); defer { soundLock.unlock() }
         node.stop()
         engine.stop()
     }
@@ -322,6 +380,8 @@ final class TrimModel: ObservableObject {
     @Published var muted = false
 
     private(set) var source: URL?
+    /// The tools reading the loaded clip and decoding its still pictures.
+    private var helpers = HelperGroup()
     private var cache: [Int: Data] = [:]
     private var wanted = 0
     private var decoding = false
@@ -334,6 +394,9 @@ final class TrimModel: ObservableObject {
 
     func load(_ clip: URL) {
         stop()
+        helpers.end()
+        helpers = HelperGroup()
+        let reading = helpers
         generation += 1
         let current = generation
         source = clip
@@ -344,7 +407,7 @@ final class TrimModel: ObservableObject {
         cache = [:]
         Task {
             do {
-                let read = try await Task.detached(priority: .userInitiated) { try ClipTimeline.read(clip) }.value
+                let read = try await Task.detached(priority: .userInitiated) { try ClipTimeline.read(clip, in: reading) }.value
                 guard current == generation else { return }
                 timeline = read
                 show(0)
@@ -382,15 +445,20 @@ final class TrimModel: ObservableObject {
     private func decodeAround() {
         guard !decoding, let timeline, let source else { return }
         decoding = true
-        let target = wanted, current = generation
+        let target = wanted, current = generation, decoder = helpers
         // Pictures the file hides cannot be decoded, so start at the first that can.
         let first = timeline.visible(from: max(target - 24, 0)) ?? max(target - 24, 0)
         let number = min(timeline.count - first, 56)
         Task {
             let images = await Task.detached(priority: .userInitiated) {
-                PictureDecoder.decode(source, timeline: timeline, from: first, count: number)
+                PictureDecoder.decode(source, timeline: timeline, from: first, count: number, in: decoder)
             }.value
-            guard current == generation else { decoding = false; return }
+            guard current == generation else {
+                decoding = false
+                // A newer clip may have been waiting for this older work to finish.
+                if cache[wanted] == nil { decodeAround() }
+                return
+            }
             if cache.count > 240 { cache = cache.filter { abs($0.key - target) < 80 } }
             for (offset, data) in images.enumerated() { cache[first + offset] = data }
             decoding = false
@@ -460,7 +528,10 @@ final class TrimModel: ObservableObject {
 
     func close() {
         stop()
+        helpers.end()
         generation += 1
+        source = nil
+        timeline = nil
         cache = [:]
     }
 }
