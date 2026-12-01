@@ -47,9 +47,9 @@ class OffsetTests(unittest.TestCase):
 RATE, FRAME, SCALE = 48000, 1024, 16000
 
 
-def part(packets=189, lead=-1024, cut=False, skip=1024, name='b.mp4'):
-    """One section's AAC sound. lead is given in samples from the first shown picture."""
-    return {'rate': RATE, 'packets': packets, 'frame': FRAME, 'skip': skip, 'padding': 0, 'lead': Fraction(lead, RATE),
+def part(packets=189, lead=-1024, cut=False, name='b.mp4', codec='aac', frame=FRAME):
+    """One section's sound. lead is given in samples from the first shown picture."""
+    return {'codec': codec, 'rate': RATE, 'packets': packets, 'frame': frame, 'lead': Fraction(lead, RATE),
             'cut': cut, 'name': name}
 
 
@@ -67,7 +67,7 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual((rounding, lap), (0, 0))
 
     def test_apples_start_skip_switches_64_samples_early(self):
-        edits, _, lap = self.place(part(190, -2112, skip=2112), part(190, -2112, skip=2112))
+        edits, _, lap = self.place(part(190, -2112), part(190, -2112))
         self.assertEqual(edits[1][1], 190 * 1024 + 2048)
         self.assertEqual(lap, Fraction(round(Fraction(64, RATE) * SCALE), SCALE))
         self.assertEqual(edits[0][0], 64000 - round(Fraction(64, RATE) * SCALE))
@@ -123,12 +123,93 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(edits[1], ((95 * 1024 - 1024) // 3, 189 * 1024 + 1024))
 
 
+def section(*sounds, length=4, name='b.mp4'):
+    """One section of 100 pictures lasting length seconds, holding these sound tracks."""
+    return {'name': name, 'pictures': 100, 'lead_in': 0, 'length': Fraction(length), 'sound': list(sounds)}
+
+
+class SectionStartTests(unittest.TestCase):
+    """Sections placed where their own sound plays (docs/plans/exact-starts.md 4.12, test 1)."""
+
+    def holds(self, *sections, scale=SCALE):
+        starts, total = mp4_edits.section_starts(list(sections), scale)
+        return [float((later - earlier) / Fraction(scale) - part['length']) * 1000
+                for earlier, later, part in zip(starts, starts[1:], sections)]
+
+    def test_the_hold_is_the_sound_that_runs_on(self):
+        # Whole four-second clips: FFmpeg's AAC holds 32 ms, Apple's about 75 ms, AC-3 nothing.
+        self.assertEqual(self.holds(*[section(part(189))] * 3), [32.0, 32.0])
+        apple = self.holds(*[section(part(191, -2112))] * 3)
+        self.assertEqual([round(hold) for hold in apple], [75, 75])
+        ac3 = part(125, 0, codec='ac3', frame=1536)
+        self.assertEqual(self.holds(*[section(ac3)] * 3), [0.0, 0.0])
+
+    def test_a_cut_adds_the_sound_kept_before_it(self):
+        # The later section's sound starts two packets before its picture, which the earlier picture covers.
+        first, later = part(95, -1024), part(95, -2048, True)
+        self.assertEqual(self.holds(section(first, length=2), section(later, length=2)), [48.0])
+
+    def test_starts_are_rounded_once_from_the_exact_total(self):
+        # 96 packets last 2.048 s: rounding each step to thirtieths would give 61 and 122, not 61 and 123.
+        sections = [section(part(96, 0), length=2)] * 3
+        self.assertEqual(mp4_edits.section_starts(sections, 30)[0], [0, 61, 123])
+        starts, total = mp4_edits.section_starts(sections, SCALE)
+        self.assertEqual((starts, total), ([0, 32768, 65536], 65536 + 32000))
+
+    def test_the_hold_is_capped(self):
+        self.assertEqual(self.holds(section(part(200)), section(part(189))), [100.0])
+
+    def test_without_sound_each_section_lasts_its_own_length(self):
+        self.assertEqual(mp4_edits.section_starts([section(), section(), section()], SCALE),
+                         ([0, 64000, 128000], 192000))
+
+    def test_a_gap_is_refused_by_name(self):
+        # 180 packets reach 160 ms short of where the next section's sound belongs.
+        with self.assertRaisesRegex(mp4_edits.LayoutError,
+                                    r'the sound of clip 2 \(b.mp4\) stops 160 ms before its pictures do'):
+            mp4_edits.section_starts([section(part(), name='a.mp4'), section(part(180)),
+                                      section(part(), name='c.mp4')], SCALE)
+        with self.assertRaisesRegex(mp4_edits.LayoutError,
+                                    r'the sound of clip 2 \(b.mp4\) starts 29 ms after its pictures do'):
+            mp4_edits.section_starts([section(part(), name='a.mp4'), section(part(lead=1920))], SCALE)
+
+    def test_pictures_follow_the_shorter_of_two_tracks(self):
+        ac3 = part(125, 0, codec='ac3', frame=1536)
+        aac = part(189)
+        for tracks in ((ac3, aac), (aac, ac3)):
+            with self.subTest(first=tracks[0]['codec']):
+                sections = [section(*tracks) for _ in range(3)]
+                starts, total = mp4_edits.section_starts(sections, SCALE)
+                self.assertEqual((starts, total), ([0, 64000, 128000], 192000))
+                laid = {tracks[number]['codec']: mp4_edits.sound_layout(sections, number, starts, total, SCALE)
+                        for number in range(2)}
+                self.assertEqual((laid['ac3']['runs'], laid['ac3']['edits']), (True, [(192000, 0)]))
+                self.assertFalse(laid['aac']['runs'])
+                self.assertEqual(len(laid['aac']['edits']), 3)
+                self.assertEqual(laid['aac']['overrun'], Fraction(64, 1000))
+
+    def test_other_sound_that_runs_past_the_pictures_is_refused(self):
+        ac3 = part(125, 0, codec='ac3', frame=1536)
+        mp3 = part(168, -1105, codec='mp3', frame=1152)
+        sections = [section(ac3, mp3, name=f'{n}.mp4') for n in range(2)]
+        starts, total = mp4_edits.section_starts(sections, SCALE)
+        with self.assertRaisesRegex(mp4_edits.LayoutError, r'the MP3 sound of clip 1 \(0.mp4\) runs 32 ms past its '
+                                                           'pictures, which this app cannot yet line up'):
+            mp4_edits.sound_layout(sections, 1, starts, total, SCALE)
+
+    def test_a_late_first_section_opens_with_the_one_empty_edit(self):
+        sections = [section(part(189, 960)), section(part(189, 960))]
+        starts, total = mp4_edits.section_starts(sections, SCALE)
+        laid = mp4_edits.sound_layout(sections, 0, starts, total, SCALE)
+        self.assertEqual((laid['runs'], laid['edits'][0], laid['edits'][1][1]), (True, (320, -1), 0))
+
+
 def atom_header(kind, *values):
     return struct.pack(f'>{len(values)}I', *values)
 
 
-def movie_of(parts, video_edits, sound_edits):
-    """The boxes of a file with 25 pictures a second and one AAC track, as check 3a reads them."""
+def movie_of(parts, video_edits, sound_edits, runs=None, pictures=None):
+    """The boxes of a file with 25 pictures a second and one sound track, as check 4 reads them."""
     def full(kind, *values):
         return library.box(kind, atom_header(kind, 0, *values))
 
@@ -140,30 +221,71 @@ def movie_of(parts, video_edits, sound_edits):
         return (b'trak', mp4_edits._edit_box(edits) + media)
 
     seconds = sum(duration for duration, _ in video_edits)
-    pictures = len(video_edits) * 100
-    packets = sum(section['packets'] for section in parts)
+    pictures = pictures or [(len(parts) * 100, 640)]
+    count = sum(number for number, _ in pictures)
+    packets = sum(item['packets'] for item in parts)
     return [(b'mvhd', atom_header(b'mvhd', 0, 0, 0, SCALE, seconds) + bytes(80)),
-            trak(b'vide', SCALE, pictures * 640, [(pictures, 640)], video_edits),
-            trak(b'soun', RATE, packets * FRAME, [(packets, FRAME)], sound_edits)]
+            trak(b'vide', SCALE, sum(number * each for number, each in pictures), pictures, video_edits),
+            trak(b'soun', RATE, packets * FRAME, runs or [(packets, FRAME)], sound_edits)]
 
 
-class PlacementCheckTests(unittest.TestCase):
-    """Check 3a reads the written tables alone. It must catch each way of putting the sound wrong."""
+class RunningSoundCheckTests(unittest.TestCase):
+    """Check 4 on a track that plays as one run: sections 4.032 s apart, the last picture held for 32 ms."""
 
     def setUp(self):
         self.parts = [part(), part(), part()]
-        self.sections = [{'pictures': 100, 'lead_in': 0, 'length': Fraction(4), 'sound': [section]}
-                         for section in self.parts]
+        self.sections = [section(item) for item in self.parts]
+        starts, total = mp4_edits.section_starts(self.sections, SCALE)
+        self.sound = mp4_edits.sound_layout(self.sections, 0, starts, total, SCALE)['edits']
+        # As the layout writes it: one video edit, and the last picture of sections 1 and 2 stored longer.
+        self.video = [(193024, 0)]
+        self.pictures = [(99, 640), (1, 1152), (99, 640), (1, 1152), (100, 640)]
+        self.assertEqual((starts, total), ([0, 64512, 129024], 193024))
+
+    def check(self, message=None, sound=None, video=None, runs=None):
+        movie = movie_of(self.parts, video or self.video, sound or self.sound, runs, self.pictures)
+        if message is None:
+            mp4_edits._check_sound(movie, self.sections)
+        else:
+            with self.assertRaisesRegex(ValueError, message):
+                mp4_edits._check_sound(movie, self.sections)
+
+    def test_one_edit_that_follows_the_pictures_passes(self):
+        self.assertEqual(self.sound, [(193024, 1024)])
+        self.check()
+
+    def test_each_fault_is_caught(self):
+        [(length, media)] = self.sound
+        self.check('out of step', sound=[(length, media + 100)])
+        self.check('before its sound can be used', sound=[(length, media - 2048)])
+        self.check('longer than the video', sound=[(length + 2000, media)])
+        self.check('before the video although sound is left', sound=[(length - 2000, media)])
+        self.check('empty edit inside it', sound=[(1000, media), (100, -1), (length - 1100, media + 3300)])
+        self.check('neither one edit', sound=[(1000, media), (length - 1000, media + 3000)])
+        self.check('do not each last one sound frame', runs=[(566, FRAME), (1, FRAME * 2)])
+        # Pictures moved without the sound: section 2 shown 200 ticks early.
+        self.check('out of step', video=[(64312, 0), (64512, 64512), (64000, 129024)])
+        # Section 2 shown before section 1 has ended, then section 1 held longer than allowed.
+        self.check('not shown for its own length', video=[(63000, 0), (66024, 64512), (64000, 129024)])
+        self.check('not shown for its own length', video=[(64000, 0), (2000, 0), (63024, 64512), (64000, 129024)])
+
+
+class AlignedSoundCheckTests(unittest.TestCase):
+    """Check 4 on an AAC track with one edit for each section."""
+
+    def setUp(self):
+        self.parts = [part(), part(), part()]
+        self.sections = [section(item) for item in self.parts]
         self.video = [(64000, n * 64000) for n in range(3)]
         self.sound, _, _ = mp4_edits.place_sound(self.parts, [n * 64000 for n in range(3)], 192000, SCALE, RATE)
 
     def check(self, sound, message=None):
         movie = movie_of(self.parts, self.video, sound)
         if message is None:
-            mp4_edits._check_placement(movie, self.sections)
+            mp4_edits._check_sound(movie, self.sections)
         else:
             with self.assertRaisesRegex(ValueError, message):
-                mp4_edits._check_placement(movie, self.sections)
+                mp4_edits._check_sound(movie, self.sections)
 
     def changed(self, number, duration=0, media=0):
         edits = list(self.sound)
@@ -176,7 +298,7 @@ class PlacementCheckTests(unittest.TestCase):
     def test_each_fault_is_caught(self):
         (first, one), (second, two), (third, three) = self.sound
         self.check([(first, one), (second - 160, two), (160, -1), (third, three)], 'empty edit inside it')
-        self.check([(first + second, one), (third, three)], 'one sound edit for each section')
+        self.check([(first + second, one), (third, three)], 'neither one edit')
         self.check(self.changed(1, media=1), 'whole sound frame')
         self.check(self.changed(1, media=-FRAME), 'out of step')
         self.check(self.changed(1, media=-2 * FRAME), 'another section')
@@ -184,42 +306,19 @@ class PlacementCheckTests(unittest.TestCase):
         self.check(self.changed(2, duration=1), 'longer than the video')
         self.check(self.changed(2, duration=-1000), 'before the video although sound is left')
 
-    def cut_second_section(self):
-        """The second section starts with six packets from before its cut."""
-        self.parts[1] = part(195, -6 * FRAME, True)
-        self.sections[1]['sound'] = [self.parts[1]]
-        self.sound, _, _ = mp4_edits.place_sound(self.parts, [n * 64000 for n in range(3)], 192000, SCALE, RATE)
-        self.check(self.sound)
-
-    def moved(self, frames):
-        """The switch into the second section moved earlier by whole frames, keeping the sound in step."""
-        ticks = frames * FRAME * SCALE // RATE
-        (first, one), (second, two), last = self.sound
-        return [(first - ticks, one), (second + ticks, two - frames * FRAME), last]
-
-    def test_a_switch_too_far_before_its_picture_is_caught(self):
-        self.cut_second_section()
-        self.check(self.moved(3), 'too far from its first picture')
+    def test_only_aac_may_have_one_edit_for_each_section(self):
+        self.parts[:] = [part(codec='ac3') for _ in range(3)]
+        self.sections = [section(item) for item in self.parts]
+        self.check(self.sound, 'neither one edit')
 
     def test_the_decoder_start_up_packet_of_a_cut_may_not_play(self):
-        self.cut_second_section()
-        self.check(self.moved(6), 'before its sound can be used')
-
-    def test_a_wrong_sample_duration_is_caught(self):
-        movie = movie_of(self.parts, self.video, self.sound)
-        self.parts[0] = part()
-        self.sections[0]['sound'] = [dict(self.parts[0], frame=2048)]
-        with self.assertRaisesRegex(ValueError, 'does not last one sound frame'):
-            mp4_edits._check_placement(movie, self.sections)
-
-    def test_a_long_late_start_of_the_first_section_is_not_accepted_by_the_check(self):
-        # The planner writes the one empty edit the design allows, but check 3a bounds every switch to one frame
-        # or the start skip from its picture, so a start this late goes to the drift decision instead.
-        self.parts[0] = part(lead=1920)
-        self.sections[0]['sound'] = [self.parts[0]]
-        sound, _, _ = mp4_edits.place_sound(self.parts, [n * 64000 for n in range(3)], 192000, SCALE, RATE)
-        self.assertEqual(sound[0], (640, -1))
-        self.check(sound, 'too far from its first picture')
+        self.parts[1] = part(195, -6 * FRAME, True)
+        self.sections[1] = section(self.parts[1])
+        self.sound, _, _ = mp4_edits.place_sound(self.parts, [n * 64000 for n in range(3)], 192000, SCALE, RATE)
+        self.check(self.sound)
+        ticks = 6 * FRAME * SCALE // RATE
+        (first, one), (second, two), last = self.sound
+        self.check([(first - ticks, one), (second + ticks, two - 6 * FRAME), last], 'before its sound can be used')
 
 
 def as_exported(times, parts):
@@ -395,7 +494,7 @@ class MediaTests(unittest.TestCase):
                 mp4_edits.write_join_edits(source, bad, sections)
             with self.assertRaisesRegex(ValueError, 'empty edit inside it'):
                 mp4_edits.verify_join_edits(source, bad, plan, sections, FFPROBE)
-            with patch.object(mp4_edits, '_check_placement'), \
+            with patch.object(mp4_edits, '_check_sound'), \
                     self.assertRaisesRegex(ValueError, 'planned sound'):
                 mp4_edits.verify_join_edits(source, bad, plan, sections, FFPROBE)
 
@@ -432,10 +531,12 @@ class MediaTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             clean = self.make(folder, 'u.mp4')
             source = self.late_second_section(clean, Path(folder, 'late.mp4'))
-            sections = self.sections((50, 0), (50, 0), (50, 0))
+            # Hidden pictures keep the sections' edits apart, as holds do in a join with sound.
+            sections = self.sections((50, 0), (50, 7), (50, 13))
             output = Path(folder, 'fixed.mp4')
             self.write(source, output, sections)
-            self.assertEqual(self.frames(output), self.frames(clean))
+            wanted = self.frames(clean)
+            self.assertEqual(self.frames(output), wanted[:50] + wanted[57:100] + wanted[113:150])
             bad = Path(folder, 'bad.mp4')
             with patch.object(mp4_edits, 'decode_delay_tables', as_exported):
                 plan = mp4_edits.write_join_edits(source, bad, sections)
@@ -444,7 +545,7 @@ class MediaTests(unittest.TestCase):
                     mp4_edits.verify_join_edits(source, bad, plan, sections, FFPROBE)
                 # Check 3 finds what FFmpeg then does: later sections are shown late.
                 with patch.object(mp4_edits, '_check_decode_delay'), \
-                        self.assertRaisesRegex(ValueError, r'would show section 2 2[01]\.\d ms from'):
+                        self.assertRaisesRegex(ValueError, r'would show section 2 -?\d+\.\d ms from'):
                     mp4_edits.verify_join_edits(source, bad, plan, sections, FFPROBE)
 
     def test_a_negative_composition_offset_is_caught(self):

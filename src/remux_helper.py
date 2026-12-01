@@ -8185,7 +8185,7 @@ def mark_slots(movie):
 
 
 # What is known about a clip and must follow it through each staged copy.
-CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length')
+CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_in')
 
 
 # Write one clip with its tracks in the output order, adding silence and empty subtitle tracks.
@@ -8936,11 +8936,13 @@ def section_facts(movie, held):
         if track['codec_type'] != 'audio':
             continue
         found = held[slot]
-        sound.append({'rate': int(track['sample_rate']), 'sizes': found['sizes'],
+        sound.append({'codec': track.get('codec_name'), 'rate': int(track['sample_rate']), 'sizes': found['sizes'],
                       'packets': sum(count for count, _ in found['sizes']), 'skip': found['skip'],
                       'padding': found['padding'], 'cut': track.get('source_cut', False),
                       'lead': track.get('source_lead', found['first'] - times[0])})
-    return {'pictures': len(times), 'picture': picture,
+    # lead_in counts the pictures kept before the section's first shown one; its length and its sound's lead then
+    # count from that picture.
+    return {'pictures': len(times), 'picture': picture, 'lead_in': movie.get('lead_in', 0),
             'length': movie.get('source_length') or times[-1] - times[0] + picture, 'sound': sound}
 
 
@@ -8979,11 +8981,6 @@ def sound_frame_length(path, track):
 
 # One AC-3 sync frame, which is one packet, always holds this many samples.
 AC3_FRAME = 1536
-# Apple's frameworks play AC-3 this many samples earlier than FFmpeg does, in a source file as in a join
-# (measured at 32, 44.1 and 48 kHz). The figure read from a join's tables then agreed with what was measured to
-# within this margin.
-AC3_APPLE_EARLY = 256
-AC3_MARGIN = Fraction(1, 1000)
 
 
 # How many samples one packet of an AC-3 track holds. Raise unless every packet decodes to exactly that.
@@ -9010,114 +9007,135 @@ def sound_name(track):
         codec, 'PCM' if codec.startswith('pcm_') else codec.upper().replace('_', ' '))
 
 
-# The planned sections of the exported file, in the form the edit writer takes. Only AAC sound is lined up.
-def join_edit_sections(exported, facts, sources):
-    tracks = [track for track in probe(exported)['streams'] if track['codec_type'] == 'audio']
+# Sound whose packets the MP4 and MOV layout can place (exact-starts 4.12).
+def can_line_up(codec):
+    return codec == 'aac'
+
+
+# Notice I: why a join cannot go into MP4 or MOV.
+def sound_out_of_step(reason):
+    return ValueError(f'Joining into MP4 or MOV would put the sound out of step, because {reason}. Choose MKV, '
+                      'which keeps it in step. Nothing was saved.')
+
+
+# The sections of a join in the form the layout writer takes. path holds the joined sound, as the joined MKV or
+# the exported file does.
+def join_layout_sections(path, facts, sources):
+    tracks = [track for track in probe(path)['streams'] if track['codec_type'] == 'audio']
     if any(len(section['sound']) != len(tracks) for section in facts):
-        raise ValueError('the file does not hold the expected sound tracks')
-    sections = [{'name': source.name, 'pictures': section['pictures'], 'lead_in': 0, 'length': section['length'],
-                 'sound': []} for source, section in zip(sources, facts)]
+        raise ValueError('The file does not hold the expected sound tracks')
+    sections = [{'name': source.name, 'pictures': section['pictures'], 'lead_in': section.get('lead_in', 0),
+                 'length': section['length'], 'sound': []} for source, section in zip(sources, facts)]
     for number, track in enumerate(tracks):
-        frame = sound_frame_length(exported, track)
-        usual = mp4_edits.typical_sample(exported, number)
-        if abs(usual - frame) > Fraction(int(track['sample_rate']), 1000) + 1:
-            raise ValueError(f'its sound packets do not each hold {frame} samples')
+        codec = track.get('codec_name')
+        for clip, (source, section) in enumerate(zip(sources, facts), 1):
+            held = section['sound'][number]['codec']
+            if held != codec or not can_line_up(codec):
+                raise mp4_edits.LayoutError(f'clip {clip} ({source.name}) has {sound_name({"codec_name": held})} '
+                                            'sound, which this app cannot yet line up in MP4 or MOV')
+        frame = sound_frame_length(path, track)
+        # The exported file's usual sample length must agree.
+        if (path.suffix.lower() in QUICKTIME_EXTENSIONS
+                and abs(mp4_edits.typical_sample(path, number) - frame) > Fraction(int(track['sample_rate']), 1000) + 1):
+            raise ValueError(f'Its sound packets do not each hold {frame} samples')
         for section, wanted in zip(facts, sections):
             sound = section['sound'][number]
-            wanted['sound'].append(dict({key: sound[key] for key in
-                                         ('rate', 'packets', 'skip', 'padding', 'lead', 'cut')}, frame=frame))
+            wanted['sound'].append(dict({key: sound[key] for key in ('codec', 'rate', 'packets', 'lead', 'cut')},
+                                        frame=frame))
     return sections
 
 
-# How far out of step, in seconds, the sound of the plain export is, read from that file's own tables.
-def plain_join_drift(exported, facts):
-    return plain_join_measure(exported, facts)[0]
-
-
-# Returns that drift; the farthest any section's sound is expected to play from its pictures; and how much earlier
-# Apple's frameworks play this file's sound than the tables say. The last two matter only across the join points of
-# AC-3 sound, and are otherwise the drift and nothing.
-def plain_join_measure(exported, facts):
-    tracks = [track for track in probe(exported)['streams'] if track['codec_type'] == 'audio']
-    if any(len(section['sound']) != len(tracks) for section in facts):
-        raise ValueError('the file does not hold the expected sound tracks')
-    sections = [dict(section, sound=[dict(sound) for sound in section['sound']]) for section in facts]
-    early, margin = [], Fraction(0)
-    for number, track in enumerate(tracks):
-        # AAC and AC-3 count as one run of whole packets. Nothing else can be measured across a join point, and a
-        # single section has no join point to count across.
-        counted = {'aac': sound_frame_length, 'ac3': ac3_frame_length}.get(track.get('codec_name'))
-        joined = len(facts) > 1
-        frame = counted(exported, track) if counted and joined else None
-        for section in sections:
-            section['sound'][number]['frame'] = frame
-        ahead = track.get('codec_name') == 'ac3' and joined
-        early.append(Fraction(AC3_APPLE_EARLY, sections[0]['sound'][number]['rate']) if ahead else Fraction(0))
-        if ahead:
-            margin = AC3_MARGIN
-    lags = mp4_edits.plain_export_lags(exported, sections)
-    drift = max((abs(lag) for track in lags for lag in track), default=Fraction(0))
-    farthest = max(drift, mp4_edits.farthest_played(lags, early) + margin)
-    return drift, farthest, max(early, default=Fraction(0))
-
-
-# Keep the plain export, without edits, only when its sound stays within half a picture.
-def keep_plain_export(exported, facts, reason):
-    container = exported.suffix[1:].upper()
-    refusal = 'Choose MKV, which keeps it in step. Nothing was saved.'
+# Refuse before the export a join whose sound cannot be placed: a codec the layout cannot line up, or sound that
+# stops before its pictures do.
+def check_join_sound(joined, facts, sources):
     try:
-        drift, farthest, early = plain_join_measure(exported, facts)
-    except (ValueError, RuntimeError, OSError, KeyError, IndexError, StopIteration, struct.error,
-            subprocess.CalledProcessError) as error:
-        LOG.warning('The sound position of the plain export could not be measured.', exc_info=True)
-        measured = str(error).rstrip('.')
-        raise ValueError(f'Joining into MP4 or MOV could not check that the sound stays in step. A check was needed '
-                         f'because {reason}. It failed: {measured[:1].lower() + measured[1:]}. {refusal}') from error
-    late = max(math.ceil(farthest * 1000), 1)
-    apple = (f' That counts the {round(early * 1000)} ms by which Apple players play AC-3 sound early.'
-             if early else '')
-    if farthest > min(section['picture'] for section in facts) / 2:
-        raise ValueError(f'Joining into MP4 or MOV would leave the sound up to {late} ms out of step by the end, '
-                         f'because {reason}.{apple} {refusal}')
-    if drift <= Fraction(2, 1000):
-        LOG.info('The plain export is kept (%s): measured drift %.3f ms, farthest %.3f ms.', reason,
-                 float(drift * 1000), float(farthest * 1000))
-        also = (f' Apple players play AC-3 sound about {round(early * 1000)} ms early, in the source clips too.'
-                if early else '')
-        progress(f'Sound at each join point is within {max(math.ceil(drift * 1000), 1)} ms.{also}')
+        # A millisecond is the coarsest clock the export gives its pictures.
+        mp4_edits.section_starts(join_layout_sections(joined, facts, sources), 1000)
+    except mp4_edits.LayoutError as error:
+        raise sound_out_of_step(error) from error
+
+
+# Write the sound-led layout into the exported file and check it (4.12).
+def write_join_layout(exported, facts, sources):
+    output = exported.with_name(f'aligned-{exported.name}')
+    try:
+        sections = join_layout_sections(exported, facts, sources)
+        plan = mp4_edits.write_join_edits(exported, output, sections)
+        mp4_edits.verify_join_edits(exported, output, plan, sections, tool('ffprobe'))
+    except BaseException:
+        output.unlink(missing_ok=True)
+        raise
+    return output, plan, sections
+
+
+LAYOUT_ERRORS = (ValueError, RuntimeError, OSError, KeyError, IndexError, StopIteration, struct.error,
+                 subprocess.CalledProcessError)
+
+
+def failed_check(error):
+    reason = str(error).rstrip('.')
+    # A name such as FFmpeg keeps its capital.
+    return reason if reason[1:2].isupper() else reason[:1].lower() + reason[1:]
+
+
+# Place the pictures of an MP4 or MOV join of two or more sections where their sound plays. Nothing that fails a
+# check is published.
+def lay_out_join(exported, facts, sources):
+    try:
+        output, plan, sections = write_join_layout(exported, facts, sources)
+    except mp4_edits.LayoutError as error:
+        raise sound_out_of_step(error) from error
+    except LAYOUT_ERRORS as error:
+        LOG.warning('The join layout could not be written and checked.', exc_info=True)
+        raise sound_out_of_step(f'the new file could not be written and checked ({failed_check(error)})') from error
+    progress(f'Sound and pictures are lined up and checked at the start of each of {len(sections)} section(s).')
+    # A hold shorter than a tick of the file's clock is rounding.
+    longest = max((hold for hold in plan['holds']), default=Fraction(0))
+    if longest > Fraction(1, plan['scale']):
+        progress('At each join the last picture of the section before stays on screen for up to '
+                 f'{math.ceil(longest * 1000)} ms while its sound ends and the next section\'s sound starts. Sound '
+                 'and pictures stay in step.')
     else:
-        progress(f'The sound could not be lined up exactly at each join in this {container} ({reason}). It may be '
-                 f'up to {late} ms out of step by the end, which is less than half a frame.{apple}')
-    return exported
+        progress('No picture is held at any join. Sound and pictures stay in step.')
+    tracks = [track for track in probe(output)['streams'] if track['codec_type'] == 'audio']
+    for number, overrun in plan['aligned']:
+        progress(f'In this join the {sound_name(tracks[number])} sound track runs longer than the others, so it is '
+                 'lined up with edit lists. Apple\'s players, and players that follow the file\'s timing, keep it '
+                 'in step. A player that plays sound as one continuous run could let that track drift up to about '
+                 f'{max(math.ceil(overrun * 1000), 1)} ms late by the end. Choose MKV if you use such a player.')
+    return output
 
 
-# Give every section of an MP4 or MOV join its own edit, so that sound stays with its pictures. Only AAC
-# sound is edited. When that cannot be done and checked, the export is kept only if its sound stays within
-# half a picture.
-def line_up_join_sound(exported, facts, sources):
+# A single section has no join. AAC is lined up with its pictures as before; otherwise, and when that fails, the
+# export is kept only if its sound is within half a picture of them.
+def line_up_single_section(exported, facts, sources):
     others = sorted({sound_name(track) for track in probe(exported)['streams']
                      if track['codec_type'] == 'audio' and track.get('codec_name') != 'aac'})
     if others:
-        return keep_plain_export(exported, facts, 'only AAC sound can be lined up, and this file has '
-                                                  f'{" and ".join(others)} sound')
-    output = exported.with_name(f'aligned-{exported.name}')
+        return keep_single_section(exported, facts, f'its {" and ".join(others)} sound is not edited')
     try:
-        sections = join_edit_sections(exported, facts, sources)
-        plan = mp4_edits.write_join_edits(exported, output, sections)
-        mp4_edits.verify_join_edits(exported, output, plan, sections, tool('ffprobe'))
-    except (ValueError, RuntimeError, OSError, KeyError, IndexError, StopIteration, struct.error,
-            subprocess.CalledProcessError) as error:
-        LOG.warning('The join edits could not be written and checked.', exc_info=True)
-        output.unlink(missing_ok=True)
-        reason = str(error).rstrip('.')
-        return keep_plain_export(exported, facts, reason[:1].lower() + reason[1:])
-    progress(f'Sound and pictures are lined up and checked at the start of each of {len(sections)} section(s). '
-             f'Largest rounding {float(plan["rounding"] * 1000):.3f} ms.')
-    if plan['lap'] >= Fraction(1, 2000):
-        progress(f'At each join the next section\'s sound starts up to {math.ceil(plan["lap"] * 1000)} ms before its '
-                 'first picture, so that every player starts it on a whole sound frame. Sound and pictures stay in '
-                 'step.')
+        output, plan, _ = write_join_layout(exported, facts, sources)
+    except LAYOUT_ERRORS as error:
+        LOG.warning('The edits could not be written and checked.', exc_info=True)
+        return keep_single_section(exported, facts, failed_check(error))
+    progress('Sound and pictures are lined up and checked at the start of each of 1 section(s). Largest rounding '
+             f'{float(plan["rounding"] * 1000):.3f} ms.')
     return output
+
+
+def keep_single_section(exported, facts, reason):
+    try:
+        lags = mp4_edits.plain_export_lags(exported, facts[0])
+    except LAYOUT_ERRORS as error:
+        LOG.warning('The sound position of the plain export could not be measured.', exc_info=True)
+        raise sound_out_of_step(f'the position of its sound could not be checked ({reason}; '
+                                f'{failed_check(error)})') from error
+    drift = max(map(abs, lags), default=Fraction(0))
+    late = max(math.ceil(drift * 1000), 1)
+    if drift > facts[0]['picture'] / 2:
+        raise sound_out_of_step(f'its sound would play up to {late} ms from its pictures ({reason})')
+    progress(f'The sound is kept where the export placed it ({reason}). It is within {late} ms of its pictures.')
+    return exported
 
 
 # HEVC setup data is the video, sequence and picture parameter sets (unit types 32, 33 and 34). SEI is 39.
@@ -10096,22 +10114,6 @@ def check_clip_order(sources):
                              'clip between them, or remove one.')
 
 
-# Say what a player that plays the sound as one run may do with an MP4 or MOV join. Information only.
-def join_sound_notice(job, sources, movies):
-    if Path(job.get('destination') or '').suffix.lower() not in QUICKTIME_EXTENSIONS or len(sources) < 2:
-        return []
-    tracks = [(source, track) for source, movie in zip(sources, movies) for track in movie['streams']
-              if track.get('codec_type') == 'audio']
-    # Only joins whose sound is all AAC are lined up with edits.
-    if not tracks or any(track.get('codec_name') != 'aac' for _, track in tracks):
-        return []
-    late = max(Fraction((len(sources) - 1) * sound_frame_length(source, track), int(track['sample_rate']))
-               for source, track in tracks)
-    return ['Apple players, and players that follow the file\'s timing, keep the sound in step at every join point. A '
-            'player that plays the sound as one continuous run could let it drift up to about '
-            f'{math.ceil(late * 1000)} ms late by the end of this join. Choose MKV if you use such a player.']
-
-
 # Report whether the clips can be joined as they are, without writing any media.
 def run_join_check(job):
     log_path, handler = start_run_log()
@@ -10119,7 +10121,7 @@ def run_join_check(job):
         sources = [Path(path).resolve(strict=True) for path in job['sources']]
         check_clip_order(sources)
         trims = join_job_trims(job, len(sources))
-        movies = originals = read_join_inputs(sources)
+        movies = read_join_inputs(sources)
         trees = check_joinable_chapters(sources)
         mark_auro_clips(job, movies)
         notices = join_chapter_notices(job, sources, trees) + join_detail_losses(job, sources)[0]
@@ -10143,7 +10145,6 @@ def run_join_check(job):
                 movies = [planned_clip(movies, rows, i) for i in range(len(movies))]
             result = check_join_clips(sources, movies, durations, job.get('speakers') or 'keep')
         result['notices'] = notices
-        result['information'] = join_sound_notice(job, sources, originals)
         print('MEEDYA_JOIN_CHECK=' + json.dumps(result), flush=True)
     except Exception as error:
         report_failure('Checking join inputs', error)
@@ -10291,7 +10292,8 @@ def run_join_job(job):
                                                   check_chapters=not layered, primed=primed, facts=facts, ended=ended)
                     # Later checks compare the output with the parts it was made from.
                     staged, movies = parts, part_movies
-                    report_played_priming(primed, movies, ended)
+                    if extension == '.mkv':
+                        report_played_priming(primed, movies, ended)
                 except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
                     progress(f'MKVToolNix join could not be verified: {error} Trying FFmpeg stream copy.')
                     output.unlink(missing_ok=True)
@@ -10326,6 +10328,9 @@ def run_join_job(job):
             if extension == '.mkv' and (tools := matroska_chapter_tools()):
                 stage_name = 'Keeping language codes'
                 restore_regional_languages(output, sources, templates, baseline, tools)
+            if extension in QUICKTIME_EXTENSIONS and len(sources) > 1:
+                stage_name = 'Lining up the sound at each join point'
+                check_join_sound(output, [facts[number] for number in range(len(sources))], sources)
             if extension in QUICKTIME_EXTENSIONS:
                 stage_name = f'Exporting the verified join to {extension[1:].upper()}'
                 exported = scratch / destination.name
@@ -10356,7 +10361,8 @@ def run_join_job(job):
             if extension in QUICKTIME_EXTENSIONS:
                 stage_name = 'Lining up the sound at each join point'
                 progress('Lining up the sound at each join point and checking it…')
-                output = line_up_join_sound(output, [facts[number] for number in range(len(sources))], sources)
+                lay_out = lay_out_join if len(sources) > 1 else line_up_single_section
+                output = lay_out(output, [facts[number] for number in range(len(sources))], sources)
             if any(file_revision(source) != revision for source, revision in zip(sources, revisions)):
                 raise ValueError('An input changed during the join. No output was published.')
             library.publish_file(output, destination)

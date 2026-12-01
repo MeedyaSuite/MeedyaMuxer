@@ -31,7 +31,13 @@ SOUND = {'aac': ('-c:a', 'aac', '-b:a', '128k', '-aac_pns', '0'), 'aac_at': ('-c
          'ac3': ('-c:a', 'ac3', '-b:a', '192k'), 'eac3': ('-c:a', 'eac3', '-b:a', '192k')}
 
 
-def make_clip(path, kind=H264, number=0, seconds=4, sound=True, codec='aac', sound_seconds=None):
+# A 1 ms burst of 4 kHz every 250 ms, from 7 ms, whose level counts the bursts from 0 to 5, so that its place can
+# be read to a sample without matching noise (exact-starts E17).
+BURSTS = "(0.3+0.1*mod(floor((t+0.243)/0.25),6))*sin(2*PI*4000*t)*lt(mod(t+0.243,0.25),0.001)"
+
+
+def make_clip(path, kind=H264, number=0, seconds=4, sound=True, codec='aac', sound_seconds=None, bursts=False,
+              b_frames=3):
     """A closed-GOP clip with B-frames, a keyframe every second and mono sound. path decides the container.
 
     codec names an entry of SOUND (noise substitution is off for FFmpeg's AAC, since it makes a decoder's output
@@ -42,15 +48,16 @@ def make_clip(path, kind=H264, number=0, seconds=4, sound=True, codec='aac', sou
     command = [FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
                f'testsrc2=s={WIDTH}x{HEIGHT}:r={rate}:d={seconds},hue=h={number * 67 % 360}']
     if sound:
-        command += ['-f', 'lavfi', '-i',
-                    f'anoisesrc=r={sound_rate}:a=0.3:seed={number + 11}:d={sound_seconds or seconds}']
+        length = sound_seconds or seconds
+        command += ['-f', 'lavfi', '-i', f"aevalsrc='{BURSTS}':s={sound_rate}:d={length}" if bursts else
+                    f'anoisesrc=r={sound_rate}:a=0.3:seed={number + 11}:d={length}']
     command += ['-vf', 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p']
     if kind == H264:
-        command += ['-c:v', 'libx264', '-bf', '3', '-g', gop, '-keyint_min', gop, '-sc_threshold', '0',
+        command += ['-c:v', 'libx264', '-bf', b_frames, '-g', gop, '-keyint_min', gop, '-sc_threshold', '0',
                     '-flags', '+cgop']
     else:
         command += ['-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params',
-                    f'log-level=none:keyint={gop}:min-keyint={gop}:scenecut=0:bframes=3:open-gop=0']
+                    f'log-level=none:keyint={gop}:min-keyint={gop}:scenecut=0:bframes={b_frames}:open-gop=0']
     if sound:
         command += [*SOUND[codec], '-ac', '1']
     # Without the writing program's own tag, a MOV clip has no recording detail that MKV would lose.
@@ -156,3 +163,41 @@ def sound_lags(source, output, rate, sections, offsets=(0.5, 2.0, 3.5)):
             row.append((offset, lag * 1000 / rate, difference))
         results.append(row)
     return results
+
+
+def picture_times(path):
+    """The times FFmpeg gives the pictures it decodes, in display order."""
+    text = run(shutil.which('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'frame=pts_time',
+               '-of', 'csv=p=0', path).decode()
+    return [float(line.split(',')[0]) for line in text.split()]
+
+
+def one_run_sound(path, rate):
+    """The first sound track decoded end to end, as a player that ignores its timing plays it, and the time its
+    first sample has."""
+    data = run(FFMPEG, '-v', 'error', '-nostdin', '-i', path, '-map', '0:a:0', '-ac', '1', '-ar', rate, '-f',
+               's16le', '-')
+    start = run(shutil.which('ffprobe'), '-v', 'error', '-select_streams', 'a:0', '-show_entries',
+                'stream=start_time', '-of', 'csv=p=0', path).decode().strip().split(',')[0]
+    return array('h', data), 0.0 if start in ('', 'N/A') else float(start)
+
+
+def burst_places(samples, rate, start=0.0):
+    """[(time, level)] of every burst: the time of its first sample at half its peak."""
+    found, at, end = [], 0, len(samples)
+    while at < end:
+        if abs(samples[at]) <= 2500:
+            at += 1
+            continue
+        stop, last, peak = at, at, 0
+        while stop < end and stop - last < rate // 200:
+            if abs(samples[stop]) > 2500:
+                last = stop
+            peak = max(peak, abs(samples[stop]))
+            stop += 1
+        first = at
+        while abs(samples[first]) < peak / 2:
+            first += 1
+        found.append((start + first / rate, round(peak / 32767 * 10)))
+        at = stop
+    return found

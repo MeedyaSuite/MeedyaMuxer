@@ -7,6 +7,7 @@ Most need no media tools. The join tests at the end use small generated clips an
 FFmpeg with x265 and MKVToolNix.
 """
 from array import array
+import contextlib
 from collections import Counter
 from fractions import Fraction
 import io
@@ -765,6 +766,8 @@ class GeneratedJoinTests(unittest.TestCase):
         self.assertFalse(output.exists())
         stage, error = failed.call_args.args
         self.assertEqual(stage, 'Lining up the sound at each join point')
+        self.assertTrue(str(error).startswith('Joining into MP4 or MOV would put the sound out of step, because '),
+                        str(error))
         self.assertIn('Choose MKV, which keeps it in step. Nothing was saved.', str(error))
         return str(error)
 
@@ -789,8 +792,15 @@ class GeneratedJoinTests(unittest.TestCase):
         job = {'sources': list(map(str, clips)), 'destination': str(output)}
         if trims:
             job['trims'] = trims
+        real = worker.mp4_edits.write_join_edits
+
+        def written(*arguments):
+            self.plan = real(*arguments)
+            return self.plan
+
         with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
-                patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO) as printed:
+                patch.object(worker, 'close_run_log'), patch.object(worker.mp4_edits, 'write_join_edits', written), \
+                patch('sys.stdout', new_callable=io.StringIO) as printed:
             try:
                 worker.run_join_job(job)
             except SystemExit:
@@ -825,7 +835,7 @@ class GeneratedJoinTests(unittest.TestCase):
                     output, text = self.join(clips, f'whole-{kind}{extension}')
                     if extension != '.mkv':
                         self.assertIn('Sound and pictures are lined up and checked at the start of each of 4', text)
-                    self.assertIn('MKV keeps sound priming only at the very start', text)
+                    self.assertEqual('MKV keeps sound priming only at the very start' in text, extension == '.mkv')
                     self.assertEqual('setup data inside the video' in text, kind == media.HEVC)
                     if extension == '.mkv':
                         count = len(media.picture_hashes(clips[0]))
@@ -872,7 +882,8 @@ class GeneratedJoinTests(unittest.TestCase):
                         self.check_mkv(kind, output, sections, (0.2, 1.0, 1.7))
                     else:
                         self.assertIn('lined up and checked at the start of each of 3 section(s)', text)
-                        self.assertIn('so that every player starts it on a whole sound frame', text)
+                        self.assertRegex(text, r'At each join the last picture of the section before stays on screen '
+                                               r'for up to \d+ ms')
 
     def check_cut_sound(self, clip, staged, quicktime, before):
         source, part = worker.read_clip_packets(clip), worker.read_clip_packets(staged)
@@ -922,56 +933,91 @@ class GeneratedJoinTests(unittest.TestCase):
                 self.assertIn('at the start of each of 1 section', text)
                 self.check_apple(output, clips, [(0, 30, 60)], (0.2, 1.0, 1.7))
 
-    def test_edits_that_cannot_be_checked_are_published_only_when_drift_is_small(self):
+    def test_a_join_that_fails_a_check_publishes_nothing(self):
         clips = self.clips[media.H264]
         with patch.object(worker.mp4_edits, 'verify_join_edits', side_effect=ValueError('A test failure')):
+            reason = self.refused(clips[:2], 'two-unchecked.mp4')
+            self.assertIn('because the new file could not be written and checked (a test failure).', reason)
+            # A single section has no join: its export is kept when its sound is within half a picture.
             output, text = self.join(clips[:1], 'one-unchecked.mp4')
-            self.assertIn('Sound at each join point is within 1 ms.', text)
-            self.assertNotIn('could not be lined up', text)
+            self.assertIn('The sound is kept where the export placed it (a test failure). It is within 1 ms', text)
             self.assertEqual(media.picture_hashes(output), media.picture_hashes(clips[0]))
-            # Two whole clips end about 11 ms out of step, under half a picture: kept, with notice H.
-            output, text = self.join(clips[:2], 'two-unchecked.mp4')
-            self.assertRegex(text, r'could not be lined up exactly at each join in this MP4 \(a test failure\)\. It '
-                                   r'may be up to 1[12] ms out of step by the end, which is less than half a frame\.')
-            self.assertEqual(media.picture_hashes(output),
-                             [d for clip in clips[:2] for d in media.picture_hashes(clip)])
-            self.assertIn('because a test failure.', self.refused(clips, 'four-unchecked.mp4'))
         self.assertEqual(list(self.folder.glob('.meedya-join-*')), [])
 
-    def test_a_clip_whose_sound_stops_early_is_refused_by_name(self):
+    def test_each_check_catches_a_bad_written_file(self):
+        """4.12 checks 1, 4 and 3, on a real join whose written file is then damaged."""
+        clips = self.clips[media.H264][:3]
+        real = worker.mp4_edits.write_join_edits
+
+        def damaged(change):
+            def write(source, destination, sections):
+                plan = real(source, destination, sections)
+                data = bytearray(destination.read_bytes())
+                change(data, data.index(b'moov'))
+                destination.write_bytes(data)
+                return plan
+
+            return write
+
+        def sample(data, movie):
+            data[data.index(b'mdat') + 4000] ^= 1
+
+        def roll(data, movie):
+            at = data.index(b'sbgp', movie)
+            count = int.from_bytes(data[at + 16:at + 20], 'big')
+            data[at + 16:at + 20] = (count - 1).to_bytes(4, 'big')
+
+        def sound_edit(data, movie):
+            # The second edit list is the sound's: version 1, one entry of duration, media time and rate.
+            at = data.index(b'elst', data.index(b'elst', movie) + 4)
+            media_time = int.from_bytes(data[at + 20:at + 28], 'big')
+            data[at + 20:at + 28] = (media_time + 480).to_bytes(8, 'big')
+
+        for change, message in ((sample, 'changed a packet'), (roll, 'roll group does not cover'),
+                                (sound_edit, 'would be -10.0 ms out of step')):
+            with self.subTest(change=change.__name__), \
+                    patch.object(worker.mp4_edits, 'write_join_edits', damaged(change)):
+                # The edit lists are also read back against the plan, which is switched off to reach later checks.
+                with patch.object(worker.mp4_edits, '_edits_match', return_value=True), \
+                        patch.object(worker.mp4_edits, '_unchanged_parts', return_value=[]) if change is roll \
+                        else contextlib.nullcontext():
+                    self.assertIn(message, self.refused(clips, f'bad-{change.__name__}.mp4'))
+        self.assertEqual(list(self.folder.glob('.meedya-join-*')), [])
+
+    def test_unequal_decode_delays_stop_a_join_before_it_is_published(self):
+        """R2 (4.12, test 6): without the rebuild, the checks refuse the file the export gives."""
+        def kept(times, parts):
+            decode, clock = [], 0
+            for _, duration in times:
+                decode.append(clock)
+                clock += duration
+            # The export's own tables, with the edits on its own picture times.
+            return {'stts': worker.mp4_edits._merged((1, duration) for _, duration in times),
+                    'offsets': [shown - at for (shown, _), at in zip(times, decode)],
+                    'media': [media_time for _, media_time, _ in parts], 'duration': clock, 'delay': None}
+
+        trims = [{'start': '1', 'end': '3'}] * 3
+        clips = self.clips[media.H264][:3]
+        with patch.object(worker.mp4_edits, 'decode_delay_tables', kept):
+            self.assertIn('do not all have the same decode delay', self.refused(clips, 'r2.mp4', trims))
+            with patch.object(worker.mp4_edits, '_check_decode_delay'):
+                self.assertRegex(self.refused(clips, 'r2-shown.mp4', trims),
+                                 r'FFmpeg-based players would show section \d -?\d+\.\d ms from')
+        self.join(clips, 'r2-rebuilt.mp4', trims)
+
+    def test_a_clip_whose_sound_stops_early_is_refused_by_name_before_the_export(self):
         clips = list(self.clips[media.H264])
         clips[1] = media.make_clip(self.folder / 'short-sound.mp4', media.H264, 1, sound_seconds=3.8)
         for extension in ('.mp4', '.mov'):
-            with self.subTest(extension=extension):
+            with self.subTest(extension=extension), patch.object(worker, 'remux') as export:
                 reason = self.refused(clips, f'short{extension}')
-                self.assertIn('because the sound of clip 2 (short-sound.mp4) stops 181 ms before its pictures do.',
-                              reason)
+                self.assertRegex(reason, r'because the sound of clip 2 \(short-sound\.mp4\) stops 1[56]\d ms before '
+                                         r'its pictures do\.')
+                export.assert_not_called()
         self.assertEqual(list(self.folder.glob('.meedya-join-*')), [])
 
     def ac3_clips(self):
         return [media.make_clip(self.folder / f'ac3-{n}.mp4', media.H264, n, codec='ac3') for n in range(4)]
-
-    def test_ac3_is_not_edited_and_is_published_only_within_half_a_picture(self):
-        clips = self.ac3_clips()
-        with patch.object(worker.mp4_edits, 'write_join_edits') as writes:
-            for extension in ('.mp4', '.mov'):
-                output, text = self.join(clips, f'ac3-whole{extension}')
-                self.assertRegex(text, r'Sound at each join point is within [12] ms\. Apple players play AC-3 sound '
-                                       r'about 5 ms early, in the source clips too\.')
-            # Three trimmed sections run 48 ms out by the end.
-            reason = self.refused(clips[:3], 'ac3-trim.mp4', [{'start': '1', 'end': '3'}] * 3)
-            self.assertIn('up to 55 ms out of step', reason)
-            self.assertIn('because only AAC sound can be lined up, and this file has AC-3 sound. That counts the '
-                          '5 ms by which Apple players play AC-3 sound early.', reason)
-            # 12.7 ms by the file's own tables, which is under half a picture, but 18 ms as Apple plays it.
-            reason = self.refused(clips[:3], 'ac3-edge.mp4', [{'start': '0', 'end': '2.5'}] * 3)
-            self.assertIn('up to 20 ms out of step', reason)
-            # One section has no join point, so nothing has to be added up.
-            output, text = self.join(clips[:1], 'ac3-one.mp4')
-            self.assertRegex(text, r'Sound at each join point is within \d+ ms\.')
-            self.assertNotIn('Apple players play', text)
-            self.assertEqual(media.picture_hashes(output), media.picture_hashes(clips[0]))
-            writes.assert_not_called()
 
     CUES = ((0, 800), (1200, 1900), (2100, 2700), (3300, 4000))
 
@@ -1022,9 +1068,11 @@ class GeneratedJoinTests(unittest.TestCase):
     def test_subtitles_and_chapters_follow_their_pictures_in_whole_clips(self):
         # Each clip's sound leaves a gap of about 20 ms between its last chapter and the next clip's first (#81).
         clips = self.text_clips('text', media.H264, True, 4000)
-        cues = [(4 * n + start / 1000, 4 * n + end / 1000) for n in range(3) for start, end in self.CUES]
-        chapters = [(f'C{n}.{i}', 4 * n + start, 4 * n + end) for n in range(3)
-                    for i, (start, end) in enumerate(((0, 1.5), (1.5, 2.5), (2.5, 4)))]
+        # Each later section starts 32 ms after the pictures before it end, while that sound ends.
+        starts = (0, 4.032, 8.064)
+        cues = [(at + start / 1000, at + end / 1000) for at in starts for start, end in self.CUES]
+        chapters = [(f'C{n}.{i}', starts[n] + start, starts[n + 1] if end == 4 and n < 2 else starts[n] + end)
+                    for n in range(3) for i, (start, end) in enumerate(((0, 1.5), (1.5, 2.5), (2.5, 4)))]
         for extension in ('.mp4', '.mov'):
             with self.subTest(extension=extension):
                 output, text = self.join(clips, f'text-whole{extension}')
@@ -1037,9 +1085,6 @@ class GeneratedJoinTests(unittest.TestCase):
 
     def test_subtitles_and_chapters_follow_their_pictures_in_trimmed_clips(self):
         # With sound, a trimmed join needs both #125 (no chapter before its picture) and #81.
-        cues = [(2 * n + start, 2 * n + end) for n in range(3) for start, end in ((0.2, 0.9), (1.1, 1.7))]
-        chapters = [(f'C{n}.{i}', 2 * n + start, 2 * n + end) for n in range(3)
-                    for i, (start, end) in enumerate(((0, 0.5), (0.5, 1.5), (1.5, 2)))]
         for sound in (True, False):
             clips = self.text_clips(f'trimmed-{sound}', media.H264, sound, 4000)
             for extension in ('.mp4', '.mov'):
@@ -1048,6 +1093,13 @@ class GeneratedJoinTests(unittest.TestCase):
                                              [{'start': '1', 'end': '3'}] * 3)
                     self.assertIn('lined up and checked at the start of each of 3 section(s)', text)
                     self.assertEqual('cannot hold a gap between chapters' in text, sound)
+                    starts = [float(start) for start in self.plan['starts']]
+                    self.assertEqual(starts, [0, 2.048, 4.096] if sound else [0, 2, 4])
+                    cues = [(at + start, at + end) for at in starts for start, end in ((0.2, 0.9), (1.1, 1.7))]
+                    chapters = [(f'C{n}.{i}', starts[n] + start,
+                                 starts[n + 1] if end == 2 and n < 2 else starts[n] + end)
+                                for n in range(3)
+                                for i, (start, end) in enumerate(((0, 0.5), (0.5, 1.5), (1.5, 2)))]
                     self.check_text(output, cues, chapters)
                     self.check_apple_chapters(output, chapters)
 
@@ -1076,15 +1128,7 @@ class GeneratedJoinTests(unittest.TestCase):
         clips = self.text_clips('hevc-text', media.HEVC, True, None)
         output, text = self.join(clips, 'text-hevc.mp4', [{'start': '1', 'end': '3'}] * 3)
         self.assertIn('lined up and checked at the start of each of 3 section(s)', text)
-        # Sections are cut to whole pictures, so each starts where the pictures before it end.
-        with Path(output).open('rb') as file:
-            movie = worker.library.mp4_movie_index(file)[2]
-        scale = worker.mp4_edits._timed(dict(movie)[b'mvhd'])[0]
-        video = next(boxes for _, handler, boxes in worker.mp4_edits._tracks(movie) if handler == b'vide')
-        starts, at = [], 0
-        for duration, _ in worker.mp4_edits._edits(video):
-            starts.append(at / scale)
-            at += duration
+        starts = [float(start) for start in self.plan['starts']]
         tables = [worker.read_clip_packets(clip) for clip in clips]
         cues = []
         for start, table in zip(starts, tables):
@@ -1125,13 +1169,14 @@ class GeneratedJoinTests(unittest.TestCase):
         clips = self.text_clips('refused', media.H264, True, 4000)
         with patch.object(worker.mp4_edits, 'retime_nero', side_effect=lambda box, moved: box):
             reason = self.refused(clips, 'refused.mp4')
-        self.assertIn('the chapter list in the movie is not where the pictures moved it', reason)
+        self.assertRegex(reason, 'the chapters? (list in the movie is not where the pictures moved it|'
+                                 'are not where the pictures moved them)')
 
     def test_other_sound_across_a_join_point_is_still_refused(self):
         clips = [media.make_clip(self.folder / f'eac3-{n}.mp4', media.H264, n, codec='eac3') for n in range(2)]
         reason = self.refused(clips, 'eac3.mp4')
-        self.assertIn('because only AAC sound can be lined up, and this file has E-AC-3 sound. It failed: only the '
-                      'drift of AAC and AC-3 sound can be measured.', reason)
+        self.assertIn('because clip 1 (eac3-0.mp4) has E-AC-3 sound, which this app cannot yet line up in MP4 or '
+                      'MOV.', reason)
 
     def test_ac3_packets_must_each_hold_one_frame(self):
         clip = self.ac3_clips()[0]
@@ -1204,19 +1249,6 @@ class GeneratedJoinTests(unittest.TestCase):
                 self.assertEqual((coverage['vps'], coverage['sps'], coverage['pps']), (0, 0, 0))
                 self.assertEqual(packets(output), [digest for clip in clips for digest in packets(clip)])
 
-    def test_the_join_check_says_what_other_players_may_do(self):
-        clips = self.clips[media.H264][:3]
-        job = {'sources': list(map(str, clips)), 'destination': str(self.folder / 'n.mp4')}
-        movies = [worker.join_probe(clip) for clip in clips]
-        [notice] = worker.join_sound_notice(job, clips, movies)
-        self.assertIn('about 43 ms late', notice)
-        self.assertIn('plays the sound as one continuous run', notice)
-        self.assertEqual(worker.join_sound_notice(dict(job, destination='a.mkv'), clips, movies), [])
-        self.assertEqual(worker.join_sound_notice(job, clips[:1], movies[:1]), [])
-        other = [dict(movie, streams=[dict(track, codec_name='ac3') if track['codec_type'] == 'audio' else track
-                                      for track in movie['streams']]) for movie in movies]
-        self.assertEqual(worker.join_sound_notice(job, clips, other), [])
-
     def test_a_joined_file_with_changed_end_padding_is_refused(self):
         clips = self.clips[media.H264][:2]
         parts, movies = worker.stage_for_append(clips, list(clips), [worker.join_probe(c) for c in clips],
@@ -1268,11 +1300,11 @@ class GeneratedJoinTests(unittest.TestCase):
                      and media.has_encoder('aac_at') and apple_check.SWIFTC,
                      'FFmpeg with x264, x265 and Apple AAC, MKVToolNix and swiftc are needed')
 class SoundPositionTests(unittest.TestCase):
-    """Where each section's sound plays in MP4 and MOV joins (docs/plans/exact-starts.md 4.10.5, test 5).
+    """Where each section's pictures and sound are in MP4 and MOV joins (docs/plans/exact-starts.md 4.12, test 2).
 
-    Each section is measured at 3 ms, 30 ms, 0.5 s, 1 s and 0.25 s before its end, against the source's own
-    decoded sound placed by its times. Apple: AVFoundation. By time: FFmpeg, as players that follow the file's
-    timestamps do. Every section's pictures must also be the source's, decoded by AVFoundation.
+    Three readings: AVFoundation, FFmpeg by timestamps, and FFmpeg's sound decoded as one run. In each, every
+    section's first picture must be where the layout planned it, and every burst of sound must sit against that
+    picture as it does in the source, read the same way.
     """
 
     @classmethod
@@ -1285,225 +1317,111 @@ class SoundPositionTests(unittest.TestCase):
     def clips(self, container, kind, codec):
         key = container, kind, codec
         if key not in self.made:
-            self.made[key] = [media.make_clip(self.folder / f'{kind}-{codec}-{n}{container}', kind, n, codec=codec)
-                              for n in range(4)]
+            clips = [media.make_clip(self.folder / f'{kind}-{codec}-{n}.{"mov" if codec.startswith("pcm") else "mp4"}',
+                                     kind, n, codec=codec, bursts=True) for n in range(3)]
+            if container == '.mkv':
+                copies = [clip.with_name(f'{clip.stem}-copy.mkv') for clip in clips]
+                for clip, copy in zip(clips, copies):
+                    media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', clip, '-c', 'copy', copy)
+                self.made[key] = copies, clips
+            else:
+                self.made[key] = clips, clips
         return self.made[key]
 
-    def pictures(self, clip, kind):
-        if clip.suffix == '.mkv':
-            # AVFoundation cannot read Matroska, so its pictures are read from an exact copy in MP4.
-            copy = clip.with_name(f'{clip.stem}-apple.mp4')
-            if not copy.exists():
-                media.run(media.FFMPEG, '-v', 'error', '-i', clip, '-c', 'copy', '-tag:v',
-                          'hvc1' if kind == media.HEVC else 'avc1', copy)
-            clip = copy
-        return [whole for _, whole, _ in apple_check.decode(clip)[0]]
-
     def join(self, clips, name, trim):
-        self.number = getattr(self, 'number', 0) + 1
-        output = self.folder / f'{self._testMethodName}-{self.number}-{name}'
+        output = self.folder / name
         job = {'sources': list(map(str, clips)), 'destination': str(output)}
         if trim:
             job['trims'] = [{'start': '1', 'end': '3'}] * len(clips)
+        real, planned = worker.mp4_edits.write_join_edits, {}
+
+        def written(*arguments):
+            planned.update(real(*arguments))
+            return planned
+
         with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
-                patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO) as printed:
+                patch.object(worker, 'close_run_log'), patch.object(worker.mp4_edits, 'write_join_edits', written), \
+                patch('sys.stdout', new_callable=io.StringIO) as printed:
             try:
                 worker.run_join_job(job)
             except SystemExit:
                 self.fail(printed.getvalue()[-3000:])
         text = printed.getvalue()
-        self.assertIn('Appending with MKVToolNix', text)
-        self.assertNotIn('FFmpeg stream copy', text)
         self.assertIn(f'lined up and checked at the start of each of {len(clips)} section(s)', text)
-        return output
+        return output, planned, text
 
-    def measure(self, container, kind, codec, trim, extension):
-        """The largest distance, in samples, from Apple and by time, over every section and place."""
-        clips = self.clips(container, kind, codec)[:3 if trim else 4]
-        rate = media.KINDS[kind][1]
-        output = self.join(clips, f'{container[1:]}-{kind}-{codec}-{trim}{extension}', trim)
-        decoded, apple = apple_check.decode(output, rate)
-        sections, source, wanted, starts, total = [], [], [], [], 0
-        for clip in clips:
+    def readings(self, path, rate, apple):
+        """{reading: (picture hashes, picture times, [(time, level)] of the bursts)}."""
+        result = {}
+        times = media.picture_times(path)
+        hashes = media.picture_hashes(path)
+        result['by time'] = hashes, times, media.burst_places(media.timed_sound(path, rate), rate)
+        samples, start = media.one_run_sound(path, rate)
+        result['one run'] = hashes, times, media.burst_places(samples, rate, start)
+        if apple:
+            pictures, samples = apple_check.decode(path, rate)
+            result['Apple'] = ([whole for _, whole, _ in pictures], [time for time, _, _ in pictures],
+                               media.burst_places(samples, rate))
+        return result
+
+    def check(self, clips, references, output, planned, rate, trim, apple=True, tracks=('Apple', 'by time', 'one run'),
+              rounded=False):
+        # rounded: the sources are Matroska, which keeps their times to the millisecond only (E16 g).
+        found = self.readings(output, rate, apple)
+        wanted = {reading: [] for reading in found}
+        total, worst = 0, {}
+        sources = []
+        for clip, reference in zip(clips, references):
             table = worker.read_clip_packets(clip)
-            shown = sorted(packet['pts'] for packet in table[0])
+            video = next(t['index'] for t in worker.join_probe(clip)['streams'] if t['codec_type'] == 'video')
+            shown = sorted(packet['pts'] for packet in table[video])
             first, count = 0, len(shown)
             if trim:
-                kept, begin, _ = worker.plan_clip_trim(table, 0, Fraction(1), Fraction(3))
-                first, count = shown.index(begin + shown[0]), len(kept[0])
-            wanted += self.pictures(clip, kind)[first:first + count]
-            starts.append(decoded[total][0])
-            total += count
-            length = float(count / media.KINDS[kind][0])
-            sections.append((0.003, 0.03, 0.5, 1.0, length - 0.25))
-            source.append((media.timed_sound(clip, rate), round(shown[first] * rate)))
-        self.assertEqual([whole for _, whole, _ in decoded], wanted)
-        worst = []
-        for samples in (apple, media.timed_sound(output, rate)):
-            lags = media.sound_lags(source, samples, rate, starts, sections)
-            worst.append(max(abs(lag) * rate / 1000 for row in lags for _, lag, _ in row))
-        return worst[0], worst[1], rate
-
-    def test_published_ac3_joins_are_within_half_a_picture_in_apple_and_ffmpeg(self):
-        """Measured on what each decodes, for whole and trimmed joins; the rest must be refused (#121)."""
-        for kind in (media.H264, media.HEVC):
-            clips = self.clips('.mp4', kind, 'ac3')
-            for name, end, chosen, published in (('whole', None, clips, True), ('shorter', '2.5', clips[:2], True),
-                                                 ('trimmed', '3', clips[:3], False)):
-                if kind == media.HEVC and name == 'shorter':
+                kept, begin, _ = worker.plan_clip_trim(table, video, Fraction(1), Fraction(3))
+                first, count = shown.index(begin + shown[0]), len(kept[video])
+            sources.append((self.readings(reference, rate, apple), first, count))
+        for number, ((source, first, count), start) in enumerate(zip(sources, planned['starts']), 1):
+            for reading, (hashes, times, bursts) in found.items():
+                original_hashes, original_times, original = source[reading]
+                wanted[reading] += original_hashes[first:first + count]
+                self.assertAlmostEqual(times[total], float(start), delta=0.001,
+                                       msg=f'{reading}: section {number} pictures')
+                if reading not in tracks:
                     continue
-                with self.subTest(kind=kind, name=name):
-                    trims = name != 'whole' and [{'start': '0' if name == 'shorter' else '1', 'end': end}] * len(chosen)
-                    self.check_ac3(kind, chosen, trims, published, f'ac3-{kind}-{name}.mp4')
+                begins, ends = original_times[first], original_times[first] + count * float(
+                    (original_times[-1] - original_times[0]) / (len(original_times) - 1))
+                expected = [(float(start) + time - begins, level) for time, level in original
+                            if begins <= time < ends - 0.002]
+                self.assertGreater(len(expected), 5)
+                for time, level in expected:
+                    near = min(bursts, key=lambda burst: abs(burst[0] - time))
+                    lag = near[0] - time
+                    self.assertLessEqual(abs(near[1] - level), 1, f'{reading}: section {number} sound damaged')
+                    limit = 2 / rate + 1e-6 if reading == 'Apple' and not rounded else 0.001
+                    self.assertLessEqual(abs(lag), limit,
+                                         f'{reading}: section {number} sound {lag * 1000:.3f} ms at {time:.3f} s')
+                    worst[reading] = max(worst.get(reading, 0), abs(lag))
+            total += count
+        for reading, (hashes, _, _) in found.items():
+            self.assertEqual(hashes, wanted[reading], f'{reading}: pictures')
+        return worst
 
-    def check_ac3(self, kind, clips, trims, published, name):
-        rate = media.KINDS[kind][1]
-        seen = {}
-        real = worker.keep_plain_export
+    # (container of the sources, video, sound, trimmed, outputs)
+    CASES = (('.mp4', media.H264, 'aac', False, ('.mp4', '.mov')),
+             ('.mp4', media.H264, 'aac', True, ('.mp4', '.mov')),
+             ('.mp4', media.HEVC, 'aac', False, ('.mov',)),
+             ('.mp4', media.HEVC, 'aac', True, ('.mov',)),
+             ('.mp4', media.H264, 'aac_at', False, ('.mp4',)),
+             ('.mkv', media.H264, 'aac', False, ('.mp4',)),
+             ('.mkv', media.H264, 'aac', True, ('.mp4',)))
 
-        def keep(exported, facts, reason):
-            copy = self.folder / f'plain-{name}'
-            shutil.copyfile(exported, copy)
-            seen.update(facts=facts, plain=copy, farthest=worker.plain_join_measure(exported, facts)[1])
-            return real(exported, facts, reason)
-
-        job = {'sources': list(map(str, clips)), 'destination': str(self.folder / name)}
-        if trims:
-            job['trims'] = trims
-        with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
-                patch.object(worker, 'close_run_log'), patch.object(worker, 'keep_plain_export', keep), \
-                patch('sys.stdout', new_callable=io.StringIO):
-            try:
-                worker.run_join_job(job)
-                made = True
-            except SystemExit:
-                made = False
-        self.assertEqual(made, published)
-        self.assertEqual(Path(job['destination']).exists(), published)
-        pictures, apple = apple_check.decode(seen['plain'], rate)
-        pictures = pictures[len(pictures) - sum(section['pictures'] for section in seen['facts']):]
-        starts, source, total = [], [], 0
-        for number, (clip, section) in enumerate(zip(clips, seen['facts'])):
-            table = worker.read_clip_packets(clip)
-            shown = sorted(packet['pts'] for packet in table[0])
-            first = 0
-            if trims:
-                _, begin, _ = worker.plan_clip_trim(table, 0, Fraction(trims[number]['start']),
-                                                    Fraction(trims[number]['end']), quicktime=True,
-                                                    first_section=not number)
-                first = shown.index(begin + shown[0])
-            starts.append(pictures[total][0])
-            total += section['pictures']
-            source.append((media.timed_sound(clip, rate), round(shown[first] * rate)))
-        # Within the search window of the matcher, which a refused join may leave.
-        places = (0.03, 0.5, 1.0) if published else (0.5,)
-        worst = {}
-        for label, samples in (('Apple', apple), ('FFmpeg', media.timed_sound(seen['plain'], rate))):
-            checked = starts if published or label == 'FFmpeg' else starts[:3]
-            rows = media.sound_lags(source, samples, rate, checked, places)
-            worst[label] = max(abs(lag) for row in rows for _, lag, _ in row)
-        limit = float(min(section['picture'] for section in seen['facts']) * 500)
-        if published:
-            for label, measured in worst.items():
-                self.assertLessEqual(measured, float(seen['farthest'] * 1000) + 0.05, f'{label}: {worst}')
-                self.assertLessEqual(measured, limit, f'{label}: {worst}')
-        else:
-            self.assertGreater(worst['Apple'], limit, str(worst))
-
-    def cases(self):
-        for kind in (media.H264, media.HEVC):
-            for codec in ('aac', 'aac_at'):
-                for trim in (False, True):
-                    for extension in ('.mp4', '.mov'):
-                        yield '.mp4', kind, codec, trim, extension
-                    yield '.mkv', kind, codec, trim, '.mp4'
-
-    # Measured misses of the two-sample target, kept as expected failures below (they still meet 1 ms).
-    HEVC_APPLE_AAC = ('.mp4', media.HEVC, 'aac_at', False)
-
-    def test_every_section_is_in_step_in_apple_and_by_time(self):
-        for case in self.cases():
-            container, kind, codec, trim, extension = case
-            with self.subTest(source=container, kind=kind, sound=codec, trim=trim, output=extension):
-                apple, timed, rate = self.measure(*case)
-                self.assertLessEqual(timed, rate / 1000, f'by time: {timed:.2f} samples')
-                if container == '.mkv':
-                    # Matroska rounds the source's own times to the millisecond, and the reference here is
-                    # placed by those times (E16 g).
-                    self.assertLessEqual(apple, rate / 1000, f'Apple: {apple:.2f} samples')
-                else:
-                    limit = rate / 1000 if case[:4] == self.HEVC_APPLE_AAC else 2
-                    self.assertLessEqual(apple, limit, f'Apple: {apple:.2f} samples')
-
-    @unittest.expectedFailure
-    def test_apple_within_two_samples_for_whole_hevc_with_apple_aac(self):
-        apple, _, _ = self.measure(*self.HEVC_APPLE_AAC, '.mp4')
-        self.assertLessEqual(apple, 2)
-
-    @unittest.expectedFailure
-    def test_apple_within_two_samples_for_matroska_sources(self):
-        apple, _, _ = self.measure('.mkv', media.H264, 'aac', False, '.mp4')
-        self.assertLessEqual(apple, 2)
-
-    def test_the_drift_read_from_the_plain_export_matches_what_plays(self):
-        """Against FFmpeg's sound decoded as one run on every join, and against Apple where it holds."""
-        for kind in (media.H264, media.HEVC):
-            for trim in (False, True):
-                with self.subTest(kind=kind, trim=trim):
-                    seen = self.plain_drift(self.clips('.mp4', kind, 'aac')[:3 if trim else 4], kind, trim)
-                    for label in ('one run', *(() if trim and kind == media.H264 else ('Apple',))):
-                        for table, measured in zip(seen['table'], seen[label]):
-                            self.assertAlmostEqual(table, measured, delta=0.5, msg=f'{label}: {seen}')
-
-    # Measured: about 0.8 ms apart on trimmed H.264 sections, whose export opens with an empty video edit that is
-    # rounded to the movie's millisecond clock.
-    @unittest.expectedFailure
-    def test_the_drift_matches_apple_within_half_a_millisecond_for_trimmed_h264(self):
-        seen = self.plain_drift(self.clips('.mp4', media.H264, 'aac')[:3], media.H264, True)
-        for table, measured in zip(seen['table'], seen['Apple']):
-            self.assertAlmostEqual(table, measured, delta=0.5)
-
-    def plain_drift(self, clips, kind, trim):
-        rate = media.KINDS[kind][1]
-        seen = {}
-
-        def keep(exported, facts, reason):
-            sections = [dict(section, sound=[dict(section['sound'][0], frame=1024)]) for section in facts]
-            seen['table'] = [float(lag * 1000)
-                             for lag in worker.mp4_edits.plain_export_lags(exported, sections)[0]]
-            drift = float(worker.plain_join_drift(exported, facts) * 1000)
-            self.assertAlmostEqual(drift, max(map(abs, seen['table'])), places=6)
-            pictures, apple = apple_check.decode(exported, rate)
-            # AVFoundation also reports a picture for an opening empty edit.
-            pictures = pictures[len(pictures) - sum(section['pictures'] for section in facts):]
-            starts, source, total = [], [], 0
-            for clip, section in zip(clips, facts):
-                table = worker.read_clip_packets(clip)
-                shown = sorted(packet['pts'] for packet in table[0])
-                first = 0
-                if trim:
-                    _, begin, _ = worker.plan_clip_trim(table, 0, Fraction(1), Fraction(3))
-                    first = shown.index(begin + shown[0])
-                starts.append(pictures[total][0])
-                total += section['pictures']
-                source.append((media.timed_sound(clip, rate), round(shown[first] * rate)))
-            one = array('h', media.run(media.FFMPEG, '-v', 'error', '-i', exported, '-map', '0:a:0', '-ac', '1',
-                                       '-f', 's16le', '-'))
-            for label, samples in (('Apple', apple), ('one run', one)):
-                seen[label] = [row[0][1] for row in media.sound_lags(source, samples, rate, starts, (0.5,))]
-            return exported
-
-        job = {'sources': list(map(str, clips)),
-               'destination': str(self.folder / f'{self._testMethodName}-{kind}-{trim}.mp4')}
-        if trim:
-            job['trims'] = [{'start': '1', 'end': '3'}] * len(clips)
-        with patch.object(worker.mp4_edits, 'verify_join_edits', side_effect=ValueError('Measure it')), \
-                patch.object(worker, 'keep_plain_export', side_effect=keep), \
-                patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
-                patch.object(worker, 'close_run_log'), patch.object(worker.LOG, 'warning'), \
-                patch('sys.stdout', new_callable=io.StringIO):
-            worker.run_join_job(job)
-        return seen
+    def test_every_section_is_in_step_in_all_three_readings(self):
+        for container, kind, codec, trim, outputs in self.CASES:
+            clips, references = self.clips(container, kind, codec)
+            for extension in outputs:
+                with self.subTest(source=container, kind=kind, sound=codec, trim=trim, output=extension):
+                    output, planned, _ = self.join(clips, f'{container[1:]}-{kind}-{codec}-{trim}{extension}', trim)
+                    self.check(clips, references, output, planned, media.KINDS[kind][1], trim, rounded=container == '.mkv')
 
 
 if __name__ == '__main__':

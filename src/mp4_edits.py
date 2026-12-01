@@ -1,17 +1,17 @@
-# Line up the sections of a joined MP4 or MOV with edit lists.
+# Line up the sections of a joined MP4 or MOV with its pictures and sound.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
-"""docs/plans/exact-starts.md 4.10.5 (#45, #65): only the movie index is rewritten.
+"""docs/plans/exact-starts.md 4.12 (#45, #65): only the movie index is rewritten.
 
-An MP4 or MOV holds each sound track as one run, so every section's start-up sound and end padding would
-play and push the later sound out of step. Each section therefore gets one edit on the video track and on
-every AAC sound track, after the sound's true sample durations are put back. A later section's sound edit
-starts on a whole sound packet at or before its first picture, and no sound track has an empty edit inside
-it, because FFmpeg plays the opening of the track there (E16). A section may also hide lead-in pictures
-(D-040). Subtitle and chapter tracks get no edits: their sample times, and the chapter list some players read,
-are moved with the pictures (4.5.3). No sample's data is changed, and a text sample that falls wholly where
-nothing is shown leaves the table. Any other kind of track is refused. Times are whole ticks of the file's own
-clocks.
+Sound is never cut at a join. Each sound track plays as one run, with one edit that skips the first section's
+start-up samples, and each section's pictures are placed where their own sound plays in that run. The picture
+before a join is held until then. The video's decode times are rebuilt so that every video edit has the same
+decode delay, which FFmpeg-based players need (E17 a). A sound track that runs longer than the pictures' layout
+allows gets one edit per section instead, if it is AAC (4.10.5's planner). A section may also hide lead-in
+pictures (D-040). Subtitle and chapter tracks get no edits: their sample times, and the chapter list some
+players read, are moved with the pictures (4.5.3). No sample's data is changed, and a text sample that falls
+wholly where nothing is shown leaves the table. Any other kind of track is refused. Times are whole ticks of the
+file's own clocks.
 """
 from collections import Counter
 from fractions import Fraction
@@ -30,6 +30,14 @@ TEXT_FORMATS = {b'tx3g', b'text'}
 # The sample tables such a track may hold. Any other would need re-timing too.
 TEXT_TABLES = {b'stsd', b'stts', b'stsz', b'stsc', b'stco', b'co64'}
 LARGEST_32 = 0xFFFFFFFF
+# The longest a section's last picture is held while sound runs on, beyond the section's own length (4.12).
+HOLD_LIMIT = Fraction(1, 10)
+# How far sound may be from its pictures before it counts as out of step.
+IN_STEP = Fraction(1, 1000)
+
+
+class LayoutError(ValueError):
+    """A join whose sound cannot be placed in step. The message says why, in plain words."""
 
 
 def _children(payload):
@@ -126,27 +134,6 @@ def _merged(runs):
     return result
 
 
-def _frames(runs):
-    """A function giving the sound frames in each further group of stored samples."""
-    waiting = [list(run) for run in runs]
-    waiting.reverse()
-
-    def take(count):
-        frames = 0
-        while count and waiting:
-            used = min(count, waiting[-1][0])
-            frames += used * waiting[-1][1]
-            waiting[-1][0] -= used
-            count -= used
-            if not waiting[-1][0]:
-                waiting.pop()
-        if count:
-            raise ValueError('The sound track holds fewer samples than expected')
-        return frames
-
-    return take
-
-
 def _clip(number, part):
     return f'the sound of clip {number}' + (f' ({part["name"]})' if part.get('name') else '')
 
@@ -164,7 +151,8 @@ def place_sound(parts, starts, total, scale, rate):
     rate is the track's sample rate.
 
     The sound switches from one section to the next on a packet boundary of the later section, at or before its
-    first picture. Returns (edits, rounding, lap): [(duration in ticks, media time or -1)], the largest
+    first picture. It may come as early as the first usable packet, since the picture before is held meanwhile
+    (4.12). Returns (edits, rounding, lap): [(duration in ticks, media time or -1)], the largest
     rounding in seconds, and the longest a switch comes before its picture. Raises ValueError, in plain words,
     when the sections cannot be lined up without a gap.
     """
@@ -190,8 +178,7 @@ def place_sound(parts, starts, total, scale, rate):
                 raise ValueError(f'{_clip(number, part)} holds nothing where its first picture is shown')
         else:
             previous, ended = chosen[-1]
-            lowest = max(usable, belongs - frame) if part['cut'] else usable
-            first = max(math.ceil((lowest - before) / frame), 0)
+            first = max(math.ceil((usable - before) / frame), 0)
             last = min(math.floor((belongs + tolerance - before) / frame), part['packets'] - 1)
             candidates = [(before + step * frame, picture - (belongs - before - step * frame) / rate)
                           for step in range(last, first - 1, -1)]
@@ -240,12 +227,14 @@ def visible_map(sections):
     """A function from a time in the file without edits to the time it has once each section is edited.
 
     sections holds (old start, new start, length) of each, in order, in seconds. A time where nothing is shown
-    goes to the end of that range, which is where the next section starts.
+    goes to the end of that range, which is where the next section starts. A time within IN_STEP before a section's
+    start is that start: chapters keep their own clock, and one that begins where a section does must not stay with
+    the picture held before it.
     """
     def moved(time):
         for old, new, length in reversed(sections):
-            if time >= old:
-                return new + min(time - old, length)
+            if time >= old - IN_STEP:
+                return new + max(min(time - old, length), 0)
         return sections[0][1]
 
     return moved
@@ -385,19 +374,126 @@ def decode_delay_tables(times, parts):
             'duration': sum(durations), 'delay': delay}
 
 
+def _clip_name(number, section):
+    return f'clip {number}' + (f' ({section["name"]})' if section.get('name') else '')
+
+
+def sound_label(codec):
+    """A codec's name as the app's messages give it."""
+    return {'ac3': 'AC-3', 'eac3': 'E-AC-3', 'truehd': 'TrueHD', 'opus': 'Opus', 'vorbis': 'Vorbis'}.get(
+        codec, 'PCM' if str(codec).startswith('pcm_') else str(codec).upper().replace('_', ' '))
+
+
+def sound_positions(sections, number):
+    """For one sound track, [(first sample M, sample p that belongs with the first shown picture, first usable
+    sample R)] of each section, counted over the track's packets as one run."""
+    result, before = [], 0
+    for section in sections:
+        sound = section['sound'][number]
+        result.append((before, before - sound['lead'] * sound['rate'],
+                       before + (sound['frame'] if sound['cut'] else 0)))
+        before += sound['packets'] * sound['frame']
+    return result
+
+
+def section_starts(sections, scale):
+    """Where each section's pictures start, placed where their own sound plays (4.12).
+
+    sections holds, in order, {name, length, sound}: the seconds each lasts from its first shown picture and, for
+    each sound track, {rate, packets, frame, lead, cut}. scale is the video's clock. Returns (starts, total):
+    each section's start and the length of the video, in ticks. Raises LayoutError when a sound track would have
+    a gap between two sections.
+    """
+    tracks = len(sections[0]['sound'])
+    if any(len(section['sound']) != tracks for section in sections):
+        raise ValueError('The file does not hold the expected sound tracks')
+    positions = [sound_positions(sections, number) for number in range(tracks)]
+    tick = Fraction(1, scale)
+    exact = [Fraction(0)]
+    for k, section in enumerate(sections[:-1]):
+        length = section['length']
+        # How far on, from this section's first picture, each track's own sound reaches the next section's.
+        steps = [(positions[number][k + 1][1] - positions[number][k][1]) / section['sound'][number]['rate']
+                 for number in range(tracks)]
+        if steps and min(steps) < length - tick:
+            short = length - min(steps)
+            number = steps.index(min(steps))
+            sound = section['sound'][number]
+            ends = Fraction(sound['packets'] * sound['frame'], sound['rate']) + sound['lead']
+            if sections[k + 1]['sound'][number]['lead'] > 0 and ends >= length - tick:
+                raise LayoutError(f'the sound of {_clip_name(k + 2, sections[k + 1])} starts {_whole_ms(short)} ms '
+                                  'after its pictures do')
+            raise LayoutError(f'the sound of {_clip_name(k + 1, section)} stops {_whole_ms(short)} ms before its '
+                              'pictures do')
+        step = max(length, min(min(steps), length + HOLD_LIMIT)) if steps else length
+        exact.append(exact[-1] + step)
+    # Each start is rounded once, from the exact total, so that rounding cannot add up.
+    starts = [round(time * scale) for time in exact]
+    return starts, starts[-1] + round(sections[-1]['length'] * scale)
+
+
+def sound_layout(sections, number, starts, total, scale):
+    """The edits of one sound track against the sections' starts, as {edits, runs, overrun, rounding}.
+
+    A track whose own run puts every section's sound where its pictures start gets one edit. Any other track runs
+    past the pictures somewhere: AAC gets one edit per section, and overrun says by how much it runs past in all,
+    in seconds. Any other codec is refused.
+    """
+    parts = [section['sound'][number] for section in sections]
+    rates, frames = {part['rate'] for part in parts}, {part['frame'] for part in parts}
+    if len(rates) != 1 or len(frames) != 1:
+        raise ValueError('The sections hold sound of different rates or frame lengths')
+    rate, frame = rates.pop(), frames.pop()
+    positions = sound_positions(sections, number)
+    held = sum(part['packets'] for part in parts) * frame
+    first, usable = positions[0][1], positions[0][2]
+    off = [(p - first) / rate - Fraction(start, scale) for (_, p, _), start in zip(positions, starts)]
+    if all(abs(value) <= IN_STEP for value in off):
+        media, opening = round(first), 0
+        if media < usable:
+            # The sound starts after the first picture: the one empty edit a track may have.
+            opening, media = round((usable - first) / rate * scale), usable
+        if not media < parts[0]['packets'] * frame:
+            raise LayoutError(f'the sound of {_clip_name(1, sections[0])} holds nothing where its first picture is '
+                              'shown')
+        duration = min(total - opening, math.floor(Fraction(held - media, rate) * scale))
+        if duration <= 0:
+            raise LayoutError(f'the sound of {_clip_name(1, sections[0])} is too short to be lined up with its '
+                              'pictures')
+        return {'edits': ([(opening, -1)] if opening else []) + [(duration, media)], 'runs': True,
+                'overrun': Fraction(0), 'rounding': Fraction(0)}
+    codec = parts[0]['codec']
+    if codec != 'aac':
+        k = next(index for index, value in enumerate(off) if abs(value) > IN_STEP)
+        words, side = ('runs', 'past') if off[k] > 0 else ('stops', 'before')
+        raise LayoutError(f'the {sound_label(codec)} sound of {_clip_name(k, sections[k - 1])} {words} '
+                          f'{_whole_ms(abs(off[k]))} ms {side} its pictures, which this app cannot yet line up in '
+                          'MP4 or MOV')
+    try:
+        edits, rounding, _ = place_sound([dict(part, name=section.get('name'))
+                                          for part, section in zip(parts, sections)], starts, total, scale, rate)
+    except ValueError as error:
+        raise LayoutError(str(error)) from error
+    # How far its own run passes the pictures, added over the joins.
+    overrun = sum((max((positions[k + 1][1] - positions[k][1]) / rate - Fraction(starts[k + 1] - starts[k], scale),
+                       Fraction(0)) for k in range(len(sections) - 1)), Fraction(0))
+    return {'edits': edits, 'runs': False, 'overrun': overrun, 'rounding': rounding}
+
+
 def plan_join_edits(movie, sections):
-    """Plan the edits of a joined file. movie is the list of boxes in moov.
+    """Plan the sound-led layout of a joined file (4.12). movie is the list of boxes in moov.
 
     sections holds, in order, {name, pictures, lead_in, length, sound}: the number of video pictures, how many
-    at the start stay hidden, the seconds the section lasts from its first shown picture, and for each AAC sound
-    track in movie order {rate, packets, frame, skip, padding, lead, cut}. frame is the samples one packet
-    holds, skip and padding are start-up and end samples, lead is the seconds from the first shown picture to
-    the section's first sound packet, and cut says that packet follows sound that was cut away.
+    at the start stay hidden, the seconds the section lasts from its first shown picture, and for each sound
+    track in movie order {codec, rate, packets, frame, lead, cut}. frame is the samples one packet holds (1 for
+    PCM, where packets counts samples), lead is the seconds from the first shown picture to the section's first
+    sound packet, and cut says that packet follows sound that was cut away.
 
     Subtitle and chapter tracks, and the chapter list in the movie's user data, are moved with the pictures.
 
-    Returns {scale, total, edits, visible (video samples shown), timing, samples, rounding, lap, text,
-    sections (old start, new start and length of each), chapters (the new chapter list, or None)}.
+    Returns {scale, total, starts (seconds), holds (seconds), edits, visible (video samples shown), video, timing,
+    samples, aligned [(sound track, seconds it runs past)], rounding, text, sections (old start, new start and
+    length of each), chapters (the new chapter list, or None)}.
     """
     tracks = _tracks(movie)
     pictures = [entry for entry in tracks if entry[1] == b'vide']
@@ -413,36 +509,43 @@ def plan_join_edits(movie, sections):
     movie_scale = _timed(dict(movie)[b'mvhd'])[0]
     scale = _timed(_children(video[b'mdia'])[b'mdhd'])[0]
     # An edit list this writer cannot account for is refused before anything is planned.
-    _offset(video, movie_scale, scale)
+    video_offset = _offset(video, movie_scale, scale)
     times = sample_times(video)
     if sum(section['pictures'] for section in sections) != len(times):
         raise ValueError('The file does not hold the expected number of video pictures')
-    video_offset = _offset(video, movie_scale, scale)
-    video_edits, shown, first = [], [], 0
-    for section in sections:
+    starts, total = section_starts(sections, scale)
+    durations = [later - earlier for earlier, later in zip(starts, starts[1:] + [total])]
+    shown, firsts, first = [], [], 0
+    for section, duration in zip(sections, durations):
         count, hidden = section['pictures'], section.get('lead_in', 0)
         part = times[first:first + count]
         if not 0 <= hidden < len(part):
             raise ValueError('A section has fewer pictures than its lead-in')
         begin = sorted(time for time, _ in part)[hidden]
-        duration = round(section['length'] * scale)
         if begin < 0:
             raise ValueError('A section would start before the video does')
         visible = [first + number for number, (time, _) in enumerate(part) if time >= begin]
         if len(visible) != count - hidden or any(times[number][0] >= begin + duration for number in visible):
             raise ValueError('A section is shorter than its pictures')
-        video_edits.append((duration, begin))
+        firsts.append(begin)
         shown.extend(visible)
         first += count
-    total = sum(duration for duration, _ in video_edits)
-    tables = decode_delay_tables(times, [(section['pictures'], media, duration)
-                                         for section, (duration, media) in zip(sections, video_edits)])
-    plan = {'scale': scale, 'total': total, 'visible': {position: shown}, 'video': {position: tables},
-            'edits': {position: [(duration, media) for (duration, _), media in zip(video_edits, tables['media'])]},
-            'timing': {}, 'samples': {}, 'rounding': Fraction(0), 'lap': Fraction(0)}
-    starts = [sum(duration for duration, _ in video_edits[:number]) for number in range(len(video_edits))]
+    tables = decode_delay_tables(times, [(section['pictures'], begin, duration)
+                                         for section, begin, duration in zip(sections, firsts, durations)])
+    edits = []
+    for duration, media in zip(durations, tables['media']):
+        # Where the media carries straight on, the two are one edit.
+        if edits and edits[-1][1] + edits[-1][0] == media:
+            edits[-1] = edits[-1][0] + duration, edits[-1][1]
+        else:
+            edits.append((duration, media))
+    plan = {'scale': scale, 'total': total, 'starts': [Fraction(start, scale) for start in starts],
+            'holds': [Fraction(duration, scale) - section['length']
+                      for section, duration in zip(sections[:-1], durations)],
+            'edits': {position: edits}, 'visible': {position: shown}, 'video': {position: tables},
+            'timing': {}, 'samples': {}, 'aligned': [], 'rounding': Fraction(0)}
     plan['sections'] = [(Fraction(begin, scale) - video_offset, Fraction(start, scale), Fraction(duration, scale))
-                        for (duration, begin), start in zip(video_edits, starts)]
+                        for begin, start, duration in zip(firsts, starts, durations)]
     moved = visible_map(plan['sections'])
     plan['text'] = {other: retime_text_track(boxes, movie_scale, moved) for other, _, boxes in texts}
     lists = [_children(payload)[b'chpl'] for kind, payload in movie
@@ -450,23 +553,21 @@ def plan_join_edits(movie, sections):
     plan['chapters'] = retime_nero(lists[0], moved) if lists else None
     for number, (other, _, boxes) in enumerate(sounds):
         rate = _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]
-        parts = [dict(section['sound'][number], name=section.get('name')) for section in sections]
+        parts = [section['sound'][number] for section in sections]
         if any(part['rate'] != rate for part in parts):
             raise ValueError('The sound track counts time at another rate than its samples')
         _offset(boxes, movie_scale, rate)
-        frames = {part['frame'] for part in parts}
         counts = [part['packets'] for part in parts]
-        if len(frames) != 1:
-            raise ValueError('The sections hold sound frames of different lengths')
         if sum(count for count, _ in _runs(_table(boxes)[b'stts'])) != sum(counts):
             raise ValueError('The file does not hold the expected number of sound packets')
-        frame = frames.pop()
-        edits, rounding, lap = place_sound(parts, starts, total, scale, rate)
-        plan['edits'][other] = edits
+        laid = sound_layout(sections, number, starts, total, scale)
+        frame = parts[0]['frame']
+        plan['edits'][other] = laid['edits']
         plan['timing'][other] = [(sum(counts), frame)], sum(counts) * frame
         plan['samples'][other] = counts
-        plan['rounding'] = max(plan['rounding'], rounding)
-        plan['lap'] = max(plan['lap'], lap)
+        plan['rounding'] = max(plan['rounding'], laid['rounding'])
+        if not laid['runs']:
+            plan['aligned'].append((number, laid['overrun']))
     return plan
 
 
@@ -725,71 +826,6 @@ def _unchanged_parts(movie, retimed=(), texts=(), pictures=()):
     return parts
 
 
-def _check_placement(movie, sections):
-    """Check 3a: work out from the written tables alone where each section's sound plays against its pictures."""
-    scale = _timed(dict(movie)[b'mvhd'])[0]
-    tracks = _tracks(movie)
-    position, _, video = next(entry for entry in tracks if entry[1] == b'vide')
-    times = sample_times(video)
-    video_scale = _timed(_children(video[b'mdia'])[b'mdhd'])[0]
-    edits = _edits(video)
-    if len(edits) != len(sections):
-        raise ValueError('The written file does not have one video edit for each section')
-    starts, clock, first = [], Fraction(0), 0
-    for (duration, media), section in zip(edits, sections):
-        part = sorted(time for time, _ in times[first:first + section['pictures']])
-        if media != part[section.get('lead_in', 0)]:
-            raise ValueError('A video edit does not start on the section’s first picture')
-        if abs(Fraction(duration, scale) - section['length']) > Fraction(1, video_scale):
-            raise ValueError('A video edit does not last as long as its section')
-        starts.append(clock)
-        clock += Fraction(duration, scale)
-        first += section['pictures']
-    sounds = [entry for entry in tracks if entry[1] == b'soun']
-    for number, (other, _, boxes) in enumerate(sounds):
-        rate = _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]
-        take = _frames(_runs(_table(boxes)[b'stts']))
-        played, at = [], Fraction(0)
-        for duration, media in _edits(boxes):
-            played.append((at, Fraction(duration, scale), media))
-            at += Fraction(duration, scale)
-        if played and played[0][2] == -1:
-            played = played[1:]
-        if any(media == -1 for _, _, media in played):
-            raise ValueError('A sound track has an empty edit inside it')
-        if len(played) != len(sections):
-            raise ValueError('The written file does not have one sound edit for each section')
-        before = 0
-        for index, (section, (begin, duration, media)) in enumerate(zip(sections, played)):
-            sound = section['sound'][number]
-            packets, frame = sound['packets'], sound['frame']
-            held = 0
-            for _ in range(packets):
-                if take(1) != frame:
-                    raise ValueError('A written sound sample does not last one sound frame')
-                held += frame
-            belongs = before - sound['lead'] * rate
-            usable = before + (frame if sound['cut'] else 0)
-            if not (before <= media and media + duration * rate <= before + held and duration > 0):
-                raise ValueError(f'The sound edit of section {index + 1} plays another section’s sound')
-            if media < usable:
-                raise ValueError(f'The sound edit of section {index + 1} starts before its sound can be used')
-            if index and (media - before) % frame:
-                raise ValueError(f'The sound edit of section {index + 1} does not start on a whole sound frame')
-            found = begin + (belongs - media) / rate - starts[index]
-            if abs(found) > Fraction(1, 1000):
-                raise ValueError(f'The sound of section {index + 1} would be {float(found * 1000):.1f} ms out of '
-                                 'step')
-            if abs(begin - starts[index]) > Fraction(max(frame, sound['skip']), rate) + Fraction(1, 1000):
-                raise ValueError(f'The sound of section {index + 1} would start too far from its first picture')
-            before += held
-        if at > clock:
-            raise ValueError('The sound edits last longer than the video edits')
-        # Shorter only where the last section's sound has run out, to within one movie tick.
-        if at < clock and before - (played[-1][2] + played[-1][1] * rate) >= Fraction(rate, scale) + 1:
-            raise ValueError('The sound edits end before the video although sound is left')
-
-
 def _video(movie):
     """(position, boxes, media timescale) of the video track."""
     position, _, boxes = next(entry for entry in _tracks(movie) if entry[1] == b'vide')
@@ -870,62 +906,110 @@ def _check_shown(movie, sections, stored, presented, stream):
         first += section['pictures']
 
 
-def plain_export_lags(path, sections):
-    """How much later than its first picture each section's sound plays in a file without join edits.
+def _check_sound(movie, sections):
+    """Check 4: from the written tables alone, every section's sound plays where its pictures start.
 
-    Returns, for each sound track, the seconds for each section, read from the file's own tables with the sound
-    counted as one run. sections holds {pictures, lead_in, sound}, and for each sound track {packets, lead,
-    frame, rate}: frame is the samples in one packet of AAC or AC-3, or None for other sound.
-
-    Only sound whose packets are known to hold a set number of samples can be counted. A join of several sections
-    of other sound is refused here: stored sample durations stretch over the gaps at the join points, which
-    AVFoundation and one-run players do not wait for, so adding them up reports a join as in step when it is not.
+    The pictures' starts are read from the written video tables, which must show each section for at least its own
+    length and at most HOLD_LIMIT longer.
     """
+    scale = _timed(dict(movie)[b'mvhd'])[0]
+    _, video, video_scale = _video(movie)
+    starts = _written_starts(movie, sections)
+    # A source's times are not whole ticks of the written clock.
+    near = Fraction(1, scale) + Fraction(1, video_scale)
+    clock = sum((Fraction(duration, scale) for duration, _ in _edits(video)), Fraction(0))
+    for number, (section, start, end) in enumerate(zip(sections, starts, starts[1:] + [clock]), 1):
+        hold = end - start - section['length']
+        longest = HOLD_LIMIT if number < len(sections) else 0
+        if not -near <= hold <= longest + near:
+            raise ValueError(f'Section {number} is not shown for its own length')
+    sounds = [entry for entry in _tracks(movie) if entry[1] == b'soun']
+    if any(len(section['sound']) != len(sounds) for section in sections):
+        raise ValueError('The written file does not hold the expected sound tracks')
+    for number, (_, _, boxes) in enumerate(sounds):
+        rate = _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]
+        parts = [section['sound'][number] for section in sections]
+        frame = parts[0]['frame']
+        runs = list(_runs(_table(boxes)[b'stts']))
+        held = sum(part['packets'] * part['frame'] for part in parts)
+        if any(each != frame for _, each in runs) or sum(count for count, _ in runs) * frame != held:
+            raise ValueError('The written sound samples do not each last one sound frame')
+        played, at = [], Fraction(0)
+        for duration, media in _edits(boxes):
+            if duration <= 0:
+                raise ValueError('A sound edit lasts no time')
+            played.append((at, Fraction(duration, scale), media))
+            at += Fraction(duration, scale)
+        if played and played[0][2] == -1:
+            played = played[1:]
+        if not played or any(media == -1 for _, _, media in played):
+            raise ValueError('A sound track has an empty edit inside it')
+        one = len(played) == 1
+        if not one and (len(played) != len(sections) or parts[0]['codec'] != 'aac'):
+            raise ValueError('A sound track has neither one edit nor, for AAC, one edit for each section')
+        positions = sound_positions(sections, number)
+        for index, ((before, belongs, usable), start) in enumerate(zip(positions, starts)):
+            begin, duration, media = played[0 if one else index]
+            if not one:
+                size = parts[index]['packets'] * frame
+                if not (before <= media and media + duration * rate <= before + size):
+                    raise ValueError(f'The sound edit of section {index + 1} plays another section’s sound')
+                if index and (media - before) % frame:
+                    raise ValueError(f'The sound edit of section {index + 1} does not start on a whole sound frame')
+            if (not one or not index) and media < usable:
+                raise ValueError(f'The sound edit of section {index + 1} starts before its sound can be used')
+            # When the sample that belongs with the section's first picture is played.
+            found = begin + (belongs - media) / rate - start
+            if abs(found) > IN_STEP:
+                raise ValueError(f'The sound of section {index + 1} would be {float(found * 1000):.1f} ms out of '
+                                 'step')
+        if at > clock:
+            raise ValueError('The sound edits last longer than the video edits')
+        # Shorter only where the last section's sound has run out, to within one movie tick.
+        if at < clock and held - (played[-1][2] + played[-1][1] * rate) >= Fraction(rate, scale) + 1:
+            raise ValueError('The sound edits end before the video although sound is left')
+
+
+def _check_sound_groups(movie, sections):
+    """Check 1, for AAC: the roll group, which players need to place the sound, covers every packet."""
+    sounds = [entry for entry in _tracks(movie) if entry[1] == b'soun']
+    for number, (_, _, boxes) in enumerate(sounds):
+        if sections[0]['sound'][number].get('codec') != 'aac':
+            continue
+        covered = None
+        for kind, value in library.atoms(_children(_children(boxes[b'mdia'])[b'minf'])[b'stbl']):
+            if kind != b'sbgp' or value[4:8] != b'roll':
+                continue
+            at = 12 if value[0] == 1 else 8
+            covered = 0
+            for entry in range(struct.unpack_from('>I', value, at)[0]):
+                count, group = struct.unpack_from('>II', value, at + 4 + 8 * entry)
+                covered += count if group else 0
+        if covered != sum(section['sound'][number]['packets'] for section in sections):
+            raise ValueError('The AAC roll group does not cover every sound packet, so some players would play '
+                             'the sound early')
+
+
+def plain_export_lags(path, section):
+    """How much later than its first picture each sound track plays in a file of one section that has no edits of
+    this app's own, read from the file's tables. section holds {pictures, lead_in, sound}."""
     with open(path, 'rb') as file:
         _, _, movie = library.mp4_movie_index(file)
     movie_scale = _timed(dict(movie)[b'mvhd'])[0]
     tracks = _tracks(movie)
     pictures = [entry for entry in tracks if entry[1] == b'vide']
     sounds = [entry for entry in tracks if entry[1] == b'soun']
-    if len(pictures) != 1 or any(len(section['sound']) != len(sounds) for section in sections):
+    if len(pictures) != 1 or len(section['sound']) != len(sounds):
         raise ValueError('The file does not hold the expected tracks')
     video = pictures[0][2]
     video_scale = _timed(_children(video[b'mdia'])[b'mdhd'])[0]
-    video_offset = _offset(video, movie_scale, video_scale)
     times = sample_times(video)
-    if sum(section['pictures'] for section in sections) != len(times):
+    if section['pictures'] != len(times):
         raise ValueError('The file does not hold the expected number of video pictures')
-    starts, first = [], 0
-    for section in sections:
-        part = sorted(time for time, _ in times[first:first + section['pictures']])
-        starts.append(Fraction(part[section.get('lead_in', 0)], video_scale) - video_offset)
-        first += section['pictures']
-    result = []
-    for number, (_, _, boxes) in enumerate(sounds):
-        offset = _offset(boxes, movie_scale, _timed(_children(boxes[b'mdia'])[b'mdhd'])[0])
-        parts = [section['sound'][number] for section in sections]
-        if len(parts) > 1:
-            if any(not part.get('frame') for part in parts):
-                raise ValueError('Only the drift of AAC and AC-3 sound can be measured')
-            if sum(count for count, _ in _runs(_table(boxes)[b'stts'])) != sum(part['packets'] for part in parts):
-                raise ValueError('The file does not hold the expected number of sound packets')
-        before, lags = Fraction(0), []
-        for part, start in zip(parts, starts):
-            lags.append(before - part['lead'] - offset - start)
-            if len(parts) > 1:
-                before += Fraction(part['packets'] * part['frame'], part['rate'])
-        result.append(lags)
-    return result
-
-
-def farthest_played(lags, early):
-    """The farthest, in seconds, that any section's sound may play from its pictures.
-
-    lags is what plain_export_lags returns. early holds, for each sound track, how much earlier than those
-    figures some players play it. Both readings count, and the farther one decides.
-    """
-    return max((abs(lag - shift) for track, ahead in zip(lags, early) for lag in track
-                for shift in (Fraction(0), ahead)), default=Fraction(0))
+    shown = sorted(time for time, _ in times)[section.get('lead_in', 0)]
+    start = Fraction(shown, video_scale) - _offset(video, movie_scale, video_scale)
+    return [-sound['lead'] - _offset(boxes, movie_scale, _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]) - start
+            for (_, _, boxes), sound in zip(sounds, section['sound'])]
 
 
 def typical_sample(path, number):
@@ -963,17 +1047,18 @@ def _listing(ffprobe, path, *options):
 def _check_text(before, after, plan, sections, old, new, ffprobe):
     """Check 5: chapters and subtitles read from the written file are where the pictures moved them."""
     movie_scale = _timed(dict(old)[b'mvhd'])[0]
+    movie_scale_new = _timed(dict(new)[b'mvhd'])[0]
     video = next(entry for entry in _tracks(old) if entry[1] == b'vide')
     video_scale = _timed(_children(video[2][b'mdia'])[b'mdhd'])[0]
     video_offset = _offset(video[2], movie_scale, video_scale)
-    # Worked out again here from the file before and the planned video edits, not taken from the plan's own list.
+    # Worked out again here from the pictures of the file before and the edits written, not taken from the plan.
     times = sample_times(video[2])
-    moves, at, first = [], Fraction(0), 0
-    for (duration, _), section in zip(plan['edits'][video[0]], sections):
-        length = Fraction(duration, plan['scale'])
+    starts = _written_starts(new, sections)
+    end = sum((Fraction(duration, movie_scale_new) for duration, _ in _edits(_video(new)[1])), Fraction(0))
+    moves, first = [], 0
+    for section, start, following in zip(sections, starts, starts[1:] + [end]):
         media = sorted(time for time, _ in times[first:first + section['pictures']])[section.get('lead_in', 0)]
-        moves.append((Fraction(media, video_scale) - video_offset, at, length))
-        at += length
+        moves.append((Fraction(media, video_scale) - video_offset, start, following - start))
         first += section['pictures']
     moved = visible_map(moves)
     millisecond = Fraction(1, 1000)
@@ -1029,6 +1114,11 @@ def _check_text(before, after, plan, sections, old, new, ffprobe):
             raise ValueError('The subtitles are not where the pictures moved them')
 
 
+def _edits_match(written, plan):
+    return all(position in written and _edits(written[position]) == entries
+               for position, entries in plan['edits'].items())
+
+
 def verify_join_edits(before, after, plan, sections, ffprobe):
     """Raise unless after is before with exactly the planned edits and every section's sound in step."""
     original = _packets(ffprobe, before, True)
@@ -1052,9 +1142,8 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
     if plain(original) != plain(stored):
         raise ValueError('Writing the edits changed a packet')
     written = {position: boxes for position, _, boxes in _tracks(new)}
-    for position, entries in plan['edits'].items():
-        if position not in written or _edits(written[position]) != entries:
-            raise ValueError('The edit lists read back differently from the plan')
+    if not _edits_match(written, plan):
+        raise ValueError('The edit lists read back differently from the plan')
     for position, (runs, duration) in plan['timing'].items():
         media = _children(written[position][b'mdia'])
         if (list(_runs(_table(written[position])[b'stts'])) != runs
@@ -1070,8 +1159,9 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
     pictures = set(plan['video'])
     if _unchanged_parts(old, retimed, texts, pictures) != _unchanged_parts(new, retimed, texts, pictures):
         raise ValueError('Writing the edits changed more of the movie index than intended')
+    _check_sound_groups(new, sections)
     _check_decode_delay(new)
-    _check_placement(new, sections)
+    _check_sound(new, sections)
     _check_text(before, after, plan, sections, old, new, ffprobe)
     # FFmpeg also lists packets it reads ahead and throws away, so only the ones it keeps are compared.
     presented = _packets(ffprobe, after, False)
