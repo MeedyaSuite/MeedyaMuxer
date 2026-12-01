@@ -99,3 +99,4 @@ machine-detectable:
 | [D-054](054-aligned-sound-edits-in-mp4-and-mov-joins.md) | 2026-12-01 | Aligned sound edits in MP4 and MOV joins | superseded by D-055 |
 | [D-055](055-ac3-drift-at-join-points.md) | 2026-12-01 | Sound at join points in MP4 and MOV, AC-3 measured | in force |
 | [D-056](056-chapter-gaps-in-mp4-and-mov.md) | 2026-12-01 | MP4 and MOV chapter gaps are closed and reported | in force |
+| [D-057](057-closing-chapter-gaps-is-logged-not-asked.md) | 2026-12-01 | Closing chapter gaps for MP4 and MOV is logged, not asked | in force |
