@@ -997,7 +997,9 @@ struct TrimPlayerView: View {
                 }
             }
             HStack {
-                Picker("Start method", selection: Binding(get: { method(selected) },
+                // A choice the menu no longer lists (the start was edited) shows as Automatic, so the picker never
+                // holds a selection without a matching item. The stored choice stays; the worker gives way anyway.
+                Picker("Start method", selection: Binding(get: { usable.contains(method(selected)) ? method(selected) : "" },
                                                           set: { chooseMethod(selected, $0) })) {
                     Text("Automatic (from Settings)").tag("")
                     ForEach(usable.filter { $0 != "automatic" }, id: \.self) { Text(StartChoice.title($0)).tag($0) }
