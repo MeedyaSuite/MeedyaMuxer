@@ -97,6 +97,7 @@ Each package gives these fields:
 ### Block B: joins with AAC sound or HEVC, #45 (exact-starts step 2a, section 4.10)
 
 **P02: generated fixtures and the Apple check** (Haiku or Sonnet)
+- **State (1 December 2026):** built in `be1a06a`, not reviewed (R2).
 - **Issues:** #45, #72 (Apple decoding is not checked), #73.
 - **Files:** new `tools/applecheck.swift` (the dump tool of exact-starts 9.8); new `tests/media_fixtures.py` (H.264 + AAC 48 kHz and HEVC + AAC 44.1 kHz clips, 4 s, MP4 and MOV, from `ffmpeg -f lavfi`); new `tests/apple_check.py` (compiles the tool into a temporary folder, skipped when `swiftc` is missing). Also the code that places sound by matching samples, as described at the end of exact-starts 9.8.
 - **Do:** test support only; no product change.
@@ -107,6 +108,7 @@ Each package gives these fields:
 - **Ships alone:** yes.
 
 **P03: 2a-i, priming, the rule at join points, the extra packet, staging and setup data**
+- **State (1 December 2026):** built in `f8655ca`, not reviewed (R2). Acceptance met for 4.10 tests 1 to 3, test 5 for MKV, and the MKVToolNix half of test 4. The other half of test 4 (no setup data left in MP4 and MOV outputs) needs 4.10.5 and moves to P04. Do not release without P04: MP4 and MOV outputs now export but drift. Outside the design, as issues: #106, #107, #108.
 - **Issues:** #45; the exact-starts 4.3.5 functions.
 - **Files:** `src/remux_helper.py`:
   - `scan_join_packets`, `verify_join_packets`, `plan_clip_trim`, `trim_join_clip`;
