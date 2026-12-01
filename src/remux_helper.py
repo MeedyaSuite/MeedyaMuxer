@@ -411,6 +411,12 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
                     and source.get(field) == {1: 'mono', 2: 'stereo'}.get(output.get('channels'))):
                 continue
             expected_value, found_value = source.get(field), output.get(field)
+            # An MP4 or MOV records no colour range when none is tagged, which a player reads as limited (tv), the
+            # same as Matroska's default. An unspecified range is therefore equal to limited there (#17). Full
+            # range (pc) turning unspecified is still a change.
+            if (field == 'color_range' and expected_value == 'tv' and found_value in (None, 'unknown', 'unspecified')
+                    and 'mov' in after['format'].get('format_name', '').split(',')):
+                continue
             if field == 'disposition':
                 expected_value, found_value = comparable_disposition(source, output, after['format'])
             if expected_value != found_value:
