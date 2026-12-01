@@ -11058,11 +11058,14 @@ def falling_back(methods):
 
 # Say in plain words why a join failed when its first clip begins with pictures left by a cut (#166, #167).
 @contextmanager
-def explained_by_leading(leaving):
+def explained_by_leading(leaving, methods=()):
     try:
         yield
     except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
-        if leaving and not isinstance(error, CannotJoin):
+        # While an exact start is in use the join is made again at keyframes first (#169 point 1), so the failure
+        # is left as it is; the reason is given if the second attempt fails too.
+        if leaving and not isinstance(error, (CannotJoin, ExactJoinFailed)) and not any(
+                method in EXACT_METHODS for method in methods):
             raise CannotJoin(f'Clip 1 ({leaving[0].name}) begins with pictures that a cut left behind, and this app '
                              f'could not join it ({str(error).rstrip(".")}). Join the file it was cut from instead. '
                              'Nothing was saved.') from error
@@ -11156,7 +11159,8 @@ def lead_in_obstacle(movie, number, rows, converting):
 UNAPPENDED_SOUND = ('flac', 'vorbis')
 
 
-# Why MKVToolNix cannot append this join, or None. converting_to_pcm says the join turns sound into PCM.
+# Why MKVToolNix cannot append this join, or None. converting_to_pcm says the join uses the lossless-audio conversion (Convert to lossless PCM); it counts as the
+# obstacle whenever that is chosen, whether or not a track of a given clip is changed (#169 point 5).
 def append_obstacle(movies, converting_to_pcm=False):
     for movie in movies:
         for track in movie['streams']:
@@ -11396,7 +11400,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     for i, part in enumerate(staged):
         video = next(track for track in movies[i]['streams'] if is_motion_video(track))
         check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
-        if i == 0 and leading_pictures(part, video['index'])[0]:
+        # Only pictures nothing can decode are what the join cannot carry (#169 point 1); ones that decode are fine.
+        if i == 0 and leading_pictures(part, video['index'])[1]:
             leaving.append(sources[0])
     if layout is not None:
         at('Arranging the paired tracks')
@@ -11452,7 +11457,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 if sound_led and track['codec_type'] == 'audio' and can_line_up(track.get('codec_name'))}
     failure = None
     # Level 2 (4.4): with a re-compressed start, any failure from here on makes the whole join again without it.
-    with falling_back(methods), explained_by_leading(leaving):
+    with falling_back(methods), explained_by_leading(leaving, methods):
         if mkvmerge and not reordered:
             try:
                 parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder)

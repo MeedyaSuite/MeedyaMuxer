@@ -220,7 +220,9 @@ def encode_lossless_run(ffmpeg, ffprobe, probe, source, video, plan, folder, fra
     run = folder / 'run.hevc'
     options = ('lossless=1:keyint=100000:min-keyint=100000:scenecut=0:open-gop=0:bframes=0:wpp=0:slices=1:'
                f'info=0:repeat-headers=1:log-level=error:qpfile={quality}')
-    # The option list is split on colons, so a folder name must not contain one.
+    # The option list is split on colons, so a folder name with one would cut the picture-type file's path short.
+    # x265 then ignores a file it cannot read without an error, and the hash check would still catch any damage,
+    # but refusing here gives the plain reason.
     if ':' in str(quality):
         raise ValueError('The output folder name contains a colon, which the encoder cannot accept.')
     _run(_decode(ffmpeg, source, index, seek, _picture_filter(times, key_time, frame))

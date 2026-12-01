@@ -194,3 +194,34 @@ class PcmStretchTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ExplanationTests(unittest.TestCase):
+    """Which failures are put down to clip 1's left-over pictures (#169 point 1). No media is needed."""
+
+    def failing(self, error, leaving, methods):
+        with worker.explained_by_leading(leaving, methods):
+            raise error
+
+    def test_a_failure_is_explained_when_exact_starts_are_not_in_use(self):
+        with self.assertRaises(worker.CannotJoin) as caught:
+            self.failing(RuntimeError('boom'), [Path('one.mkv')], ['keyframe', 'keyframe'])
+        self.assertIn('Clip 1 (one.mkv) begins with pictures that a cut left behind', str(caught.exception))
+
+    def test_a_failure_with_exact_starts_in_use_reaches_the_retry_unchanged(self):
+        for method in worker.EXACT_METHODS:
+            with self.subTest(method=method):
+                error = RuntimeError('boom')
+                with self.assertRaises(RuntimeError) as caught:
+                    self.failing(error, [Path('one.mkv')], ['keyframe', method])
+                self.assertIs(caught.exception, error)
+
+    def test_a_failed_exact_join_is_never_reworded(self):
+        error = worker.ExactJoinFailed('check failed')
+        with self.assertRaises(worker.ExactJoinFailed):
+            self.failing(error, [Path('one.mkv')], ['keyframe'])
+
+    def test_nothing_is_blamed_when_no_picture_was_left_behind(self):
+        with self.assertRaises(RuntimeError) as caught:
+            self.failing(RuntimeError('boom'), [], ['keyframe'])
+        self.assertNotIsInstance(caught.exception, worker.CannotJoin)

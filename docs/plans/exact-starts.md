@@ -875,6 +875,7 @@ Re-compression is on for MKV (D-071): `src/exact_sections.py` puts a section tog
 11. **Space** (4.7): for a join with a re-compressed start, the new pictures' estimate, four more copies of each such section, and one of each whole clip.
 12. **Progress:** a line before and after each encode; no percentage inside it.
 13. **Transport streams** are not accepted by Joining, so their only tests are of the lossless run (`test_lossless.py`).
+14. **Wording of point 5 (#169 point 5, 1 December 2026):** the text of point 5 and D-071 says "a conversion to PCM". The code treats the join's whole lossless-audio conversion choice ("Convert to lossless PCM") as the obstacle whenever it is chosen, whether or not a track of a given clip is actually changed, and whatever format that conversion writes. Converting sound to match another clip (`convertAudioTo` a clip number) is not counted. This note, not an edit of D-071, is the record.
 
 ---
 
