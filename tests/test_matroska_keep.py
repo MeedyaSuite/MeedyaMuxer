@@ -1,0 +1,246 @@
+# Check that an MKV made from an MKV keeps every Matroska feature, and says so when it cannot (D-058, #130).
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""Tests with small generated files. Each is skipped when the media tools it needs are missing."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import matroska_details
+import matroska_fixtures as fixtures
+import matroska_keep
+import remux_helper as worker
+
+# What the generated file holds that neither FFmpeg nor MKVToolNix's header editor can write into a copy.
+UNWRITABLE = ['header compression of track 5', 'the codec setup data of track 2', 'the file family identifier',
+              'the menu chapter translation']
+
+
+def packets(path):
+    """Every packet's track, times and content, in a form that does not depend on where it sits in the file."""
+    text = fixtures.run(fixtures.TOOLS['ffprobe'], '-v', 'error', '-show_packets', '-show_entries',
+                        'packet=stream_index,pts,dts,duration,data_hash', '-show_data_hash', 'sha256', '-of',
+                        'csv', path)
+    return sorted(text.splitlines())
+
+
+@unittest.skipIf(fixtures.MISSING or not fixtures.has_encoder('libvpx-vp9')
+                 or not fixtures.has_encoder('libopus'), 'FFmpeg, MKVToolNix, VP9 or Opus is missing')
+class MatroskaKeepTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.shared = Path(folder.name)
+        cls.source = fixtures.rich_matroska(cls.shared / 'rich.mkv')
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.asked = []
+        saved = dict(worker.detail_approval)
+        self.addCleanup(worker.detail_approval.update, saved)
+        worker.detail_approval.update(accepted=set(), confirm=lambda names: self.asked.extend(names) or True)
+
+    def remux(self, name='out.mkv', source=None, **options):
+        output = self.folder / name
+        worker.remux(source or self.source, output, lambda _: None, **options)
+        return output
+
+    def test_the_fixture_holds_the_features(self):
+        document = matroska_details.read(self.source)
+        editions = matroska_details.children(document[matroska_details.CHAPTERS], 'EditionEntry')
+        self.assertEqual(len(editions), 3)
+        self.assertEqual(len(matroska_details.tracks(document)), 5)
+        self.assertEqual(len(document[matroska_details.ATTACHMENTS]), 3)
+        self.assertEqual(matroska_keep.differences(self.source, self.source), [])
+
+    def test_a_plain_remux_keeps_everything_it_can_and_asks_about_the_rest(self):
+        output = self.remux()
+        self.assertEqual(self.asked, UNWRITABLE)
+        self.assertEqual(matroska_keep.differences(self.source, output), UNWRITABLE)
+        self.assertEqual(packets(output), packets(self.source))
+        before, after = matroska_details.read(self.source), matroska_details.read(output)
+        self.assertEqual(matroska_details.blocks(self.source), matroska_details.blocks(output))
+        for section in (matroska_details.CHAPTERS, matroska_details.ATTACHMENTS):
+            self.assertEqual(matroska_keep._flat(before[section]), matroska_keep._flat(after[section]))
+        for element in ('SegmentUUID', 'PrevUUID', 'NextUUID', 'SegmentFilename', 'PrevFilename',
+                        'NextFilename', 'Title', 'DateUTC'):
+            self.assertEqual(matroska_details.get(after[matroska_details.INFO], element),
+                             matroska_details.get(before[matroska_details.INFO], element), element)
+        self.assertEqual([matroska_details.get(track, 'TrackUID') for track in matroska_details.tracks(after)],
+                         list(fixtures.TRACK_UIDS))
+
+    def test_what_cannot_be_kept_is_known_beforehand(self):
+        self.assertLessEqual(set(matroska_keep.expected_losses(self.source)), set(UNWRITABLE))
+        self.assertEqual(sorted(matroska_keep.expected_losses(self.source)), UNWRITABLE)
+        self.assertEqual(worker.predicted_detail_loss(self.source, {'MKV': {}})['MKV'], UNWRITABLE)
+
+    def test_nothing_is_saved_without_agreement(self):
+        worker.detail_approval.update(accepted=set(), confirm=None)
+        with self.assertRaisesRegex(RuntimeError, 'would not keep: header compression of track 5'):
+            self.remux()
+        self.assertFalse((self.folder / 'out.mkv').exists())
+
+    def test_agreed_losses_let_a_queued_job_finish(self):
+        worker.detail_approval.update(accepted=set(UNWRITABLE), confirm=None)
+        self.assertTrue(self.remux().is_file())
+
+    def test_a_dropped_feature_fails_the_job(self):
+        restore = matroska_keep.restore
+
+        def damaged(source, written, *arguments, **options):
+            restore(source, written, *arguments, **options)
+            fixtures.run(fixtures.TOOLS['mkvpropedit'], '--quiet', written, '--edit', 'info',
+                         '--delete', 'next-uid')
+
+        worker.detail_approval.update(accepted=set(UNWRITABLE), confirm=None)
+        with patch.object(matroska_keep, 'restore', damaged), \
+                self.assertRaisesRegex(RuntimeError, 'would not keep: the link to the next file'):
+            self.remux()
+        self.assertFalse((self.folder / 'out.mkv').exists())
+
+    def test_each_kind_of_loss_is_named(self):
+        for change, name in (
+                (('--chapters', ''), 'the chapter sets'),
+                (('--tags', 'all:'), 'tag about'),
+                (('--delete-attachment', '=7001'), 'font.ttf'),
+                (('--edit', 'track:1', '--delete', 'display-width'), 'picture properties|display width'),
+                (('--edit', 'track:3', '--set', 'flag-commentary=0'), 'commentary')):
+            with self.subTest(change=change):
+                damaged = self.folder / 'damaged.mkv'
+                shutil.copyfile(self.source, damaged)
+                fixtures.run(fixtures.TOOLS['mkvpropedit'], '--quiet', damaged, *change)
+                self.assertRegex(' / '.join(matroska_keep.differences(self.source, damaged)), name)
+
+    def test_updating_the_same_file_keeps_everything(self):
+        movie = self.folder / 'same.mkv'
+        shutil.copyfile(self.source, movie)
+        worker.remux(movie, movie, lambda _: None, replace_revision=worker.file_revision(movie))
+        self.assertEqual(matroska_keep.differences(self.source, movie), UNWRITABLE)
+
+    def test_tags_about_chapters_stay_there_when_the_file_has_no_title_tag(self):
+        # FFmpeg reports such a tag as the whole file's (#101), and added a copy of a nested one (#102).
+        source = self.folder / 'untitled.mkv'
+        shutil.copyfile(self.source, source)
+        tags = self.folder / 'tags.xml'
+        tags.write_text(
+            '<Tags><Tag><Targets><EditionUID>503</EditionUID></Targets><Simple><Name>TITLE</Name>'
+            '<String>Edition title</String></Simple></Tag><Tag><Targets><ChapterUID>111</ChapterUID>'
+            '<ChapterUID>112</ChapterUID></Targets><Simple><Name>ARTIST</Name><String>Two</String><Simple>'
+            '<Name>SORT_WITH</Name><String>Chapters</String></Simple></Simple></Tag></Tags>', encoding='utf-8')
+        fixtures.run(fixtures.TOOLS['mkvpropedit'], '--quiet', source, '--tags', f'all:{tags}')
+        output = self.remux(source=source)
+        self.assertEqual(matroska_keep.differences(source, output), UNWRITABLE)
+
+    def test_added_subtitles_and_lyrics_leave_the_source_tracks_whole(self):
+        # An attached font before an added track used to stop the job (#99).
+        lyrics = self.folder / 'words.lrc'
+        lyrics.write_text('[00:00.50]Hello\n[00:01.50]There\n', encoding='utf-8')
+        output = self.remux(lyrics=(lyrics, 'eng'), mkv_subtitle_codec='ass')
+        self.assertEqual(self.asked, UNWRITABLE)
+        tracks = matroska_details.tracks(matroska_details.read(output))
+        self.assertEqual(len(tracks), 7)
+        self.assertEqual(matroska_details.get(tracks[5], 'LanguageBCP47'), 'sr-Latn')
+
+    def test_reordered_and_left_out_tracks_keep_their_tags(self):
+        output = self.remux(exclude_subtitles=True)
+        self.assertEqual(self.asked, UNWRITABLE[1:])
+        document = matroska_details.read(output)
+        aimed = [value for _, _, targets, _ in matroska_keep._tag_entries(document)
+                 for kind, value in targets if kind == 'TagTrackUID']
+        self.assertNotIn(fixtures.TRACK_UIDS[4], aimed)
+        self.assertIn(fixtures.TRACK_UIDS[0], aimed)
+        ordered = self.remux('ordered.mkv', track_order=[1, 0, 3, 2, 4, 5, 6, 7])
+        identifiers = [matroska_details.get(track, 'TrackUID')
+                       for track in matroska_details.tracks(matroska_details.read(ordered))]
+        self.assertEqual(identifiers, [1002, 1001, 1004, 1003, 1005])
+
+    @unittest.skipUnless(fixtures.has_encoder('aac_at'), 'The Apple AAC encoder is missing')
+    def test_an_added_sound_copy_keeps_the_original_and_takes_its_tags(self):
+        with patch.dict('os.environ', MEEDYA_AAC_ENCODER='aac_at'):
+            worker.available_aac_encoder.cache_clear()
+            self.addCleanup(worker.available_aac_encoder.cache_clear)
+            source = self.folder / 'plain.mkv'
+            # Without compressed subtitles, which a reduced FFmpeg build may not read.
+            fixtures.run(fixtures.TOOLS['mkvmerge'], '--quiet', '-o', source, '--compression', '4:none',
+                         self.source)
+            worker.detail_approval.update(accepted=set(), confirm=lambda names: True)
+            output = self.remux(source=source, aac_actions={3: 'add'})
+        document = matroska_details.read(output)
+        tracks = matroska_details.tracks(document)
+        self.assertEqual(len(tracks), 6)
+        companion = matroska_details.get(tracks[4], 'TrackUID')
+        self.assertEqual(matroska_details.get(tracks[4], 'LanguageBCP47'), 'pt-BR')
+        entries = [matroska_details.get(entry, 'TagString')
+                   for _, _, targets, entry in matroska_keep._tag_entries(document)
+                   if ('TagTrackUID', companion) in targets]
+        self.assertIn('About track 4', entries)
+
+    def test_a_plain_copy_of_a_3d_matroska_file_keeps_everything(self):
+        source = self.folder / 'rich.mk3d'
+        shutil.copyfile(self.source, source)
+        output = self.folder / 'plain.mkv'
+        worker.copy_plain(source, output, lambda _: None)
+        self.assertEqual(self.asked, UNWRITABLE)
+
+    def package(self, fields=(), **changes):
+        tools = worker.matroska_package_tools()
+        record = worker.library.from_embedded(self.source, worker.probe, tools[1])
+        record.update(changes)
+        target = self.folder / 'package'
+        worker.library.package(self.source, target, record, worker.probe, {}, matroska_tools=tools,
+                               edited_fields=set(fields))
+        return record, matroska_details.read(target / self.source.name)
+
+    def test_a_library_package_keeps_titles_nobody_changed(self):
+        record, document = self.package()
+        # FFprobe reports the title of one chapter set as the file's own.
+        self.assertEqual(record['title'], 'Tag title')
+        self.assertEqual(matroska_details.get(document[matroska_details.INFO], 'Title'), 'Segment title')
+
+    def test_a_new_title_changes_both_titles_and_nothing_else(self):
+        _, document = self.package({'title'}, title='New title')
+        self.assertEqual(matroska_details.get(document[matroska_details.INFO], 'Title'), 'New title')
+        found = [(targets, matroska_details.get(entry, 'TagString'))
+                 for _, _, targets, entry in matroska_keep._tag_entries(document)
+                 if matroska_details.get(entry, 'TagName') == 'TITLE']
+        self.assertIn(((), 'New title'), found)
+        self.assertIn(((('TagEditionUID', 503),), 'The reordered edition'), found)
+
+    def test_a_package_that_drops_a_tag_is_not_saved(self):
+        write = worker.library.write_matroska
+
+        def damaged(path, *arguments, **options):
+            result = write(path, *arguments, **options)
+            fixtures.run(fixtures.TOOLS['mkvpropedit'], '--quiet', path, '--tags', 'track:1:')
+            return result
+
+        with patch.object(worker.library, 'write_matroska', damaged), \
+                self.assertRaisesRegex(ValueError, 'would not keep: the COMMENT tag about a track'):
+            self.package()
+
+
+@unittest.skipIf(fixtures.MISSING, 'FFmpeg or MKVToolNix is missing')
+class MatroskaReaderTests(unittest.TestCase):
+    def test_a_file_cut_short_in_its_last_cluster_is_still_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            whole = Path(folder) / 'whole.mkv'
+            fixtures.run(fixtures.TOOLS['ffmpeg'], '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=d=2',
+                         '-c:a', 'pcm_s16le', whole)
+            short = Path(folder) / 'short.mkv'
+            data = whole.read_bytes()
+            short.write_bytes(data[:len(data) // 2])
+            self.assertEqual(len(matroska_details.tracks(matroska_details.read(short))), 1)
+            matroska_details.blocks(short)
+
+
+if __name__ == '__main__':
+    unittest.main()
