@@ -102,5 +102,49 @@ class PcmRemuxTests(GeneratedFileTests):
                 self.assertTrue(output.is_file())
 
 
+class HearingImpairedFlagTests(unittest.TestCase):
+    def movie(self, container, brand=None, **flags):
+        track = {'index': 0, 'codec_type': 'subtitle', 'codec_name': 'mov_text', 'disposition': flags}
+        return {'format': {'format_name': container, 'tags': {'major_brand': brand} if brand else {}},
+                'streams': [track]}
+
+    def test_captions_counts_as_hearing_impaired_only_where_the_container_says_so(self):
+        mkv = self.movie('matroska,webm', hearing_impaired=1, captions=0)
+        mp4 = self.movie('mov,mp4', 'isom', hearing_impaired=1, captions=1)
+        mov = self.movie('mov,mp4', 'qt  ', hearing_impaired=1, captions=0)
+        for before, after in ((mkv, mp4), (mp4, mkv), (mp4, mov), (mov, mp4)):
+            worker.verify_metadata(before, after)
+
+    def test_other_flag_changes_still_fail(self):
+        cases = (
+            (self.movie('matroska,webm', hearing_impaired=1, captions=0),
+             self.movie('mov,mp4', 'isom', hearing_impaired=0, captions=1)),
+            (self.movie('matroska,webm', hearing_impaired=0, captions=0),
+             self.movie('mov,mp4', 'isom', hearing_impaired=1, captions=1)),
+            (self.movie('matroska,webm', hearing_impaired=1, captions=0, forced=1),
+             self.movie('mov,mp4', 'isom', hearing_impaired=1, captions=1, forced=0)),
+            (self.movie('mov,mp4', 'isom', hearing_impaired=1, captions=1),
+             self.movie('mov,mp4', 'isom', hearing_impaired=1, captions=0)),
+        )
+        for before, after in cases:
+            with self.assertRaisesRegex(RuntimeError, 'disposition'):
+                worker.verify_metadata(before, after)
+
+
+class HearingImpairedRemuxTests(GeneratedFileTests):
+    def test_marked_subtitle_survives_mp4_and_mov(self):
+        words = self.folder / 'words.srt'
+        words.write_text('1\n00:00:00,200 --> 00:00:00,800\n[door slams]\n', encoding='utf-8')
+        source = self.make('marked.mkv', *VIDEO, *SOUND, '-i', words, *PICTURE, '-c:a', 'aac', '-c:s', 'srt',
+                           '-disposition:s:0', 'forced+hearing_impaired', '-metadata:s:s:0', 'language=eng')
+        first = self.folder / 'first.mp4'
+        worker.remux(source, first, lambda _: None)
+        for name, origin in (('second.mov', first), ('third.mp4', self.folder / 'second.mov')):
+            output = self.folder / name
+            worker.remux(origin, output, lambda _: None)
+            flags = worker.probe(output)['streams'][2]['disposition']
+            self.assertEqual((flags['hearing_impaired'], flags['forced']), (1, 1), name)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -309,6 +309,22 @@ def side_data_key(items):
     return sorted(json.dumps(item, sort_keys=True, default=str) for item in items)
 
 
+# MP4's one "caption" role is read back as both hearing impaired and captions, while MKV and MOV
+# record only hearing impaired. On a subtitle already marked hearing impaired the two say the same.
+def comparable_disposition(source, output, after_format):
+    old, new = source.get('disposition'), output.get('disposition')
+    if (source.get('codec_type') != 'subtitle' or not old or not new
+            or not old.get('hearing_impaired') or not new.get('hearing_impaired')):
+        return old, new
+    names = after_format.get('format_name', '').split(',')
+    quicktime = after_format.get('tags', {}).get('major_brand', '').strip() == 'qt'
+    gained = new.get('captions') and not old.get('captions') and 'mp4' in names and not quicktime
+    lost = old.get('captions') and not new.get('captions') and ('matroska' in names or quicktime)
+    if gained or lost:
+        return dict(old, captions=0), dict(new, captions=0)
+    return old, new
+
+
 # Compare expected and written tracks before publication, including playback-affecting fields.
 def verify_metadata(before, after, verify_fallbacks_separately=False):
     old, new = before['streams'], after['streams']
@@ -348,7 +364,10 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
                     and output.get(field) in (None, 'unknown')
                     and source.get(field) == {1: 'mono', 2: 'stereo'}.get(output.get('channels'))):
                 continue
-            if source.get(field) != output.get(field):
+            expected_value, found_value = source.get(field), output.get(field)
+            if field == 'disposition':
+                expected_value, found_value = comparable_disposition(source, output, after['format'])
+            if expected_value != found_value:
                 raise RuntimeError(f'{prefix} changed its {field.replace("_", " ")}.')
         tags = user_tags(output)
         for name, value in user_tags(source).items():
