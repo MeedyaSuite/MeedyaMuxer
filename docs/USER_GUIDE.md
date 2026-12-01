@@ -204,6 +204,8 @@ The device, lens, location, date and other recording details are kept for QuickT
 
 Ordinary tags such as the title, artist, comment and release date, and the tags a library package adds, are kept the same way. MOV, MP4 and M4A copies hold them as the source did. An MKV remux writes them as tags; one that MKV software has no usual name for gets a name starting with “quicktime_”. A value that is neither text nor a number cannot be written to MKV, so the app asks about it.
 
+MP4 and MOV can state a file's creation date twice. MKV holds one: a second, different date, or one naming a time zone, is kept as a tag named quicktime_creation_time. Each track's own creation date goes back in place when an MKV is remuxed to MP4 or MOV again.
+
 ### Apple spatial audio and spatial video
 
 A recording with Apple spatial audio can go to MOV or MP4 as a complete copy, or to M4A for the sound only. Other formats are refused because the sound would not play. Spatial video keeps both views in MOV or MP4. Apple Immersive Video and the studio format ASAF are not supported.

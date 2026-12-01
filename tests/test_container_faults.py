@@ -660,3 +660,78 @@ class OrdinaryTagTests(GeneratedFileTests):
                     output = self.folder / f'tagged-{extension[1:]}-copy{second}'
                     worker.remux(packaged, output, lambda _: None)
                     self.assertTrue(output.is_file())
+
+
+class CreationDateTests(GeneratedFileTests):
+    """A creation date held twice by MP4 or MOV must become one date in MKV, and come back."""
+    WHEN = '2019-03-04T05:06:07.000000Z'
+
+    def dated(self, name, value='2019-03-04T05:06:07Z', *flags):
+        return self.make(name, *VIDEO, *SOUND, *PICTURE, '-c:a', 'aac', '-metadata', f'creation_time={value}',
+                         *flags)
+
+    def tags(self, path):
+        return {key.lower(): value for key, value in worker.probe(path)['format'].get('tags', {}).items()}
+
+    def test_round_trips_keep_the_date_of_the_file_and_its_tracks(self):
+        source = self.dated('dated.mkv')
+        for position, extension in enumerate(('.mp4', '.mkv', '.mp4', '.mov', '.mkv', '.mov', '.mkv')):
+            output = self.folder / f'step{position}{extension}'
+            worker.remux(source, output, lambda _: None)
+            self.assertEqual(worker.recording_details.moments(self.tags(output)['creation_time']),
+                             worker.recording_details.moments(self.WHEN), output.name)
+            for stream in worker.probe(output)['streams']:
+                tags = worker.user_tags(stream)
+                if position:
+                    key = 'source_creation_time' if extension == '.mkv' else 'creation_time'
+                    self.assertEqual(tags.get(key), self.WHEN, (output.name, stream['index']))
+            source = output
+
+    def test_a_track_keeps_its_own_date(self):
+        source = self.dated('draft.mp4')
+        with source.open('rb') as file:
+            _, _, movie = worker.library.mp4_movie_index(file)
+        numbers = [worker.library.mp4_track_header(list(worker.library.atoms(value)))[0]
+                   for kind, value in movie if kind == b'trak']
+        own = '2001-02-03T04:05:06.000000Z'
+        worker.library.write_mp4_track_dates(source, {numbers[1]: worker.library.mp4_time(own)})
+        for position, extension in enumerate(('.mkv', '.mp4')):
+            output = self.folder / f'own{position}{extension}'
+            worker.remux(source, output, lambda _: None)
+            source = output
+        self.assertEqual([worker.user_tags(stream)['creation_time'] for stream in worker.probe(output)['streams']],
+                         [self.WHEN, own])
+
+    def test_a_second_date_or_a_time_zone_is_kept(self):
+        for value in ('2019-03-04T06:06:07+0100', '2020-01-02T03:04:05Z'):
+            with self.subTest(value=value):
+                draft = self.dated(f'keyed-{value[:4]}.mp4', value, '-movflags', 'use_metadata_tags')
+                data = bytearray(draft.read_bytes())
+                # Give the movie header the first moment, leaving the keyed date as written.
+                at = data.index(b'mvhd') + 8
+                data[at:at + 4] = struct.pack('>I', worker.library.mp4_time(self.WHEN))
+                draft.write_bytes(data)
+                output = self.folder / f'{draft.stem}.mkv'
+                worker.remux(draft, output, lambda _: None)
+                self.assertEqual(self.tags(output)['creation_time'], self.WHEN)
+                self.assertEqual(self.tags(output)['quicktime_creation_time'], value)
+
+    def test_losing_a_date_is_still_caught(self):
+        def movie(**tags):
+            return {'format': {'format_name': 'matroska,webm', 'tags': tags}, 'streams': []}
+
+        both = movie(creation_time=f'{self.WHEN};2020-01-02T03:04:05Z')
+        for after in (movie(), movie(creation_time=self.WHEN),
+                      movie(creation_time='2021-01-01T00:00:00.000000Z')):
+            with self.assertRaisesRegex(RuntimeError, 'creation_time'):
+                worker.verify_metadata(both, after)
+        worker.verify_metadata(movie(creation_time=f'{self.WHEN};{self.WHEN}'), movie(creation_time=self.WHEN))
+        zoned = movie(creation_time=f'{self.WHEN};2019-03-04T06:06:07+0100')
+        with self.assertRaisesRegex(RuntimeError, 'creation_time'):
+            worker.verify_metadata(zoned, movie(creation_time=self.WHEN))
+
+    def test_one_moment_written_two_ways_still_dates_a_join(self):
+        value = f'{self.WHEN};2019-03-04T05:06:07Z'
+        self.assertEqual(worker.recorded_date({'format': {'tags': {'creation_time': value}}}),
+                         '2019-03-04T05:06:07Z')
+

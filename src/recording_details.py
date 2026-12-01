@@ -9,6 +9,7 @@ outputs, what can be kept as text tags is checked, and everything else is named 
 """
 import hashlib
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import shutil
@@ -282,6 +283,65 @@ def program_tags(path):
     return named[0] if len(named) == 1 else {}
 
 
+# A second date or time zone of the file's creation, which a creation date tag has no room for.
+OTHER_DATES = 'quicktime_creation_time'
+
+
+def instant(text):
+    """The moment a date tag names, or the text itself when it is not a date."""
+    try:
+        when = datetime.fromisoformat(text.strip().replace('Z', '+00:00'))
+    except ValueError:
+        return text
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _states_zone(text):
+    """Whether a date names a time zone other than UTC, which writing it again as UTC would drop."""
+    when = instant(text)
+    return not isinstance(when, str) and bool(when.utcoffset())
+
+
+def moments(value):
+    """Every different moment in a creation date tag. FFmpeg joins the places a file states it with semicolons."""
+    return {instant(part) for part in (value or '').split(';') if part}
+
+
+def dates_kept(source, written, other=None):
+    """Whether a copy states the same creation moments as its source, and every time zone it named."""
+    held = ';'.join(value for value in (written, other) if value)
+    return (bool(written) and moments(held) == moments(source)
+            and all(part in held.split(';') for part in source.split(';') if _states_zone(part)))
+
+
+def date_options(value):
+    """FFmpeg options that write a creation date stated more than once as one date.
+
+    Other outputs hold one. The same moment stated twice needs no second copy. A different moment, or a
+    time zone, is kept under a name of its own.
+    """
+    parts = [part for part in (value or '').split(';') if part]
+    if len(parts) < 2:
+        return []
+    first = parts[0]
+    others = dict.fromkeys(part for part in parts[1:]
+                           if part != first and (instant(part) != instant(first) or _states_zone(part)))
+    options = ['-metadata', f'creation_time={first}']
+    if others:
+        options += ['-metadata', f'{OTHER_DATES}={";".join(others)}']
+    return options
+
+
+def creation_date_options(source, extension):
+    if extension in EXACT_OUTPUTS or not applies(source):
+        return []
+    result = subprocess.run((_ffprobe(), '-v', 'error', '-show_entries', 'format_tags=creation_time', '-of', 'json',
+                             str(source)), capture_output=True, text=True)
+    if result.returncode:
+        return []
+    return date_options(json.loads(result.stdout).get('format', {}).get('tags', {}).get('creation_time'))
+
+
 def with_program_tags(command, source, extension):
     """The FFmpeg command, also writing the channel's names as tags of the new file."""
     tags = program_tags(source)
@@ -294,7 +354,8 @@ def with_program_tags(command, source, extension):
             # The new file states its own kind. The source's must not be copied in beside it.
             extra += [option for key in ('major_brand', 'minor_version', 'compatible_brands')
                       for option in ('-metadata', f'{key}=')]
-    return [*command[:-1], *extra, *tag_options(source, extension), *without_cover_record(source), command[-1]]
+    return [*command[:-1], *extra, *tag_options(source, extension), *creation_date_options(source, extension),
+            *without_cover_record(source), command[-1]]
 
 
 def has_keyed_tags(source):
@@ -520,8 +581,8 @@ def lost(source, output, title=None, cover=None, packaged=None):
             if title is not None and place == 'movie' and key in TITLE_KEYS and title in held.get('title', set()):
                 continue
             if key == CREATED:
-                expected = original.get('creation_time')
-                if expected and not expected & held.get('creation_time', set()):
+                expected = moments(';'.join(original.get('creation_time', ())))
+                if expected and not expected & moments(';'.join(held.get('creation_time', ()))):
                     names.add(CREATED)
                 continue
             key = key.removeprefix(USER_TEXT) if place == 'movie' else key

@@ -8,7 +8,7 @@ import base64
 import csv
 import hashlib
 import gzip
-from datetime import date
+from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 import json
 import os
@@ -509,6 +509,50 @@ def write_mp4_track_properties(path, updates):
         else:
             file.seek(offset + 4)
             file.write(b'free')
+
+
+# A date as MP4 and MOV count it, in seconds from 1904, or None when they cannot hold it.
+def mp4_time(text):
+    try:
+        when = datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if not when.tzinfo:
+        when = when.replace(tzinfo=timezone.utc)
+    seconds = (when - datetime(1904, 1, 1, tzinfo=timezone.utc)).total_seconds()
+    # A fraction of a second has no place here.
+    return int(seconds) if 0 < seconds <= 0xffffffff and seconds == int(seconds) else None
+
+
+# Set the creation date of chosen tracks, given by their number, without moving anything.
+def write_mp4_track_dates(path, dates):
+    def header(value, when):
+        return value[:4] + struct.pack('>Q' if value[0] else '>I', when) + value[12 if value[0] else 8:]
+
+    with Path(path).open('r+b') as file:
+        offset, _, movie = mp4_movie_index(file)
+        for position, (kind, value) in enumerate(movie):
+            if kind != b'trak':
+                continue
+            children = list(atoms(value))
+            top = dict(children)[b'tkhd']
+            when = dates.get(struct.unpack_from('>I', top, 20 if top[0] == 1 else 12)[0])
+            if when is None:
+                continue
+            changed = []
+            for child, payload in children:
+                if child == b'tkhd':
+                    payload = header(payload, when)
+                elif child == b'mdia':
+                    payload = encode_boxes((k, header(v, when) if k == b'mdhd' else v) for k, v in atoms(payload))
+                changed.append((child, payload))
+            movie[position] = kind, encode_boxes(changed)
+        updated = box(b'moov', encode_boxes(movie))
+        file.seek(offset)
+        if struct.unpack('>I', file.read(4))[0] != len(updated):
+            raise ValueError('Writing the track dates changed the movie index size.')
+        file.seek(offset)
+        file.write(updated)
 
 
 # Read track IDs and native flags from MKVToolNix JSON.

@@ -430,8 +430,9 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
         # Matroska tag names hold no spaces, so FFmpeg writes an underscore for each.
         if written is None and matroska:
             written = output_tags.get(key.replace(' ', '_'))
-        # MP4 may report the same creation time from both the movie header and mdta.
-        if key == 'creation_time' and written and set(value.split(';')) == set(written.split(';')):
+        # MP4 may report the same creation time from both the movie header and mdta. MKV holds it once.
+        if key == 'creation_time' and recording_details.dates_kept(
+                value, written, output_tags.get(recording_details.OTHER_DATES)):
             continue
         if written != value:
             raise RuntimeError(f'File metadata field {key} did not survive.')
@@ -1557,6 +1558,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', chapter_input,
                         '-map_metadata', '0', '-c', 'copy'))
         command.extend(recording_details.tag_options(source, extension))
+        if extension == '.mkv':
+            command.extend(recording_details.date_options(user_tags(before['format']).get('creation_time')))
         command.extend(recording_details.without_cover_record(source))
         if extension in QUICKTIME_EXTENSIONS:
             # The selected muxer writes ftyp. Do not duplicate the source brand in mdta.
@@ -1568,6 +1571,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         expected = deepcopy(before)
         expected['streams'] = []
         audio_start_edits = {}
+        track_dates = {}
         if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv'):
             segment_title = stereo_video.mkv_segment_title(source)
             if segment_title and segment_title != user_tags(before['format']).get('title'):
@@ -1603,6 +1607,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if mode:
                     command.extend((f'-metadata:s:{index}', f'stereo_mode={mode}'))
             predicted['index'] = index
+            if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv'):
+                # A track's creation date, which MKV could only hold as an ordinary tag, goes back to its place.
+                tags = user_tags(predicted)
+                kept = tags.get('source_creation_time')
+                if kept and tags.get('creation_time', kept) == kept and library.mp4_time(kept) is not None:
+                    track_dates[index] = library.mp4_time(kept)
+                    del tags['source_creation_time']
+                    predicted['tags'] = dict(tags, creation_time=kept)
             if extension in QUICKTIME_EXTENSIONS and stream.get('codec_name') in {'subrip', 'ass', 'ssa'}:
                 predicted['codec_name'] = 'mov_text'
                 command.extend((f'-c:{index}', 'mov_text'))
@@ -1885,6 +1897,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         # The MP4 muxer enables the first subtitle when none is explicitly enabled.
         if extension in QUICKTIME_EXTENSIONS and subtitles and not any(s['disposition']['default'] for s in subtitles):
             subtitles[0]['disposition']['default'] = 1
+        if track_dates:
+            staged = probe(partial)['streams']
+            library.write_mp4_track_dates(partial, {int(staged[index]['id'], 0): when
+                                                    for index, when in track_dates.items()})
         if restore_stereo:
             staged = probe(partial)['streams']
             ids = {int(original['id'], 0): int(staged[index]['id'], 0)
@@ -8631,16 +8647,10 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None):
 
 # The date a file says it was made, in the form MKVToolNix takes. None when it has none or disagrees with itself.
 def recorded_date(movie):
-    values = set(user_tags(movie.get('format', {})).get('creation_time', '').split(';'))
-    if len(values) != 1:
+    values = recording_details.moments(user_tags(movie.get('format', {})).get('creation_time', ''))
+    if len(values) != 1 or isinstance(when := next(iter(values)), str):
         return None
-    try:
-        when = datetime.fromisoformat(next(iter(values)).replace('Z', '+00:00'))
-    except ValueError:
-        return None
-    if when.tzinfo:
-        when = when.astimezone(timezone.utc)
-    return when.strftime('%Y-%m-%dT%H:%M:%SZ')
+    return when.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 # Find MKVToolNix, which can read and write every Matroska chapter field. FFmpeg cannot.
