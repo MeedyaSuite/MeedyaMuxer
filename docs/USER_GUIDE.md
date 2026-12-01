@@ -112,7 +112,6 @@ AAC and most other compressed sound needs a short start-up stretch before the fi
 - **MP4** and **MOV** joins with **AC-3** (Dolby Digital) sound are not edited. The file is saved only if every section's sound stays less than half a picture from its pictures, counting that Apple players play AC-3 about 6 thousandths of a second early (they do so in the source clips too). Joins of whole clips usually pass. Joins of trimmed sections often drift further and are then not saved; choose **MKV**. Checking such a join reads all of its sound once, which adds some time.
 - **MP4** and **MOV** joins of two or more sections with other sound (such as Dolby Digital Plus, MP3, DTS or PCM) are not saved yet, because the app cannot yet check how far such sound would drift. It says so; choose **MKV**.
 - Subtitles and chapters in an MP4 or MOV join are moved with their pictures, in both chapter lists the file holds, and checked. One that would fall wholly in a gap where nothing is shown is left out.
-- An MP4 or MOV join of clips with chapters can still stop with a message about chapter timing. This happens when a chapter ends before the next one starts on the joined timeline, which is usual when the clips have sound. Nothing is saved; choose **MKV**.
 - When the app cannot write and check the edit lists, it saves the file without them only if the sound stays less than half a picture out of step, and says so in the Run Log. Otherwise it saves nothing and asks you to choose **MKV**.
 - Other sound with a start-up stretch, such as MP3 or Opus, may start a few milliseconds late at a cut. The Run Log says so.
 
@@ -121,6 +120,10 @@ HEVC video is sometimes copied once more first, so that every keyframe carries t
 ### Chapters
 
 Chapters from every clip are kept and moved to their new times. MP4 and MOV hold a plain list, so the app asks before simplifying a more detailed one.
+
+MP4 and MOV also cannot hold a gap between one chapter and the next, in a remux or a join. A chapter before a gap then ends where the next one starts, and the Run Log names it and the length of the gap. Small gaps are usual in joins, where a clip's sound runs slightly past its last chapter. Chapter names and starts are kept. Choose **MKV** to keep the gaps. Apple players show the last chapter as running to the end of the file, even where the file says it ends sooner.
+
+An MP4 or MOV job still stops, and saves nothing, when a chapter runs past the start of the next one. A remux to MP4 or MOV also stops when the first chapter starts a second or more into the file.
 
 ### Dates
 

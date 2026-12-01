@@ -10,6 +10,7 @@
 // PREFIX.pcm: the first sound track, mono 16-bit at the track's own rate.
 // PREFIX.blocks: for each decoded block of sound, its time and its number of samples, so that sound
 // can be placed where the file says it belongs.
+// PREFIX.chapters: every chapter AVFoundation reads: its start, its end and its name, with tabs between.
 // PREFIX.meta: every whole-file tag AVFoundation reads, as identifier, tab, value, and the recording
 // date it reports, as creationDate, tab, seconds since 1970.
 //   applecheck --tag IN OUT mov|mp4
@@ -72,6 +73,21 @@ func tags(_ asset: AVURLAsset) async throws -> String {
     return lines
 }
 
+func chapters(_ asset: AVURLAsset) async throws -> String {
+    var languages = try await asset.load(.availableChapterLocales).map { $0.identifier }
+    languages += Locale.preferredLanguages + ["und"]
+    var lines = ""
+    for group in try await asset.loadChapterMetadataGroups(bestMatchingPreferredLanguages: languages) {
+        var name = ""
+        for item in AVMetadataItem.metadataItems(from: group.items, filteredByIdentifier: .commonIdentifierTitle) {
+            if let value = try? await item.load(.stringValue) { name = value; break }
+        }
+        lines += String(format: "%.6f\t%.6f\t", group.timeRange.start.seconds, group.timeRange.end.seconds)
+            + name + "\n"
+    }
+    return lines
+}
+
 @main struct Dump {
     static func main() async {
         let args = CommandLine.arguments
@@ -84,6 +100,7 @@ func tags(_ asset: AVURLAsset) async throws -> String {
         let asset = AVURLAsset(url: URL(fileURLWithPath: args[1]))
         do {
             try await tags(asset).write(toFile: args[2] + ".meta", atomically: true, encoding: .utf8)
+            try await chapters(asset).write(toFile: args[2] + ".chapters", atomically: true, encoding: .utf8)
             if let track = try await asset.loadTracks(withMediaType: .video).first {
                 let reader = try AVAssetReader(asset: asset)
                 let output = AVAssetReaderTrackOutput(track: track, outputSettings: [

@@ -2,6 +2,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """Regression tests with small generated files. Each is skipped when its media tools are missing."""
+from fractions import Fraction
 import io
 from pathlib import Path
 import shutil
@@ -13,6 +14,9 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apple_check
+import media_fixtures as media
 import remux_helper as worker
 
 FFMPEG = shutil.which('ffmpeg') and shutil.which('ffprobe')
@@ -573,6 +577,84 @@ class SegmentTitleTests(GeneratedFileTests):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ChapterGapTests(unittest.TestCase):
+    def chapters(self, *times):
+        return [{'start_time': str(start), 'end_time': str(end), 'tags': {'title': f'T{number}'}}
+                for number, (start, end) in enumerate(times, 1)]
+
+    def test_only_an_end_before_the_next_start_moves(self):
+        # A gap, ends that meet, an overlap, a gap within the checks' allowance, and the last chapter.
+        chapters = self.chapters((0, 1), (2, 3), (3, 5), (4, '5.999'), (6, 7))
+        changed = worker.close_chapter_gaps(chapters)
+        self.assertEqual([(c['start_time'], c['end_time']) for c in chapters],
+                         [('0', '2'), ('2', '3'), ('3', '5'), ('4', '6'), ('6', '7')])
+        self.assertEqual(changed, [(1, 'T1', Fraction(1))])
+
+
+@unittest.skipUnless(apple_check.SWIFTC, 'swiftc is not installed')
+class ChapterGapRemuxTests(GeneratedFileTests):
+    """MP4 and MOV end each chapter where the next starts (#81). Anything else that differs still stops the job."""
+
+    CHAPTERS = [(0, 1000, 'a'), (2000, 2500, 'b'), (3000, 4000, 'c')]
+    CLOSED = [(0, 2, 'a'), (2, 3, 'b'), (3, 4, 'c')]
+
+    def source(self):
+        base = media.make_clip(self.folder / 'base.mp4')
+        return media.add_text(base, self.folder / 'gaps.mkv', chapters=self.CHAPTERS)
+
+    def remux(self, source, extension):
+        output = self.folder / f'out{extension}'
+        output.unlink(missing_ok=True)
+        said = []
+        with patch('sys.stdout', new_callable=io.StringIO):
+            worker.remux(source, output, said.append)
+        return output, said
+
+    def test_gaps_are_closed_and_reported_and_apple_reads_the_same(self):
+        source = self.source()
+        for extension in ('.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                output, said = self.remux(source, extension)
+                self.assertIn(f'{extension[1:].upper()} cannot hold a gap between chapters, so 2 chapter(s) now end '
+                              'where the next one starts: chapter 1 “a” (a gap of 1.000 s closed); chapter 2 “b” '
+                              '(a gap of 0.500 s closed). Chapter names and starts are kept. Choose MKV to keep the '
+                              'gaps.', said)
+                found = [(float(c['start_time']), float(c['end_time']), c['tags']['title'])
+                         for c in worker.probe(output)['chapters']]
+                self.assertEqual(found, self.CLOSED)
+                self.assertEqual(apple_check.chapters(output), self.CLOSED)
+        output, said = self.remux(source, '.mkv')
+        self.assertFalse([line for line in said if 'gap' in line])
+        self.assertEqual([float(c['end_time']) for c in worker.probe(output)['chapters']], [1, 2.5, 4])
+
+    def test_a_wrong_chapter_in_the_new_file_is_caught(self):
+        source = self.source()
+        real = worker.run
+        faults = {'middle start': [(0, 1000, 'a'), (2500, 2600, 'b'), (3000, 4000, 'c')],
+                  'last start': [(0, 1000, 'a'), (2000, 2500, 'b'), (3100, 4000, 'c')],
+                  'last end': [(0, 1000, 'a'), (2000, 2500, 'b'), (3000, 3800, 'c')],
+                  'name': [(0, 1000, 'a'), (2000, 2500, 'x'), (3000, 4000, 'c')]}
+        for fault, chapters in faults.items():
+            wrong = self.folder / 'wrong.ffmeta'
+            wrong.write_text(';FFMETADATA1\n' + ''.join(
+                f'[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={end}\ntitle={title}\n'
+                for start, end, title in chapters), encoding='utf-8')
+
+            # Make the export write these chapters instead of the source's.
+            def tampered(*command):
+                command = list(command)
+                if '-map_chapters' in command and command[-1].endswith('.mp4'):
+                    command[command.index('-map_chapters') + 1] = str(command.count('-i'))
+                    after = max(at for at, value in enumerate(command) if value == '-i') + 2
+                    command[after:after] = ['-f', 'ffmetadata', '-i', str(wrong)]
+                return real(*command)
+
+            with self.subTest(fault=fault), patch.object(worker, 'run', side_effect=tampered), \
+                    self.assertRaisesRegex(RuntimeError, 'Chapter [123] timing or metadata changed'):
+                self.remux(source, '.mp4')
+            self.assertFalse((self.folder / 'out.mp4').exists())
 
 
 class OrdinaryTagTests(GeneratedFileTests):

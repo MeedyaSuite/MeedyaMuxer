@@ -153,7 +153,7 @@ Each package gives these fields:
 - **Ships alone:** together with P03, P04 and P05. Until P04b is built, do not release: `99d2a22` refuses HEVC 44.1 kHz and every multi-section trimmed MP4 or MOV join, and publishes Apple-AAC joins whose sound is 20 ms early in FFmpeg-based players.
 
 **P05: re-timing text tracks and chapters in MP4 and MOV**
-- **State (1 December 2026):** partly met, not reviewed (R2). Built: 4.5.3, 4.5.4 check 5 and removal of the temporary rule. Met for whole H.264 + AAC clips whose chapters meet on the joined timeline, trimmed clips without sound, and subtitles on trimmed HEVC + AAC clips: times within 1 ms of the plan, planned chapter count, `chpl` rewritten. **Not met** for most joins with chapters and sound, which stop before this step: #81 (chapter end gaps fail the export; planned in P38, and it needs moving earlier) and #125 (a trimmed join's first chapter is planned before the file starts).
+- **State (1 December 2026):** built in `897874c`, with #125 and #81 (brought forward from P38) fixed after it; not reviewed (R2). Built: 4.5.3, 4.5.4 check 5 and removal of the temporary rule. Acceptance met on generated H.264 + AAC clips (MKV sources) into MP4 and MOV, whole and trimmed, with subtitles and chapters: chapter times within 1 ms of the plan, planned chapter count, subtitle times equal to the plan, `chpl` rewritten, and AVFoundation reads the same chapters; trimmed HEVC + AAC with subtitles as before. Still stopping safely: a chapter running past the next one's start. MP4 and MOV clips with chapters are refused as inputs (#43).
 - **Issues:** #45, #65.
 - **Files:** `src/mp4_edits.py`, tests.
 - **Do:** exact-starts 4.5.3, and 4.5.4 check 5. Then remove P04's temporary rule for joins with text tracks or chapters (they go to level 3 until then). Text and chapter times follow the **video** edits; the sound laps of 4.10.5 do not move them.
@@ -587,13 +587,14 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **After:** P36.
 - **Ships alone:** yes.
 
-**P38: joining across picture shapes (MP4 and MOV only), and two remaining faults**
-- **Issues:** E.1 step 14; #81 F7; #86 F12.
+**P38: joining across picture shapes (MP4 and MOV only), and one remaining fault**
+- **State (1 December 2026):** only F7 (#81) is built, brought forward to complete P05 (D-056), not reviewed. The rest is not started.
+- **Issues:** E.1 step 14; #81 F7 (done early); #86 F12.
 - **Do:**
   - E.1 step 14, after P32's Apple check;
-  - F7: note the chapter end gaps instead of failing (D-032);
+  - F7: done early (D-056);
   - F12: investigate FLAC from NUT to MP4, then fix it or refuse it at planning.
-- **Accept:** `a43` + `b169` to MOV with each part's shape kept; F7 and F12 cases.
+- **Accept:** `a43` + `b169` to MOV with each part's shape kept; the F12 case.
 - **Risk:** high (step 14).
 - **Review:** yes, R8.
 - **After:** P32, P37.

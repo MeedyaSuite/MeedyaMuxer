@@ -450,6 +450,23 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
     return new
 
 
+def close_chapter_gaps(chapters):
+    """End each chapter where the next one starts, as an MP4 or MOV file does.
+
+    Changes chapters in place. Starts, names and the last chapter's end stay, and so does an end that runs past
+    the next start. Returns (chapter number, name, seconds added) for each change longer than the checks' own 2 ms allowance.
+    """
+    changed = []
+    for number, (chapter, following) in enumerate(zip(chapters, chapters[1:]), 1):
+        start, end, next_start = (Fraction(value) for value in
+                                  (chapter['start_time'], chapter['end_time'], following['start_time']))
+        if start < end < next_start:
+            chapter['end_time'] = following['start_time']
+            if next_start - end > Fraction(2, 1000):
+                changed.append((number, user_tags(chapter).get('title', ''), next_start - end))
+    return changed
+
+
 # Find timestamp-only chapter labels that can be replaced with readable chapter names.
 def timestamp_chapter_titles(movie):
     names = {}
@@ -1898,6 +1915,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             first = expected['chapters'][0]
             if 0 < Fraction(first['start_time']) < 1:
                 first.update(start_time='0.000000', start=0)
+        chapter_gaps = (close_chapter_gaps(expected.get('chapters', []))
+                        if extension in QUICKTIME_EXTENSIONS else [])
         videos = [stream for stream in expected['streams'] if is_motion_video(stream)]
         # The MP4 muxer enables the first video track when none is marked default. A disabled
         # video track would not play, so that change is expected.
@@ -1988,6 +2007,12 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         if len(expected['streams']) == len(actual['streams']):
             verify_video_signals(source, partial, before, actual, planned, expected)
         tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks)
+        if chapter_gaps:
+            report(f'{extension[1:].upper()} cannot hold a gap between chapters, so {len(chapter_gaps)} chapter(s) '
+                   'now end where the next one starts: '
+                   + '; '.join(f'chapter {number} “{name}” (a gap of {float(gap):.3f} s closed)'
+                               for number, name, gap in chapter_gaps)
+                   + '. Chapter names and starts are kept. Choose MKV to keep the gaps.')
         source_hash, output_hash = packet_hashes(source), packet_hashes(partial)
         reviewed_indices = [written['index'] for written in tracks[len(planned):len(planned) + len(reviewed_inputs)]]
         converted_indices = [tracks[index]['index'] for index in converted_subrip]

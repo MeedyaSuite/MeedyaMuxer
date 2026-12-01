@@ -53,6 +53,17 @@ def decode(path, rate=None):
     return pictures, sound
 
 
+def chapters(path):
+    """The chapters AVFoundation reads, as [(start, end, name)] in seconds."""
+    with tempfile.TemporaryDirectory() as folder:
+        prefix = Path(folder, 'dump')
+        result = subprocess.run((str(tool()), str(path), str(prefix)), capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError(f'AVFoundation could not read {Path(path).name}: {result.stderr.strip()}')
+        return [(float(start), float(end), name) for start, end, name in
+                (line.split('\t', 2) for line in Path(f'{prefix}.chapters').read_text().splitlines())]
+
+
 def tag(source, output):
     """A copy of a file carrying Apple's named camera tags, written by AVFoundation."""
     result = subprocess.run((str(tool()), '--tag', str(source), str(output), Path(output).suffix[1:].lower()),

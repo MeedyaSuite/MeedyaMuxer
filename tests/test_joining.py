@@ -1012,9 +1012,16 @@ class GeneratedJoinTests(unittest.TestCase):
             clips.append(media.add_text(base, self.folder / f'{name}-{number}.mkv', cues, chapters))
         return clips
 
+    def check_apple_chapters(self, output, chapters):
+        found = apple_check.chapters(output)
+        self.assertEqual([name for _, _, name in found], [name for name, _, _ in chapters])
+        for (start, end, _), (_, begin, finish) in zip(found, chapters):
+            self.assertAlmostEqual(start, begin, delta=0.001)
+            self.assertAlmostEqual(end, finish, delta=0.001)
+
     def test_subtitles_and_chapters_follow_their_pictures_in_whole_clips(self):
-        # Each last chapter ends where the next clip starts on the joined MKV, because a gap there is #81.
-        clips = self.text_clips('text', media.H264, True, 4021)
+        # Each clip's sound leaves a gap of about 20 ms between its last chapter and the next clip's first (#81).
+        clips = self.text_clips('text', media.H264, True, 4000)
         cues = [(4 * n + start / 1000, 4 * n + end / 1000) for n in range(3) for start, end in self.CUES]
         chapters = [(f'C{n}.{i}', 4 * n + start, 4 * n + end) for n in range(3)
                     for i, (start, end) in enumerate(((0, 1.5), (1.5, 2.5), (2.5, 4)))]
@@ -1022,20 +1029,48 @@ class GeneratedJoinTests(unittest.TestCase):
             with self.subTest(extension=extension):
                 output, text = self.join(clips, f'text-whole{extension}')
                 self.assertIn('lined up and checked at the start of each of 3 section(s)', text)
+                self.assertIn(f'{extension[1:].upper()} cannot hold a gap between chapters, so 2 chapter(s) now end '
+                              'where the next one starts: chapter 3 “C0.2” (a gap of 0.021 s closed); chapter 6 '
+                              '“C1.2” (a gap of 0.021 s closed).', text)
                 self.check_text(output, cues, chapters)
+                self.check_apple_chapters(output, chapters)
 
     def test_subtitles_and_chapters_follow_their_pictures_in_trimmed_clips(self):
-        # Without sound: a trimmed join with sound and chapters stops before this step (#81 and the issue of a
-        # first chapter that would start before the file does).
-        clips = self.text_clips('silent', media.H264, False, 4000)
+        # With sound, a trimmed join needs both #125 (no chapter before its picture) and #81.
         cues = [(2 * n + start, 2 * n + end) for n in range(3) for start, end in ((0.2, 0.9), (1.1, 1.7))]
         chapters = [(f'C{n}.{i}', 2 * n + start, 2 * n + end) for n in range(3)
                     for i, (start, end) in enumerate(((0, 0.5), (0.5, 1.5), (1.5, 2)))]
-        for extension in ('.mp4', '.mov'):
-            with self.subTest(extension=extension):
-                output, text = self.join(clips, f'text-trim{extension}', [{'start': '1', 'end': '3'}] * 3)
-                self.assertIn('lined up and checked at the start of each of 3 section(s)', text)
-                self.check_text(output, cues, chapters)
+        for sound in (True, False):
+            clips = self.text_clips(f'trimmed-{sound}', media.H264, sound, 4000)
+            for extension in ('.mp4', '.mov'):
+                with self.subTest(sound=sound, extension=extension):
+                    output, text = self.join(clips, f'text-trim-{sound}{extension}',
+                                             [{'start': '1', 'end': '3'}] * 3)
+                    self.assertIn('lined up and checked at the start of each of 3 section(s)', text)
+                    self.assertEqual('cannot hold a gap between chapters' in text, sound)
+                    self.check_text(output, cues, chapters)
+                    self.check_apple_chapters(output, chapters)
+
+    def test_a_wrong_time_in_the_chapter_track_stops_the_join(self):
+        clips = self.text_clips('wrong-track', media.H264, True, 4000)
+        for number, clip in enumerate(clips):
+            # Without subtitles, the only text track in the export is the chapter track.
+            clips[number] = media.add_text(clip.with_name(f'wrong-track-base-{number}.mp4'),
+                                           clip.with_name(f'wrong-chapters-{number}.mkv'),
+                                           chapters=[(0, 1500, 'a'), (1500, 4000, 'b')])
+        real = worker.mp4_edits.retime_text_track
+
+        def late(*arguments):
+            timing = real(*arguments)
+            durations = [each for count, each in timing['runs'] for _ in range(count)]
+            shift = timing['rate'] // 100
+            durations[0] += shift
+            durations[1] -= shift
+            return dict(timing, runs=[(1, each) for each in durations])
+
+        with patch.object(worker.mp4_edits, 'retime_text_track', side_effect=late):
+            reason = self.refused(clips, 'wrong-track.mp4')
+        self.assertIn('the chapters are not where the pictures moved them', reason)
 
     def test_subtitles_follow_trimmed_hevc_sections_with_sound(self):
         clips = self.text_clips('hevc-text', media.HEVC, True, None)
@@ -1087,7 +1122,7 @@ class GeneratedJoinTests(unittest.TestCase):
                 self.assertGreaterEqual(Fraction(worker.join_probe(output)['chapters'][0]['start_time']), 0)
 
     def test_chapters_that_cannot_be_checked_fall_back_to_the_plain_export(self):
-        clips = self.text_clips('refused', media.H264, True, 4021)
+        clips = self.text_clips('refused', media.H264, True, 4000)
         with patch.object(worker.mp4_edits, 'retime_nero', side_effect=lambda box, moved: box):
             reason = self.refused(clips, 'refused.mp4')
         self.assertIn('the chapter list in the movie is not where the pictures moved it', reason)
