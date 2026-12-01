@@ -84,3 +84,4 @@ machine-detectable:
 | [D-039](039-in-app-help-for-all-functions.md) | 2026-12-01 | The app carries usage guides for all its functions | in force |
 | [D-040](040-three-cut-methods.md) | 2026-12-01 | Each trimmed cut uses one of three methods | in force |
 | [D-041](041-save-to-any-drive.md) | 2026-12-01 | Saving works on every kind of drive | in force |
+| [D-042](042-hidden-lead-in-support-across-the-suite.md) | 2026-12-01 | MeedyaPlayer and MeedyaConverter must fully support hidden lead-in frames | in force |
