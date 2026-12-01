@@ -1206,6 +1206,8 @@ def from_matroska(path, probe, extract=None):
         target, _, name = key.partition('/')
         if target in {'MOVIE', 'EPISODE'} and name:
             tags[name] = value
+    if extract:
+        _whole_file_values(tags, matroska_tags(path, extract), path)
     record = {'type': 'movie', 'title': tags.get('TITLE') or path.stem, 'date': '', 'ids': {}}
     for field, name in MATROSKA_FIELDS.items():
         if field == 'title':
@@ -1241,6 +1243,38 @@ def from_matroska(path, probe, extract=None):
     return record
 
 
+def _whole_file_values(tags, document, path):
+    """Take out of FFprobe's tags what it took from tags about one chapter set, chapter or attached file.
+
+    FFprobe reports some of those as the whole file's own, so each such name gets the value the file's own
+    tags give it, or none.
+    """
+    aimed, own = set(), {}
+    for tag in document.findall('Tag'):
+        targets = tag.find('Targets')
+        names = [(simple.findtext('Name', '').upper(), simple.findtext('String'))
+                 for simple in tag.findall('Simple')]
+        if targets is not None and any(targets.find(kind) is not None
+                                       for kind in ('EditionUID', 'ChapterUID', 'AttachmentUID')):
+            aimed.update(name for name, _ in names)
+        elif matroska_tag_level(tag) == '50':
+            for name, text in names:
+                if text:
+                    own.setdefault(name, text)
+    for name in aimed:
+        value = own.get(name) or (stereo_video().mkv_segment_title(path) if name == 'TITLE' else None)
+        if value:
+            tags[name] = value
+        else:
+            tags.pop(name, None)
+
+
+# Imported when first needed, because that module reads MP4 files with the functions here.
+def stereo_video():
+    import video_preservation
+    return video_preservation
+
+
 # Identify global Matroska tag scopes without mixing them with track-specific tags.
 def matroska_tag_level(tag):
     targets = tag.find('Targets')
@@ -1255,6 +1289,12 @@ def matroska_tag_level(tag):
 def matroska_tags(path, extract):
     result = subprocess.run([extract, str(path), 'tags'], check=True, capture_output=True)
     return ET.fromstring(result.stdout) if result.stdout.strip() else ET.Element('Tags')
+
+
+# A tag entry with no language of its own and nothing inside it, which a saved field may replace.
+def _plain_entry(simple):
+    return (simple.findtext('TagLanguage', 'und') == 'und' and simple.findtext('TagLanguageIETF', 'und') == 'und'
+            and not simple.findall('Simple'))
 
 
 MKV_TRACK_TEXT_TAGS = {'track_description': 'DESCRIPTION', 'track_comment': 'COMMENT'}
@@ -1309,6 +1349,24 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
         groups['70'] = ('COLLECTION', show_fields)
 
     flattened = {f'{target}/{name}' for target, fields in groups.values() for name, _ in fields}
+    # A name nobody edited whose values the file already states stays exactly as it is written.
+    edited = {MATROSKA_FIELDS[field] for field in edited_fields if field in MATROSKA_FIELDS}
+    for value, (target, group) in list(groups.items()):
+        held = {}
+        for tag in existing.findall('Tag'):
+            if matroska_tag_level(tag) == value:
+                for simple in tag.findall('Simple'):
+                    if _plain_entry(simple):
+                        held.setdefault(simple.findtext('Name', '').upper(), []).append(simple.findtext('String', ''))
+        wanted = {}
+        for name, text in group:
+            wanted.setdefault(name, []).append(text)
+        unchanged = {name for name, texts in wanted.items() if name not in edited and name in held
+                     and (all(text in held[name] for text in texts) or ';'.join(texts) == ';'.join(held[name]))}
+        groups[value] = target, [(name, text) for name, text in group if name not in unchanged]
+        if value == '50':
+            kept_names = unchanged
+    replaced = set()
     for tag in list(existing.findall('Tag')):
         value = matroska_tag_level(tag)
         group = groups.get(value)
@@ -1317,18 +1375,19 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
         managed = {name for name, _ in group[1]}
         if value == '50':
             managed.update(flattened)
-            managed.update(MATROSKA_FIELDS[field] for field in edited_fields if field in MATROSKA_FIELDS)
+            managed.update(edited)
             if resolution:
                 managed.add(MKV_VIDEO_QUALITY_TAG)
+            managed -= kept_names
         for simple in tag.findall('Simple'):
-            if (simple.findtext('Name', '').upper() in managed
-                    and simple.findtext('TagLanguage', 'und') == 'und'
-                    and simple.findtext('TagLanguageIETF', 'und') == 'und'
-                    and not simple.findall('Simple')):
+            if simple.findtext('Name', '').upper() in managed and _plain_entry(simple):
+                replaced.add((int(value), simple.findtext('Name', '').upper()))
                 tag.remove(simple)
         if not tag.findall('Simple'):
             existing.remove(tag)
     for value, (target, fields) in groups.items():
+        if not fields:
+            continue
         tag = ET.SubElement(existing, 'Tag')
         targets = ET.SubElement(tag, 'Targets')
         ET.SubElement(targets, 'TargetTypeValue').text = value
@@ -1354,8 +1413,15 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
                 ET.SubElement(simple, 'String').text = value
     tags_file = workspace / 'metadata.xml'
     ET.ElementTree(existing).write(tags_file, encoding='utf-8', xml_declaration=True)
-    command = [edit, str(path), '--edit', 'info', '--set', f'title={record["title"]}',
-               '--tags', f'all:{tags_file}']
+    # The segment title and a TITLE tag may differ. It changes only when the title itself does.
+    segment = stereo_video().mkv_segment_title(path)
+    titles = {simple.findtext('String') for tag in matroska_tags(path, extract).findall('Tag')
+              if matroska_tag_level(tag) is not None for simple in tag.findall('Simple')
+              if simple.findtext('Name', '').upper() == 'TITLE'}
+    retitle = ('title' in edited_fields or segment is None or record['title'] not in titles | {segment})
+    command = [edit, str(path), '--tags', f'all:{tags_file}']
+    if retitle:
+        command[2:2] = ['--edit', 'info', '--set', f'title={record["title"]}']
     for selector in dict.fromkeys([*(track_names or {}), *(track_properties or {})]):
         command.extend(('--edit', f'track:{selector}'))
         if selector in (track_names or {}):
@@ -1376,6 +1442,7 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
               for tag in verified.findall('Tag') for simple in tag.findall('Simple')}
     if not expected <= actual:
         raise ValueError('Matroska tag readback failed.')
+    return replaced, retitle
 
 
 # Build the editable library record from the source container’s embedded tags.
@@ -2065,6 +2132,35 @@ def refuse_apac(movie):
                            'without making it unplayable, so nothing was changed.')
 
 
+def _matroska_edit_losses(source, target, movie, track_names, track_properties, replaced, retitled):
+    """Everything a tagged MKV copy does not hold as its source does, apart from what was asked to change."""
+    import matroska_keep
+    streams = [stream for stream in movie['streams'] if stream['codec_type'] != 'attachment'
+               and not stream.get('disposition', {}).get('attached_pic')]
+    tracks, texts = [], set()
+    for position, stream in enumerate(streams):
+        updates = track_properties.get(stream['index'], {})
+        edited = {matroska_keep.FLAGS[key][0] for key in updates if key in matroska_keep.FLAGS}
+        if 'enabled' in updates:
+            edited.add('FlagEnabled')
+        if 'language' in updates:
+            edited |= {'Language', 'LanguageBCP47'}
+        if stream['index'] in track_names:
+            edited.add('Name')
+        texts.update((value[0], MKV_TRACK_TEXT_TAGS[key]) for key, value in updates.items()
+                     if key in MKV_TRACK_TEXT_TAGS)
+        tracks.append(matroska_keep.Track(position, 'copy', edited=edited))
+
+    def managed(level, aimed, entry):
+        name = matroska_keep.mkv.get(entry, 'TagName', '').upper()
+        if not aimed:
+            return (level, name) in replaced
+        return len(aimed) == 1 and aimed[0][0] == 'TagTrackUID' and (aimed[0][1], name) in texts
+
+    return matroska_keep.differences(source, target, tracks, managed=managed,
+                                     info_changes={'Title'} if retitled else (), check_blocks=False)
+
+
 def package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False):
     source, output = Path(source), Path(output)
     if output.exists() or output.is_symlink():
@@ -2120,12 +2216,15 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
         copy_with_progress(['/bin/cp', '-c', str(source), str(target)], source, target,
                            (lambda value: update_progress(0.90 + 0.01 * value)) if update_progress else None)
         if matroska:
-            write_matroska(target, record, Path(scratch), matroska_tools,
-                           track_names=track_selectors, track_properties=property_selectors, edited_fields=edited_fields,
-                           resolution=resolution)
+            replaced, retitled = write_matroska(
+                target, record, Path(scratch), matroska_tools, track_names=track_selectors,
+                track_properties=property_selectors, edited_fields=edited_fields, resolution=resolution)
             packet_hashes = matroska_tools[2]
             if packet_hashes(source) != packet_hashes(target):
                 raise ValueError('Media packet verification failed after Matroska tagging.')
+            if lost := _matroska_edit_losses(source, target, before, track_names, track_properties, replaced,
+                                             retitled):
+                raise ValueError(f'The tagged copy would not keep: {", ".join(lost)}. Nothing was saved.')
         else:
             write_mp4(target, record, resolution, chosen_cover, edited_fields=edited_fields)
             with source.open('rb') as file:
