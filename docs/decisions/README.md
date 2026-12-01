@@ -103,3 +103,5 @@ machine-detectable:
 | [D-058](058-mkv-remux-keeps-editions-and-advanced-features.md) | 2026-12-01 | An MKV to MKV remux keeps editions and all other advanced features | in force |
 | [D-059](059-include-mkvtoolnix-prefer-installed.md) | 2026-12-01 | MKVToolNix is included in the app; a newer installed copy is preferred | in force |
 | [D-060](060-mp4-and-mov-joins-hold-the-earlier-picture.md) | 2026-12-01 | MP4 and MOV joins hold the earlier picture instead of cutting sound | in force |
+| [D-061](061-mkv-remux-picks-the-best-default-audio.md) | 2026-12-01 | An MKV to MKV remux may mark the best audio track as default | in force |
+| [D-062](062-queue-keeps-reordering-and-renaming-in-mkv.md) | 2026-12-01 | Queued MKV jobs keep reordering tracks, and renaming when switched on | in force |

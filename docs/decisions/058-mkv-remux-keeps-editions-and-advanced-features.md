@@ -9,4 +9,6 @@
 **Where:** not verified yet; see the issue.
 **Supersedes:** nothing.
 
+**Superseded in part by:** D-061
+
 **Issue:** [#130](https://github.com/MeedyaSuite/MacRemuxHelper/issues/130)
