@@ -6106,6 +6106,8 @@ def trash_original_and_publish(staged, source, revision):
                 library.publish_file(trashed, source)
             except OSError:
                 pass
+            else:
+                raise RuntimeError('Could not publish the replacement. The original was put back and is unchanged.')
         raise RuntimeError(f'Could not publish the replacement. The original is in Trash at {trashed}.')
 
 
@@ -7161,14 +7163,40 @@ def ffprobe_bytes(text):
     return bytes.fromhex(''.join(rows).replace(' ', ''))
 
 
+# HEVC setup data marks each list of parameter sets as complete or not. MP4 and MKV set that mark
+# differently for the same parameter sets, so it is cleared before comparing.
+def hevc_setup_without_completeness(data):
+    if len(data) < 23 or data[0] != 1:
+        return None
+    result = bytearray(data)
+    position = 23
+    for _ in range(result[22]):
+        if position + 3 > len(result):
+            return None
+        result[position] &= 0x7f
+        count = int.from_bytes(result[position + 1:position + 3], 'big')
+        position += 3
+        for _ in range(count):
+            position += 2 + int.from_bytes(result[position:position + 2], 'big')
+        if position > len(result):
+            return None
+    return bytes(result)
+
+
 # Probe a clip for joining. MPEG-2 clips that repeat their sequence header inside the video
 # may differ in declared bit rate, because the decoder reads each clip's own header.
 def join_probe(path):
     movie = probe(path)
     for track in movie['streams']:
-        if track.get('codec_name') != 'mpeg2video':
+        if track.get('codec_name') not in {'mpeg2video', 'hevc'}:
             continue
         select = ('-v', 'error', '-select_streams', str(track['index']), '-show_data')
+        if track['codec_name'] == 'hevc':
+            setup = hevc_setup_without_completeness(ffprobe_bytes(run(
+                tool('ffprobe'), *select, '-show_entries', 'stream=extradata', '-of', 'default=nw=1', str(path))))
+            if setup:
+                track['join_setup_hash'] = 'hevc:' + hashlib.sha256(setup).hexdigest()
+            continue
         setup = mpeg2_setup_without_bit_rate(ffprobe_bytes(run(
             tool('ffprobe'), *select, '-show_entries', 'stream=extradata', '-of', 'default=nw=1', str(path))))
         first = ffprobe_bytes(run(tool('ffprobe'), *select, '-read_intervals', '%+#1',

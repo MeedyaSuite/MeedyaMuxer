@@ -479,5 +479,20 @@ class StartOffsetTests(unittest.TestCase):
             self.check(['0.040000', '0.000000'])
 
 
+class HevcSetupTests(unittest.TestCase):
+    def setup_data(self, mark, parameter=b'abc'):
+        header = bytes([1]) + bytes(21) + bytes([1])
+        return header + bytes([mark | 32]) + b'\x00\x01' + len(parameter).to_bytes(2, 'big') + parameter
+
+    def test_completeness_mark_does_not_count(self):
+        clean = worker.hevc_setup_without_completeness
+        self.assertEqual(clean(self.setup_data(0x80)), clean(self.setup_data(0)))
+        self.assertNotEqual(clean(self.setup_data(0)), clean(self.setup_data(0, b'abd')))
+
+    def test_unreadable_setup_data_is_left_to_the_exact_comparison(self):
+        self.assertIsNone(worker.hevc_setup_without_completeness(self.setup_data(0)[:-1]))
+        self.assertIsNone(worker.hevc_setup_without_completeness(b''))
+
+
 if __name__ == '__main__':
     unittest.main()

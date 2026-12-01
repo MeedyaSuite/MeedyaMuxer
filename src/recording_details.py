@@ -58,8 +58,14 @@ def checked(source):
     return applies(source) or Path(source).suffix.lower() in plain_copy.OTHER_INPUTS
 
 
+# User-data entries that are not about the recording: padding, streaming hints, a player's window and playback
+# state, and the chapter list, which is checked as chapters. Everything else, including a camera maker's own
+# entries, counts as a recording detail.
+NOT_DETAILS = {b'free', b'skip', b'hnti', b'hinf', b'WLOC', b'LOOP', b'SelO', b'AllF', b'chpl'}
+
+
 def _describes(kind):
-    return kind.startswith(b'\xa9') or kind in {b'loci', b'date', b'auth', b'titl', b'dscp', b'cprt', b'XMP_'}
+    return kind != b'meta' and kind not in NOT_DETAILS
 
 
 def _name(key):
@@ -186,7 +192,9 @@ def inventory(path):
     found = {}
     top = dict(movie)
     digest = lambda value: hashlib.sha256(value).hexdigest()
-    found[('movie', CREATED)] = str(_created(top[b'mvhd']))
+    # A creation date of zero means none was recorded.
+    if _created(top[b'mvhd']):
+        found[('movie', CREATED)] = str(_created(top[b'mvhd']))
     if b'meta' in top:
         for key, value in _recording_keys(top[b'meta']).items():
             found[('movie', key)] = digest(value)
@@ -444,8 +452,10 @@ def restore(source, output):
             held.update(_recording_keys(found))
         wanted_keys = _recording_keys(theirs_meta)
         differs = any(held.get(key) != value for key, value in wanted_keys.items())
-        # Replacing must lose nothing the output added. FFmpeg repeats a few user-data entries as keys.
-        if differs and set(held) - set(wanted_keys) <= DERIVED_KEYS:
+        # Replacing must lose nothing the output added. FFmpeg repeats a few user-data entries as keys, and a
+        # copy that passes through MKV writes the source's own keys again in capitals.
+        known = {key.lower() for key in wanted_keys} | DERIVED_KEYS
+        if differs and all(key.lower() in known for key in held):
             if inner and _is_keyed(inner):
                 rebuilt = [(key, b''.join(library.box(kind, child) for kind, child in library.atoms(value)
                                           if kind != b'meta') if key == b'udta' else value)

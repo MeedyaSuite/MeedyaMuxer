@@ -689,3 +689,7 @@ Distinguish removing Dolby Vision from removing HDR10+ in per-track options, bat
 ## In-app guide (v0.19.0)
 
 `docs/USER_GUIDE.md` is copied into the app and shown in its own window: Help menu (⌘?) and a question-mark button that opens the topic for the current tab, with search ([#66](https://github.com/MeedyaSuite/MacRemuxHelper/issues/66), D-039). Tests check that each tab has a topic and that the guide uses only formatting the window can show. The window was checked by an offscreen render. Open: use in the running app, independent review, and updating the guide when exact starts land.
+
+## Review fixes (v0.19.1)
+
+From the independent review of builds 54 to 57: camera makers' own user-data entries are kept again; trimmed QuickTime recordings join to MOV and MP4; a creation date of zero is no longer reported as lost; the replace-original message says when the original was put back. HEVC sections cut from MP4 are accepted (setup data compared without its completeness mark). Checked with generated clips: trimmed phone-style clips to MOV, MP4 and MKV matched picture for picture; matching HEVC clips to MKV matched. HEVC with AAC sound to MP4 or MOV fails on the audio start offset (#45).

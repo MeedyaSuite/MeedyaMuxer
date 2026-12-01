@@ -78,6 +78,34 @@ class DetailTests(unittest.TestCase):
         self.assertEqual(details.match_tracks([english, french], copies), [1, 0])
         self.assertEqual(details.match_tracks([english, french], [track(packed('deu'), 100)]), [None])
 
+    def test_camera_makers_own_entries_are_kept(self):
+        vendor = box(b'udta', box(b'FIRM', b'1.0') + box(b'LENS', b'42') + box(b'free', b'pad'))
+        with tempfile.TemporaryDirectory() as folder:
+            source, output = Path(folder, 'a.mov'), Path(folder, 'b.mov')
+            source.write_bytes(movie(1000, 0, vendor))
+            output.write_bytes(movie(1000, 0))
+            self.assertEqual(details.lost(source, output), ['FIRM', 'LENS'])
+            details.restore(source, output)
+            self.assertEqual(details.lost(source, output), [])
+
+    def test_keys_rewritten_in_capitals_are_replaced_by_the_originals(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, output = Path(folder, 'a.mov'), Path(folder, 'b.mov')
+            source.write_bytes(movie(1000, 0, keyed(b'com.apple.quicktime.model', b'Phone')))
+            output.write_bytes(movie(1000, 0, keyed(b'COM.APPLE.QUICKTIME.MODEL', b'Phone')))
+            self.assertEqual(details.lost(source, output), ['device model'])
+            details.restore(source, output)
+            self.assertEqual(details.lost(source, output), [])
+            data = output.read_bytes()
+            self.assertEqual(data.count(b'keys'), 1)
+            self.assertNotIn(b'COM.APPLE', data)
+
+    def test_a_file_without_a_creation_date_has_none_to_lose(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder, 'a.mov')
+            source.write_bytes(movie(0, 0))
+            self.assertEqual(details.all_names(source), [])
+
     def test_timed_data_is_named(self):
         self.assertEqual(details._timed_name('com.apple.quicktime.cinematic-audio'), 'Audio Mix data')
         self.assertEqual(details._timed_name('com.apple.quicktime.new-thing'),
