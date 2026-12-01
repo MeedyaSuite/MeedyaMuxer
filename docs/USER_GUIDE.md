@@ -205,12 +205,12 @@ Before saving, the app compares the new file with the original, element by eleme
 
 - header compression, a way some tracks are stored more compactly (the pictures, sound and text themselves are unchanged)
 - the file family identifier and the menu chapter translation, used by some disc menus
-- menu track translations, combined 3D views, linked attachments and a few other rarely used track settings
+- menu track translations on sound or subtitles, combined 3D views, linked attachments and a few other rarely used track settings
 - the codec setup data of some VP9 video
 - unusual descriptions of extra picture data (Dolby Vision's are kept)
 - a time precision other than the usual thousandth of a second
 
-If something it did not expect would be lost, a queued job stops and names it. **Advanced…** asks you instead. A track you leave out takes its own tags with it. A track you replace or add takes a copy of the tags of the track it was made from. MKV joins are not covered by this.
+A video track with a menu track translation is refused. If something it did not expect would be lost, a queued job stops and names it. **Advanced…** asks you instead. A track you leave out takes its own tags with it. A track you replace or add takes a copy of the tags of the track it was made from. MKV joins are not covered by this.
 
 Saving tags in an MKV on the **Metadata** tab, or in a library package, changes only what you edit or look up. The segment title changes only when the title does.
 
