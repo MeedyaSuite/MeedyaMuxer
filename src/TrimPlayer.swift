@@ -80,6 +80,8 @@ struct VideoFacts {
     var dolbyVision = false
     /// The first sound a join cannot line up around hidden pictures, by the name the app gives it.
     var unlinedSound: String?
+    /// The clip has PCM sound, which a join can place around hidden pictures in its first section only.
+    var pcmSound = false
 
     /// Sound whose packets an MP4 or MOV join can place (src/remux_helper.py, can_line_up).
     static func unlined(_ codec: String) -> String? {
@@ -115,6 +117,7 @@ extension VideoFacts {
             hasBFrames = (video.has_b_frames ?? 0) > 0
             dolbyVision = video.side_data_list?.contains { $0.side_data_type == "DOVI configuration record" } ?? false
         }
+        pcmSound = found.streams.contains { $0.codec_type == "audio" && ($0.codec_name ?? "").hasPrefix("pcm_") }
         unlinedSound = found.streams.filter { $0.codec_type == "audio" }
             .compactMap { VideoFacts.unlined($0.codec_name ?? "") }.first
     }
@@ -224,7 +227,8 @@ struct ClipTimeline {
 
     /// How a section starting at a time will begin: a copy of the rules in src/exact_starts.py, for showing before
     /// the join. The join reads more of the file than this and has the last word.
-    func startMethod(start: Double?, destinationExtension: String) -> StartMethod {
+    /// later says the section is not the first of the join.
+    func startMethod(start: Double?, destinationExtension: String, later: Bool = false) -> StartMethod {
         guard let start, start > 0, !pictures.isEmpty else { return .copy }
         let at = origin + start + 0.001
         let wanted = pictures.lastIndex { $0.time <= at } ?? 0
@@ -237,7 +241,8 @@ struct ClipTimeline {
         let quickTime = ["mp4", "mov"].contains(destinationExtension.lowercased())
         let known = ["h264", "hevc"].contains(video.codec)
         let heldBack = known && reordersPictures
-        let advice = known && !video.dolbyVision && !heldBack && video.unlinedSound == nil
+        let latePCM = later && video.pcmSound
+        let advice = known && !video.dolbyVision && !heldBack && video.unlinedSound == nil && !latePCM
             ? " Choose MP4 or MOV for an exact start." : ""
         let notKeyframe = "Frame \(frame) is not a keyframe."
         let otherCodec = "\(notKeyframe) Exact starts are available for H.264 and HEVC video, so this section starts "
@@ -258,9 +263,13 @@ struct ClipTimeline {
                 return .keyframe("\(notKeyframe) An exact start is not available because its \(sound) sound cannot "
                                  + "be lined up around hidden pictures, so \(starts)")
             }
+            if latePCM {
+                return .keyframe("\(notKeyframe) An exact start is not available because its PCM sound cannot be "
+                                 + "lined up around hidden pictures in a section after the first, so \(starts)")
+            }
             return .leadIn(early, "\(notKeyframe) The join keeps the \(early) frame(s) before it hidden, so this "
                            + "section starts exactly at frame \(frame). Nothing is re-encoded. That was exact in "
-                           + "Apple's players and in tests with FFmpeg, which players such as IINA are built on. VLC "
+                           + "tests with Apple's video reader and with FFmpeg, which players such as IINA are built on. VLC "
                            + "may show a frame or two of the hidden part where the section starts.")
         }
         let plain = "Frame \(frame) is not a keyframe, so this section starts \(early) frame(s) early, at keyframe "
@@ -838,7 +847,8 @@ struct TrimPlayerView: View {
     /// What the join will really keep, as frames and times, with a way to make an inexact start exact.
     @ViewBuilder
     private func cutSummary(_ timeline: ClipTimeline, start: Double?, end: Double?) -> some View {
-        let method = timeline.startMethod(start: start, destinationExtension: destinationExtension)
+        let method = timeline.startMethod(start: start, destinationExtension: destinationExtension,
+                                          later: position > 0)
         // The same allowance as startMethod's, for the difference between a typed time and a picture's own.
         let wanted = start.map { timeline.frame(atOrBefore: $0 + 0.0005) } ?? 0
         // A section that hides the pictures before its start is seen from the chosen picture.

@@ -17,6 +17,7 @@ struct Row: Decodable {
     var fieldOrder: String?
     var dolby: Bool?
     var sound: String?
+    var later: Bool?
 }
 
 @main
@@ -38,9 +39,10 @@ struct StartMethodCheck {
                                             fileStart: 1)
                 timeline.video = VideoFacts(codec: row.codec, pixelFormat: row.pixels, fieldOrder: row.fieldOrder,
                                             hasBFrames: row.bFrames ?? false, dolbyVision: row.dolby ?? false,
-                                            unlinedSound: row.sound.flatMap { VideoFacts.unlined($0) })
+                                            unlinedSound: row.sound.flatMap { VideoFacts.unlined($0) },
+                                            pcmSound: row.sound?.hasPrefix("pcm_") ?? false)
                 print(line(timeline.startMethod(start: Double(row.frame - 1) / 25,
-                                                destinationExtension: row.output)))
+                                                destinationExtension: row.output, later: row.later ?? false)))
             }
         } else {
             for entry in try JSONDecoder().decode([[String]].self, from: data) {

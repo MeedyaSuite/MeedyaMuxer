@@ -125,7 +125,7 @@ A copied section normally has to begin on a keyframe, a picture stored complete.
 In an **MP4** or **MOV** join, including a single trimmed clip, the app can start exactly on the frame you chose. It copies the section from the keyframe before, and tells players to skip the pictures before your frame (a hidden lead-in). Nothing is re-encoded, and the file holds those few extra pictures.
 
 - This is done for H.264 and HEVC video **without B-frames** (pictures stored out of the order they are shown). Much camera and film video has B-frames. Such a section starts at the keyframe before, because Apple's video reader was seen to stall on some hidden starts in it.
-- A section also starts at the keyframe when the join converts sound or adds a silent track to that clip, when the clip's sound cannot be lined up (such as ALAC, FLAC, Opus or Dolby TrueHD), and for Dolby Vision video. Other video formats start at the keyframe too.
+- A section also starts at the keyframe when the join converts sound or adds a silent track to that clip, when the clip's sound cannot be lined up (such as ALAC, FLAC, Opus or Dolby TrueHD, or **PCM** in any section but the first), and for Dolby Vision video. Other video formats start at the keyframe too.
 
 An **MKV** join starts at the keyframe before. An MKV cannot hide pictures this way. For H.264, the other way to start exactly would need a kind of H.264 that common players decode wrongly. For HEVC it is planned but not available yet. Where MP4 or MOV would start the section exactly, the app says so.
 

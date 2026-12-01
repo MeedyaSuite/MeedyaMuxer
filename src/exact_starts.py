@@ -111,8 +111,8 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
                             f'{obstacle}, so {_early(early, keyframe)}')
         result.update(method=LEAD_IN, frames=early, message=(
             f'Frame {frame} is not a keyframe. The join keeps the {early} frame(s) before it hidden, so this section '
-            f'starts exactly at frame {frame}. Nothing is re-encoded. That was exact in Apple\'s players and in tests '
-            'with FFmpeg, which players such as IINA are built on. VLC may show a frame or two of the hidden part '
+            f'starts exactly at frame {frame}. Nothing is re-encoded. That was exact in tests with Apple\'s video '
+            'reader and with FFmpeg, which players such as IINA are built on. VLC may show a frame or two of the hidden part '
             'where the section starts.'))
         return result
     if extension == '.mkv' and codec == 'hevc':

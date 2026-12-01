@@ -10742,6 +10742,10 @@ def lead_in_obstacle(movie, number, rows, converting):
     for track in movie['streams']:
         if track['codec_type'] == 'audio' and not can_line_up(track.get('codec_name')):
             return f'its {sound_name(track)} sound cannot be lined up around hidden pictures'
+    # In a later section the cut lead-in leaves a gap in uncompressed sound that MP4 and MOV cannot keep (#152).
+    if number and any(track['codec_type'] == 'audio' and str(track.get('codec_name')).startswith('pcm_')
+                      for track in movie['streams']):
+        return 'its PCM sound cannot be lined up around hidden pictures in a section after the first'
     return None
 
 
@@ -10882,6 +10886,15 @@ def exact_start_notice(number, source, choice, error):
     return (f'Clip {number + 1} ({source.name}): the exact start could not be checked ({reason}), so it starts '
             f'{choice["wanted"] - choice["first_key"]} frame(s) early, at keyframe {choice["first_key"] + 1}. The '
             'rest of the join was checked as usual.')
+
+
+# The same, where the whole join failed: the cause may be another clip, or nothing to do with exact starts.
+def joined_again_notice(number, source, choice, error):
+    reason = str(error).rstrip('.')
+    return (f'Clip {number + 1} ({source.name}): this section starts {choice["wanted"] - choice["first_key"]} '
+            f'frame(s) early, at keyframe {choice["first_key"] + 1}. The join with exact starts could not be made or '
+            f'checked ({reason}), so every such section starts at its keyframe. The cause may lie elsewhere in the '
+            'join.')
 
 
 # The ways of starting a section on exactly the chosen picture.
@@ -11210,8 +11223,8 @@ def run_join_job(job):
                 for i, method in enumerate(methods):
                     if method in EXACT_METHODS:
                         methods[i] = exact_starts.KEYFRAME
-                        early.append(exact_start_notice(i, sources[i], choices[i],
-                                                        getattr(cause, 'reason', cause)))
+                        early.append(joined_again_notice(i, sources[i], choices[i],
+                                                         getattr(cause, 'reason', cause)))
                         progress(early[-1])
                 progress('Joining again with those sections starting at their keyframes…')
                 output = attempt(2)

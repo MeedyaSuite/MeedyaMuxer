@@ -889,6 +889,8 @@ Lead-ins are on for MP4 and MOV (D-065). Where the build differs from the design
 
 ---
 
+**Changed after the review of P08 (#152, 1 December 2026):** a section after the first with PCM sound gets notice L; a join made again says that it failed as a whole instead of notice E's wording for each clip; the lead-in text says it was exact in tests with Apple's video reader and with FFmpeg.
+
 ## 6. Limits that remain
 
 - **Using the joined file again** (#151, D-067, D-068): until P13a to P13c, a join with hidden lead-ins cannot be joined again or remuxed to MKV or WebM. The app refuses with the reason and says so when the join finishes. It remuxes to MP4 and MOV with the pictures still hidden ([hidden-pictures](hidden-pictures.md)).

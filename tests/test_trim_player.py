@@ -108,15 +108,19 @@ class TrimPlayerStartTests(unittest.TestCase):
         # And two starts beyond the table: sound the join cannot line up, and a frame after the last keyframe.
         extra = [('hevc', 'yuv420p', '.mp4', {}, 17, 'alac'), ('hevc', 'yuv420p', '.mkv', {}, 37, None),
                  ('h264', 'yuv420p', '.mp4', {}, 21, None)]
-        cases = [(*row[:4], 17, None) for row in seen] + extra
+        cases = [(*row[:4], 17, None, False) for row in seen] + [(*row, False) for row in extra]
+        # PCM sound can be placed in a first section only (#152).
+        cases += [('hevc', 'yuv420p', extension, {}, 17, 'pcm_s16le', later)
+                  for extension in ('.mp4', '.mkv') for later in (False, True)]
         rows, wanted = [], []
-        for codec, pixels, extension, flags, frame, sound in cases:
+        for codec, pixels, extension, flags, frame, sound, later in cases:
             rows.append({'codec': codec, 'pixels': pixels, 'output': extension[1:], 'frame': frame,
                          'bFrames': 'has_b_frames' in flags, 'fieldOrder': flags.get('field_order'),
-                         'dolby': 'dolby' in flags, 'sound': sound})
+                         'dolby': 'dolby' in flags, 'sound': sound, 'later': later})
             video = {'codec_name': codec, 'pix_fmt': pixels,
                      **{key: value for key, value in flags.items() if key != 'dolby'}}
-            obstacle = f'its {sound.upper()} sound cannot be lined up around hidden pictures' if sound else None
+            movie = {'streams': [{'codec_type': 'audio', 'codec_name': sound}] if sound else []}
+            obstacle = worker.lead_in_obstacle(movie, int(later), None, False)
             wanted.append(self.worker_says(rules.as_built(rules.choose_start_method(
                 video, extension, PACKETS, Fraction(frame - 1, 25), None, dolby=flags.get('dolby'),
                 obstacle=obstacle))))

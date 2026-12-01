@@ -1542,8 +1542,9 @@ class FallbackTests(unittest.TestCase):
         return patch.object(worker, name, failing)
 
     def notice(self, reason, clip='h264-1.mp4'):
-        return (f'Clip 2 ({clip}): the exact start could not be checked ({reason}), so it starts 6 frame(s) early, '
-                'at keyframe 31. The rest of the join was checked as usual.')
+        return (f'Clip 2 ({clip}): this section starts 6 frame(s) early, at keyframe 31. The join with exact starts '
+                f'could not be made or checked ({reason}), so every such section starts at its keyframe. The cause '
+                'may lie elsewhere in the join.')
 
     def check_second_attempt(self, text, attempts, reason, clip='h264-1.mp4'):
         self.assertEqual([(name, methods) for name, methods, _ in attempts],
@@ -1614,7 +1615,10 @@ class FallbackTests(unittest.TestCase):
             text, attempts = self.join(self.clips[media.H264], 'level-1.mkv', cuts=False)
         self.assertEqual(folders, [('cut-1', 'recompress'), ('cut-1-keyframe', 'keyframe')])
         self.assertEqual([name for name, _, _ in attempts], ['attempt-1'])
-        self.assertEqual(text.count(self.notice('Starting a section by recompress is not built yet')), 2)
+        # Here the clip's own cut failed, so the notice is about that clip.
+        self.assertEqual(text.count('Clip 2 (h264-1.mp4): the exact start could not be checked (Starting a section by '
+                                    'recompress is not built yet), so it starts 6 frame(s) early, at keyframe 31. The '
+                                    'rest of the join was checked as usual.'), 2)
 
     def test_a_second_failure_publishes_nothing(self):
         text, attempts = self.join(
@@ -2073,8 +2077,9 @@ class LeadInTests(unittest.TestCase):
 
     def check_keyframe_start_instead(self, text, reason, clips=('retry-1.mp4', 'retry-2.mp4')):
         for number, clip in enumerate(clips, 2):
-            notice = (f'Clip {number} ({clip}): the exact start could not be checked ({reason}), so it starts 11 '
-                      'frame(s) early, at keyframe 25. The rest of the join was checked as usual.')
+            notice = (f'Clip {number} ({clip}): this section starts 11 frame(s) early, at keyframe 25. The join '
+                      f'with exact starts could not be made or checked ({reason}), so every such section starts at '
+                      'its keyframe. The cause may lie elsewhere in the join.')
             self.assertEqual(text.count(notice), 2, text[-4000:])
         self.assertIn('Joining again with those sections starting at their keyframes', text)
         self.assertNotIn('by hiding', text.split('Joining again')[1])
@@ -2175,6 +2180,15 @@ class LeadInTests(unittest.TestCase):
         self.assertIn('converts sound', worker.lead_in_obstacle(movie, 0, None, True))
         movie['streams'][1]['codec_name'] = 'alac'
         self.assertIn('ALAC sound cannot be lined up', worker.lead_in_obstacle(movie, 0, None, False))
+        # PCM sound can be placed around hidden pictures in a first section only (#152).
+        movie['streams'][1]['codec_name'] = 'pcm_s16le'
+        self.assertIsNone(worker.lead_in_obstacle(movie, 0, None, False))
+        self.assertIn('in a section after the first', worker.lead_in_obstacle(movie, 1, None, False))
+        pcm = self.clips('pcm-two', count=2, codec='pcm', container='.mov')
+        start = self.hidden_start(media.HEVC)
+        choices = worker.join_start_choices(pcm, [worker.join_probe(clip) for clip in pcm],
+                                            [(Fraction(str(start)), None)] * 2, '.mov', False)
+        self.assertEqual([choice['method'] for choice in choices], ['lead-in', 'keyframe'])
         clips = self.clips('alac', count=1, codec='alac')
         choice = worker.join_start_choices(clips, [worker.join_probe(clips[0])],
                                            [(self.at(media.HEVC), None)], '.mp4', False)[0]
