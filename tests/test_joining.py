@@ -1324,11 +1324,8 @@ class GeneratedJoinTests(unittest.TestCase):
             worker.verify_inband_setup(clip, after, 0)
 
 
-@unittest.skipUnless(media.has_encoder('libx265') and media.has_encoder('libx264') and shutil.which('mkvmerge')
-                     and media.has_encoder('aac_at') and apple_check.SWIFTC,
-                     'FFmpeg with x264, x265 and Apple AAC, MKVToolNix and swiftc are needed')
-@unittest.skipUnless(media.has_encoder('libx265') and shutil.which('mkvmerge'),
-                     'needs FFmpeg with x265 and MKVToolNix')
+@unittest.skipUnless(media.has_encoder('libx265') and media.has_encoder('libx264') and shutil.which('mkvmerge'),
+                     'needs FFmpeg with x264 and x265, and MKVToolNix')
 class FallbackTests(unittest.TestCase):
     """Fallback levels 1 and 2 (docs/plans/exact-starts.md 4.4). No section is re-compressed yet, so the method is
     set here and, for level 2, the cut is made at the keyframe as before.
@@ -1519,6 +1516,9 @@ class FallbackTests(unittest.TestCase):
                 self.assertEqual(list(self.folder.glob('.meedya-join-*')), [])
 
 
+@unittest.skipUnless(media.has_encoder('libx265') and media.has_encoder('libx264') and shutil.which('mkvmerge')
+                     and media.has_encoder('aac_at') and apple_check.SWIFTC,
+                     'FFmpeg with x264, x265 and Apple AAC, MKVToolNix and swiftc are needed')
 class SoundPositionTests(unittest.TestCase):
     """Where each section's pictures and sound are in MP4 and MOV joins (docs/plans/exact-starts.md 4.12, test 2).
 

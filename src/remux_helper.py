@@ -9217,8 +9217,8 @@ def lay_out_join(exported, facts, sources, parts=None):
     early = [(number, -hold) for number, hold in enumerate(plan['holds'], 1) if hold < -tick]
     for number, short in early:
         progress(f'The last picture of clip {number} ({sources[number - 1].name}) ends {math.ceil(short * 1000)} ms '
-                 'early, because its sound stops that much before its pictures do. No picture is dropped, and sound '
-                 'and pictures stay in step.')
+                 'early, because its sound stops that much before its pictures do. The picture stays in the file, but '
+                 'it may be too brief to see. Sound and pictures stay in step.')
     longest = max((hold for hold in plan['holds']), default=Fraction(0))
     if longest > tick:
         progress('At each join the last picture of the section before stays on screen for up to '
