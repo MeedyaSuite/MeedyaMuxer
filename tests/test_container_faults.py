@@ -532,3 +532,131 @@ class SegmentTitleTests(GeneratedFileTests):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OrdinaryTagTests(GeneratedFileTests):
+    """MP4 and MOV tags in an iTunes-style list, which a remux must write back and not report as lost."""
+    TAGS = {'title': 'Ordinary title', 'artist': 'An artist', 'comment': 'A comment', 'date': '2020-03-04T05:06:07Z'}
+
+    def tagged(self, name):
+        extra = [part for key, value in self.TAGS.items() for part in ('-metadata', f'{key}={value}')]
+        return self.make(name, *VIDEO, *SOUND, *PICTURE, '-c:a', 'aac', *extra)
+
+    def listed(self, name):
+        """A file whose list also holds numbers, a QuickTime-only tag and custom tags under two domains."""
+        library = worker.library
+        path = self.make(name, *VIDEO, *SOUND, *PICTURE, '-c:a', 'aac')
+        data, freeform = library.data, library.freeform
+        items = [(b'\xa9nam', data('Listed')), (b'stik', data(bytes([9]), 21)), (b'hdvd', data(bytes([2]), 21)),
+                 (b'tves', data(bytes([3]), 21)), (b'\xa9des', data('Described')),
+                 (b'trkn', data(struct.pack('>HHHH', 0, 3, 12, 0), 0)),
+                 (b'----', freeform('Own Tag', 'first value', b'x.example')),
+                 (b'----', freeform('Own Tag', 'second value', b'y.example'))]
+        with path.open('r+b') as file:
+            offset, _, movie = library.mp4_movie_index(file)
+            meta = [(b'hdlr', bytes(8) + b'mdirappl' + bytes(9)), (b'ilst', library.encode_boxes(items))]
+            movie = [entry for entry in movie if entry[0] != b'udta']
+            movie.append((b'udta', library.box(b'meta', bytes(4) + library.encode_boxes(meta))))
+            file.seek(offset)
+            file.write(library.box(b'moov', library.encode_boxes(movie)))
+            file.truncate()
+        return path, items
+
+    def check(self, path):
+        tags = {key.lower(): value for key, value in worker.probe(path)['format']['tags'].items()}
+        # Each value is held once, so that no player reads it twice.
+        self.assertEqual({key: tags.get(key) for key in self.TAGS}, self.TAGS, path.name)
+
+    def test_ordinary_tags_survive_every_remux(self):
+        for kind in ('mp4', 'mov'):
+            source = self.tagged(f'tagged.{kind}')
+            for extension in ('.mp4', '.mov', '.mkv'):
+                with self.subTest(kind=kind, extension=extension):
+                    output = self.folder / f'{kind}-copy{extension}'
+                    worker.remux(source, output, lambda _: None)
+                    self.check(output)
+                    again = self.folder / f'{kind}-again-{extension[1:]}.mkv'
+                    worker.remux(output, again, lambda _: None)
+                    self.check(again)
+
+    def test_list_entries_are_written_back_exactly(self):
+        source, items = self.listed('list.mp4')
+        for extension in ('.mp4', '.mov', '.m4a'):
+            with self.subTest(extension=extension):
+                output = self.folder / f'copy{extension}'
+                (worker.export_audio if extension == '.m4a' else worker.remux)(source, output, lambda _: None)
+                with output.open('rb') as file:
+                    held = list(worker.library.atoms(dict(worker.library.inspect_mp4(file)[3])[b'ilst']))
+                for item in items:
+                    self.assertIn(item, held)
+
+    def test_list_entries_reach_mkv_as_tags(self):
+        source, _ = self.listed('list.mp4')
+        output = self.folder / 'copy.mkv'
+        worker.remux(source, output, lambda _: None)
+        tags = {key.lower(): value for key, value in worker.probe(output)['format']['tags'].items()}
+        values = ';'.join(tags.values())
+        for value in ('Listed', 'Described', 'first value', 'second value'):
+            self.assertIn(value, values)
+        self.assertEqual((tags['media_type'], tags['hd_video'], tags['track'], tags['quicktime_tves']),
+                         ('9', '2', '3/12', '3'))
+        self.assertEqual(worker.recording_details.lost(source, output), [])
+
+    def test_a_missing_or_changed_tag_is_still_caught(self):
+        source = self.tagged('tagged.mp4')
+        for extension in ('.mp4', '.mkv'):
+            with self.subTest(extension=extension):
+                output = self.make(f'poorer{extension}', '-i', source, '-c', 'copy', '-metadata', 'artist=',
+                                   '-metadata', 'comment=Another')
+                lost = worker.recording_details.lost(source, output)
+                self.assertTrue({'artist', 'comment'} <= set(lost), lost)
+                self.assertNotIn('title', lost)
+
+    def test_keyed_tags_reach_m4a(self):
+        source = self.make('keyed.mp4', *VIDEO, *SOUND, *PICTURE, '-c:a', 'aac', '-metadata', 'title=T',
+                           '-metadata', 'artist=A', '-movflags', 'use_metadata_tags')
+        output = self.folder / 'sound.m4a'
+        worker.export_audio(source, output, lambda _: None)
+        tags = worker.probe(output)['format']['tags']
+        self.assertEqual((tags['title'], tags['artist']), ('T', 'A'))
+
+    def test_a_plain_copy_to_mov_reads_each_value_once(self):
+        output = self.folder / 'plain.mov'
+        worker.copy_plain(self.tagged('tagged.mp4'), output, lambda _: None)
+        self.check(output)
+
+    @unittest.skipUnless(shutil.which('qt-faststart'), 'qt-faststart is not installed')
+    def test_a_tagged_file_can_be_packaged_and_copied_again(self):
+        source = self.tagged('tagged.mp4')
+        record = worker.library.from_embedded(source, worker.probe)
+        extensions = ['.mp4', '.mov']
+        if all(map(shutil.which, ('mkvmerge', 'mkvextract', 'mkvpropedit'))):
+            extensions.append('.mkv')
+        for extension in extensions:
+            with self.subTest(extension=extension):
+                target = self.folder / f'staged-{extension[1:]}{extension}'
+                worker.remux(source, target, lambda _: None)
+                chosen = dict(record, comment='A looked-up comment')
+                tools = worker.matroska_package_tools() if extension == '.mkv' else None
+                folder = self.folder / f'package-{extension[1:]}'
+                resolution = worker.library.package(
+                    target, folder, chosen, worker.probe, matroska_tools=tools,
+                    faststart=None if tools else worker.tool('qt-faststart'))
+                packaged = folder / target.name
+                worker.keep_recording_details(source, packaged, lambda _: None,
+                                              title=worker.new_title(source, chosen), packaged=(chosen, resolution))
+                tags = {key.lower().removeprefix('movie/'): value
+                        for key, value in worker.probe(packaged)['format']['tags'].items()}
+                self.assertEqual(tags['comment'], 'A looked-up comment')
+                if extension != '.mkv':
+                    # The package record holds the day alone, but the file keeps its own full date.
+                    self.assertEqual(tags['date'], self.TAGS['date'])
+                    # A package that lost a tag it did not set would still be stopped.
+                    self.assertIn('release date', worker.recording_details.lost(
+                        source, self.make(f'undated-{extension[1:]}{extension}', '-i', packaged, '-c', 'copy',
+                                          '-metadata', 'date=1999'), packaged=(chosen, resolution)))
+                # A file already tagged by a library package is copied like any other.
+                for second in extensions:
+                    output = self.folder / f'tagged-{extension[1:]}-copy{second}'
+                    worker.remux(packaged, output, lambda _: None)
+                    self.assertTrue(output.is_file())

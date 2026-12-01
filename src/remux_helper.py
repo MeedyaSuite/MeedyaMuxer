@@ -424,8 +424,12 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
                 continue
             raise RuntimeError(f'{prefix} lost or changed its {name} tag.')
     output_tags = user_tags(after['format'])
+    matroska = 'matroska' in after.get('format', {}).get('format_name', '').split(',')
     for key, value in user_tags(before['format']).items():
         written = output_tags.get(key)
+        # Matroska tag names hold no spaces, so FFmpeg writes an underscore for each.
+        if written is None and matroska:
+            written = output_tags.get(key.replace(' ', '_'))
         # MP4 may report the same creation time from both the movie header and mdta.
         if key == 'creation_time' and written and set(value.split(';')) == set(written.split(';')):
             continue
@@ -939,12 +943,12 @@ def covers_held_as_attachments(source, output):
 
 
 # Put a recording's device, place, camera and date details back, and never drop one without agreement.
-def keep_recording_details(source, output, report, also_lost=(), title=None, cover=None):
+def keep_recording_details(source, output, report, also_lost=(), title=None, cover=None, packaged=None):
     if not recording_details.checked(source) and not also_lost:
         return
     try:
-        recording_details.restore(source, output, title)
-        lost = recording_details.lost(source, output, title, cover)
+        recording_details.restore(source, output, title, cover, packaged)
+        lost = recording_details.lost(source, output, title, cover, packaged)
         # Matroska holds MP4 and MOV cover pictures as attachments, which count only once they are compared.
         if kept := covers_held_as_attachments(source, output):
             lost = [name for name in lost if name not in kept]
@@ -1129,7 +1133,9 @@ def export_audio(source, destination, report, update_progress=None):
         if extension == '.m4a' and not spatial:
             # FFmpeg copies the first cover picture without the name kept for it in MP4 and MOV.
             covers = audio_export.cover_pictures(before)[:1]
-            if covers and source_type in audio_export.APPLE_SOURCES and user_tags(covers[0]):
+            # Beside keyed tags FFmpeg writes no cover at all, so it is written here, named or not.
+            if covers and (source_type in audio_export.APPLE_SOURCES and user_tags(covers[0])
+                           or recording_details.has_keyed_tags(source)):
                 library.write_mp4_covers(partial, [picture_bytes(source, covers[0]['index'])], [user_tags(covers[0])])
             mark_described_audio(partial, kept)
         written_roles = plain_copy.media_tracks(probe(partial))
@@ -1550,6 +1556,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             command.extend(('-f', 'ffmetadata', '-i', str(listing)))
         command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', chapter_input,
                         '-map_metadata', '0', '-c', 'copy'))
+        command.extend(recording_details.tag_options(source, extension))
         command.extend(recording_details.without_cover_record(source))
         if extension in QUICKTIME_EXTENSIONS:
             # The selected muxer writes ftyp. Do not duplicate the source brand in mdta.
@@ -7213,7 +7220,7 @@ def run_native_job(job, batch=False):
                 progress('Writing and verifying the library package…')
                 stage_name = 'Writing and verifying the library package'
                 statistics(stage_name)
-                library.package(target, output, record, probe, artwork,
+                resolution = library.package(target, output, record, probe, artwork,
                                 preview=queued_preview if job.get('trickplay') else None,
                                 faststart=tool('qt-faststart') if quicktime else None,
                                 matroska_tools=matroska_tools,
@@ -7222,7 +7229,7 @@ def run_native_job(job, batch=False):
                 packaged = output / destination.name
                 if packaged.is_file():
                     keep_recording_details(source, packaged, progress, title=new_title(source, record),
-                                           cover=poster)
+                                           cover=poster, packaged=(record, resolution))
                 publish = (lambda media: trash_original_and_publish(media, source, revision)) if overwrite else None
                 stage_name = 'Publishing the verified library package'
                 statistics(stage_name)

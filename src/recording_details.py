@@ -26,6 +26,8 @@ EXACT_OUTPUTS = {'.mov', '.mp4', '.m4a', '.m4v'}
 # Tags that describe the file's wrapping, not the recording.
 WRAPPER_KEYS = {'major_brand', 'minor_version', 'compatible_brands', 'encoder'}
 CREATED = 'file creation date'
+# Marks a user-data entry whose name a tag in a metadata list already has.
+USER_TEXT = 'udta:'
 # Tags written by a program about the file's own packaging. Losing them loses nothing about the recording.
 PACKAGING_TAGS = WRAPPER_KEYS | {'handler_name', 'vendor_id', 'duration', 'language', 'bps', 'number_of_frames',
                                  'number_of_bytes', '_statistics_tags', '_statistics_writing_app',
@@ -79,6 +81,7 @@ def _describes(kind):
 
 
 def _name(key):
+    key = key.removeprefix(USER_TEXT)
     if key.startswith(FREEFORM):
         domain, name = key[len(FREEFORM):].split(':', 1)
         if name == library.COVER_DETAILS_LABEL:
@@ -89,6 +92,7 @@ def _name(key):
 
 # The name under which FFmpeg reports a detail as a text tag.
 def _text_key(key):
+    key = key.removeprefix(USER_TEXT)
     if key.startswith(FREEFORM):
         key = key[len(FREEFORM):].split(':', 1)[1]
     return key.lower()
@@ -221,16 +225,26 @@ def _track_details(boxes):
     return {key: hashlib.sha256(value).hexdigest() for key, value in _keyed(boxes[b'meta']).items()}
 
 
-def inventory(path, title=None, cover=None):
+def _intended(movie, title=None, cover=None, packaged=None):
+    """The source's movie index with the changes a library package makes on purpose.
+
+    `packaged` is (record, picture size and quality), as the package wrote them.
+    """
+    if packaged is not None:
+        movie = library.movie_as_packaged(movie, *packaged, cover)
+    if title is not None:
+        movie = library.retitled_movie(movie, title)
+    if cover is not None and packaged is None:
+        movie = library.movie_with_front_cover(movie, cover)
+    return movie
+
+
+def inventory(path, title=None, cover=None, packaged=None):
     """Every recording detail in a QuickTime file, as {(place, key): value digest}.
 
     A place is 'movie', 'timed' for a timed data track, or the position of a track.
     """
-    movie = _movie(path)
-    if title is not None:
-        movie = library.retitled_movie(movie, title)
-    if cover is not None:
-        movie = library.movie_with_front_cover(movie, cover)
+    movie = _intended(_movie(path), title, cover, packaged)
     found = {}
     top = dict(movie)
     digest = lambda value: hashlib.sha256(value).hexdigest()
@@ -240,12 +254,16 @@ def inventory(path, title=None, cover=None):
     if b'meta' in top:
         for key, value in _recording_keys(top[b'meta']).items():
             found[('movie', key)] = digest(value)
-    for kind, value in library.atoms(top.get(b'udta', b'')):
+    user = list(library.atoms(top.get(b'udta', b'')))
+    for kind, value in user:
         if kind == b'meta':
             for key, entry in _recording_keys(value).items():
                 found.setdefault(('movie', key), digest(entry))
-        elif _describes(kind):
-            found[('movie', kind.decode('latin1'))] = digest(value)
+    for kind, value in user:
+        if kind != b'meta' and _describes(kind):
+            key = kind.decode('latin1')
+            # A text entry of QuickTime's own may share its name with a tag in a list. Both are details.
+            found[('movie', USER_TEXT + key if ('movie', key) in found else key)] = digest(value)
     tracks = _tracks(movie)
     for position, (handler, boxes) in enumerate(tracks):
         if handler == b'meta':
@@ -268,10 +286,28 @@ def with_program_tags(command, source, extension):
     """The FFmpeg command, also writing the channel's names as tags of the new file."""
     tags = program_tags(source)
     extra = [option for key, value in tags.items() for option in ('-metadata', f'{key}={value}')]
-    if extra and extension in EXACT_OUTPUTS:
-        # Without this, MP4 and MOV silently drop tags they have no standard place for.
+    if extension in EXACT_OUTPUTS and (extra or has_keyed_tags(source)):
+        # Without this, MP4 and MOV silently drop tags they have no standard place for, and a source's
+        # keyed tags would be written a second time in another form, so that each value is read twice.
         extra += ['-movflags', '+use_metadata_tags']
-    return [*command[:-1], *extra, *without_cover_record(source), command[-1]]
+        if applies(source):
+            # The new file states its own kind. The source's must not be copied in beside it.
+            extra += [option for key in ('major_brand', 'minor_version', 'compatible_brands')
+                      for option in ('-metadata', f'{key}=')]
+    return [*command[:-1], *extra, *tag_options(source, extension), *without_cover_record(source), command[-1]]
+
+
+def has_keyed_tags(source):
+    """Whether a QuickTime-family file holds keyed tags about the whole file."""
+    if not applies(source):
+        return False
+    try:
+        top = dict(_movie(source))
+        metas = [top.get(b'meta')] + [value for kind, value in library.atoms(top.get(b'udta', b''))
+                                      if kind == b'meta']
+        return any(meta and _is_keyed(meta) and _recording_keys(meta) for meta in metas)
+    except (OSError, ValueError, KeyError, struct.error):
+        return False
 
 
 def text_tags(path):
@@ -312,23 +348,149 @@ def all_names(source):
     return sorted({_timed_name(key) if place == 'timed' else _name(key) for place, key in inventory(source)})
 
 
+# The names under which FFmpeg reads MP4 and MOV tags. A copy to another kind of file carries these.
+FFMPEG_NAMES = {
+    '©nam': 'title', '©ART': 'artist', '©aut': 'artist', 'aART': 'album_artist', '©alb': 'album', '©day': 'date',
+    '©cmt': 'comment', '©inf': 'comment', '©gen': 'genre', 'gnre': 'genre', '©wrt': 'composer', 'cprt': 'copyright',
+    '©cpy': 'copyright', 'desc': 'description', 'ldes': 'synopsis', 'tvsh': 'show', 'tvnn': 'network',
+    'tven': 'episode_id', 'tves': 'episode_sort', 'tvsn': 'season_number', '©dir': 'director', '©lyr': 'lyrics',
+    '©grp': 'grouping', '©st3': 'subtitle', 'sonm': 'sort_name', 'catg': 'category', 'keyw': 'keywords',
+    'purd': 'purchase_date', '©mak': 'make', '©mod': 'model', '©xyz': 'location', '©prd': 'producer',
+    '©prf': 'performers', '©req': 'playback_requirements', '©fmt': 'original_format', '©src': 'original_source',
+    '©url': 'url', 'stik': 'media_type', 'hdvd': 'hd_video', 'cpil': 'compilation', 'pgap': 'gapless_playback',
+    'pcst': 'podcast', 'rtng': 'rating', 'trkn': 'track', 'disk': 'disc',
+}
+# Other file types where a missing detail can be written as a tag of its own.
+TAGGED_OUTPUTS = {'.mkv'}
+
+
+def _plain(name):
+    """A tag name as it compares between file types, which differ in capitals and spaces."""
+    return name.lower().replace(' ', '_')
+
+
+def _decoded(kind, entry):
+    """One value of an iTunes-style tag as text, or None when it cannot be written as text."""
+    form, value = int.from_bytes(entry[:4], 'big'), entry[8:]
+    try:
+        if form in (1, 2):
+            return value.decode('utf-8' if form == 1 else 'utf-16-be')
+    except UnicodeDecodeError:
+        return None
+    if form in (21, 22) and 0 < len(value) <= 8:
+        return str(int.from_bytes(value, 'big', signed=form == 21))
+    if form == 0 and kind in ('trkn', 'disk') and len(value) >= 6:
+        number, total = struct.unpack_from('>HH', value, 2)
+        return f'{number}/{total}' if total else str(number)
+    if form == 0 and kind == 'gnre' and len(value) == 2:
+        return str(int.from_bytes(value, 'big'))
+    return None
+
+
+def text_details(movie):
+    """The whole file's tags that can be written as text, as {detail: [values]}.
+
+    These are the entries of the iTunes-style list and QuickTime's own text entries. Anything else, and any
+    entry with a value that is not text or a number, is left out, so that it is still reported as lost.
+    """
+    found = {}
+    for kind, value in movie:
+        if kind != b'udta':
+            continue
+        for child, payload in library.atoms(value):
+            if child == b'meta':
+                if _is_keyed(payload):
+                    continue
+                for key, entry in _keyed(payload).items():
+                    if key in ('covr', '©too'):
+                        continue
+                    values = [_decoded(key, item) for name, item in library.atoms(entry) if name == b'data']
+                    if values and all(values):
+                        found[key] = values
+            elif child[:1] == b'\xa9':
+                entries = library._user_texts(payload)
+                try:
+                    values = [text.rstrip(b'\0').decode('utf-8') for _, text in entries or ()]
+                except UnicodeDecodeError:
+                    continue
+                if values and all(values):
+                    found.setdefault(child.decode('latin1'), values)
+    return found
+
+
+def _tag_names(key):
+    """The names a text detail may be held under: the usual one first, then one of its own."""
+    if key.startswith(FREEFORM):
+        domain, name = key[len(FREEFORM):].split(':', 1)
+        names = [name, f'{domain}:{name}']
+        if name == 'Library Metadata' and domain == 'org.meedyasuite.metadata':
+            names.append(library.MATROSKA_RECORD)
+    else:
+        own = 'quicktime_' + key.replace('©', '')
+        names = [FFMPEG_NAMES[key], own] if key in FFMPEG_NAMES else [own]
+    return [_plain(name) for name in names]
+
+
+def _plain_tags(tags):
+    """Tags under comparable names, without the level Matroska may put in front of a whole-file tag."""
+    result = {}
+    for name, values in tags.items():
+        level, _, rest = name.partition('/')
+        name = rest if level in ('movie', 'episode') and rest else name
+        result.setdefault(_plain(name), set()).update(values)
+    return result
+
+
+def _holds(tags, names, values):
+    held = set().union(*(tags.get(name, set()) for name in names))
+    pieces = held | {piece for value in held for piece in value.split(';')}
+    return ';'.join(values) in held or all(value in pieces for value in values)
+
+
+def tag_options(source, extension):
+    """FFmpeg options that write the text details an MKV copy would otherwise drop."""
+    if extension not in TAGGED_OUTPUTS or not applies(source):
+        return []
+    try:
+        details = text_details(_movie(source))
+    except (OSError, ValueError, KeyError, struct.error):
+        return []
+    if not details:
+        return []
+    carried = _plain_tags(text_tags(source))
+    options, used = [], set()
+    for key, values in details.items():
+        if key.startswith(FREEFORM) and key.endswith(':' + library.COVER_DETAILS_LABEL):
+            continue
+        names = _tag_names(key)
+        # FFmpeg copies what it reads, except the writing program's name, which it replaces with its own.
+        if names[0] != 'encoder' and _holds(carried, names[:1], values):
+            continue
+        name = next((name for name in names if name not in carried and name not in used), None)
+        if name:
+            used.add(name)
+            options += ['-metadata', f'{name}={";".join(values)}']
+    return options
+
+
 # Tag names that state the whole file's title.
 TITLE_KEYS = {'title', 'titl', '©nam', 'com.apple.quicktime.title'}
 
 
-def lost(source, output, title=None, cover=None):
+def lost(source, output, title=None, cover=None, packaged=None):
     """Names of source details the output does not hold.
 
     `title` is a new title deliberately given to the output, so the earlier one is not counted as lost.
     `cover` is a picture deliberately put in place of the front cover of an MP4 or MOV output. Every
-    other picture and its kept name must still be there.
+    other picture and its kept name must still be there. `packaged` is the (record, resolution) a library
+    package wrote, so that the tags it set from the record are expected in their new form.
     """
     if not applies(source):
         # Other files record details as text tags, such as a recorder's name and date.
         return _tag_losses(source, output)
     exact = Path(output).suffix.lower() in EXACT_OUTPUTS
     # Other outputs keep the source's own pictures, so a new front picture changes nothing there.
-    wanted = inventory(source, title, cover if exact else None)
+    wanted = inventory(source, title, cover if exact else None, packaged if exact else None)
     if exact:
         held = inventory(output)
         original, written = _tracks(_movie(source)), _tracks(_movie(output))
@@ -339,10 +501,17 @@ def lost(source, output, title=None, cover=None):
             if place == 'timed':
                 if held.get((place, key)) != value:
                     names.add(_timed_name(key))
-            elif held.get((copies.get(place) if isinstance(place, int) else place, key)) != value:
-                names.add(_name(key))
+            else:
+                at = copies.get(place) if isinstance(place, int) else place
+                plain = key.removeprefix(USER_TEXT)
+                if value not in (held.get((at, plain)), held.get((at, USER_TEXT + plain))):
+                    names.add(_name(key))
     else:
         original, held = text_tags(source), text_tags(output)
+        plain = _plain_tags(held)
+        movie = _movie(source)
+        details = text_details(movie)
+        changed = text_details(_intended(movie, title, packaged=packaged))
         names = set()
         for place, key in wanted:
             if place == 'timed':
@@ -354,6 +523,16 @@ def lost(source, output, title=None, cover=None):
                 expected = original.get('creation_time')
                 if expected and not expected & held.get('creation_time', set()):
                     names.add(CREATED)
+                continue
+            key = key.removeprefix(USER_TEXT) if place == 'movie' else key
+            if place == 'movie' and key in details:
+                if _holds(plain, _tag_names(key), details[key]):
+                    continue
+                # A package may state a tag anew from its record. The new value must then be there.
+                new = changed.get(key)
+                if new and new != details[key] and any(_holds(plain, [name], new) for name in plain):
+                    continue
+                names.add(_name(key))
                 continue
             expected = original.get(_text_key(key))
             if place != 'movie' or not expected or not expected & held.get(_text_key(key), set()):
@@ -445,6 +624,7 @@ def expected_loss(source, extension, audio_only=False):
     original = {} if exact else text_tags(source)
     names = set()
     movie = _movie(source)
+    written = set(text_details(movie)) if extension in TAGGED_OUTPUTS else set()
     tracks = _tracks(movie)
     carried = _carried_with_audio(movie) if exact and audio_only else set()
     for place, key in inventory(source):
@@ -456,7 +636,7 @@ def expected_loss(source, extension, audio_only=False):
             continue
         # Details on the picture track go when the picture goes. Other file types keep only whole-file text tags.
         if (audio_only and isinstance(place, int) and tracks[place][0] == b'vide'
-                or not exact and (place != 'movie' or _text_key(key) not in original)):
+                or not exact and (place != 'movie' or key not in written and _text_key(key) not in original)):
             names.add(_name(key))
     if extension == '.mkv' and Path(source).suffix.lower() in plain_copy.FULL_INPUTS:
         names -= cover_names(source)[0]
@@ -510,7 +690,124 @@ def _set_matrix(header, original):
     return header[:mine] + wanted + header[mine + 36:]
 
 
-def restore(source, output, title=None):
+def _itunes_list(movie):
+    """The entries of the iTunes-style list in the movie's user data."""
+    for kind, value in library.atoms(dict(movie).get(b'udta', b'')):
+        if kind == b'meta' and not _is_keyed(value):
+            parts = dict(library.atoms(value[4:]))
+            if parts.get(b'hdlr', b'')[8:12] == b'mdir':
+                return list(library.atoms(parts.get(b'ilst', b'')))
+    return []
+
+
+def _identity(kind, value):
+    return next(iter(_listed([(kind, value)])))
+
+
+def _with_itunes_list(movie, wanted):
+    """`movie` holding every wanted entry of an iTunes-style list, and the names those entries answer to.
+
+    A wanted entry replaces one of the same name. Entries only the output holds stay. Cover pictures and
+    their names are added only when the output has none, because the job writes the ones it means to keep.
+    """
+    # The program that wrote the file names itself here; it is not a detail of the recording.
+    wanted = [(kind, value) for kind, value in wanted if kind != b'\xa9too']
+    if not wanted:
+        return movie
+    held = _itunes_list(movie)
+    pictured = any(kind == b'covr' for kind, _ in held)
+    wanted = [(kind, value) for kind, value in wanted
+              if not (pictured and (kind == b'covr' or library._is_cover_record(kind, value)))]
+    names = {_identity(kind, value) for kind, value in wanted}
+    items = [(kind, value) for kind, value in held if _identity(kind, value) not in names] + wanted
+    if _listed(items) == _listed(held):
+        return movie
+    result = dict(movie)
+    body = list(library.atoms(result.get(b'udta', b'')))
+    at, meta = None, [(b'hdlr', bytes(8) + b'mdirappl' + bytes(9)), (b'ilst', b'')]
+    for index, (kind, value) in enumerate(body):
+        if kind == b'meta' and not _is_keyed(value):
+            parts = list(library.atoms(value[4:]))
+            if dict(parts).get(b'hdlr', b'')[8:12] == b'mdir':
+                at, meta = index, parts
+    listed = library.encode_boxes(items)
+    meta = [(kind, value) for kind, value in meta if kind != b'ilst'] + [(b'ilst', listed)]
+    entry = b'meta', bytes(4) + library.encode_boxes(meta)
+    if at is None:
+        body.append(entry)
+    else:
+        body[at] = entry
+    wrapper = library.encode_boxes(library.apple_metadata_first(body))
+    if b'udta' in result:
+        return [(kind, wrapper if kind == b'udta' else value) for kind, value in movie]
+    return [*movie, (b'udta', wrapper)]
+
+
+def _without_keys(meta, unwanted):
+    """A keyed metadata box without the named keys, or None when none would be left."""
+    prefix, children = library._meta_parts(meta)
+    parts = dict(children)
+    keys = list(library.atoms(parts[b'keys'][8:]))
+    kept = [number for number, (_, name) in enumerate(keys)
+            if name.decode('utf-8', 'replace').lower() not in unwanted]
+    if len(kept) == len(keys):
+        return meta
+    if not kept:
+        return None
+    renumbered = {old + 1: new + 1 for new, old in enumerate(kept)}
+    parts[b'keys'] = (parts[b'keys'][:4] + len(kept).to_bytes(4, 'big')
+                      + library.encode_boxes(keys[number] for number in kept))
+    parts[b'ilst'] = library.encode_boxes(
+        (renumbered[number].to_bytes(4, 'big'), value) for kind, value in library.atoms(parts.get(b'ilst', b''))
+        if (number := int.from_bytes(kind, 'big')) in renumbered)
+    return prefix + library.encode_boxes((kind, parts[kind] if kind in (b'keys', b'ilst') else value)
+                                         for kind, value in children)
+
+
+def _drop_repeats(movie, original):
+    """Remove tags that only repeat the source's iTunes-style list, which is now in place.
+
+    FFmpeg writes that list's tags again, as keyed tags under its own names or as QuickTime's own text
+    entries. Readers would then see each value twice. A key or entry the source itself holds is never removed.
+    """
+    entries = [(kind, value) for kind, value in _itunes_list(original) if kind != b'\xa9too']
+    repeats = set()
+    for key in _listed(entries):
+        if key.startswith(FREEFORM):
+            repeats.add(key[len(FREEFORM):].split(':', 1)[1].lower())
+        elif key in FFMPEG_NAMES:
+            repeats.add(FFMPEG_NAMES[key])
+    top = dict(original)
+    own = [top.get(b'meta')] + [value for kind, value in library.atoms(top.get(b'udta', b'')) if kind == b'meta']
+    repeats -= {key.lower() for meta in own if meta and _is_keyed(meta) for key in _keyed(meta)}
+    # Text entries the source does not have, each saying what a tag in its list already says.
+    present = {kind for kind, _ in library.atoms(top.get(b'udta', b''))}
+    said = {value.encode() for values in text_details([(b'udta', top.get(b'udta', b''))]).values()
+            for value in values}
+
+    def repeated(kind, payload):
+        if kind[:1] != b'\xa9' or kind in present:
+            return False
+        texts = library._user_texts(payload)
+        # FFmpeg joins the values it read under one name with semicolons.
+        return bool(texts) and all(text.rstrip(b'\0') in said or set(text.rstrip(b'\0').split(b';')) <= said
+                                   for _, text in texts)
+
+    result = []
+    for kind, value in movie:
+        if kind == b'meta' and _is_keyed(value):
+            value = _without_keys(value, repeats)
+        elif kind == b'udta':
+            children = [(child, _without_keys(payload, repeats) if child == b'meta' and _is_keyed(payload)
+                         else payload) for child, payload in library.atoms(value)
+                        if not repeated(child, payload)]
+            value = library.encode_boxes((child, payload) for child, payload in children if payload is not None)
+        if value is not None:
+            result.append((kind, value))
+    return result
+
+
+def restore(source, output, title=None, cover=None, packaged=None):
     """Put missing or rewritten detail boxes and the original times into a MOV, MP4 or M4A output.
 
     Nothing the output holds beyond the source is removed, so deliberate additions survive.
@@ -518,9 +815,7 @@ def restore(source, output, title=None):
     output = Path(output)
     if not applies(source) or output.suffix.lower() not in EXACT_OUTPUTS:
         return
-    original = _movie(source)
-    if title is not None:
-        original = library.retitled_movie(original, title)
+    original = _intended(_movie(source), title, cover, packaged)
     if original == _movie(output):
         return
     original_top, original_tracks = dict(original), _tracks(original)
@@ -611,6 +906,8 @@ def restore(source, output, title=None):
                 rebuilt.append((b'udta', extra))
             else:
                 rebuilt = [(key, value + extra if key == b'udta' else value) for key, value in rebuilt]
+    if wanted_list := _itunes_list(original):
+        rebuilt = _drop_repeats(_with_itunes_list(rebuilt, wanted_list), original)
     body = b''.join(library.box(key, value) for key, value in rebuilt)
     # A file that already holds everything is not rewritten.
     if body == before:

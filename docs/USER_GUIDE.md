@@ -202,6 +202,8 @@ When copying other file types, the app writes the channel name of a TV recording
 
 The device, lens, location, date and other recording details are kept for QuickTime-family files. If the format you chose cannot keep something, the app lists it and asks whether to switch format, continue without it, or cancel.
 
+Ordinary tags such as the title, artist, comment and release date, and the tags a library package adds, are kept the same way. MOV, MP4 and M4A copies hold them as the source did. An MKV remux writes them as tags; one that MKV software has no usual name for gets a name starting with “quicktime_”. A value that is neither text nor a number cannot be written to MKV, so the app asks about it.
+
 ### Apple spatial audio and spatial video
 
 A recording with Apple spatial audio can go to MOV or MP4 as a complete copy, or to M4A for the sound only. Other formats are refused because the sound would not play. Spatial video keeps both views in MOV or MP4. Apple Immersive Video and the studio format ASAF are not supported.

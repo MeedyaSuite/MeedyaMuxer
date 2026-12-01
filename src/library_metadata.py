@@ -693,6 +693,21 @@ def movie_with_front_cover(movie, cover):
             for kind, value in movie]
 
 
+def movie_as_packaged(movie, record, resolution, cover=None, edited_fields=()):
+    """The movie index with its iTunes-style list as a library package should leave it."""
+    def in_meta(meta):
+        prefix, children = _meta_parts(meta)
+        parts = dict(children)
+        if b'keys' in parts or b'ilst' not in parts:
+            return meta
+        listed = encode_boxes(packaged_items(list(atoms(parts[b'ilst'])), record, resolution, cover, edited_fields))
+        return prefix + encode_boxes((kind, listed if kind == b'ilst' else value) for kind, value in children)
+
+    return [(kind, encode_boxes((child, in_meta(payload) if child == b'meta' else payload)
+                                for child, payload in atoms(value)) if kind == b'udta' else value)
+            for kind, value in movie]
+
+
 # The names under which MP4 and MOV keep a whole-file title. The last is Apple's own keyed name.
 APPLE_TITLE_KEY = b'com.apple.quicktime.title'
 
@@ -923,113 +938,128 @@ def video_quality_code(record, resolution):
     return record.get('video_quality_tag', QUALITY_CODES[resolution['quality']])
 
 
+# True when the list already holds the record's release day with more detail, such as the time.
+def _fuller_date(items, day):
+    held = next((_tag_text(value) for kind, value in items if kind == b'\xa9day'), None)
+    return bool(day and held and len(day) == 10 and held != day and held.startswith(day + 'T'))
+
+
+# The iTunes-style list as a library package writes it.
+def packaged_items(current, record, resolution, cover=None, edited_fields=()):
+    quality = video_quality_code(record, resolution)
+    changes = {b'hdvd': data(bytes([quality]), 21) if quality is not None else None,
+               b'\xa9nam': data(record['title']),
+               b'stik': data(bytes([10 if record['type'] == 'episode' else 9]), 21)}
+    for field, key in [('date', b'\xa9day'), ('plot', b'ldes'), ('director', b'\xa9dir'),
+                       ('show', b'tvsh'), ('network', b'tvnn'), ('artist', b'\xa9ART'),
+                       ('composer', b'\xa9wrt'), ('copyright', b'cprt'), ('comment', b'\xa9cmt')]:
+        if field == 'date' and field not in edited_fields and _fuller_date(current, record.get(field)):
+            # The record keeps only the day. The file's own date, with its time, stays.
+            continue
+        if record.get(field) or field in edited_fields:
+            changes[key] = data(record[field]) if record.get(field) else None
+    if 'plot' in edited_fields:
+        changes[b'desc'] = data(record['plot']) if record.get('plot') else None
+    if 'genres' in edited_fields:
+        changes[b'gnre'] = None
+        changes[b'\xa9gen'] = data(', '.join(record['genres'])) if record.get('genres') else None
+    apple_id = record.get('ids', {}).get('apple')
+    if apple_id:
+        number = int(apple_id)
+        # Keep the full ID in the embedded library metadata. The native
+        # cnID is a four-byte field, so remove a stale cnID when it cannot represent this match.
+        changes[b'cnID'] = data(struct.pack('>I', number), 21) if 0 < number <= 0xffffffff else None
+    if cover is not None:
+        if not cover.startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')):
+            raise ValueError('Cover must be a JPEG or PNG.')
+        # Only the front picture is replaced. The others, and the kept names, stay.
+        current = with_front_cover(current, cover)
+    if record['type'] == 'episode':
+        for field, key in [('season', b'tvsn'), ('episode', b'tves')]:
+            changes[key] = data(struct.pack('>I', int(record[field])), 21)
+    provenance = json.dumps(record, ensure_ascii=False, separators=(',', ':'))
+    additions = [(b'----', freeform('Library Metadata', provenance)),
+                 (b'----', freeform('Video Resolution', json.dumps(resolution)))]
+    writer = record.get('screenwriters', [])
+    if not record.get('composer') and 'composer' not in edited_fields and (writer or 'screenwriters' in edited_fields):
+        changes[b'\xa9wrt'] = data(' / '.join(writer)) if writer else None
+    if record.get('apple_advisory') in (0, 1, 2, 4):
+        changes[b'rtng'] = data(bytes([record['apple_advisory']]), 21)
+    if record.get('apple_classification'):
+        additions.append((b'----', freeform('iTunEXTC', record['apple_classification'], b'com.apple.iTunes')))
+    if record.get('parental_age_rating'):
+        additions.append((b'----', freeform('ParentalAgeRating', json.dumps(record['parental_age_rating'],
+                          ensure_ascii=False, separators=(',', ':')), b'MeedyaMeta')))
+    for provider, key in [('imdb', 'IMDbId'), ('tmdb', 'TMDbId')]:
+        value = record.get('ids', {}).get(provider)
+        if value:
+            additions.append((b'----', freeform(key, str(value), b'MeedyaMeta')))
+    # Use the structured provider or tag identifier as the comparison key.
+    def identity(payload):
+        parts = dict(atoms(payload))
+        return parts.get(b'mean'), parts.get(b'name')
+    keep = []
+    managed = {identity(payload) for _, payload in additions}
+    prior = {identity(payload): payload for key, payload in current if key == b'----'}
+    movie_info = (bytes(4) + b'com.apple.iTunes', bytes(4) + b'iTunMOVI')
+    credit_fields = {'cast': 'cast', 'screenwriters': 'screenwriters', 'producers': 'producers',
+                     'director': 'directors', 'studio': 'studio'}
+    edited_credits = credit_fields.keys() & set(edited_fields)
+    if movie_info not in prior or edited_credits:
+        credits = (plistlib.loads(dict(atoms(prior[movie_info]))[b'data'][8:])
+                   if movie_info in prior else {})
+        for source, target in credit_fields.items():
+            if movie_info in prior and source not in edited_credits:
+                continue
+            value = record.get(source)
+            if not value:
+                credits.pop(target, None)
+            elif source == 'studio':
+                credits[target] = value
+            else:
+                names = [value] if source == 'director' else value
+                old_credits = {person['name']: person for person in credits.get(target, [])}
+                credits[target] = [old_credits.get(name, {'name': name}) for name in names]
+        if credits:
+            payload = freeform('iTunMOVI', plistlib.dumps(credits), b'com.apple.iTunes')
+            additions.append((b'----', payload))
+        if credits or edited_credits:
+            managed.add(movie_info)
+    for provider, key in [('imdb', 'IMDb'), ('tmdb', 'TMDb')]:
+        current_id = record.get('ids', {}).get(provider)
+        domain = bytes(4) + b'MeedyaMeta'
+        existing_id = prior.get((domain, bytes(4) + (key + 'Id').encode()))
+        if not existing_id or not current_id:
+            continue
+        previous_id = dict(atoms(existing_id))[b'data'][8:].decode()
+        former_name = key + 'FormerIds'
+        former = prior.get((domain, bytes(4) + former_name.encode()), b'')
+        previous = [value[8:].decode() for kind, value in atoms(former) if kind == b'data']
+        if previous_id == str(current_id):
+            continue
+        values = dict.fromkeys(value for value in [*previous, previous_id] if value != str(current_id))
+        payload = (box(b'mean', domain) + box(b'name', bytes(4) + former_name.encode()) +
+                   b''.join(data(value) for value in values))
+        additions.append((b'----', payload))
+        managed.add(identity(payload))
+    for key, payload in current:
+        if key in changes:
+            continue
+        if key == b'----':
+            if identity(payload) in managed:
+                continue
+        keep.append((key, payload))
+    written = [(key, payload) for key, payload in changes.items() if payload is not None]
+    return keep + written + additions
+
+
 # Write file-level native tags and the library record into the staged MP4.
 def write_mp4(path, record, resolution, cover=None, *, edited_fields=()):
     with path.open('r+b') as file:
         (_, start, size, _), old, body, meta, apple_index = inspect_mp4(file)
         current = list(atoms(dict(meta)[b'ilst']))
-        quality = video_quality_code(record, resolution)
-        changes = {b'hdvd': data(bytes([quality]), 21) if quality is not None else None,
-                   b'\xa9nam': data(record['title']),
-                   b'stik': data(bytes([10 if record['type'] == 'episode' else 9]), 21)}
-        for field, key in [('date', b'\xa9day'), ('plot', b'ldes'), ('director', b'\xa9dir'),
-                           ('show', b'tvsh'), ('network', b'tvnn'), ('artist', b'\xa9ART'),
-                           ('composer', b'\xa9wrt'), ('copyright', b'cprt'), ('comment', b'\xa9cmt')]:
-            if record.get(field) or field in edited_fields:
-                changes[key] = data(record[field]) if record.get(field) else None
-        if 'plot' in edited_fields:
-            changes[b'desc'] = data(record['plot']) if record.get('plot') else None
-        if 'genres' in edited_fields:
-            changes[b'gnre'] = None
-            changes[b'\xa9gen'] = data(', '.join(record['genres'])) if record.get('genres') else None
-        apple_id = record.get('ids', {}).get('apple')
-        if apple_id:
-            number = int(apple_id)
-            # Keep the full ID in the embedded library metadata. The native
-            # cnID is a four-byte field, so remove a stale cnID when it cannot represent this match.
-            changes[b'cnID'] = data(struct.pack('>I', number), 21) if 0 < number <= 0xffffffff else None
-        if cover is not None:
-            if not cover.startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')):
-                raise ValueError('Cover must be a JPEG or PNG.')
-            # Only the front picture is replaced. The others, and the kept names, stay.
-            current = with_front_cover(current, cover)
-        if record['type'] == 'episode':
-            for field, key in [('season', b'tvsn'), ('episode', b'tves')]:
-                changes[key] = data(struct.pack('>I', int(record[field])), 21)
-        provenance = json.dumps(record, ensure_ascii=False, separators=(',', ':'))
-        additions = [(b'----', freeform('Library Metadata', provenance)),
-                     (b'----', freeform('Video Resolution', json.dumps(resolution)))]
-        writer = record.get('screenwriters', [])
-        if not record.get('composer') and 'composer' not in edited_fields and (writer or 'screenwriters' in edited_fields):
-            changes[b'\xa9wrt'] = data(' / '.join(writer)) if writer else None
-        if record.get('apple_advisory') in (0, 1, 2, 4):
-            changes[b'rtng'] = data(bytes([record['apple_advisory']]), 21)
-        if record.get('apple_classification'):
-            additions.append((b'----', freeform('iTunEXTC', record['apple_classification'], b'com.apple.iTunes')))
-        if record.get('parental_age_rating'):
-            additions.append((b'----', freeform('ParentalAgeRating', json.dumps(record['parental_age_rating'],
-                              ensure_ascii=False, separators=(',', ':')), b'MeedyaMeta')))
-        for provider, key in [('imdb', 'IMDbId'), ('tmdb', 'TMDbId')]:
-            value = record.get('ids', {}).get(provider)
-            if value:
-                additions.append((b'----', freeform(key, str(value), b'MeedyaMeta')))
-        # Use the structured provider or tag identifier as the comparison key.
-        def identity(payload):
-            parts = dict(atoms(payload))
-            return parts.get(b'mean'), parts.get(b'name')
-        keep = []
-        managed = {identity(payload) for _, payload in additions}
-        prior = {identity(payload): payload for key, payload in current if key == b'----'}
-        movie_info = (bytes(4) + b'com.apple.iTunes', bytes(4) + b'iTunMOVI')
-        credit_fields = {'cast': 'cast', 'screenwriters': 'screenwriters', 'producers': 'producers',
-                         'director': 'directors', 'studio': 'studio'}
-        edited_credits = credit_fields.keys() & set(edited_fields)
-        if movie_info not in prior or edited_credits:
-            credits = (plistlib.loads(dict(atoms(prior[movie_info]))[b'data'][8:])
-                       if movie_info in prior else {})
-            for source, target in credit_fields.items():
-                if movie_info in prior and source not in edited_credits:
-                    continue
-                value = record.get(source)
-                if not value:
-                    credits.pop(target, None)
-                elif source == 'studio':
-                    credits[target] = value
-                else:
-                    names = [value] if source == 'director' else value
-                    old_credits = {person['name']: person for person in credits.get(target, [])}
-                    credits[target] = [old_credits.get(name, {'name': name}) for name in names]
-            if credits:
-                payload = freeform('iTunMOVI', plistlib.dumps(credits), b'com.apple.iTunes')
-                additions.append((b'----', payload))
-            if credits or edited_credits:
-                managed.add(movie_info)
-        for provider, key in [('imdb', 'IMDb'), ('tmdb', 'TMDb')]:
-            current_id = record.get('ids', {}).get(provider)
-            domain = bytes(4) + b'MeedyaMeta'
-            existing_id = prior.get((domain, bytes(4) + (key + 'Id').encode()))
-            if not existing_id or not current_id:
-                continue
-            previous_id = dict(atoms(existing_id))[b'data'][8:].decode()
-            former_name = key + 'FormerIds'
-            former = prior.get((domain, bytes(4) + former_name.encode()), b'')
-            previous = [value[8:].decode() for kind, value in atoms(former) if kind == b'data']
-            if previous_id == str(current_id):
-                continue
-            values = dict.fromkeys(value for value in [*previous, previous_id] if value != str(current_id))
-            payload = (box(b'mean', domain) + box(b'name', bytes(4) + former_name.encode()) +
-                       b''.join(data(value) for value in values))
-            additions.append((b'----', payload))
-            managed.add(identity(payload))
-        for key, payload in current:
-            if key in changes:
-                continue
-            if key == b'----':
-                if identity(payload) in managed:
-                    continue
-            keep.append((key, payload))
-        written = [(key, payload) for key, payload in changes.items() if payload is not None]
-        ilst = encode_boxes(keep + written + additions)
+        keep = packaged_items(current, record, resolution, cover, edited_fields)
+        ilst = encode_boxes(keep)
         updated_meta = bytes(4) + encode_boxes((k, ilst if k == b'ilst' else v) for k, v in meta)
         replaced = [(k, updated_meta if index == apple_index else v)
                     for index, (k, v) in enumerate(body)]
