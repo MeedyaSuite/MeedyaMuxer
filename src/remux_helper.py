@@ -11190,8 +11190,9 @@ def lead_in_obstacle(movie, number, rows, converting):
 UNAPPENDED_SOUND = ('flac', 'vorbis')
 
 
-# Why MKVToolNix cannot append this join, or None. converting_to_pcm says the join uses the lossless-audio conversion (Convert to lossless PCM); it counts as the
-# obstacle whenever that is chosen, whether or not a track of a given clip is changed (#169 point 5).
+# Why MKVToolNix cannot append this join, or None. converting_to_pcm says the join uses the lossless-audio
+# conversion (Convert to lossless PCM); it counts as the obstacle whenever that is chosen, whether or not a track
+# of a given clip is changed (#169 point 5).
 def append_obstacle(movies, converting_to_pcm=False):
     for movie in movies:
         for track in movie['streams']:

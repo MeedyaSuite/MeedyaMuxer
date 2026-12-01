@@ -1941,7 +1941,9 @@ class LeadInTests(unittest.TestCase):
     def join(self, clips, name, trims, patches=(), helper=None, fails=False):
         """Run a join. Returns the output, the layout plan of the last attempt and what was printed."""
         output = self.folder / name
-        job = {'sources': list(map(str, clips)), 'destination': str(output), 'trims': trims}
+        # These tests are of hidden lead-ins, which HEVC would otherwise skip for re-compression (P11b).
+        job = {'sources': list(map(str, clips)), 'destination': str(output), 'trims': trims,
+               'exactStarts': {'mp4': 'lead-in'}}
         real, planned = worker.mp4_edits.write_join_edits, {}
 
         def written(*arguments):
