@@ -513,6 +513,12 @@ Built 1 December 2026, not reviewed, version unchanged. An MP4 or MOV join start
 
 Built 1 December 2026, not reviewed, version unchanged. A section that starts by re-compression now keeps what its source pictures carried: HDR10+, captions, time codes and other per-picture messages are copied unchanged, and the HDR, 3D and orientation messages the keyframe before sets are copied onto the first new picture. The copy is read back, and the finished section is compared again with a fresh reading of the source; anything not provably identical starts at the keyframe with the reason (a second video layer, data kept beside the picture by the container, a message that changes partway, unreadable data). Dolby Vision units are copied by the code but stay refused until #74 is settled. Tested on generated 320x180 clips in MKV, MP4 and MOV, with HDR10+ and Dolby Vision made by `hdr10plus_tool` and `dovi_tool` and read back by them. Not done: real HDR10+, Dolby Vision or HDR10 recordings, playback, 4K, long runs, review.
 
+### Exact starts: space, progress, stop and records (#65, #45, package P13, D-074, D-075)
+
+[Design](plans/exact-starts.md) 4.7 to 4.9, with "As built (P13)"
+
+Built 1 December 2026, not reviewed, version unchanged. The space estimate and Stop handling were already in place from P08 to P11c; P13 adds a test that a join with too little room stops before anything is made, a check of the re-compression estimate, a message that says why a preferred start method was passed over (#170 point 5) and a note on the cost of a long re-compressed run (#170 point 6). Two decision records bring the exact-start table (D-074) and the rule for sound at join points (D-075) into one place each. Not covered: a cap on the Apple check for long runs, a real full disk, playback.
+
 ### Files that hide pictures (#151, package P09b, D-067, D-068)
 
 [Design](plans/hidden-pictures.md), with "As built (P09b)"

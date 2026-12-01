@@ -362,6 +362,8 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **After:** P12.
 - **Ships alone:** yes.
 
+- **State (1 December 2026):** built, not reviewed (R4). Space and Stop were already in place; added a space test, reasons for a method not used, a note on long runs, and decisions D-074 and D-075. Details: exact-starts, "As built (P13)".
+
 **R4: Opus review of P10 to P13, including P11b and P11c.** #65 stays open after it for the owner's manual acceptance (exact-starts step 9).
 
 **Later (after the release unless the owner asks otherwise): files that hide pictures** ([design](hidden-pictures.md) section 3). Each needs an Opus review.
