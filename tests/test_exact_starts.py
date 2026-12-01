@@ -38,11 +38,44 @@ class MethodTests(unittest.TestCase):
         self.assertEqual(choose({'codec_name': 'mpeg2video'}, '.mkv', 21)['method'], 'copy')
 
     def test_mp4_and_mov_hide_a_lead_in(self):
-        for video in (H264, HEVC, dict(HEVC, pix_fmt='yuv422p10le')):
+        for video in (H264, dict(HEVC, pix_fmt='yuv422p10le')):
             for extension in ('.mp4', '.mov'):
                 choice = choose(video, extension, 17)
                 self.assertEqual((choice['method'], choice['frames']), ('lead-in', 6))
                 self.assertEqual((choice['wanted'], choice['first_key'], choice['next_key']), (16, 10, 20))
+        # HEVC that can be re-compressed is, and a lead-in is asked for or is the fall-back (4.11, D-050).
+        for extension in ('.mp4', '.mov'):
+            choice = choose(HEVC, extension, 17)
+            self.assertEqual((choice['method'], choice['frames']), ('recompress', 4))
+            self.assertEqual((choice['alternative']['method'], choice['alternative']['frames']), ('lead-in', 6))
+            self.assertIn('hidden lead-in of 6 frame(s)', choice['message'])
+            asked = choose(HEVC, extension, 17, prefer=rules.LEAD_IN)
+            self.assertEqual((asked['method'], asked['alternative']), ('lead-in', None))
+            self.assertEqual(choose(HEVC, extension, 17, prefer=rules.KEYFRAME)['method'], 'keyframe')
+
+    def test_a_long_or_big_run_is_hidden_in_a_lead_in_unless_asked_for(self):
+        big = dict(HEVC, width=3840, height=2160)
+        some = [{'pts': Fraction(n, 25) + 1, 'duration': Fraction(1, 25), 'key': n % 200 == 0} for n in range(400)]
+        choice = rules.choose_start_method(big, '.mp4', some, Fraction(16, 25), None)
+        self.assertEqual(choice['method'], 'lead-in')
+        self.assertIn('more than 2 GB', choice['passed_over'])
+        asked = rules.choose_start_method(big, '.mp4', some, Fraction(16, 25), None, prefer=rules.RECOMPRESS)
+        self.assertEqual(asked['method'], 'recompress')
+        many = [{'pts': Fraction(n, 25) + 1, 'duration': Fraction(1, 25), 'key': n % 300 == 0} for n in range(600)]
+        choice = rules.choose_start_method(HEVC, '.mov', many, Fraction(16, 25), None)
+        self.assertEqual(choice['method'], 'lead-in')
+        self.assertIn('at most 250', choice['passed_over'])
+        # MKV has no lead-in to fall back to, so it has no limit.
+        self.assertEqual(rules.choose_start_method(big, '.mkv', many, Fraction(16, 25), None)['method'], 'recompress')
+
+    def test_what_stops_re_compression_in_mp4_leaves_the_lead_in(self):
+        for tools in ({'encoder': False}, {'appender': False}, {'reordered': True},
+                      {'append_obstacle': 'MKVToolNix cannot append the PCM sound in this join'}):
+            choice = choose(HEVC, '.mp4', 17, **tools)
+            self.assertEqual(choice['method'], 'lead-in', tools)
+            self.assertTrue(choice['passed_over'], tools)
+        # A lead-in's own obstacle holds back re-compression too: both rely on the join's sound layout.
+        self.assertEqual(choose(HEVC, '.mp4', 17, obstacle='this join converts sound')['notice'], 'L')
 
     def test_video_with_b_frames_starts_at_the_keyframe_in_mp4_and_mov(self):
         # Until a person has watched such joins in QuickTime Player (notice K, E17 h).
@@ -56,9 +89,11 @@ class MethodTests(unittest.TestCase):
                 self.assertEqual(choice['message'], 'Frame 17 is not a keyframe. Exact starts for H.264 video with '
                                  'B-frames in MP4 or MOV are not yet confirmed to play smoothly in Apple\'s players, '
                                  'so this section starts 6 frame(s) early, at keyframe 11.')
-        # HEVC with B-frames is held back too; a start on a keyframe is not affected.
-        choice = choose(dict(HEVC, has_b_frames=2), '.mp4', 17)
+        # HEVC with B-frames is held back too, as a lead-in; a re-compressed start hides nothing. A start on a
+        # keyframe is not affected.
+        choice = choose(dict(HEVC, has_b_frames=2, pix_fmt='yuv422p10le'), '.mp4', 17)
         self.assertEqual((choice['method'], choice['notice']), ('keyframe', 'K'))
+        self.assertEqual(choose(dict(HEVC, has_b_frames=2), '.mp4', 17)['method'], 'recompress')
         self.assertIn('Exact starts for HEVC video with B-frames', choice['message'])
         self.assertEqual(choose(dict(H264, has_b_frames=2), '.mp4', 21)['method'], 'copy')
 
@@ -102,8 +137,8 @@ EXACT_START_CASES = (
     ('h264', 'yuv420p', '.mov', {}, 'lead-in'),
     ('h264', 'yuv420p', '.mp4', {'has_b_frames': 2}, 'keyframe'),
     ('h264', 'yuv420p', '.mkv', {}, 'keyframe'),
-    ('hevc', 'yuv420p', '.mp4', {'has_b_frames': 2}, 'keyframe'),
-    ('hevc', 'yuv420p', '.mp4', {}, 'lead-in'),
+    ('hevc', 'yuv420p', '.mp4', {'has_b_frames': 2}, 'recompress'),
+    ('hevc', 'yuv420p', '.mp4', {}, 'recompress'),
     ('hevc', 'yuv422p10le', '.mov', {}, 'lead-in'),
     ('hevc', 'yuv420p', '.mkv', {}, 'recompress'),
     ('hevc', 'yuv420p10le', '.mkv', {}, 'recompress'),
@@ -143,7 +178,9 @@ class TableTests(unittest.TestCase):
                 elif method == 'recompress':
                     self.assertIn('re-compresses frames 17 to 20 (4 frame(s)) without any loss of quality',
                                   made['message'])
-                    self.assertIn('it starts at keyframe 11 instead', made['message'])
+                    self.assertIn('it starts at keyframe 11 instead' if extension == '.mkv'
+                                  else 'keyframe 11 instead and says so' if 'has_b_frames' in flags
+                                  else 'hidden lead-in of 6 frame(s) instead', made['message'])
                 elif made['notice'] != 'D':
                     self.assertIn('6 frame(s) early, at keyframe 11.', made['message'])
                 # MP4 or MOV is suggested only where it would start the section exactly.
@@ -298,14 +335,14 @@ class PlanTests(unittest.TestCase):
     SOUND = [{'pts': Fraction(n, 8) + 1, 'duration': Fraction(1, 8), 'key': True} for n in range(13)]
     TEXT = [{'pts': Fraction(1) + Fraction(7, 10), 'duration': Fraction(1, 10), 'key': True}]
 
-    def plan(self, video, extension, frame, text=None):
+    def plan(self, video, extension, frame, text=None, **ask):
         start = Fraction(frame - 1, 25)
         packets = {0: PACKETS, 1: self.SOUND, 2: self.TEXT if text is None else text}
-        choice = rules.choose_start_method(video, extension, PACKETS, start, None)
+        choice = rules.choose_start_method(video, extension, PACKETS, start, None, **ask)
         return worker.plan_exact_start(packets, 0, start, None, {2}, choice)
 
     def test_a_lead_in_copies_from_the_keyframe_and_hides_the_rest(self):
-        plan = self.plan(HEVC, '.mp4', 17)
+        plan = self.plan(HEVC, '.mp4', 17, prefer=rules.LEAD_IN)
         self.assertEqual(plan['kept'][0][0], 10)
         self.assertEqual((plan['from_time'], plan['shown_from'], plan['lead_in']),
                          (Fraction(2, 5), Fraction(16, 25), Fraction(6, 25)))

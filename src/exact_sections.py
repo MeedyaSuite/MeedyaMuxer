@@ -219,7 +219,9 @@ def _check_pictures(host, source, video, table, planned, made):
     found = lossless.picture_hashes(listing)
     if [digest for _, digest in found] != wanted:
         raise ValueError('The pictures of the section are not identical to the source.')
-    if any(abs(time - (pts - first)) > TOLERANCE for (time, _), pts in zip(found, shown)):
+    # Where the section starts is checked on the packets (verify_section). FFmpeg may move every time by the same
+    # amount, as it does where sound is kept from before the first picture, so the times are compared as steps.
+    if any(abs((time - found[0][0]) - (pts - shown[0])) > TOLERANCE for (time, _), pts in zip(found, shown)):
         raise ValueError('The pictures of the section are not at their own times.')
 
 

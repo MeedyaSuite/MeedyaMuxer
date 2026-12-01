@@ -14,6 +14,12 @@ RECOMPRESS_PIXEL_FORMATS = {'yuv420p', 'yuv420p10le'}
 SLACK = Fraction(1, 1000)
 
 COPY, LEAD_IN, RECOMPRESS, KEYFRAME = 'copy', 'lead-in', 'recompress', 'keyframe'
+# What the user asked for in Settings, or for one section: the app's own choice, or one method first.
+AUTOMATIC = 'automatic'
+# Automatic re-compresses at most this many pictures in MP4 or MOV, in the space below, and otherwise hides a
+# lead-in instead (docs/plans/exact-starts.md 4.11). MKV has no lead-in to fall back to, so it has no limit.
+MAX_RUN_PICTURES = 250
+MAX_RUN_BYTES = 2_000_000_000
 ADVICE = ' Choose MP4 or MOV for an exact start.'
 
 
@@ -41,6 +47,13 @@ def _reason_against_recompression(video, next_time, end_time):
     return None
 
 
+# Room for re-compressing pictures without loss: about half their uncompressed size, in each of three staged files.
+def run_bytes(video, pictures):
+    deep = 2 if '10' in str(video.get('pix_fmt')).replace('yuv420p', '') else 1
+    return int(pictures * (video.get('width') or 0) * (video.get('height') or 0) * Fraction(3, 2) * deep
+               * Fraction(3, 2))
+
+
 def reordered_pictures(video, packets):
     """Whether the video has B-frames: FFmpeg says so, or a picture is stored before one that is shown earlier."""
     return (int(video.get('has_b_frames') or 0) > 0
@@ -48,7 +61,7 @@ def reordered_pictures(video, packets):
 
 
 def choose_start_method(video, extension, packets, start, end, dolby=None, encoder=True, appender=True,
-                        reordered=False, first_frame=0, obstacle=None, append_obstacle=None):
+                        reordered=False, first_frame=0, obstacle=None, append_obstacle=None, prefer=AUTOMATIC):
     """How the section from start to end (seconds from the clip's first picture) can begin.
 
     packets is the video track's table in stored order; dolby is its Dolby Vision configuration, if any;
@@ -57,8 +70,12 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
     pictures shown before the table's first, where it holds only part of the video; messages count from the
     video's first picture, while the positions returned count from the table's. obstacle says, in words, why this
     join cannot hide pictures before this clip's start, or is None; append_obstacle says why MKVToolNix cannot
-    append this join, which a re-compressed start in MKV relies on, or is None.
-    Returns {method, message, notice, wanted, first_key, next_key, frames, elsewhere}; notice is the letter the
+    append this join, which a re-compressed start relies on, or is None. prefer is the method the user asked
+    for, by Settings or for this section: AUTOMATIC, LEAD_IN, RECOMPRESS or KEYFRAME; one that cannot be used is
+    passed over for the next in the chain re-compression, lead-in, keyframe start (D-050).
+    Returns {method, message, notice, wanted, first_key, next_key, frames, elsewhere, alternative, passed_over};
+    alternative is the choice to fall back on if a re-compressed start fails in MP4 or MOV (a lead-in), or None;
+    passed_over says in words why re-compression was not used, or is None. notice is the letter the
     design gives the message (section 2), or None. elsewhere says that MP4 or MOV would start this section exactly.
     """
     shown = sorted(packets, key=lambda packet: packet['pts'])
@@ -77,7 +94,8 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
     held_back = codec in {'h264', 'hevc'} and reordered_pictures(video, packets)
     elsewhere = codec in {'h264', 'hevc'} and not (records or held_back or obstacle)
     result = {'method': COPY, 'message': '', 'notice': None, 'wanted': wanted, 'first_key': first_key,
-              'next_key': next_key, 'frames': 0, 'elsewhere': elsewhere}
+              'next_key': next_key, 'frames': 0, 'elsewhere': elsewhere, 'alternative': None,
+              'passed_over': None}
     advice = ADVICE if elsewhere else ''
     frame, keyframe = first_frame + wanted + 1, first_frame + first_key + 1
     early = wanted - first_key
@@ -88,6 +106,9 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
         result.update(method=KEYFRAME, notice=notice, message=message, frames=early)
         return result
 
+    if prefer == KEYFRAME:
+        return fallback('S', f'Frame {frame} is not a keyframe. You asked for sections to start at a keyframe, so '
+                        f'{_early(early, keyframe)}')
     # Until Dolby Vision clips join correctly (#74), their sections start on a keyframe.
     if records:
         return fallback('F', f'Frame {frame} is not a keyframe. Exact starts for Dolby Vision video wait for a fix '
@@ -96,23 +117,63 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
         return fallback('G', f'Frame {frame} is not a keyframe. These clips\' tracks have to be paired in a '
                         'different order, and that kind of MKV join cannot carry an exact start, so '
                         f'{_early(early, keyframe)}{advice}')
-    # Until a person has watched such joins in QuickTime Player, Apple's reader having stalled on some of them: H.264
-    # (E17 h) and, measured when lead-ins were switched on, HEVC too.
-    if extension in QUICKTIME and held_back:
-        kind = 'H.264' if codec == 'h264' else 'HEVC'
-        return fallback('K', f'Frame {frame} is not a keyframe. Exact starts for {kind} video with B-frames in MP4 or '
-                        'MOV are not yet confirmed to play smoothly in Apple\'s players, so this section starts '
-                        f'{early} frame(s) early, at keyframe {keyframe}.')
     if extension in QUICKTIME and codec in {'h264', 'hevc'}:
-        if obstacle:
-            return fallback('L', f'Frame {frame} is not a keyframe. An exact start is not available because '
-                            f'{obstacle}, so {_early(early, keyframe)}')
-        result.update(method=LEAD_IN, frames=early, message=(
-            f'Frame {frame} is not a keyframe. The join keeps the {early} frame(s) before it hidden, so this section '
-            f'starts exactly at frame {frame}. Nothing is re-encoded. That was exact in tests with Apple\'s video '
-            'reader and with FFmpeg, which players such as IINA are built on. VLC may show a frame or two of the hidden part '
-            'where the section starts.'))
-        return result
+        # Until a person has watched such joins in QuickTime Player, Apple's reader having stalled on some of them:
+        # H.264 (E17 h) and, measured when lead-ins were switched on, HEVC too. This is about hidden pictures; a
+        # re-compressed start hides none.
+        kind = 'H.264' if codec == 'h264' else 'HEVC'
+        lead = None
+        if held_back:
+            lead = ('K', f'Frame {frame} is not a keyframe. Exact starts for {kind} video with B-frames in MP4 or '
+                    'MOV are not yet confirmed to play smoothly in Apple\'s players, so this section starts '
+                    f'{early} frame(s) early, at keyframe {keyframe}.')
+        elif obstacle:
+            lead = ('L', f'Frame {frame} is not a keyframe. An exact start is not available because '
+                    f'{obstacle}, so {_early(early, keyframe)}')
+        lead_choice = None
+        if not lead:
+            lead_choice = dict(result, method=LEAD_IN, frames=early, message=(
+                f'Frame {frame} is not a keyframe. The join keeps the {early} frame(s) before it hidden, so this '
+                f'section starts exactly at frame {frame}. Nothing is re-encoded. That was exact in tests with Apple\'s '
+                'video reader and with FFmpeg, which players such as IINA are built on. VLC may show a frame or two of '
+                'the hidden part where the section starts.'))
+        recompress, passed_over = None, None
+        if codec == 'hevc':
+            next_time = None if next_key is None else shown[next_key]['pts']
+            end_time = None if end is None else origin + end
+            count = 0 if next_key is None else next_key - wanted
+            why = _reason_against_recompression(video, next_time, end_time)
+            if why:
+                why = f'this video {why}'
+            elif obstacle:
+                why = obstacle
+            elif append_obstacle:
+                why = append_obstacle
+            elif reordered:
+                why = 'the tracks have to be paired in a different order'
+            elif not encoder or not appender:
+                why = 'it needs FFmpeg with the x265 encoder and MKVToolNix'
+            elif prefer != RECOMPRESS and count > MAX_RUN_PICTURES:
+                why = f'{count} pictures would be re-compressed, and Automatic re-compresses at most {MAX_RUN_PICTURES}'
+            elif prefer != RECOMPRESS and run_bytes(video, count) > MAX_RUN_BYTES:
+                why = 'it would need more than 2 GB of space'
+            if not why:
+                recompress = dict(result, method=RECOMPRESS, frames=count, alternative=lead_choice, message=(
+                    f'Frame {frame} is not a keyframe. The join re-compresses frames {frame} to {frame + count - 1} '
+                    f'({count} frame(s)) without any loss of quality and copies the rest, so this section starts '
+                    f'exactly at frame {frame}. It plays exactly in Apple\'s players, FFmpeg-based players such as '
+                    'IINA, and VLC. Where that cannot be done or checked, for example for frames that carry HDR10+ '
+                    'or caption data, the join uses '
+                    + (f'a hidden lead-in of {early} frame(s) instead.' if lead_choice else
+                       f'keyframe {keyframe} instead and says so.')))
+            elif prefer in (RECOMPRESS, AUTOMATIC):
+                passed_over = why
+        first, second = (lead_choice, recompress) if prefer == LEAD_IN else (recompress, lead_choice)
+        chosen = first or second
+        if chosen:
+            result.update(chosen, passed_over=passed_over)
+            return result
+        return fallback(*(lead or ('L', f'Frame {frame} is not a keyframe, so {_early(early, keyframe)}')))
     if extension == '.mkv' and codec == 'hevc':
         next_time = None if next_key is None else shown[next_key]['pts']
         end_time = None if end is None else origin + end

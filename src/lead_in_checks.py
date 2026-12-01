@@ -124,3 +124,73 @@ def check_apple(helper, before, after, plan, numbers):
         if any(abs(time - float(new + planned)) > NEAR for (time, _), planned in zip(found, times)):
             raise CheckFailed(f'Apple\'s decoder shows the pictures of section {number + 1} at other times than '
                               'planned')
+
+
+# Pictures compared after a re-compressed run, which are copied from the source and so must also be the same.
+AFTER_RUN = 3
+
+
+def check_runs(ffmpeg, parts, after, plan, runs):
+    """Check 1 of docs/plans/exact-starts.md 4.11 for each section with a re-compressed run (runs[number] is its
+    description, or None): FFmpeg, in software, decodes the pictures of the run and the first ones copied after it
+    from the new file, and they are the pictures of the section it was joined from, which was itself compared with
+    the source (4.3.7).
+    """
+    sections, pictures = plan['sections'], plan['pictures']
+    for number, run in enumerate(runs):
+        if not run:
+            continue
+        times = parts[number][1][:len(run['times']) + AFTER_RUN]
+        planned = pictures[number][:len(times)]
+        wanted = decoded(ffmpeg, parts[number][0], times[0] - SEEK_EARLY, times[0], times[-1])
+        new = sections[number][1]
+        found = decoded(ffmpeg, after, max(new - SEEK_EARLY, 0), new + planned[0], new + planned[-1])
+        if len(wanted) != len(times) or found != wanted:
+            raise CheckFailed(f'FFmpeg shows other pictures than the re-compressed ones where section {number + 1} '
+                              'starts')
+
+
+def _first_key_time(ffprobe, path):
+    result = _run((ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags',
+                   '-of', 'csv=p=0', path), APPLE_LIMIT)
+    for line in result.stdout.splitlines():
+        time, _, flags = line.partition(',')
+        if 'K' in flags and time not in ('', 'N/A'):
+            return Fraction(time)
+    raise CheckFailed('The pictures copied from the source for the Apple check could not be read')
+
+
+def apple_reference(ffmpeg, ffprobe, run, folder, number):
+    """A small MP4 holding the source's own packets from the keyframe before the run to a second past the keyframe
+    after it, which Apple's decoder reads whatever the source's container is. Returns (path, how far its times
+    are from the source's)."""
+    source = run['source']
+    start = _run((ffprobe, '-v', 'error', '-show_entries', 'format=start_time', '-of', 'csv=p=0', source)).stdout.strip()
+    offset = Fraction(start) if start not in ('', 'N/A') else Fraction(0)
+    path = Path(folder) / f'apple-reference-{number}.mp4'
+    length = float(run['key'] - run['first_key']) + 1
+    result = _run((ffmpeg, '-v', 'error', '-nostdin', '-y', '-ss', f'{float(max(run["first_key"] - offset, 0)):.6f}',
+                   '-i', source, '-map', '0:V:0', '-c', 'copy', '-tag:v', 'hvc1', '-t', f'{length:.6f}', '-f', 'mp4',
+                   path))
+    if result.returncode or not path.is_file():
+        raise CheckFailed('The pictures of the source could not be copied for the Apple check')
+    return path, _first_key_time(ffprobe, path) - run['first_key']
+
+
+def check_apple_runs(helper, ffmpeg, ffprobe, after, plan, runs, folder):
+    """Check 3 of 4.11: Apple's decoder shows the pictures of each run, and the ones copied after it, as it shows
+    the same pictures from the source's own packets. A stall counts as a failure (E17 h)."""
+    for number, run in enumerate(runs):
+        if not run:
+            continue
+        count = len(run['times']) + AFTER_RUN
+        reference, shift = apple_reference(ffmpeg, ffprobe, run, folder, number)
+        try:
+            wanted = apple_pictures(helper, reference, run['times'][0] + shift, count)
+        finally:
+            reference.unlink(missing_ok=True)
+        new = plan['sections'][number][1]
+        found = apple_pictures(helper, after, new + plan['pictures'][number][0], count)
+        if len(wanted) != count or len(found) != count or [d for _, d in found] != [d for _, d in wanted]:
+            raise CheckFailed(f'Apple\'s decoder shows other pictures than the source\'s where section {number + 1} '
+                              'starts')
