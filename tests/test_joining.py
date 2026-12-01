@@ -4,6 +4,7 @@
 """Regression tests for clip sections and audio matching in Joining. No media tools needed."""
 from fractions import Fraction
 from pathlib import Path
+import struct
 import sys
 import unittest
 from unittest.mock import patch
@@ -492,6 +493,33 @@ class HevcSetupTests(unittest.TestCase):
     def test_unreadable_setup_data_is_left_to_the_exact_comparison(self):
         self.assertIsNone(worker.hevc_setup_without_completeness(self.setup_data(0)[:-1]))
         self.assertIsNone(worker.hevc_setup_without_completeness(b''))
+
+
+class OrientationTests(unittest.TestCase):
+    def track(self, *turn):
+        rows = (turn[:2] + (0,), turn[2:] + (0,))
+        text = ''.join(f'\n0000000{n}: ' + ' '.join(str(v * 65536) for v in row) for n, row in enumerate(rows))
+        text += '\n00000002: 0 0 1073741824\n'
+        return {'codec_type': 'video', 'side_data_list': [{'side_data_type': 'Display Matrix', 'displaymatrix': text}]}
+
+    def test_turned_clips_do_not_match_upright_ones(self):
+        upright = worker.join_track_signature({'codec_type': 'video'})
+        turned = worker.join_track_signature(self.track(0, -1, 1, 0))
+        self.assertEqual(upright['orientation'], 'upright')
+        self.assertEqual(turned['orientation'], 'turned 90° anticlockwise')
+        self.assertEqual(upright, worker.join_track_signature(self.track(1, 0, 0, 1)))
+        self.assertNotEqual(upright, turned)
+
+    def test_only_plain_turning_projections_may_leave_matroska(self):
+        part = lambda kind, value: kind.to_bytes(2, 'big') + bytes([0x80 | len(value)]) + value
+        angle = lambda degrees: struct.pack('>d', degrees)
+        allowed = worker.stereo_video.only_orientation
+        self.assertTrue(allowed(part(0x7671, b'\x00') + part(0x7675, angle(90))))
+        self.assertTrue(allowed(part(0x7673, angle(180))))
+        self.assertFalse(allowed(part(0x7671, b'\x01')))
+        self.assertFalse(allowed(part(0x7673, angle(30))))
+        self.assertFalse(allowed(part(0x7672, b'\x00')))
+        self.assertFalse(allowed(b'\x76'))
 
 
 if __name__ == '__main__':

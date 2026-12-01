@@ -361,6 +361,10 @@ This is a local interim tool. Full cross-provider lookup, additional Matroska ta
 - In Properties, **Switch File** moves between added files, **Save Report…** writes a text file, and **Find** searches the report.
 - Menu bar: **File** opens files, **Go** (⌘1–⌘5) changes tabs, **Jobs** runs, queues, joins (⌘J) and stops (⌘.).
 
+## Video orientation
+
+Rotation and mirroring settings are kept through remuxing and joining into MKV, MP4 and MOV, and checked. MOV and MP4 outputs from a QuickTime source keep the exact placement numbers. Clips turned differently are not joined.
+
 ## Recording details
 
 Device, lens, location, date, Voice Memos transcript, timed data (Audio Mix, faces, orientation) and other details of QuickTime-family recordings are kept. For MOV, MP4 and M4A the app puts back what a copy leaves out. A recording with spatial audio or timed data goes to MOV or MP4 as a complete copy, with no track options; MOV from a QuickTime recording is an exact file copy, while MP4 and M4A omit a few stored pieces after the end of playback and say so. When a chosen format cannot keep something, the app lists it and asks: switch to a format that keeps it, continue without it, or cancel. Joining warns in the same way. Checked on one iPhone video and one voice recording; Apple’s Audio Mix framework treats their copies as it treats the originals. [#63](https://github.com/MeedyaSuite/MacRemuxHelper/issues/63)

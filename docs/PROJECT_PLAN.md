@@ -693,3 +693,7 @@ Distinguish removing Dolby Vision from removing HDR10+ in per-track options, bat
 ## Review fixes (v0.19.1)
 
 From the independent review of builds 54 to 57: camera makers' own user-data entries are kept again; trimmed QuickTime recordings join to MOV and MP4; a creation date of zero is no longer reported as lost; the replace-original message says when the original was put back. HEVC sections cut from MP4 are accepted (setup data compared without its completeness mark). Checked with generated clips: trimmed phone-style clips to MOV, MP4 and MKV matched picture for picture; matching HEVC clips to MKV matched. HEVC with AAC sound to MP4 or MOV fails on the audio start offset (#45).
+
+## Video orientation (v0.19.2)
+
+D-043. Tested with generated H.264 clips turned 90°, 180°, 270° and mirrored: remux and plain copy to MP4, MOV and MKV, MKV back to MP4, whole and trimmed joins into all three. Fixed: turned clips could not join into MOV or MP4; clips turned differently joined into MKV under the first clip's setting. Not tested: HDR conversion, the metadata editor, tagging, the spatial-audio whole copy and real phone files.

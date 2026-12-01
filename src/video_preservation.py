@@ -4,6 +4,7 @@
 
 """Container and codec checks for copied stereoscopic video."""
 from pathlib import Path
+import struct
 
 from library_metadata import atoms, box, encode_boxes, mp4_movie_index, mp4_track_header
 
@@ -113,6 +114,29 @@ def mkv_video_signals(path):
                         result.append((video, tuple((key, values[key]) for key in (0x6624,) if key in values)))
                 return result
     return []
+
+
+def only_orientation(projection):
+    """Whether a Matroska projection element says no more than how to turn or mirror a flat picture."""
+    position, values = 0, {}
+    while position < len(projection):
+        # Each part is a two-byte identity, a one-byte size and the value.
+        if position + 3 > len(projection) or not projection[position + 2] & 0x80:
+            return False
+        kind = int.from_bytes(projection[position:position + 2], 'big')
+        size = projection[position + 2] & 0x7f
+        value = projection[position + 3:position + 3 + size]
+        if len(value) != size:
+            return False
+        values[kind] = value
+        position += 3 + size
+
+    def angle(kind):
+        value = values.get(kind, b'')
+        return struct.unpack('>f' if len(value) == 4 else '>d', value)[0] if len(value) in (4, 8) else 0.0
+
+    return (set(values) <= {0x7671, 0x7673, 0x7674, 0x7675} and not any(values.get(0x7671, b''))
+            and angle(0x7674) == 0 and abs(angle(0x7673)) in (0.0, 180.0))
 
 
 def normalized_hevc_configuration(data):

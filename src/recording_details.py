@@ -379,6 +379,18 @@ def _better(theirs, mine):
             and set(output_keys) <= set(source_keys))
 
 
+def _set_matrix(header, original):
+    """Copy the exact picture placement between track headers that turn the picture the same way."""
+    theirs, mine = (52 if value[0] else 40 for value in (original, header))
+    wanted = original[theirs:theirs + 36]
+    held = header[mine:mine + 36]
+    # The first, second, fourth and fifth numbers turn and mirror; the seventh and eighth only move.
+    turning = (0, 4, 12, 16)
+    if len(wanted) != 36 or any(wanted[at:at + 4] != held[at:at + 4] for at in turning):
+        return header
+    return header[:mine] + wanted + header[mine + 36:]
+
+
 def restore(source, output):
     """Put missing or rewritten detail boxes and the original times into a MOV, MP4 or M4A output.
 
@@ -425,7 +437,7 @@ def restore(source, output):
                 children = []
                 for kind, child in library.atoms(value):
                     if kind == b'tkhd':
-                        child = _set_times(child, wanted[b'tkhd'])
+                        child = _set_matrix(_set_times(child, wanted[b'tkhd']), wanted[b'tkhd'])
                     elif kind == b'mdia':
                         theirs = dict(library.atoms(wanted[b'mdia']))
                         child = b''.join(library.box(k, _set_times(v, theirs[b'mdhd']) if k == b'mdhd' else v)

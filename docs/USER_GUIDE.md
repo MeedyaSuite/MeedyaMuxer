@@ -100,7 +100,7 @@ Add the same file again, or click **Use Again**, and give each entry its own sec
 
 ### Clips that do not match
 
-If clips have different audio or subtitle tracks, a table lets you say which tracks belong together. If audio formats or speaker layouts differ, the app lists the changes and waits for your choice. Nothing is converted without it. Video must match: the same format, picture size and frame settings.
+If clips have different audio or subtitle tracks, a table lets you say which tracks belong together. If audio formats or speaker layouts differ, the app lists the changes and waits for your choice. Nothing is converted without it. Video must match: the same format, picture size, frame settings and orientation (how the player turns or mirrors the picture). One file cannot hold two orientations without re-encoding.
 
 ### Chapters
 
@@ -165,6 +165,8 @@ Click **Edit** to change the title, description, dates, genres, credits, rating,
 Apple lookup needs no key. TheTVDB and TMDB need your own key, entered in **Settings** under **Catalogs**. Keys are stored in the macOS Keychain. IMDb uses data files that you download yourself.
 
 ## File types and what is kept
+
+Orientation, the setting that tells a player to turn or mirror the picture (as in video from a phone held upright), is kept when files are copied or joined.
 
 ### Audio files
 

@@ -462,7 +462,9 @@ def stereo_export_blockers(movie, extension):
 # Reject exports that would silently lose native video relationships.
 def check_native_video_compatibility(path, movie, extension):
     if extension in QUICKTIME_EXTENSIONS and same_container(movie, '.mkv'):
-        if any(relationships or 0x7670 in fields or 0x53b9 in fields
+        # A projection that only turns or mirrors the picture is carried across and checked as orientation.
+        if any(relationships or 0x53b9 in fields
+               or (0x7670 in fields and not stereo_video.only_orientation(fields[0x7670]))
                for fields, relationships in stereo_video.mkv_video_signals(path)):
             raise RuntimeError('The source has Matroska video relationships or projection metadata. Use MKV to retain them.')
     elif extension == '.mkv' and any(same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS):
@@ -7123,6 +7125,23 @@ def run_native_job(job, batch=False):
 
 
 # Collect properties that must agree before clips can share an output track.
+def video_orientation(track):
+    """How a player is told to turn or mirror a picture, in words."""
+    for item in track.get('side_data_list', []):
+        if item.get('side_data_type') != 'Display Matrix':
+            continue
+        numbers = [int(value) for line in item.get('displaymatrix', '').splitlines() if ':' in line
+                   for value in line.split(':', 1)[1].split()]
+        if len(numbers) != 9:
+            return 'unreadable orientation'
+        turn = tuple(round(numbers[place] / 65536) for place in (0, 1, 3, 4))
+        names = {(1, 0, 0, 1): 'upright', (0, -1, 1, 0): 'turned 90° anticlockwise',
+                 (-1, 0, 0, -1): 'upside down', (0, 1, -1, 0): 'turned 90° clockwise',
+                 (-1, 0, 0, 1): 'mirrored left to right', (1, 0, 0, -1): 'mirrored top to bottom'}
+        return names.get(turn, 'orientation ' + ' '.join(map(str, turn)))
+    return 'upright'
+
+
 def join_track_signature(track):
     fields = ('codec_type', 'codec_name', 'profile', 'extradata_hash', 'width', 'height',
               'sample_aspect_ratio', 'display_aspect_ratio', 'pix_fmt', 'color_range', 'color_space',
@@ -7133,6 +7152,8 @@ def join_track_signature(track):
         signature['channel_layout'] = {1: 'mono', 2: 'stereo'}.get(signature['channels'])
     if track.get('join_setup_hash'):
         signature['extradata_hash'] = track['join_setup_hash']
+    # One file holds one orientation per track, so clips that are turned differently cannot share it.
+    signature['orientation'] = video_orientation(track) if signature['codec_type'] == 'video' else None
     signature['language'] = user_tags(track).get('language', 'und')
     signature['roles'] = tuple(role for role in
                                ('original', 'forced', 'hearing_impaired', 'visual_impaired',
