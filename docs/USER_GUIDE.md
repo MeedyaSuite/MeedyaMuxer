@@ -121,6 +121,19 @@ Add the same file again, or click **Use Again**, and give each entry its own sec
 
 If clips have different audio or subtitle tracks, a table lets you say which tracks belong together. If audio formats or speaker layouts differ, the app lists the changes and waits for your choice. Nothing is converted without it. Video must match: the same format, picture size, frame settings and orientation (how the player turns or mirrors the picture). One file cannot hold two orientations without re-encoding.
 
+### Auro-3D audio
+
+Auro-3D hides extra height speakers inside ordinary lossless sound. Re-encoding such a track, or reducing it to fewer bits, destroys them. A track the app knows to be Auro-3D is copied untouched, or converted only from a lossless source to 24-bit PCM at the same sample rate, with the same number of channels.
+
+- A track whose name or description says Auro-3D is protected without any action.
+- The app does **not** examine the sound for Auro-3D. A track that is not labelled is protected only if you say so.
+- To say so, right-click the clip, choose **Treat as Auro-3D** and choose the track. The list shows the clip's TrueHD, DTS-HD MA, FLAC, ALAC and 24-bit PCM tracks, with each one's number, language, format, channels and title. Choose each track that is Auro-3D; choose it again to stop. Other tracks of the clip are treated as usual.
+- A line under the clip says which tracks are treated as Auro-3D, and whether that comes from the name or from your choice. A track recognised by its name cannot be switched off.
+- The choice belongs to that entry in the list. **Use Again** copies it to the new entry. It is not kept after the entry is removed or the app is closed.
+- Before a join starts, the app reads the chosen tracks again. If the file has changed so that a track is no longer the one you chose, the join stops, the choice for that clip is cleared and you are asked to choose again.
+
+This has not been tried on real Auro-3D material.
+
 ### Sound at join points
 
 AAC and most other compressed sound needs a short start-up stretch before the first sound a player should hear. A join keeps it, and no sound is re-encoded or cut at a join.

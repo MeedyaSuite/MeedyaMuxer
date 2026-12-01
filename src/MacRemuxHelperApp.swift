@@ -333,6 +333,44 @@ private struct JoinRange: Equatable {
     var end = ""
 }
 
+/// One audio track of a Joining clip that can be, or by its name already is, treated as Auro-3D.
+private struct AuroTrack: Decodable, Identifiable {
+    /// The track number as the worker counts it, from 0.
+    let index: Int
+    let label: String
+    /// A lossless track the user may choose.
+    let selectable: Bool
+    /// Recognised from its name, so protected whatever the user chooses.
+    let named: Bool
+
+    var id: Int { index }
+
+    /// Ask the worker for a clip's tracks. Nil means they could not be read.
+    static func read(_ source: URL, script: URL) async -> [AuroTrack]? {
+        await Task.detached {
+            let worker = Process()
+            let pipe = Pipe()
+            worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            worker.arguments = ["-B", "-X", "faulthandler", script.path, "--auro-tracks", source.path]
+            var environment = ProcessInfo.processInfo.environment
+            environment["MEEDYA_APP_VERSION"] = appVersion
+            worker.environment = environment
+            worker.standardOutput = pipe
+            worker.standardError = FileHandle.nullDevice
+            do {
+                try worker.run()
+            } catch {
+                return nil
+            }
+            try? pipe.fileHandleForWriting.close()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            worker.waitUntilExit()
+            guard worker.terminationStatus == 0 else { return nil }
+            return try? JSONDecoder().decode([AuroTrack].self, from: data)
+        }.value
+    }
+}
+
 /// The worker's comparison of the Joining clips.
 private struct JoinCheck: Decodable {
     struct Option: Decodable {
@@ -999,7 +1037,12 @@ final class Workflow: ObservableObject {
     @Published fileprivate var joinUnit = SavedChoices.choice(SavedChoices.joinUnit, from: ["time", "frames"]) {
         didSet { SavedChoices.store.set(joinUnit, forKey: SavedChoices.joinUnit) }
     }
-    @Published fileprivate var joinAuro: Set<UUID> = []
+    // The tracks the user chose to treat as Auro-3D: for each clip, the track number and what the track was
+    // when it was chosen.
+    @Published fileprivate var joinAuro: [UUID: [Int: String]] = [:]
+    // The tracks of each clip's file that can be listed for Auro-3D, and the files that could not be read.
+    @Published fileprivate var joinAuroTracks: [URL: [AuroTrack]] = [:]
+    @Published fileprivate var joinAuroUnread: Set<URL> = []
     @Published fileprivate var joinedFile: URL?
     // Something to know about the current join that needs no approval.
     @Published fileprivate var joinInformation: [String] = []
@@ -2122,6 +2165,7 @@ final class Workflow: ObservableObject {
         let added = clips.filter { isSupportedMedia($0) }.map { JoinClip(url: $0) }
         joinList.append(contentsOf: added)
         if joinSelection == nil { joinSelection = joinList.first?.id }
+        readAuroTracks(added.map(\.url))
         // Several clips give no single file to show.
         if !added.isEmpty && joinList.count == 1 { offerToFileTabs(joinList[0].url) }
     }
@@ -2141,7 +2185,7 @@ final class Workflow: ObservableObject {
         guard !joining, let clip = joinList.first(where: { $0.id == id }) else { return }
         let copy = JoinClip(url: clip.url)
         joinList.append(copy)
-        if joinAuro.contains(id) { joinAuro.insert(copy.id) }
+        joinAuro[copy.id] = joinAuro[id]
         joinSelection = copy.id
     }
 
@@ -2164,7 +2208,7 @@ final class Workflow: ObservableObject {
         let removed = joinList.remove(at: index)
         if !joinSources.contains(removed.url) { withdraw([removed.url]) }
         joinRanges[removed.id] = nil
-        joinAuro.remove(removed.id)
+        joinAuro[removed.id] = nil
         joinSelection = joinList.isEmpty ? nil : joinList[min(index, joinList.count - 1)].id
     }
 
@@ -2174,8 +2218,63 @@ final class Workflow: ObservableObject {
         withdraw(Set(joinSources))
         joinList = []
         joinRanges = [:]
-        joinAuro = []
+        joinAuro = [:]
         joinSelection = nil
+    }
+
+    /// Read which tracks of these files can be treated as Auro-3D.
+    fileprivate func readAuroTracks(_ files: [URL]) {
+        guard !files.isEmpty, let script = engine else { return }
+        for file in files {
+            joinAuroTracks[file] = nil
+            joinAuroUnread.remove(file)
+        }
+        Task {
+            for file in files {
+                if let tracks = await AuroTrack.read(file, script: script) {
+                    joinAuroTracks[file] = tracks
+                } else {
+                    joinAuroUnread.insert(file)
+                }
+            }
+        }
+    }
+
+    /// Choose, or stop choosing, one track of a clip to be treated as Auro-3D.
+    fileprivate func setAuro(_ chosen: Bool, track: AuroTrack, clip: UUID) {
+        guard !joining else { return }
+        var tracks = joinAuro[clip] ?? [:]
+        tracks[track.index] = chosen ? track.label : nil
+        joinAuro[clip] = tracks.isEmpty ? nil : tracks
+    }
+
+    /// The line under a clip that says which of its tracks are treated as Auro-3D.
+    fileprivate func auroNote(_ clip: JoinClip) -> String? {
+        let chosen = joinAuro[clip.id] ?? [:]
+        let named = Set((joinAuroTracks[clip.url] ?? []).filter(\.named).map(\.index))
+        let parts = named.union(chosen.keys).sorted().map {
+            "track \($0 + 1) (\(named.contains($0) ? "from its name" : "your choice"))"
+        }
+        return parts.isEmpty ? nil : "Treated as Auro-3D: " + parts.joined(separator: ", ")
+    }
+
+    /// Check that every chosen track is still the track that was chosen, since a file can change after it is
+    /// listed. Returns why the join cannot go on, or nil.
+    private func auroChoiceProblem(_ clips: [JoinClip], script: URL) async -> String? {
+        for clip in clips {
+            guard let chosen = joinAuro[clip.id] else { continue }
+            guard let tracks = await AuroTrack.read(clip.url, script: script) else {
+                return "The Auro-3D choice for \(clip.url.lastPathComponent) could not be checked, because its "
+                    + "tracks could not be read."
+            }
+            joinAuroTracks[clip.url] = tracks
+            if chosen.contains(where: { index, label in !tracks.contains { $0.index == index && $0.label == label } }) {
+                joinAuro[clip.id] = nil
+                return "The tracks of \(clip.url.lastPathComponent) have changed. Right-click the clip and choose "
+                    + "its Auro-3D tracks again."
+            }
+        }
+        return nil
     }
 
     private func withdraw(_ removed: Set<URL>) {
@@ -2242,7 +2341,7 @@ final class Workflow: ObservableObject {
             return ["start": range.start, "end": range.end, "unit": joinUnit]
         }
         var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
-                                      "auro": clips.map { joinAuro.contains($0.id) }]
+                                      "auro": clips.map { (joinAuro[$0.id] ?? [:]).keys.sorted() }]
         clearStop()
         prepareNotifications()
         running = true
@@ -2255,6 +2354,10 @@ final class Workflow: ObservableObject {
         Task {
             guard await checkTools(script) else {
                 return stopJoin("Tool setup did not complete. See the Run Log.")
+            }
+            if let problem = await auroChoiceProblem(clips, script: script) {
+                transcript.append(problem + "\n")
+                return stopJoin(problem)
             }
             status = "Comparing clips…"
             let failed = "The clips could not be compared. See the Run Log."
@@ -3596,9 +3699,27 @@ struct MacRemuxHelperApp: App {
                 set: { workflow.joinRanges[clip, default: JoinRange()][keyPath: field] = $0 })
     }
 
-    private func joinAuroChoice(_ clip: UUID) -> Binding<Bool> {
-        Binding(get: { workflow.joinAuro.contains(clip) },
-                set: { if $0 { workflow.joinAuro.insert(clip) } else { workflow.joinAuro.remove(clip) } })
+    /// The right-click list of a clip's lossless audio tracks, to choose which are treated as Auro-3D.
+    private func auroMenu(_ entry: JoinClip) -> some View {
+        Menu("Treat as Auro-3D") {
+            if let tracks = workflow.joinAuroTracks[entry.url] {
+                let selectable = tracks.filter(\.selectable)
+                if selectable.isEmpty {
+                    Text("No TrueHD, DTS-HD MA, FLAC, ALAC or 24-bit PCM track")
+                }
+                ForEach(selectable) { track in
+                    Toggle(track.named ? track.label + " (recognised from its name)" : track.label, isOn: Binding(
+                        get: { track.named || workflow.joinAuro[entry.id]?[track.index] != nil },
+                        set: { workflow.setAuro($0, track: track, clip: entry.id) }))
+                    .disabled(track.named)
+                }
+            } else if workflow.joinAuroUnread.contains(entry.url) {
+                Text("The tracks could not be read")
+                Button("Read Tracks Again") { workflow.readAuroTracks([entry.url]) }
+            } else {
+                Text("Reading tracks…")
+            }
+        }
     }
 
     /// Changing between time and frame entry clears typed values, which would otherwise change meaning.
@@ -3636,6 +3757,13 @@ struct MacRemuxHelperApp: App {
                             Text(clip.deletingLastPathComponent().path)
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 .truncationMode(.middle)
+                            if let note = workflow.auroNote(entry) {
+                                Label(note, systemImage: "lock.shield")
+                                    .font(.caption)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .help("These tracks are copied untouched, or converted only to same-rate "
+                                          + "24-bit PCM from a lossless source")
+                            }
                             if let note = workflow.joinStartNotes[entry.id] {
                                 Text(note).font(.caption).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -3648,9 +3776,6 @@ struct MacRemuxHelperApp: App {
                         } label: { Image(systemName: "scissors") }
                         .help("Play this clip and set its start and end")
                         .accessibilityLabel("Preview and trim \(clip.lastPathComponent)")
-                        Toggle("Auro-3D", isOn: joinAuroChoice(entry.id))
-                            .toggleStyle(.checkbox)
-                            .help("Tick if this clip's audio is Auro-3D, so it is never converted in a way that destroys it")
                         TextField("Start", text: joinTime(entry.id, \.start),
                                   prompt: Text(workflow.joinUnit == "frames" ? "1" : "0:00:00.000"))
                             .labelsHidden()
@@ -3666,6 +3791,7 @@ struct MacRemuxHelperApp: App {
                     .disabled(workflow.joining)
                     .contextMenu {
                         Button("Use Again at End of List") { workflow.repeatJoinClip(entry.id) }
+                        auroMenu(entry)
                         Divider()
                         fileMenu(clip)
                     }

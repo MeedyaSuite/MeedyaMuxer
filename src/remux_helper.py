@@ -7945,6 +7945,9 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
     result = join_probe(output)
     if [join_track_signature(t) for t in result['streams']] != [join_track_signature(t) for t in tracks]:
         raise ValueError(f'{source.name}: the chosen section has different track parameters.')
+    for old, new in zip(tracks, result['streams']):
+        if 'auro' in old:
+            new['auro'] = old['auro']
     result['kept_chapter_ids'] = kept_ids
     result['trim_window'] = (zero, until - from_time)
     shown = sorted(packets[video_index][i]['pts'] for i in kept[video_index])
@@ -7988,6 +7991,38 @@ def has_object_audio(track):
 def is_auro_audio(track):
     text = ' '.join([str(track.get('profile', '')), *map(str, user_tags(track).values())])
     return bool(track.get('auro')) or bool(re.search(r'auro[ _-]?(?:3d|\d)|\bauro\b', text, re.I))
+
+
+# The name of a track's format where the user may mark it as Auro-3D by hand, or None: TrueHD, DTS-HD MA,
+# FLAC, ALAC and 24-bit PCM.
+def auro_candidate_format(track):
+    if track.get('codec_type') != 'audio':
+        return None
+    codec = track.get('codec_name', '')
+    if codec.startswith('pcm_'):
+        deep = '24' in codec or '24' in (str(track.get('bits_per_raw_sample')), str(track.get('bits_per_sample')))
+        return 'PCM 24-bit' if deep else None
+    if codec == 'dts':
+        return track['profile'] if is_lossless_source(track) else None
+    return {'truehd': 'TrueHD', 'flac': 'FLAC', 'alac': 'ALAC'}.get(codec)
+
+
+# The tracks of a clip that the app lists for Auro-3D: those the user may mark, and those recognised by name.
+def auro_track_list(movie):
+    listed = []
+    for track in movie['streams']:
+        if track.get('codec_type') != 'audio':
+            continue
+        form, named = auro_candidate_format(track), is_auro_audio(track)
+        if not form and not named:
+            continue
+        layout = track.get('channel_layout') or f'{track.get("channels")} channels'
+        tags = user_tags(track)
+        label = ' · '.join(filter(None, (
+            f'Track {track["index"] + 1}', tags.get('language', 'und'),
+            f'{form or track.get("codec_name", "unknown").upper()} {layout}', tags.get('title', ''))))
+        listed.append({'index': track['index'], 'label': label, 'selectable': bool(form), 'named': named})
+    return listed
 
 
 # Say why a protected track cannot take a target format. Only unchanged 24-bit samples keep Auro-3D.
@@ -8330,7 +8365,7 @@ def arrange_join_clip(number, sources, staged, movies, rows, folder):
         if wanted.get('generated'):
             written['generated'] = True
         else:
-            written.update({key: wanted[key] for key in ('source_lead', 'source_cut') if key in wanted})
+            written.update({key: wanted[key] for key in ('auro', 'source_lead', 'source_cut') if key in wanted})
     result.update({key: movie[key] for key in CARRIED_CLIP_FACTS if key in movie})
     return output, result
 
@@ -8793,7 +8828,8 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
                                   decoded_samples(output, positions[index], written, codec), lead * width)
     for position, track in enumerate(tracks):
         # A converted track's times are those of its new packets.
-        for key in ('slot', 'generated', *(() if track['index'] in targets else ('source_lead', 'source_cut'))):
+        for key in ('slot', 'generated', 'auro',
+                    *(() if track['index'] in targets else ('source_lead', 'source_cut'))):
             if key in track:
                 result['streams'][position][key] = track[key]
     result.update({key: movie[key] for key in CARRIED_CLIP_FACTS if key in movie})
@@ -10122,20 +10158,35 @@ def join_job_trims(job, count):
     return trims
 
 
-# Remember which clips the user ticked as Auro-3D and mark their lossless tracks.
-def mark_auro_tracks(movie, ticked):
-    for track in movie['streams']:
-        if ticked and track['codec_type'] == 'audio' and (track.get('channels') or 0) >= 2:
+# Mark one clip's Auro-3D tracks: those named in the job, and those recognised by name. The mark then stays with
+# the track through cutting, pairing and conversion, even where pairing gives the track another title. chosen is a
+# list of track numbers, counted as FFmpeg counts them, from 0. A yes or no, the older form of the message, still
+# protects what it protected then: with yes, every audio track of two or more channels.
+def mark_auro_tracks(source, movie, chosen):
+    audio = {track['index']: track for track in movie['streams'] if track['codec_type'] == 'audio'}
+    if chosen is True:
+        chosen = [index for index, track in audio.items() if (track.get('channels') or 0) >= 2]
+    elif chosen is False:
+        chosen = []
+    if not isinstance(chosen, list) or any(type(index) is not int or index not in audio for index in chosen):
+        raise ValueError(f'{source.name}: the Auro-3D choice names a track that is not one of its audio tracks. '
+                         'Choose the tracks again.')
+    for index, track in audio.items():
+        if index in chosen or is_auro_audio(track):
             track['auro'] = True
+    for index in sorted(set(chosen)):
+        progress(f'{source.name}: treating track {index + 1} as Auro-3D, as you chose.')
 
 
-def mark_auro_clips(job, movies):
-    ticked = job.get('auro') or [False] * len(movies)
-    if len(ticked) != len(movies):
+# The job holds one list of track numbers for each clip.
+def mark_auro_clips(job, sources, movies):
+    chosen = job.get('auro')
+    if chosen is None:
+        chosen = [[] for _ in movies]
+    if not isinstance(chosen, list) or len(chosen) != len(movies):
         raise ValueError('The Auro-3D choices do not match the clip list.')
-    for movie, value in zip(movies, ticked):
-        mark_auro_tracks(movie, value)
-    return [bool(value) for value in ticked]
+    for source, movie, value in zip(sources, movies, chosen):
+        mark_auro_tracks(source, movie, value)
 
 
 # Read each track's regional language code, such as en-GB. FFmpeg drops it when it rewrites a clip.
@@ -10418,7 +10469,7 @@ def run_join_check(job):
         trims = join_job_trims(job, len(sources))
         movies = read_join_inputs(sources)
         trees = check_joinable_chapters(sources)
-        mark_auro_clips(job, movies)
+        mark_auro_clips(job, sources, movies)
         notices = join_chapter_notices(job, sources, trees) + join_detail_losses(job, sources)[0]
         durations = []
         for movie, (start, end) in zip(movies, trims):
@@ -10494,7 +10545,7 @@ EXACT_METHODS = (exact_starts.LEAD_IN, exact_starts.RECOMPRESS)
 # back, with the notice added to early.
 def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     extension, layout, reference = plan['extension'], plan['layout'], plan['reference']
-    speakers, auro, layered = plan['speakers'], plan['auro'], plan['layered']
+    speakers, layered = plan['speakers'], plan['layered']
     recorded, at = plan['recorded'], plan['at']
     source_ids = [[chapter.get('id', 0) for chapter in movie.get('chapters', [])] for movie in movies]
     # The source track each output track takes its description from.
@@ -10529,7 +10580,6 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 progress(early[-1])
                 staged[i], movies[i] = cut(untouched, attempt_folder / f'cut-{i}-keyframe', methods[i])
             source_ids[i] = movies[i]['kept_chapter_ids']
-            mark_auro_tracks(movies[i], auro[i])
     if layout is not None:
         at('Arranging the paired tracks')
         check_video_counts(sources, movies)
@@ -10541,8 +10591,6 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
         arranged = [arrange_join_clip(i, sources, staged, movies, rows, attempt_folder / f'tracks-{i}')
                     for i in range(len(sources))]
         staged, movies = [list(part) for part in zip(*arranged)]
-        for movie, ticked in zip(movies, auro):
-            mark_auro_tracks(movie, ticked)
     if reference is not None:
         at('Converting the approved audio')
         if reference == LOSSLESS_AUDIO:
@@ -10564,7 +10612,6 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             if conversions:
                 staged[i], movies[i] = convert_join_audio(
                     staged[i], movies[i], conversions, reference_path, attempt_folder / f'audio-{i}', speakers)
-                mark_auro_tracks(movies[i], auro[i])
     at('Checking join inputs')
     baseline = [join_track_signature(track) for track in movies[0]['streams']]
     movies = [align_join_tracks(source, movie, baseline) for source, movie in zip(sources, movies)]
@@ -10669,7 +10716,7 @@ def run_join_job(job):
                 if tree is None and movie.get('chapters'):
                     raise ValueError(f'{source.name} has chapters that cannot be combined with chapter sets.')
         speakers = job.get('speakers') or 'keep'
-        auro = mark_auro_clips(job, movies)
+        mark_auro_clips(job, sources, movies)
         # A join that has to be made again starts from these untouched descriptions: later steps replace the entries
         # of movies and change their tracks in place.
         original_movies = deepcopy(movies)
@@ -10711,7 +10758,7 @@ def run_join_job(job):
                 if choice and choice['method'] == exact_starts.KEYFRAME:
                     progress(f'Clip {number} ({source.name}): {choice["message"]}')
             plan = {'extension': extension, 'layout': layout, 'reference': reference, 'speakers': speakers,
-                    'auro': auro, 'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at}
+                    'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at}
             early = []
 
             # Make the whole join once, in a new folder, up to the file that is ready to publish.
@@ -11282,6 +11329,8 @@ def dispatch():
         run_join_job(json.loads(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == '--join-check':
         run_join_check(json.loads(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == '--auro-tracks':
+        print(json.dumps(auro_track_list(probe(sys.argv[2]))))
     elif len(sys.argv) == 3 and sys.argv[1] in ('--inspect', '--queue-inspect'):
         info = queue_inspection(probe(sys.argv[2]), sys.argv[2])
         print(json.dumps(info if sys.argv[1] == '--queue-inspect' else info['capabilities']))
@@ -11301,7 +11350,8 @@ if __name__ == '__main__':
         print('Stopped at your request. Nothing was saved.', flush=True)
         raise SystemExit(job_control.STOPPED)
     except Exception as error:
-        operation = 'Inspecting the input file' if sys.argv[1:2] in (['--inspect'], ['--queue-inspect']) else 'Starting the worker'
+        reading = sys.argv[1:2] in (['--inspect'], ['--queue-inspect'], ['--auro-tracks'])
+        operation = 'Inspecting the input file' if reading else 'Starting the worker'
         try:
             log_path, handler = start_run_log()
         except OSError:

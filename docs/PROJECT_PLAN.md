@@ -786,6 +786,10 @@ D-046. Plain copies write a transport stream's channel name and provider into MK
 
 [plans/metadata-and-formats.md](plans/metadata-and-formats.md) E.1 steps 2 and 3. On the branch, not reviewed, version not changed: #85, #80, #79, #78, #91, #75, #76, #84, #90 (commits `93cca7d` to `99014d5`). Checked with small generated files and `tests/test_container_faults.py`; 240 tests passed on this Mac. Not opened in the app, no real camera or disc files, and Apple playback not checked (cover pictures and titles were read back with AVFoundation). Found and not fixed: #97, #98, #99, and #17 (colour range, MKV to MP4).
 
+## Auro-3D chosen for each track
+
+D-052, the manual half of run-plan item A1 ([#38](https://github.com/MeedyaSuite/MacRemuxHelper/issues/38)). On the branch, not reviewed, version not changed. The Joining row's tick box is replaced by a right-click **Treat as Auro-3D** that lists the clip's TrueHD, DTS-HD MA, FLAC, ALAC and 24-bit PCM tracks, and a line on the row names the protected tracks. The join and join-check message `auro` holds, for each clip, a list of track numbers counted from 0; the older yes/no is still accepted and protects what it did. The mark stays with its track through cutting, pairing, conversion and staging, which also keeps name-based protection when pairing gives a track another title. The sound is not examined: automatic detection (D-051) waits on the owner. Tested with generated clips; no Auro-3D material, no use of the window. Remux replacement of an old ALAC track does not check for Auro-3D ([#150](https://github.com/MeedyaSuite/MacRemuxHelper/issues/150)).
+
 ## Exact starts
 
 Design: [plans/exact-starts.md](plans/exact-starts.md) (D-038, D-040, #65). Nine build steps.

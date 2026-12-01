@@ -111,6 +111,154 @@ def clip(sound, **picture):
                          'disposition': {}, **picture}, sound]}
 
 
+class AuroChoiceTests(unittest.TestCase):
+    """Auro-3D is chosen for each audio track (D-052)."""
+
+    def movie(self, *sounds):
+        return {'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'mpeg2video', 'disposition': {}},
+                            *(dict(sound, index=number) for number, sound in enumerate(sounds, 1))]}
+
+    def marked(self, chosen, *movies):
+        names = [Path(f'{number}.mkv') for number in range(len(movies))]
+        with patch('sys.stdout', new_callable=io.StringIO):
+            worker.mark_auro_clips({} if chosen is None else {'auro': chosen}, names, list(movies))
+        return [[track['index'] for track in movie['streams'] if track.get('auro')] for movie in movies]
+
+    def test_only_the_named_tracks_are_protected(self):
+        movies = [self.movie(audio('flac'), audio('flac'), audio('truehd')), self.movie(audio('flac'))]
+        self.assertEqual(self.marked([[2], []], *movies), [[2], []])
+
+    def test_tracks_named_as_auro_are_protected_without_a_choice(self):
+        titled = audio('flac', tags={'language': 'eng', 'title': 'Auro-3D 11.1'})
+        for chosen in (None, [[]], [False]):
+            with self.subTest(chosen):
+                self.assertEqual(self.marked(chosen, self.movie(audio('flac'), dict(titled))), [[2]])
+
+    def test_the_older_yes_or_no_still_protects_what_it_did(self):
+        movies = [self.movie(audio('flac'), audio('ac3', '5.1', 6), audio('aac', 'mono', 1)),
+                  self.movie(audio('flac'))]
+        self.assertEqual(self.marked([True, False], *movies), [[1, 2], []])
+
+    def test_an_unclear_choice_stops_the_job(self):
+        cases = {'no such track': [[5]], 'the video track': [[0]], 'a yes among numbers': [[True]],
+                 'text': [['1']], 'nothing': [None], 'one clip too many': [[], []], 'not a list': True}
+        for name, chosen in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'Auro-3D choice'):
+                self.marked(chosen, self.movie(audio('flac')))
+
+    def test_a_protected_track_stays_protected_under_another_title(self):
+        # Pairing gives a track the output track's title, which must not remove the protection its own name gave.
+        movies = [self.movie(audio('flac', tags={'language': 'eng', 'title': 'Main'})),
+                  self.movie(audio('flac', tags={'language': 'eng', 'title': 'Auro-3D 9.1'}))]
+        self.marked(None, *movies)
+        rows = [{'type': 'audio', 'template': (0, 1), 'cells': [1, 1]}]
+        self.assertEqual([bool(worker.planned_clip(movies, rows, number)['streams'][1].get('auro'))
+                          for number in (0, 1)], [False, True])
+
+    def test_lists_lossless_tracks_and_those_named_as_auro(self):
+        movie = self.movie(
+            audio('truehd'), audio('dts', '5.1', 6, profile='DTS-HD MA'), audio('dts', profile='DTS'),
+            audio('flac'), audio('alac'), audio('pcm_s24le'), audio('pcm_s16le'),
+            audio('pcm_bluray', bits_per_raw_sample='24'), audio('aac'),
+            audio('ac3', tags={'language': 'eng', 'title': 'Auro-3D downmix'}))
+        listed = worker.auro_track_list(movie)
+        self.assertEqual([(entry['index'], entry['selectable'], entry['named']) for entry in listed],
+                         [(1, True, False), (2, True, False), (4, True, False), (5, True, False), (6, True, False),
+                          (8, True, False), (10, False, True)])
+        self.assertEqual(listed[1]['label'], 'Track 3 · eng · DTS-HD MA 5.1')
+
+
+@unittest.skipUnless(media.has_encoder('libx264') and shutil.which('mkvmerge'),
+                     'FFmpeg with x264, and MKVToolNix, are needed')
+class AuroTrackJoinTests(unittest.TestCase):
+    """A chosen track stays protected through listing, cutting, pairing, staging and conversion."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.lossless = cls.make('lossless.mkv', ('-c:a', 'flac', '-sample_fmt', 's32'))
+        cls.dolby = cls.make('dolby.mkv', ('-c:a', 'ac3', '-b:a', '192k'))
+
+    @classmethod
+    def make(cls, name, sound):
+        path = cls.folder / name
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y',
+                  '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=25:d=3',
+                  '-f', 'lavfi', '-i', 'sine=frequency=300:sample_rate=48000:duration=3',
+                  '-f', 'lavfi', '-i', 'sine=frequency=500:sample_rate=48000:duration=3',
+                  '-map', '0', '-map', '1', '-map', '2', '-c:v', 'libx264', '-bf', 0, '-g', 25, '-pix_fmt', 'yuv420p',
+                  *sound, '-ac', 2, '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=fre', path)
+        return path
+
+    def protected(self, movie):
+        return [position for position, track in enumerate(movie['streams']) if track.get('auro')]
+
+    def test_the_mark_follows_the_track_through_every_new_file(self):
+        movie = worker.join_probe(self.lossless)
+        scratch = self.folder / 'steps'
+        scratch.mkdir()
+        with patch('sys.stdout', new_callable=io.StringIO):
+            worker.mark_auro_clips({'auro': [[2]]}, [self.lossless], [movie])
+            staged, movie = worker.trim_join_clip(self.lossless, movie, Fraction(1), None, scratch / 'cut')
+            self.assertEqual(self.protected(movie), [2])
+            # The pairing puts the French track first.
+            rows = [{'type': 'audio', 'template': (0, index), 'cells': [index]} for index in (2, 1)]
+            staged, movie = worker.arrange_join_clip(0, [self.lossless], [staged], [movie], rows, scratch / 'tracks')
+            self.assertEqual(self.protected(movie), [1])
+            target = dict(movie['streams'][2], codec_name='pcm_s24le', profile=None, extradata_hash=None,
+                          bits_per_raw_sample=None, bit_rate=None)
+            conversions = [(movie['streams'][2], target)]
+            staged, movie = worker.convert_join_audio(staged, movie, conversions, staged, scratch / 'audio')
+            self.assertEqual(self.protected(movie), [1])
+            parts, movies = worker.stage_for_append([self.lossless], [staged], [movie], scratch)
+        self.assertEqual(self.protected(movies[0]), [1])
+
+    def join(self, name, auro):
+        output = self.folder / name
+        job = {'sources': [str(self.lossless), str(self.dolby)], 'destination': str(output), 'auro': auro,
+               'trims': [{'start': '1'}, {}], 'convertAudioTo': 1}
+        with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
+                patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO), \
+                patch.object(worker, 'report_failure') as failed:
+            try:
+                worker.run_join_job(job)
+            except SystemExit:
+                return output, str(failed.call_args.args[1])
+        return output, None
+
+    def test_a_chosen_track_is_refused_a_lossy_conversion(self):
+        output, why = self.join('chosen.mkv', [[2], []])
+        self.assertIn('lossless.mkv has Auro-3D audio', why)
+        self.assertFalse(output.exists())
+
+    def test_tracks_not_chosen_convert_as_before(self):
+        output, why = self.join('free.mkv', [[], []])
+        self.assertIsNone(why)
+        self.assertEqual([track['codec_name'] for track in worker.join_probe(output)['streams']],
+                         ['h264', 'ac3', 'ac3'])
+
+    def test_the_join_check_offers_only_lossless_conversion_for_a_chosen_track(self):
+        def offered(auro):
+            job = {'sources': [str(self.lossless), str(self.dolby)], 'auro': auro}
+            with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
+                    patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO) as printed:
+                worker.run_join_check(job)
+            line = next(line for line in printed.getvalue().splitlines() if line.startswith('MEEDYA_JOIN_CHECK='))
+            return [option['reference'] for option in json.loads(line.split('=', 1)[1])['options']]
+
+        self.assertIn(1, offered([[], []]))
+        self.assertEqual(offered([[1], []]), [worker.LOSSLESS_AUDIO])
+
+    def test_the_app_can_ask_for_a_clips_tracks(self):
+        script = Path(worker.__file__)
+        result = subprocess.run((sys.executable, '-B', str(script), '--auro-tracks', str(self.lossless)),
+                                capture_output=True, text=True, check=True)
+        self.assertEqual([(entry['index'], entry['selectable']) for entry in json.loads(result.stdout)],
+                         [(1, True), (2, True)])
+
+
 class TimeTests(unittest.TestCase):
     def test_accepts_seconds_and_clock_forms(self):
         self.assertEqual(worker.parse_clip_time('90.5'), Fraction('90.5'))
@@ -232,9 +380,9 @@ class MatchingTests(unittest.TestCase):
         marked['tags'] = {'language': 'eng', 'title': 'Auro-3D 9.1'}
         result = self.check(marked, audio('ac3'))
         self.assertEqual([option['reference'] for option in result['options']], [worker.LOSSLESS_AUDIO])
-        ticked = audio('flac')
-        ticked['auro'] = True
-        self.assertEqual([o['reference'] for o in self.check(ticked, audio('ac3'))['options']],
+        chosen = audio('flac')
+        chosen['auro'] = True
+        self.assertEqual([o['reference'] for o in self.check(chosen, audio('ac3'))['options']],
                          [worker.LOSSLESS_AUDIO])
 
     def test_lossless_plan_keeps_lossy_decodes_in_24_bits(self):
