@@ -164,7 +164,9 @@ class RecordedDateTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which('mkvmerge'), 'MKVToolNix is not installed')
 class JoinDateTests(GeneratedFileTests):
     def join(self, extension, dated, merge=True):
-        draft = self.make(f'draft-{extension[1:]}-{dated}-{merge}.mkv', *VIDEO, *SOUND, *PICTURE, '-c:a', 'ac3')
+        # An MP4 join of several clips is saved only with AAC sound: drift cannot yet be measured for other sound.
+        draft = self.make(f'draft-{extension[1:]}-{dated}-{merge}.mkv', *VIDEO, *SOUND, *PICTURE, '-c:a',
+                          'aac' if extension == '.mp4' else 'ac3')
         clips = [draft.with_name(f'{name}-{draft.name}') for name in ('one', 'two')]
         # Clips written by MKVToolNix join with it again, which is the route that dated the file.
         for clip in clips:

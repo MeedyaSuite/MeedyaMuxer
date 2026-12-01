@@ -26,14 +26,24 @@ def has_encoder(name):
     return bool(FFMPEG) and f' {name} '.encode() in run(FFMPEG, '-hide_banner', '-encoders')
 
 
-def make_clip(path, kind=H264, number=0, seconds=4, sound=True):
-    """A closed-GOP clip with B-frames, a keyframe every second and mono AAC. path decides the container."""
+# AAC from FFmpeg declares 1024 samples of start-up sound; Apple's encoder declares 2112.
+SOUND = {'aac': ('-c:a', 'aac', '-b:a', '128k', '-aac_pns', '0'), 'aac_at': ('-c:a', 'aac_at', '-b:a', '128k'),
+         'ac3': ('-c:a', 'ac3', '-b:a', '192k')}
+
+
+def make_clip(path, kind=H264, number=0, seconds=4, sound=True, codec='aac', sound_seconds=None):
+    """A closed-GOP clip with B-frames, a keyframe every second and mono sound. path decides the container.
+
+    codec names an entry of SOUND (noise substitution is off for FFmpeg's AAC, since it makes a decoder's output
+    depend on what it decoded before). sound_seconds makes the sound stop before the pictures do.
+    """
     rate, sound_rate = KINDS[kind]
     gop = round(rate)
     command = [FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
                f'testsrc2=s={WIDTH}x{HEIGHT}:r={rate}:d={seconds},hue=h={number * 67 % 360}']
     if sound:
-        command += ['-f', 'lavfi', '-i', f'anoisesrc=r={sound_rate}:a=0.3:seed={number + 11}:d={seconds}']
+        command += ['-f', 'lavfi', '-i',
+                    f'anoisesrc=r={sound_rate}:a=0.3:seed={number + 11}:d={sound_seconds or seconds}']
     command += ['-vf', 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p']
     if kind == H264:
         command += ['-c:v', 'libx264', '-bf', '3', '-g', gop, '-keyint_min', gop, '-sc_threshold', '0',
@@ -42,8 +52,7 @@ def make_clip(path, kind=H264, number=0, seconds=4, sound=True):
         command += ['-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params',
                     f'log-level=none:keyint={gop}:min-keyint={gop}:scenecut=0:bframes=3:open-gop=0']
     if sound:
-        # Noise substitution makes a decoder's output depend on what it decoded before.
-        command += ['-c:a', 'aac', '-b:a', '128k', '-aac_pns', '0', '-ac', '1']
+        command += [*SOUND[codec], '-ac', '1']
     # Without the writing program's own tag, a MOV clip has no recording detail that MKV would lose.
     run(*command, '-t', seconds, '-fflags', '+bitexact', path)
     return path

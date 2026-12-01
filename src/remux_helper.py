@@ -1167,7 +1167,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
           alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, sort_tracks=False,
           confirm_text_sidecars=None, confirm_standard_placement=None,
-          hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False):
+          hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
+          remove_added_sei=False):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -1841,10 +1842,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                 for item in stream.get('side_data_list', [])))
                      for stream in before['streams']):
                 command.extend(('-strict', 'unofficial'))
+        removal = HEVC_SETUP_AND_SEI_REMOVAL if remove_added_sei else HEVC_SETUP_REMOVAL
         if remove_added_setup:
             for stream in expected['streams']:
                 if stream.get('codec_name') == 'hevc':
-                    command.extend((f'-bsf:{stream["index"]}', HEVC_SETUP_REMOVAL))
+                    command.extend((f'-bsf:{stream["index"]}', removal))
         cover_pictures = []
         for number, stream in enumerate(covers):
             # They come last in the output, after every mapped track.
@@ -2035,13 +2037,16 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             elif remove_added_setup and original.get('codec_name') == 'hevc':
                 # The filter also reframes packets, so both sides go through it. The count below then shows
                 # that the output itself carries none of the removed units.
-                if (packet_framehashes(source, original['index'], HEVC_SETUP_REMOVAL)
-                        != packet_framehashes(partial, written['index'], HEVC_SETUP_REMOVAL)):
+                if (packet_framehashes(source, original['index'], removal)
+                        != packet_framehashes(partial, written['index'], removal)):
                     raise RuntimeError(f'Track {original["index"] + 1} packet payload changed.')
                 coverage = setup_coverage(partial, written['index'])
                 if coverage['vps'] or coverage['sps'] or coverage['pps']:
                     raise RuntimeError(f'Track {original["index"] + 1} still carries the setup data added for '
                                        'joining.')
+                if remove_added_sei and sei_packet_count(partial, written['index']):
+                    raise RuntimeError(f'Track {original["index"] + 1} still carries the messages copied from the '
+                                       'setup data for joining.')
             elif original['index'] in hdr_staged:
                 if hdr_staged[original['index']]['digest'] != output_hash.get(written['index']):
                     raise RuntimeError(f'Video track {original["index"] + 1} changed after verified HDR staging.')
@@ -7449,17 +7454,43 @@ def declared_skip(track, packets):
     return (packets[0].get('skip', 0) if packets else 0) or int(track.get('initial_padding') or 0)
 
 
-# An AAC decoder needs the packet before the first one it plays. In a cut section that packet takes the
-# place of the start-up sound the track declares, so that none of the chosen sound is skipped instead.
-def keep_priming_packet(kept):
+# An AAC decoder needs the packets before the first one it plays. In a cut section they take the place of the
+# start-up sound the track declares, so that none of the chosen sound is skipped instead.
+def keep_priming_packet(kept, count=1):
     if kept and kept[0] > 0:
-        kept.insert(0, kept[0] - 1)
+        kept[:0] = range(max(kept[0] - count, 0), kept[0])
+    return kept
+
+
+# How many packets to keep before an AAC cut, when the track's declared start skip is `needed` packets long.
+# MP4 and MOV need one packet that only starts the decoder and the packet that holds the cut. Matroska applies
+# the skip to the first section of a join only; later sections lose it, so one packet is enough there.
+def priming_count(needed, quicktime, first_section):
+    if quicktime:
+        return max(2, needed)
+    return needed if first_section else 1
+
+
+# The sound packets of one track in a section. primed maps the tracks that declare start-up sound to its length
+# in packets (a plain set means one packet). aac names the AAC tracks: in MP4 and MOV they keep every packet
+# that starts before the section's last picture ends, so that their sound reaches that end.
+def section_sound(track, index, starts, ends, primed, aac, quicktime, first_section):
+    if quicktime and index in aac and ends is not None:
+        kept = [i for i, packet in enumerate(track)
+                if (starts is None or packet['pts'] >= starts) and packet['pts'] < ends]
+    else:
+        kept = sound_between(track, starts, ends)
+    if index in primed:
+        needed = primed[index] if isinstance(primed, dict) else 1
+        keep_priming_packet(kept, priming_count(needed, quicktime, first_section))
     return kept
 
 
 # Choose whole packets for a copy-only section. Cuts move outwards to video keyframes,
-# so the section always contains the requested range. primed names the sound tracks that need one packet more.
-def plan_clip_trim(packets, video_index, start, end, subtitles=(), primed=()):
+# so the section always contains the requested range. section_sound explains primed, aac, quicktime and
+# first_section.
+def plan_clip_trim(packets, video_index, start, end, subtitles=(), primed=(), aac=(), quicktime=False,
+                   first_section=False):
     video = packets[video_index]
     keys = [i for i, packet in enumerate(video) if packet['key']]
     if not keys:
@@ -7503,9 +7534,7 @@ def plan_clip_trim(packets, video_index, start, end, subtitles=(), primed=()):
         starts = None if begin is None else from_time
         ends = until if stop < len(video) else None
         kept[index] = (subtitles_between(track, starts, ends, origin) if index in subtitles
-                       else sound_between(track, starts, ends))
-        if index in primed:
-            keep_priming_packet(kept[index])
+                       else section_sound(track, index, starts, ends, primed, aac, quicktime, first_section))
     return kept, from_time - origin, until - origin
 
 
@@ -7533,10 +7562,12 @@ def subtitles_between(track, starts, ends, origin):
 # Returns the packets to copy and, from the clip's first picture: from_time (where copied pictures and the
 # section's times begin), until, shown_from (the first picture a viewer sees) and lead_in (how much is hidden).
 # 'recompress' and key_pts are the file's own picture times, to be encoded again, and the keyframe after them.
-def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed=()):
+def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed=(), aac=(), quicktime=False,
+                     first_section=False):
     method = choice['method']
     if method not in (exact_starts.LEAD_IN, exact_starts.RECOMPRESS):
-        kept, from_time, until = plan_clip_trim(packets, video_index, start, end, subtitles, primed)
+        kept, from_time, until = plan_clip_trim(packets, video_index, start, end, subtitles, primed, aac, quicktime,
+                                                first_section)
         return {'kept': kept, 'from_time': from_time, 'until': until, 'shown_from': from_time, 'lead_in': Fraction(0),
                 'recompress': [], 'key_pts': None}
     video = packets[video_index]
@@ -7568,9 +7599,7 @@ def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed
             kept[index] = subtitles_between(track, chosen, ends, origin)
         else:
             starts = origin + from_time if method == exact_starts.LEAD_IN else chosen
-            kept[index] = sound_between(track, starts, ends)
-            if index in primed:
-                keep_priming_packet(kept[index])
+            kept[index] = section_sound(track, index, starts, ends, primed, aac, quicktime, first_section)
     return {'kept': kept, 'from_time': from_time, 'until': until, 'shown_from': chosen - origin,
             'lead_in': chosen - origin - from_time if method == exact_starts.LEAD_IN else Fraction(0),
             'recompress': recompress, 'key_pts': key_pts}
@@ -7625,7 +7654,7 @@ def stale_statistic_options(tracks):
 
 
 # Write the chosen section of one clip to a staged MKV without re-encoding.
-def trim_join_clip(source, movie, start, end, folder, packets=None):
+def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=False, first_section=False):
     tracks = movie['streams']
     if sum(map(is_motion_video, tracks)) != 1:
         raise ValueError(f'{source.name} has more than one video track, so a section cannot be cut from it.')
@@ -7640,10 +7669,14 @@ def trim_join_clip(source, movie, start, end, folder, packets=None):
     skips = {track['index']: declared_skip(track, packets[track['index']])
              for track in tracks if track['codec_type'] == 'audio'}
     codecs = {track['index']: track.get('codec_name') for track in tracks}
+    aac = {index for index in skips if codecs[index] == 'aac'}
+    # How many packets each declared AAC start skip covers.
+    primed = {track['index']: math.ceil(Fraction(skips[track['index']], sound_frame_length(source, track)))
+              for track in tracks if track['index'] in aac and skips[track['index']]}
     kept, from_time, until = plan_clip_trim(
         packets, video_index, start, end,
         {track['index'] for track in tracks if track['codec_type'] == 'subtitle'},
-        {index for index, skip in skips.items() if skip and codecs[index] == 'aac'})
+        primed, aac, quicktime, first_section)
     progress(f'{source.name}: using {clip_time_label(from_time)} to {clip_time_label(until)} '
              '(a start moves back to a keyframe; an end is exact where the video allows).')
     if any(track['codec_type'] == 'audio' and not kept[track['index']] for track in tracks):
@@ -7694,18 +7727,15 @@ def trim_join_clip(source, movie, start, end, folder, packets=None):
     steps = Counter(later - earlier for earlier, later in zip(shown, shown[1:]) if later > earlier)
     picture = steps.most_common(1)[0][0] if steps else packets[video_index][kept[video_index][0]]['duration']
     result['source_length'] = shown[-1] - shown[0] + picture
-    lost = []
     for track in tracks:
         index = track['index']
         if track['codec_type'] != 'audio':
             continue
         first = kept[index][0]
-        result['streams'][positions[index]]['source_lead'] = packets[index][first]['pts'] - shown[0]
-        # Only the one packet kept before an AAC cut is skipped in place of the chosen sound.
-        frame = sound_frame_length(source, track) if codecs[index] == 'aac' and first and skips[index] else 0
-        if frame and skips[index] > frame:
-            lost.append((positions[index], skips[index] - frame, int(track['sample_rate'])))
-    result['sound_lost'] = lost
+        written_track = result['streams'][positions[index]]
+        written_track['source_lead'] = packets[index][first]['pts'] - shown[0]
+        # The part's first packet then follows sound that was cut away.
+        written_track['source_cut'] = first > 0
     return output, result
 
 
@@ -7997,7 +8027,7 @@ def mark_slots(movie):
 
 
 # What is known about a clip and must follow it through each staged copy.
-CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'sound_lost')
+CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length')
 
 
 # Write one clip with its tracks in the output order, adding silence and empty subtitle tracks.
@@ -8071,8 +8101,8 @@ def arrange_join_clip(number, sources, staged, movies, rows, folder):
             raise ValueError(f'{sources[number].name}: an arranged track does not have the planned format or language.')
         if wanted.get('generated'):
             written['generated'] = True
-        elif 'source_lead' in wanted:
-            written['source_lead'] = wanted['source_lead']
+        else:
+            written.update({key: wanted[key] for key in ('source_lead', 'source_cut') if key in wanted})
     result.update({key: movie[key] for key in CARRIED_CLIP_FACTS if key in movie})
     return output, result
 
@@ -8535,7 +8565,7 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
                                   decoded_samples(output, positions[index], written, codec), lead * width)
     for position, track in enumerate(tracks):
         # A converted track's times are those of its new packets.
-        for key in ('slot', 'generated', *(() if track['index'] in targets else ('source_lead',))):
+        for key in ('slot', 'generated', *(() if track['index'] in targets else ('source_lead', 'source_cut'))):
             if key in track:
                 result['streams'][position][key] = track[key]
     result.update({key: movie[key] for key in CARRIED_CLIP_FACTS if key in movie})
@@ -8609,9 +8639,11 @@ def scan_join_packets(path, consume):
 # Check the order and timing of all copied packets at clip boundaries. Priming and end padding must stay
 # as they were, with one exception that Matroska forces: it holds a start skip only once for each track,
 # so the first sound packet of a later section may arrive without its skip. primed, when given, receives
-# each skip dropped that way, in samples, by (section, track). facts, when given, receives what each section
+# each skip dropped that way, in samples, by (section, track). A section's last AAC packet that was stored
+# shorter than one sound frame, which is how FFmpeg marks end padding in Matroska, may arrive as one full
+# frame; ended, when given, receives the samples added that way. facts, when given, receives what each section
 # holds, for lining up its sound in MP4 and MOV.
-def verify_join_packets(sources, output, movies, scratch, primed=None, facts=None):
+def verify_join_packets(sources, output, movies, scratch, primed=None, facts=None, ended=None):
     from contextlib import ExitStack
 
     streams = movies[0]['streams']
@@ -8619,7 +8651,19 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
     offsets = {}
     bounds = {}
     spans = {}
+    totals = Counter()
     tolerance = Fraction(2, 1000)
+
+    def played_to_full_frame(segment, slot, stored, arrived):
+        """The samples added when arrived is one full AAC frame and stored was shorter, otherwise None."""
+        track = movies[segment]['streams'][slot]
+        if track.get('codec_name') != 'aac':
+            return None
+        frame, rate = sound_frame_length(sources[segment], track), int(track['sample_rate'])
+        if arrived > stored and stored < Fraction(frame, rate) and abs(arrived - Fraction(frame, rate)) <= tolerance:
+            return frame - round(stored * rate)
+        return None
+
     with ExitStack() as stack:
         records = [stack.enter_context((scratch / f'packets-{i}').open('w+t')) for i in range(count)]
         for segment, (source, movie) in enumerate(zip(sources, movies)):
@@ -8636,9 +8680,11 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
                 started.add(slot)
                 if facts is not None and streams[slot]['codec_type'] in {'video', 'audio'}:
                     note_section_packet(held.setdefault(slot, {}), streams[slot]['codec_type'], packet)
+                totals[segment, slot] += 1
                 records[slot].write(json.dumps([segment, packet['pts_time'], packet.get('duration_time'),
                                                 packet['data_hash'], int(packet.get('skip_samples', 0)),
-                                                int(packet.get('discard_padding', 0)), first]) + '\n')
+                                                int(packet.get('discard_padding', 0)), first,
+                                                totals[segment, slot]]) + '\n')
 
             scan_join_packets(source, record)
             if any(track['codec_type'] in {'video', 'audio'} and i not in started for i, track in enumerate(streams)):
@@ -8656,7 +8702,7 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             record_line = records[slot].readline()
             if not record_line:
                 raise ValueError(f'Joining added packets to track {slot + 1}.')
-            segment, pts, duration, digest, skip, padding, first = json.loads(record_line)
+            segment, pts, duration, digest, skip, padding, first, ordinal = json.loads(record_line)
             kept_skip = int(packet.get('skip_samples', 0))
             dropped = (segment > 0 and first and streams[slot]['codec_type'] == 'audio' and skip > 0
                        and kept_skip == 0)
@@ -8678,7 +8724,13 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
                     table[key] = min(earliest, start), max(latest, end)
             if duration not in (None, 'N/A') and written not in (None, 'N/A'):
                 if abs(Fraction(duration) - Fraction(written)) > tolerance:
-                    raise ValueError(f'Joining changed a packet duration in track {slot + 1}.')
+                    # Only the section's last packet, which the totals of the finished source scan identify.
+                    added = (played_to_full_frame(segment, slot, Fraction(duration), Fraction(written))
+                             if ordinal == totals[segment, slot] else None)
+                    if added is None:
+                        raise ValueError(f'Joining changed a packet duration in track {slot + 1}.')
+                    if ended is not None:
+                        ended[segment, slot] = added
 
         scan_join_packets(output, compare)
         if any(record_file.readline() for record_file in records):
@@ -8726,8 +8778,9 @@ def section_facts(movie, held):
         if track['codec_type'] != 'audio':
             continue
         found = held[slot]
-        sound.append({'rate': int(track['sample_rate']), 'sizes': found['sizes'], 'skip': found['skip'],
-                      'padding': found['padding'],
+        sound.append({'rate': int(track['sample_rate']), 'sizes': found['sizes'],
+                      'packets': sum(count for count, _ in found['sizes']), 'skip': found['skip'],
+                      'padding': found['padding'], 'cut': track.get('source_cut', False),
                       'lead': track.get('source_lead', found['first'] - times[0])})
     return {'pictures': len(times), 'picture': picture,
             'length': movie.get('source_length') or times[-1] - times[0] + picture, 'sound': sound}
@@ -8754,64 +8807,94 @@ def note_source_times(source, movie):
             track['source_lead'] = first[0] - min(shown)
 
 
-# How many samples one packet of a sound track holds. Raise when that cannot be relied on.
+# How many samples one packet of an AAC track holds. Raise when that cannot be relied on.
 def sound_frame_length(path, track):
-    codec = track.get('codec_name')
-    if codec == 'ac3':
-        return 1536
-    if codec in {'mp2', 'mp3'}:
-        return 1152
-    if codec == 'aac' or codec == 'dts' and track.get('profile') == 'DTS':
+    if track.get('codec_name') == 'aac':
         # FFprobe prints no frame length for a track, so the decoder's first full frames give it.
         text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(track['index']), '-read_intervals',
                    '%+#16', '-show_entries', 'frame=nb_samples', '-of', 'compact=p=0', str(path))
         if found := [int(value) for line in text.splitlines()
                      if (value := packet_fields(line).get('nb_samples', '')).isdigit()]:
             return max(found)
-    raise ValueError(f'its {str(codec).upper().replace("_", " ")} sound cannot be lined up')
+    raise ValueError(f'its {sound_name(track)} sound cannot be lined up')
 
 
-# The planned sections of the exported file, in the form the edit writer takes.
-def join_edit_sections(exported, facts):
+def sound_name(track):
+    codec = str(track.get('codec_name'))
+    return {'ac3': 'AC-3', 'eac3': 'E-AC-3', 'truehd': 'TrueHD', 'opus': 'Opus'}.get(
+        codec, 'PCM' if codec.startswith('pcm_') else codec.upper().replace('_', ' '))
+
+
+# The planned sections of the exported file, in the form the edit writer takes. Only AAC sound is lined up.
+def join_edit_sections(exported, facts, sources):
     tracks = [track for track in probe(exported)['streams'] if track['codec_type'] == 'audio']
     if any(len(section['sound']) != len(tracks) for section in facts):
         raise ValueError('the file does not hold the expected sound tracks')
-    sections = [{'pictures': section['pictures'], 'lead_in': 0, 'length': section['length'], 'sound': []}
-                for section in facts]
+    sections = [{'name': source.name, 'pictures': section['pictures'], 'lead_in': 0, 'length': section['length'],
+                 'sound': []} for source, section in zip(sources, facts)]
     for number, track in enumerate(tracks):
-        plain = re.fullmatch(r'pcm_[suf](\d+)(?:le|be)?', track.get('codec_name') or '')
-        if not plain:
-            frame = sound_frame_length(exported, track)
-            usual = mp4_edits.typical_sample(exported, number)
-            if abs(usual - frame) > Fraction(int(track['sample_rate']), 1000) + 1:
-                raise ValueError(f'its sound packets do not each hold {frame} samples')
+        frame = sound_frame_length(exported, track)
+        usual = mp4_edits.typical_sample(exported, number)
+        if abs(usual - frame) > Fraction(int(track['sample_rate']), 1000) + 1:
+            raise ValueError(f'its sound packets do not each hold {frame} samples')
         for section, wanted in zip(facts, sections):
             sound = section['sound'][number]
-            if plain:
-                block = int(track['channels']) * int(plain[1]) // 8
-                if any(size % block for _, size in sound['sizes']):
-                    raise ValueError('its plain PCM packets do not hold whole sound frames')
-                runs = [(count, size // block) for count, size in sound['sizes']]
-            else:
-                runs = [(sum(count for count, _ in sound['sizes']), frame)]
-            wanted['sound'].append(dict(sound, runs=runs, unpacked=bool(plain)))
+            wanted['sound'].append(dict({key: sound[key] for key in
+                                         ('rate', 'packets', 'skip', 'padding', 'lead', 'cut')}, frame=frame))
     return sections
 
 
-# How far out of step, in seconds, the sound of an export without edits would be by its end.
-def unedited_drift(facts):
-    return max((Fraction(sum(earlier['sound'][number]['padding'] + later['sound'][number]['skip']
-                             for earlier, later in zip(facts, facts[1:])), sound['rate'])
-                for number, sound in enumerate(facts[0]['sound'])), default=Fraction(0))
+# How far out of step, in seconds, the sound of the plain export is, read from that file's own tables.
+def plain_join_drift(exported, facts):
+    tracks = [track for track in probe(exported)['streams'] if track['codec_type'] == 'audio']
+    if any(len(section['sound']) != len(tracks) for section in facts):
+        raise ValueError('the file does not hold the expected sound tracks')
+    sections = [dict(section, sound=[dict(sound) for sound in section['sound']]) for section in facts]
+    for number, track in enumerate(tracks):
+        # AAC counts as one run of whole frames. Nothing else can be measured across a join point yet.
+        frame = sound_frame_length(exported, track) if track.get('codec_name') == 'aac' else None
+        for section in sections:
+            section['sound'][number]['frame'] = frame
+    return mp4_edits.plain_export_drift(exported, sections)
 
 
-# Give every section of an MP4 or MOV join its own edit, so that sound stays with its pictures. When that
-# cannot be done and checked, the export is kept only if its sound stays within half a picture.
-def line_up_join_sound(exported, facts):
-    output = exported.with_name(f'aligned-{exported.name}')
+# Keep the plain export, without edits, only when its sound stays within half a picture.
+def keep_plain_export(exported, facts, reason):
     container = exported.suffix[1:].upper()
+    refusal = 'Choose MKV, which keeps it in step. Nothing was saved.'
     try:
-        sections = join_edit_sections(exported, facts)
+        drift = plain_join_drift(exported, facts)
+    except (ValueError, RuntimeError, OSError, KeyError, IndexError, StopIteration, struct.error,
+            subprocess.CalledProcessError) as error:
+        LOG.warning('The sound position of the plain export could not be measured.', exc_info=True)
+        measured = str(error).rstrip('.')
+        raise ValueError(f'Joining into MP4 or MOV could not check that the sound stays in step. A check was needed '
+                         f'because {reason}. It failed: {measured[:1].lower() + measured[1:]}. {refusal}') from error
+    late = max(math.ceil(drift * 1000), 1)
+    if drift > min(section['picture'] for section in facts) / 2:
+        raise ValueError(f'Joining into MP4 or MOV would leave the sound up to {late} ms out of step by the end, '
+                         f'because {reason}. {refusal}')
+    if drift <= Fraction(2, 1000):
+        LOG.info('The plain export is kept (%s): measured drift %.3f ms.', reason, float(drift * 1000))
+        progress(f'Sound at each join point is within {late} ms.')
+    else:
+        progress(f'The sound could not be lined up exactly at each join in this {container} ({reason}). It may be '
+                 f'up to {late} ms out of step by the end, which is less than half a frame.')
+    return exported
+
+
+# Give every section of an MP4 or MOV join its own edit, so that sound stays with its pictures. Only AAC
+# sound is edited. When that cannot be done and checked, the export is kept only if its sound stays within
+# half a picture.
+def line_up_join_sound(exported, facts, sources):
+    others = sorted({sound_name(track) for track in probe(exported)['streams']
+                     if track['codec_type'] == 'audio' and track.get('codec_name') != 'aac'})
+    if others:
+        return keep_plain_export(exported, facts, 'only AAC sound can be lined up, and this file has '
+                                                  f'{" and ".join(others)} sound')
+    output = exported.with_name(f'aligned-{exported.name}')
+    try:
+        sections = join_edit_sections(exported, facts, sources)
         plan = mp4_edits.write_join_edits(exported, output, sections)
         mp4_edits.verify_join_edits(exported, output, plan, sections, tool('ffprobe'))
     except (ValueError, RuntimeError, OSError, KeyError, IndexError, StopIteration, struct.error,
@@ -8819,34 +8902,22 @@ def line_up_join_sound(exported, facts):
         LOG.warning('The join edits could not be written and checked.', exc_info=True)
         output.unlink(missing_ok=True)
         reason = str(error).rstrip('.')
-        reason = reason[:1].lower() + reason[1:]
-        late = math.ceil(unedited_drift(facts) * 1000)
-        if unedited_drift(facts) > min(section['picture'] for section in facts) / 2:
-            raise ValueError(f'Joining into MP4 or MOV would leave the sound up to {late} ms out of step by the '
-                             f'end, because {reason}. Choose MKV, which keeps it in step. Nothing was saved.')
-        progress(f'The sound could not be lined up exactly at each join in this {container} ({reason}). It may be '
-                 f'up to {late} ms out of step by the end, which is less than half a frame.')
-        return exported, False
+        return keep_plain_export(exported, facts, reason[:1].lower() + reason[1:])
     progress(f'Sound and pictures are lined up and checked at the start of each of {len(sections)} section(s). '
              f'Largest rounding {float(plan["rounding"] * 1000):.3f} ms.')
-    return output, True
-
-
-# Say where a cut loses sound because the track's start-up setting is longer than the one packet kept for it.
-def report_lost_cut_sound(sources, movies, every_section):
-    for number, (source, movie) in enumerate(zip(sources, movies), 1):
-        if number > 1 and not every_section:
-            return
-        for index, samples, rate in movie.get('sound_lost', ()):
-            progress(f'Section {number} ({source.name}), track {index + 1}: about {samples * 1000 / rate:.0f} ms of '
-                     'sound is missing at the very start of this section. The track declares more start-up sound '
-                     'than the one packet kept before a cut can hold.')
+    if plan['lap'] >= Fraction(1, 2000):
+        progress(f'At each join the next section\'s sound starts up to {math.ceil(plan["lap"] * 1000)} ms before its '
+                 'first picture, so that every player starts it on a whole sound frame. Sound and pictures stay in '
+                 'step.')
+    return output
 
 
 # HEVC setup data is the video, sequence and picture parameter sets (unit types 32, 33 and 34). SEI is 39.
 HEVC_SETUP_UNITS = (32, 33, 34)
 HEVC_SEI_UNIT = 39
 HEVC_SETUP_REMOVAL = 'filter_units=remove_types=' + '|'.join(map(str, HEVC_SETUP_UNITS))
+# Also takes out the SEI messages that hevc_mp4toannexb copies from the setup data into each keyframe.
+HEVC_SETUP_AND_SEI_REMOVAL = f'{HEVC_SETUP_REMOVAL}|{HEVC_SEI_UNIT}'
 ORIGINAL_CLIP_TYPES = {'.mp4', '.mov', '.m4v'}
 
 
@@ -8862,6 +8933,11 @@ def packet_framehashes(path, video_index, filters=''):
     text = run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{video_index}', '-c', 'copy',
                *(('-bsf:v', filters) if filters else ()), '-f', 'framehash', '-hash', 'sha256', '-')
     return [line.rsplit(',', 1)[1].strip() for line in text.splitlines() if line and not line.startswith('#')]
+
+
+# How many packets carry an SEI unit.
+def sei_packet_count(path, video_index):
+    return len(packet_framehashes(path, video_index, f'filter_units=pass_types={HEVC_SEI_UNIT}'))
 
 
 # One hash for each keyframe that has anything left after the filters, in stored order.
@@ -8963,9 +9039,10 @@ def add_inband_setup(before, folder, video_index):
     videos = [track['index'] for track in movie['streams'] if track['codec_type'] == 'video']
     folder.mkdir()
     after = folder / f'{before.stem}.mkv'
-    run(tool('ffmpeg'), '-nostdin', '-v', 'error', '-n', '-i', str(before), '-map', '0', '-c', 'copy',
+    # The part's own times are kept. Otherwise FFmpeg moves it so that sound kept before a cut starts at zero.
+    run(tool('ffmpeg'), '-nostdin', '-v', 'error', '-n', '-copyts', '-i', str(before), '-map', '0', '-c', 'copy',
         f'-bsf:v:{videos.index(video_index)}', 'hevc_mp4toannexb', *stale_statistic_options(movie['streams']),
-        str(after))
+        '-avoid_negative_ts', 'disabled', str(after))
     verify_inband_setup(before, after, video_index)
     return after
 
@@ -8990,6 +9067,8 @@ def stage_for_append(sources, staged, movies, scratch):
                     skips.append((track['index'], skip))
         if not needs_setup and not skips:
             continue
+        # Asked of the part's own packets, before any setup data is added to them.
+        own_sei = bool(added_setup and sei_packet_count(part, video['index']))
         if original:
             folder = scratch / f'stage-{number}'
             folder.mkdir()
@@ -9029,12 +9108,13 @@ def stage_for_append(sources, staged, movies, scratch):
         if [join_track_signature(t) for t in result['streams']] != [join_track_signature(t) for t in tracks]:
             raise ValueError(f'{source.name}: preparing the clip changed its track parameters.')
         for old, new in zip(tracks, result['streams']):
-            for key in ('slot', 'generated', 'auro', 'source_lead'):
+            for key in ('slot', 'generated', 'auro', 'source_lead', 'source_cut'):
                 if key in old:
                     new[key] = old[key]
         result['chapters'] = movie.get('chapters', [])
         result.update({key: movie[key] for key in CARRIED_CLIP_FACTS if key in movie})
         result['setup_added'] = added_setup
+        result['own_sei'] = own_sei
         parts[number], described[number] = output, result
         if needs_setup:
             progress(f'Clip {number + 1}: its keyframes now carry their setup data inside the video, as many '
@@ -9051,15 +9131,23 @@ def first_packet(path, track):
     return [{'skip': int(packet_fields(line).get('skip_samples', 0))} for line in text.splitlines()[:1]]
 
 
-# Say what MKV's single start skip means for the later sections of a join.
-def report_played_priming(primed, movies):
-    if not primed:
+# Say what MKV's single start skip, and its full last frames, mean at the join points.
+def report_played_priming(primed, movies, ended=()):
+    ended = dict(ended or {})
+    if not primed and not ended:
         return
-    longest = max(skip * 1000 / int(movies[segment]['streams'][slot]['sample_rate'])
-                  for (segment, slot), skip in primed.items())
+    # At the join before a section, its start-up sound follows the end sound of the section before it. The
+    # last section's end sound has no join after it, so it counts on its own.
+    samples = Counter()
+    for (segment, slot), count in primed.items():
+        samples[segment, slot] += count
+    for (segment, slot), count in ended.items():
+        samples[segment + 1, slot] += count
+    longest = max(count * 1000 / int(movies[min(segment, len(movies) - 1)]['streams'][slot]['sample_rate'])
+                  for (segment, slot), count in samples.items())
+    what = 'decoder start-up and end sound' if ended else 'decoder start-up sound'
     progress(f'MKV keeps sound priming only at the very start. At each later join point about {longest:.0f} ms of '
-             'decoder start-up sound is played while the previous picture stays on screen. Sound and pictures stay '
-             'in step.')
+             f'{what} is played while the previous picture stays on screen. Sound and pictures stay in step.')
 
 
 # Stage a copy-only Matroska append before checking the joined output.
@@ -9693,12 +9781,12 @@ def added_chapter(title, start, end):
 
 # Verify tracks, packets and chapters before publishing the join.
 def verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=0, check_chapters=True,
-                       primed=None, facts=None):
+                       primed=None, facts=None, ended=None):
     movie = join_probe(output)
     if [join_track_signature(track) for track in movie['streams']] != baseline:
         raise ValueError('The joined MKV has different track parameters or roles.')
     progress('Checking every packet, clip order and within-clip sync…')
-    shifts, bounds = verify_join_packets(sources, output, movies, scratch, primed, facts)
+    shifts, bounds = verify_join_packets(sources, output, movies, scratch, primed, facts, ended)
     if not check_chapters:
         return shifts, bounds
     expected = join_chapter_plan(movies, shifts, bounds)
@@ -9713,7 +9801,7 @@ def verify_join_output(sources, output, movies, baseline, scratch, restore_chapt
         restore_join_chapters(output, expected)
         # The rewrite can move the start of the timeline, so measure the new file again.
         return verify_join_output(sources, output, movies, baseline, scratch, restore_chapters - 1, primed=primed,
-                                  facts=facts)
+                                  facts=facts, ended=ended)
     if not matches:
         raise ValueError('Joining changed or lost source chapter metadata or chapter times.')
     return expected
@@ -9908,22 +9996,20 @@ def check_clip_order(sources):
                              'clip between them, or remove one.')
 
 
-# Tell the user what players outside Apple's may do with the sound of an MP4 or MOV join. Information only.
+# Say what a player that plays the sound as one run may do with an MP4 or MOV join. Information only.
 def join_sound_notice(job, sources, movies):
     if Path(job.get('destination') or '').suffix.lower() not in QUICKTIME_EXTENSIONS or len(sources) < 2:
         return []
-    late = Fraction(0)
-    for source, movie in zip(sources, movies):
-        for track in movie['streams']:
-            if (track.get('codec_type') == 'audio' and track.get('index') is not None
-                    and declared_skip(track, first_packet(source, track))):
-                frame = {'ac3': 1536, 'mp2': 1152, 'mp3': 1152}.get(track.get('codec_name'), 1024)
-                late = max(late, Fraction((len(sources) - 1) * frame, int(track['sample_rate'])))
-    if not late:
+    tracks = [(source, track) for source, movie in zip(sources, movies) for track in movie['streams']
+              if track.get('codec_type') == 'audio']
+    # Only joins whose sound is all AAC are lined up with edits.
+    if not tracks or any(track.get('codec_name') != 'aac' for _, track in tracks):
         return []
-    return ['Apple players keep the sound exactly in step at every join point. Some other players, for example '
-            f'IINA, mpv or Plex, may let it run up to about {math.ceil(late * 1000)} ms late by the end of this '
-            'join. Choose MKV if you mainly use those.']
+    late = max(Fraction((len(sources) - 1) * sound_frame_length(source, track), int(track['sample_rate']))
+               for source, track in tracks)
+    return ['Apple players, and players that follow the file\'s timing, keep the sound in step at every join point. A '
+            'player that plays the sound as one continuous run could let it drift up to about '
+            f'{math.ceil(late * 1000)} ms late by the end of this join. Choose MKV if you use such a player.']
 
 
 # Report whether the clips can be joined as they are, without writing any media.
@@ -10040,8 +10126,9 @@ def run_join_job(job):
                     repeated = sources.count(sources[i]) > 1
                     if repeated and sources[i] not in tables:
                         tables[sources[i]] = read_clip_packets(sources[i])
-                    staged[i], movies[i] = trim_join_clip(sources[i], movies[i], start, end, scratch / f'cut-{i}',
-                                                          tables.get(sources[i]))
+                    staged[i], movies[i] = trim_join_clip(
+                        sources[i], movies[i], start, end, scratch / f'cut-{i}', tables.get(sources[i]),
+                        quicktime=extension in QUICKTIME_EXTENSIONS, first_section=i == 0)
                     source_ids[i] = movies[i]['kept_chapter_ids']
                     mark_auro_tracks(movies[i], auro[i])
             if layout is not None:
@@ -10099,12 +10186,12 @@ def run_join_job(job):
                     parts, part_movies = stage_for_append(sources, staged, movies, scratch)
                     progress('Appending with MKVToolNix…')
                     append_join_clips(parts, output, mkvmerge, part_movies, recorded)
-                    primed = {}
+                    primed, ended = {}, {}
                     verified = verify_join_output(parts, output, part_movies, baseline, scratch,
-                                                  check_chapters=not layered, primed=primed, facts=facts)
+                                                  check_chapters=not layered, primed=primed, facts=facts, ended=ended)
                     # Later checks compare the output with the parts it was made from.
                     staged, movies = parts, part_movies
-                    report_played_priming(primed, movies)
+                    report_played_priming(primed, movies, ended)
                 except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
                     progress(f'MKVToolNix join could not be verified: {error} Trying FFmpeg stream copy.')
                     output.unlink(missing_ok=True)
@@ -10147,7 +10234,15 @@ def run_join_job(job):
                     # Setup data that only Joining added comes out again, so the file holds the clips' own
                     # video packets. Where any clip carried its own, all of it stays.
                     added = [movie.get('setup_added', False) for movie in movies]
-                    remux(output, exported, progress, apple_hevc=True, remove_added_setup=bool(added) and all(added),
+                    remove_setup = bool(added) and all(added)
+                    # The copied SEI messages come out too, unless a clip's packets carry some of their own.
+                    own_sei = any(movie.get('own_sei', False) for movie in movies)
+                    if remove_setup and own_sei:
+                        progress('The keyframes keep a copy of the messages (SEI) from the video\'s setup data, '
+                                 'because this video also carries messages of its own and the two cannot be told '
+                                 'apart. Pictures are unchanged.')
+                    remux(output, exported, progress, apple_hevc=True, remove_added_setup=remove_setup,
+                          remove_added_sei=remove_setup and not own_sei,
                           update_progress=lambda fraction: print(
                               f'MEEDYA_PROGRESS={0.70 + 0.29 * fraction:.3f}', flush=True))
                 except (RuntimeError, ValueError):
@@ -10158,12 +10253,10 @@ def run_join_job(job):
             if recording_details.applies(sources[0]) and extension in recording_details.EXACT_OUTPUTS:
                 stage_name = 'Keeping recording details'
                 keep_recording_details(sources[0], output, progress)
-            lined_up = False
             if extension in QUICKTIME_EXTENSIONS:
                 stage_name = 'Lining up the sound at each join point'
                 progress('Lining up the sound at each join point and checking it…')
-                output, lined_up = line_up_join_sound(output, [facts[number] for number in range(len(sources))])
-            report_lost_cut_sound(sources, movies, every_section=lined_up)
+                output = line_up_join_sound(output, [facts[number] for number in range(len(sources))], sources)
             if any(file_revision(source) != revision for source, revision in zip(sources, revisions)):
                 raise ValueError('An input changed during the join. No output was published.')
             library.publish_file(output, destination)
