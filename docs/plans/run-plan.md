@@ -427,6 +427,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R5.
 - **After:** P04b.
 - **Ships alone:** yes.
+- **State (1 December 2026):** built, not reviewed (R5), D-080. Reproduced then fixed: #89 (an MKV en-GB track lost it in a remux to MP4 or MOV, and back from MP4 or MOV to MKV); #92 (AAC start skip 1008, decoded 16 samples off; now the source's 1024 with its own sample lengths, decoded hash equal to the original); #88 (M4A from an MKV was refused for `date_recorded`, `original_media_type` and the original flag; now written and read back). #49 was already fixed for joins: a test now shows en-GB kept in MKV, MP4 and MOV joins. The M4A-from-video file-metadata note of #59 is covered for non-QuickTime sources only. Tests: `tests/test_write_back_details.py`.
 
 **P18: APAC copy details**
 - **Issues:** #59, #62.

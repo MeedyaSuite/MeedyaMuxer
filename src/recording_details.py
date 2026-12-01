@@ -448,6 +448,12 @@ def _tag_losses(source, output):
                   if key not in PACKAGING_TAGS and not values <= held.get(key, set()) and not values <= everywhere)
 
 
+def lost_text_tags(source, output):
+    """Text tags of a file of another kind that an output does not hold, with their values: {name: [values]}."""
+    original = text_tags(source)
+    return {key: sorted(original[key]) for key in _tag_losses(source, output)}
+
+
 def all_names(source):
     """Every recording detail a file holds, by name."""
     if not applies(source):

@@ -357,6 +357,8 @@ An iPhone, and other Apple software, keeps the camera maker, model, software, lo
 
 Ordinary tags such as the title, artist, comment and release date, and the tags a library package adds, are kept the same way. MOV, MP4 and M4A copies hold them as the source did. A list of tags that the source keeps in the movie's own metadata box stays there, and no tag is written a second time beside it. The app checks that the new file states no tag more often than the source does, and saves nothing if it would. Apple apps do not show tags kept in that particular place, in the source or in the copy. An MKV remux writes them as tags; one that MKV software has no usual name for gets a name starting with “quicktime_”. A value that is neither text nor a number cannot be written to MKV, so the app asks about it.
 
+A track's regional language, such as en-GB, is kept when an MKV is copied to MP4 or MOV and when an MP4 or MOV is copied to MKV; the app writes it back after the copy and checks that it reads back, and no sound or picture data changes. AAC sound copied from MKV into MP4 or MOV keeps the start-up setting its source declared (1024 samples, not 1008), so it decodes sample for sample as the original did. An M4A saved from an MKV also gets the tags FFmpeg leaves out (any other tag, kept under its own name, and the recording date as the release date) and the track's original mark.
+
 MP4 and MOV can state a file's creation date twice. MKV holds one: a second, different date, or one naming a time zone, is kept as a tag named quicktime_creation_time. Each track's own creation date goes back in place when an MKV is remuxed to MP4 or MOV again.
 
 ### Apple spatial audio and spatial video

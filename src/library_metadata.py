@@ -252,6 +252,78 @@ def write_delayed_aac_edits(path, edits):
         file.truncate()
 
 
+def write_aac_start_skips(path, skips):
+    """Give an AAC track the start skip and sample lengths its source declared (F18, #92).
+
+    skips maps a track number to (the skip in samples, the frame length, the end padding of the last packet).
+    FFmpeg writes a start skip of 1008 where the source says 1024, and shortens the second and last samples to make
+    up for it, which moves the decoded sound by 16 samples. The sample lengths become the source's (every packet one
+    frame, the last one frame less its padding), the edit list starts at the source's skip and plays what the source
+    played. No packet or its place in the file is touched. A track with a delay or other edits is refused.
+    """
+    with Path(path).open('r+b') as file:
+        offset, at_end, movie = mp4_movie_index(file)
+        if not at_end:
+            raise ValueError('AAC edit repair requires a staged tail movie index.')
+        mvhd = dict(movie)[b'mvhd']
+        movie_scale, = struct.unpack_from('>I', mvhd, 20 if mvhd[0] == 1 else 12)
+        found = set()
+        for i, (kind, payload) in enumerate(movie):
+            if kind != b'trak':
+                continue
+            track = list(atoms(payload))
+            track_id, _ = mp4_track_header(track)
+            if track_id not in skips:
+                continue
+            found.add(track_id)
+            skip, frame, padding = skips[track_id]
+            media = list(atoms(dict(track)[b'mdia']))
+            mdhd = bytearray(dict(media)[b'mdhd'])
+            if mdhd[0] not in (0, 1):
+                raise ValueError('Unsupported MP4 media header.')
+            media_scale, = struct.unpack_from('>I', mdhd, 20 if mdhd[0] else 12)
+            children = list(atoms(dict(track).get(b'edts', b'')))
+            edit = dict(children).get(b'elst', b'')
+            if not edit or edit[0] not in (0, 1):
+                raise ValueError('The AAC track has no supported edit list.')
+            fmt = '>Qqi' if edit[0] else '>Iii'
+            size = struct.calcsize(fmt)
+            if int.from_bytes(edit[4:8], 'big') != 1 or len(edit) != 8 + size:
+                raise ValueError('The AAC track has a complex edit list.')
+            duration, media_time, rate = struct.unpack_from(fmt, edit, 8)
+            if rate != 65536 or media_time < 0:
+                raise ValueError('The AAC edit list is not a plain one.')
+            # Sample count and the sample table
+            info = list(atoms(dict(media)[b'minf']))
+            table = list(atoms(dict(info)[b'stbl']))
+            stts = dict(table)[b'stts']
+            runs = [struct.unpack_from('>II', stts, 8 + 8 * n) for n in range(int.from_bytes(stts[4:8], 'big'))]
+            count = sum(c for c, _ in runs)
+            if count < 2 or not 0 <= padding < frame or any(d > frame for _, d in runs):
+                raise ValueError('The AAC sample table is not one that can be repaired.')
+            lengths = [(count - 1, frame), (1, frame - padding)]
+            total = (count - 1) * frame + frame - padding
+            new_stts = stts[:4] + struct.pack('>I', 2) + b''.join(struct.pack('>II', c, d) for c, d in lengths)
+            table = [(key, new_stts if key == b'stts' else data) for key, data in table]
+            info = [(key, encode_boxes(table) if key == b'stbl' else data) for key, data in info]
+            struct.pack_into('>Q' if mdhd[0] else '>I', mdhd, 24 if mdhd[0] else 16, total)
+            media = [(key, bytes(mdhd) if key == b'mdhd' else encode_boxes(info) if key == b'minf' else data)
+                     for key, data in media]
+            length = round((total - skip) * movie_scale / media_scale)
+            if length <= 0 or abs(length - duration) > movie_scale:
+                raise ValueError('The AAC edit list differs too much from the source to be repaired.')
+            repaired = edit[:8] + struct.pack(fmt, length, skip, rate)
+            replacement = encode_boxes((key, repaired if key == b'elst' else data) for key, data in children)
+            written = [(key, encode_boxes(media) if key == b'mdia' else replacement if key == b'edts' else data)
+                       for key, data in track]
+            movie[i] = kind, encode_boxes(written)
+        if found != skips.keys():
+            raise ValueError('Could not match all AAC tracks.')
+        file.seek(offset)
+        file.write(box(b'moov', encode_boxes(movie)))
+        file.truncate()
+
+
 AUDIO_DESCRIPTION_TAG = b'public.accessibility.describes-video'
 ORIGINAL_TRACK_TAG = b'public.original-content'
 LEGACY_ORIGINAL_TRACK_TAG = b'org.meedyasuite.original-track'
@@ -598,6 +670,44 @@ def apple_metadata_first(body):
     if first is None:
         return body
     return others[:first] + apple + others[first:]
+
+
+# Add items (box type, content) to the iTunes-style list of a staged MP4, MOV or M4A, beside what it already holds.
+# An item of a type that is already there is replaced only when replace is true.
+def write_mp4_tags(path, items, replace=False):
+    with Path(path).open('r+b') as file:
+        offset, at_end, movie = mp4_movie_index(file)
+        if not at_end:
+            raise ValueError('Tags require a staged tail movie index.')
+        wrappers = [index for index, (kind, _) in enumerate(movie) if kind == b'udta']
+        if len(wrappers) > 1:
+            raise ValueError('Multiple movie metadata containers need manual review.')
+        body = list(atoms(movie[wrappers[0]][1])) if wrappers else []
+        apple = [index for index, (kind, value) in enumerate(body)
+                 if kind == b'meta' and dict(atoms(value[4:])).get(b'hdlr', b'')[8:12] == b'mdir']
+        if len(apple) > 1:
+            raise ValueError('Ambiguous iTunes-style MP4 metadata.')
+        meta = (list(atoms(body[apple[0]][1][4:])) if apple
+                else [(b'hdlr', bytes(8) + b'mdirappl' + bytes(9)), (b'ilst', b'')])
+        held = list(atoms(dict(meta).get(b'ilst', b'')))
+        names = {kind for kind, _ in items if kind != b'----'}
+        listed = [(kind, value) for kind, value in held if not (replace and kind in names)]
+        have = {kind for kind, _ in listed}
+        listed.extend((kind, value) for kind, value in items if kind == b'----' or kind not in have)
+        meta = [(kind, value) for kind, value in meta if kind != b'ilst'] + [(b'ilst', encode_boxes(listed))]
+        updated = b'meta', bytes(4) + encode_boxes(meta)
+        if apple:
+            body[apple[0]] = updated
+        else:
+            body.append(updated)
+        wrapper = b'udta', encode_boxes(apple_metadata_first(body))
+        if wrappers:
+            movie[wrappers[0]] = wrapper
+        else:
+            movie.append(wrapper)
+        file.seek(offset)
+        file.write(box(b'moov', encode_boxes(movie)))
+        file.truncate()
 
 
 # Write every cover picture into a staged MP4 or MOV, with the name and description each one had.

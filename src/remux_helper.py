@@ -923,6 +923,28 @@ def read_mux_progress(lines, duration, hdr_share, update_progress, report_statis
 
 
 # FFmpeg writes the audio description flag to MP4 but not to MOV or M4A, which get it as a track characteristic.
+# Write into an M4A the details FFmpeg left out of a copy from another kind of file (F14, #88): tags it did not
+# carry, as iTunes-style tags (the date also as the release date), and the "original" mark of an audio track. They
+# are read back, and anything still missing is left for the user to agree to lose.
+def write_back_m4a_details(source, partial, tracks, report):
+    items, names = [], []
+    lost = recording_details.lost_text_tags(source, partial)
+    for key, values in lost.items():
+        value = '; '.join(values)
+        if key == 'date_recorded' and 'date' not in recording_details.text_tags(partial):
+            items.append((b'\xa9day', library.data(value)))
+        items.append((b'----', library.freeform(key.upper(), value, b'com.apple.iTunes')))
+        names.append(key)
+    if items:
+        library.write_mp4_tags(partial, items)
+    originals = {int(new['id'], 0) for old, new in zip(tracks, plain_copy.media_tracks(probe(partial)))
+                 if old['codec_type'] == 'audio' and 'original' in plain_copy.roles(old)}
+    if originals:
+        library.write_mp4_characteristics(partial, {library.ORIGINAL_TRACK_TAG: originals})
+    if names or originals:
+        report(f'Putting back {len(names)} tag(s)' + (' and the original mark' if originals else '') + '…')
+
+
 def mark_described_audio(partial, tracks):
     ids = {int(new['id'], 0) for old, new in zip(tracks, plain_copy.media_tracks(probe(partial)))
            if old['codec_type'] == 'audio' and 'visual_impaired' in plain_copy.roles(old)}
@@ -1473,6 +1495,8 @@ def export_audio(source, destination, report, update_progress=None):
                            or recording_details.has_keyed_tags(source)):
                 library.write_mp4_covers(partial, [picture_bytes(source, covers[0]['index'])], [user_tags(covers[0])])
             mark_described_audio(partial, kept)
+            if not recording_details.applies(source):
+                write_back_m4a_details(source, partial, kept, report)
         written_roles = plain_copy.media_tracks(probe(partial))
         keep_recording_details(source, partial, report, [
             f'{role.replace("_", " ")} flag on audio track {number}'
@@ -2362,6 +2386,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             if edits:
                 report('Preserving positive audio start offsets and encoder lead-in…')
                 library.write_delayed_aac_edits(partial, edits)
+        if extension in QUICKTIME_EXTENSIONS and not audio_start_edits:
+            repair_aac_start_skips(source, partial, planned, report)
         if restore_dovi:
             staged = probe(partial)['streams']
             records = {int(staged[position]['id'], 0): dovi_records[original['index']]
@@ -2380,6 +2406,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                  languages={stream['index']: user_tags(stream).get('language', 'und')
                                             for stream in expected['streams']
                                             if extension == '.mov' and stream['codec_type'] != 'video'})
+        # FFmpeg keeps only the three-letter language of a track, so a regional one (en-GB) is put back (F15, #89).
+        regional = {index: code for index, code in
+                    (title_languages or source_title_languages(source, before)).items() if '-' in code}
+        if regional and not (extension == '.mkv' and same_container(before, '.mkv')):
+            put_back_regional_languages(partial, extension, planned, regional, report)
         colors = {len(planned) + i: ranges for i, (srt, _) in enumerate(reviewed_inputs)
                   if (ranges := reviewed_text_colors(subtitle_cues(srt, 0)))}
         converted_subrip = {index: prepared_text[stream['index']][1]
@@ -4376,6 +4407,77 @@ def quicktime_track_characteristics(track, authored=()):
 
 
 # Write links and characteristics to a staged index, then verify the fast-start copy.
+# Write regional languages (en-GB) that a remux lost, and prove they read back (F15, #89). MP4 and MOV take them in an
+# `elng` box, MKV in its language-IETF field; no packet is touched. planned lists the output's tracks in order, and
+# regional maps a source track number to its code. A track whose code cannot be written is said so, not skipped.
+def put_back_regional_languages(path, extension, planned, regional, report):
+    wanted = {position: regional[original['index']] for position, (original, _, _) in enumerate(planned)
+              if regional.get(original['index'])}
+    if not wanted:
+        return
+    streams = probe(path)['streams']
+    report(f'Putting back {len(wanted)} regional language(s)…')
+    if extension in QUICKTIME_EXTENSIONS:
+        updates = {}
+        for position, code in wanted.items():
+            _, legacy = editor_language(code)
+            written = user_tags(streams[position]).get('language')
+            updates[int(streams[position]['id'], 0)] = {
+                'language': (code, written if written and len(written) == 3 and written != 'und' else legacy)}
+        library.write_mp4_track_properties(path, updates)
+        found = library.mp4_track_properties(path)
+        for track_id, change in updates.items():
+            held = dict(found[track_id]['language_boxes']).get(b'elng')
+            if held is None or held[4:].split(b'\0', 1)[0].decode('ascii') != change['language'][0]:
+                raise ValueError('A regional language did not read back after it was written.')
+    elif extension == '.mkv':
+        edit = tool('mkvpropedit')
+        identified = json.loads(run(tool('mkvmerge'), '-J', str(path)))['tracks']
+        for position, code in wanted.items():
+            run(edit, str(path), '--edit', f'track:{identified[position]["id"] + 1}', '--set', f'language={code}')
+        identified = json.loads(run(tool('mkvmerge'), '-J', str(path)))['tracks']
+        if any(identified[position]['properties'].get('language_ietf') != code for position, code in wanted.items()):
+            raise ValueError('A regional language did not read back after it was written.')
+
+
+# AAC copied into MP4 or MOV from another container can come out with a start skip of 1008 samples where the source
+# declared 1024 (F18, #92). The edit list is set to the source's own figure and read back. Only tracks copied as they
+# were are touched, and only where the edit list is a single plain one.
+# The frame length of a copied AAC track and the end padding its last packet declares.
+def aac_end_facts(source, track):
+    lines = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(track['index']), '-show_entries',
+                'packet=pts_time:packet_side_data=discard_padding', '-of', 'compact=p=0', str(source)).splitlines()
+    found = re.search(r'discard_padding=(\d+)', lines[-1]) if lines else None
+    return sound_frame_length(source, track), int(found[1]) if found else 0
+
+
+def repair_aac_start_skips(source, path, planned, report):
+    staged = probe(path)['streams']
+    fixes = {}
+    for position, (original, codec, _) in enumerate(planned):
+        if codec or original.get('codec_name') != 'aac' or position >= len(staged):
+            continue
+        wanted = declared_skip(original, first_packet(source, original))
+        written = declared_skip(staged[position], first_packet(path, staged[position]))
+        if wanted and written and wanted != written:
+            fixes[int(staged[position]['id'], 0)] = (wanted, *aac_end_facts(source, original))
+    if not fixes:
+        return
+    report(f'Setting the start skip of {len(fixes)} AAC track(s) to what the source declared…')
+    try:
+        library.write_aac_start_skips(path, fixes)
+    except ValueError as error:
+        # An edit list that is not a plain one is left as FFmpeg wrote it, and the later checks decide.
+        LOG.info('AAC start skip not repaired: %s', error)
+        return
+    staged = probe(path)['streams']
+    for position, (original, codec, _) in enumerate(planned):
+        if not codec and original.get('codec_name') == 'aac' and int(staged[position]['id'], 0) in fixes:
+            if declared_skip(staged[position], first_packet(path, staged[position])) != \
+                    fixes[int(staged[position]['id'], 0)][0]:
+                raise ValueError('The AAC start skip did not read back after it was written.')
+
+
 def finish_mp4_fallbacks(partial, links, faststart, track_characteristics, update_progress=None,
                          track_metadata=None, commentary=(), languages=None):
     staged = probe(partial)

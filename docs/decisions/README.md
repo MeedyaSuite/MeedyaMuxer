@@ -122,3 +122,4 @@ machine-detectable:
 | [D-077](077-dolby-vision-exact-starts-and-mov-record.md) | 2026-12-01 | Dolby Vision video starts exactly like other HEVC, and a join into MOV keeps its Dolby Vision record | in force |
 | [D-078](078-joins-refuse-clips-that-differ-in-dolby-vision.md) | 2026-12-01 | A join refuses clips that differ in Dolby Vision | in force |
 | [D-079](079-mp4-text-subtitles-are-joined-as-plain-text.md) | 2026-12-01 | MP4 text subtitles are joined as plain text, and the styling that is lost is named | in force |
+| [D-080](080-lost-details-written-back-after-a-copy.md) | 2026-12-01 | Details a copy loses are written back after it, where the format can hold them | in force |
