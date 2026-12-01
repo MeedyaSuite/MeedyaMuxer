@@ -80,3 +80,7 @@ machine-detectable:
 | [D-035](035-a-file-may-repeat-but-not-in-a-row.md) | 2026-11-30 | A file may be joined more than once, but not twice in a row | in force |
 | [D-036](036-ends-are-cut-at-the-frame-where-possible.md) | 2026-12-01 | Join sections end at the chosen frame where the video allows | in force |
 | [D-037](037-try-both-exact-start-methods.md) | 2026-12-01 | Try both ways of starting on any frame, then recommend | in force |
+| [D-038](038-exact-starts-chosen-case-by-case.md) | 2026-12-01 | Sections may start on any frame, by the method best supported for the output | in force |
+| [D-039](039-in-app-help-for-all-functions.md) | 2026-12-01 | The app carries usage guides for all its functions | in force |
+| [D-040](040-three-cut-methods.md) | 2026-12-01 | Each trimmed cut uses one of three methods | in force |
+| [D-041](041-save-to-any-drive.md) | 2026-12-01 | Saving works on every kind of drive | in force |

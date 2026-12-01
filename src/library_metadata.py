@@ -3,6 +3,7 @@
 # Reference: https://developer.apple.com/documentation/quicktime-file-format/metadata_atoms_and_types
 
 """Write verified media metadata and library sidecars."""
+import errno
 import base64
 import csv
 import hashlib
@@ -1579,6 +1580,37 @@ def copy_with_progress(command, source, destination, update=None):
 
 
 # Stage native metadata edits, verify the media and optionally generate library sidecars.
+# Drives such as exFAT, FAT and some network shares cannot make hard links.
+NO_HARD_LINKS = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS, errno.EXDEV, errno.EMLINK}
+
+
+# Give a finished staged file its final name, never replacing a file that is already there.
+def publish_file(staged, destination):
+    try:
+        os.link(staged, destination)
+        return
+    except OSError as error:
+        if error.errno not in NO_HARD_LINKS:
+            raise
+    # Claim the name first: this fails if anything is there. Then move the finished file over the claim.
+    os.close(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+    try:
+        os.replace(staged, destination)
+    except BaseException:
+        os.unlink(destination)
+        raise
+
+
+# Keep a second copy of a file that stays where it is, on any kind of drive.
+def keep_copy(source, backup):
+    try:
+        os.link(source, backup)
+    except OSError as error:
+        if error.errno not in NO_HARD_LINKS:
+            raise
+        shutil.copy2(source, backup)
+
+
 # Describe how a QuickTime or MP4 file's tracks relate: kind, enabled flag, alternate group and links.
 def track_links(path):
     with Path(path).open('rb') as file:
@@ -1840,7 +1872,7 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
                 published.append(target)
                 shutil.copytree(item, target, dirs_exist_ok=True)
             else:
-                os.link(item, target)
+                publish_file(item, target)
                 published.append(target)
         if plex_update:
             target, previous, merged = plex_update
@@ -1849,13 +1881,13 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
             pending = staging / '.plexmatch-pending'
             pending.write_bytes(merged)
             backup = staging / '.plexmatch-backup'
-            os.link(target, backup)
+            keep_copy(target, backup)
             os.replace(pending, target)
         media = staging / media_name
         if publish_media:
             publish_media(media)
         else:
-            os.link(media, output / media_name)
+            publish_file(media, output / media_name)
     except BaseException:
         if plex_update and (staging / '.plexmatch-backup').is_file():
             target, _, merged = plex_update

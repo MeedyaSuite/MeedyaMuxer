@@ -900,7 +900,7 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
             report(f'{short} stored piece(s) after the end of playback were not carried over. Choose MOV to keep '
                    'them.')
         with job_control.unstoppable():
-            os.link(partial, destination)
+            library.publish_file(partial, destination)
     return f'Saved and verified {len(before["streams"])} tracks without re-encoding.\n{destination}'
 
 
@@ -978,7 +978,7 @@ def copy_plain(source, destination, report, update_progress=None):
         plain_copy.verify(working, written, extension, digests, track_digests(partial, plain_copy.media_tracks(written)),
                           track_times(origin, generate=True), track_times(partial))
         with job_control.unstoppable():
-            os.link(partial, destination)
+            library.publish_file(partial, destination)
     return f'Saved and verified {len(tracks)} track(s) and {len(subtitles)} subtitle track(s).\n{destination}'
 
 
@@ -1015,7 +1015,7 @@ def export_audio(source, destination, report, update_progress=None):
         if spatial:
             report('macOS may not keep track languages, default choices or QuickTime chapters. Check the new file.')
         with job_control.unstoppable():
-            os.link(partial, destination)
+            library.publish_file(partial, destination)
     return f'Saved and verified {len(kept)} audio track(s) without re-encoding.\n{destination}'
 
 
@@ -2009,7 +2009,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 publish_pgs_export(partial, destination, sidecars)
         elif replace_revision is None:
             with job_control.unstoppable():
-                os.link(partial, destination)
+                library.publish_file(partial, destination)
         else:
             partial.chmod(stat.S_IMODE(source.stat().st_mode))
             with job_control.unstoppable():
@@ -2801,11 +2801,11 @@ def publish_pgs_export(media, destination, sidecars):
     folder.mkdir()
     published = []
     try:
-        for item in sidecars.iterdir():
+        for item in list(sidecars.iterdir()):
             target = folder / item.name
-            os.link(item, target)
+            library.publish_file(item, target)
             published.append(target)
-        os.link(media, destination)
+        library.publish_file(media, destination)
     except BaseException:
         for target in published:
             target.unlink()
@@ -4803,7 +4803,7 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
         caption_groups = {groups[track_id] for track_id in new_ids}
         if len(caption_groups) != 1 or 0 in caption_groups:
             raise RuntimeError('The new caption tracks did not retain their alternate group.')
-        os.link(output, destination)
+        library.publish_file(output, destination)
         if subtitle_origins is not None:
             subtitle_origins.update({track_id: caption_roles[path]
                                      for track_id, (path, _, _) in zip(new_ids, donors)
@@ -6099,11 +6099,11 @@ def trash_original(source, revision):
 def trash_original_and_publish(staged, source, revision):
     trashed = trash_original(source, revision)
     try:
-        os.link(staged, source)
+        library.publish_file(staged, source)
     except OSError:
         if not os.path.lexists(source):
             try:
-                os.link(trashed, source)
+                library.publish_file(trashed, source)
             except OSError:
                 pass
         raise RuntimeError(f'Could not publish the replacement. The original is in Trash at {trashed}.')
@@ -9207,7 +9207,7 @@ def run_join_job(job):
                 keep_recording_details(sources[0], output, progress)
             if any(file_revision(source) != revision for source, revision in zip(sources, revisions)):
                 raise ValueError('An input changed during the join. No output was published.')
-            os.link(output, destination)
+            library.publish_file(output, destination)
         print('MEEDYA_PROGRESS=1.000', flush=True)
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
     except Exception as error:

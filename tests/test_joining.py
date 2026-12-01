@@ -33,6 +33,25 @@ class QuickTimeBoxTests(unittest.TestCase):
             list(worker.library.atoms(data + b'xyz1'))
 
 
+class PublishTests(unittest.TestCase):
+    def test_publishes_without_hard_links_and_never_overwrites(self):
+        import errno, os, tempfile
+        refuse = OSError(errno.ENOTSUP, 'no hard links')
+        with tempfile.TemporaryDirectory() as folder:
+            staged, destination = Path(folder, 'staged'), Path(folder, 'final')
+            staged.write_bytes(b'new')
+            with patch.object(worker.library.os, 'link', side_effect=refuse):
+                worker.library.publish_file(staged, destination)
+                self.assertEqual(destination.read_bytes(), b'new')
+                staged.write_bytes(b'other')
+                with self.assertRaises(FileExistsError):
+                    worker.library.publish_file(staged, destination)
+                self.assertEqual((destination.read_bytes(), staged.read_bytes()), (b'new', b'other'))
+                backup = Path(folder, 'backup')
+                worker.library.keep_copy(destination, backup)
+                self.assertEqual((backup.read_bytes(), destination.read_bytes()), (b'new', b'new'))
+
+
 class RepeatedClipTests(unittest.TestCase):
     def test_space_follows_the_chosen_section(self):
         class File:

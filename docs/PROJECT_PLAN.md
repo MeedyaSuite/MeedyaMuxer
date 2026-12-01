@@ -515,6 +515,14 @@ Video only, on short HEVC excerpts (no reordered pictures, 4K) from two matching
 
 The two re-compressed 4K frames took 2.5 MB. Not tested: audio, IINA, VLC, H.264, MPEG-2, several seams, more than one sample description per MP4 track (which might let Apple decode the re-compressed seam). H.264 lossless needs the High 4:4:4 Predictive profile and MPEG-2 has no lossless mode, so lossless re-compression looks practical for HEVC only (not tested). Recommendation to the owner: hidden lead-in for MP4 and MOV; lossless re-compression for HEVC in MKV, offered only after playback checks; otherwise keyframe starts.
 
+### Exact starts: player checks, and saving to any drive (v0.18.1)
+
+[#65](https://github.com/MeedyaSuite/MacRemuxHelper/issues/65) · [#67](https://github.com/MeedyaSuite/MacRemuxHelper/issues/67) · Decisions D-038 to D-041 · 1 December 2026
+
+Player checks on the two experiment clips (video only): IINA's mpv engine showed both correctly with and without hardware decoding. VLC 3.0.24 with software decoding showed the lossless MKV correctly but **showed all 28 hidden lead-in pictures** of the MP4; its hardware decoder could not be judged without a window (it also failed on the untouched original). So a hidden lead-in plays correctly in Apple players and IINA but not VLC, and lossless re-compression fails in Apple's decoder inside MP4. Next experiment: an MP4 with two sample descriptions, which may let Apple decode the re-compressed seam and avoid hidden frames altogether.
+
+Publishing no longer depends on hard links; saves were checked on exFAT, FAT32 and Mac OS Extended disk images. FAT32 cannot hold a file over 4 GB.
+
 ## Publish locally built GitHub releases
 
 Use a separate local archive build to preserve the FDK-enabled developer build. Version 0.5.0 marks the Joining workflow. Build with `./BuildApp.command --release`, verify the extracted signature and version, exercise the worker and AAC availability check, then publish the matching version from the approved pushed commit. The archive uses external FFmpeg and excludes the local FDK-enabled binary. See the [release instructions](../README.md#build-and-publish-a-github-release).
