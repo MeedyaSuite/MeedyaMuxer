@@ -131,6 +131,10 @@ The Run Log shows what was joined and the result of the checks. **Add Output to 
 
 A clip whose edit list hides some of its stored pictures cannot be joined yet, whole or trimmed, into any output: what players skip would come back. Such a clip may come from an exact start made by this app, or from a trim in QuickTime Player, Photos or another app. The same applies to a clip whose sound or subtitles play several separate stretches or at another speed, such as some MP4 and MOV files this app has joined. The app names the clip, gives the reason and saves nothing. Join the original clips instead. To keep such a file as it is in another container, remux it to MP4 or MOV (see **Files that hide pictures** under Remuxing).
 
+### Clips cut from a longer file
+
+Some cuts made with stream copy, such as FFmpeg's, leave a few pictures at the start of the clip that need pictures from before the cut. No player can show them, and at the very start of a file nothing is wrong. After another clip in a join they would be decoded against that clip and shown mixed with it. So a clip like that can be the first clip of a join, but not a later one: the app names the clip, says why and saves nothing. Put it first, start it at a later keyframe, or join the file it was cut from. A cut that gives such pictures no time at all cannot be joined in any place. Remuxing such a file works as before.
+
 ### Parts of clips
 
 Choose **Time** or **Frame**. A blank box means the very start or the very end. Times can be seconds, minutes and seconds, or hours, minutes and seconds, to the millisecond. Frames count from 1 and the end frame is included.

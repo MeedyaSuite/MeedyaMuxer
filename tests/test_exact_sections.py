@@ -78,11 +78,11 @@ def decoding_complaints(path):
                           capture_output=True, text=True, timeout=LIMIT, check=True).stderr.strip()
 
 
-def sections_joined(clips, output, job=None):
+def sections_joined(clips, output, job=None, times=False):
     """Run the worker's join. clips are (source, start frame or None, end frame or None). Returns its messages."""
     trims = [{key: str(value) for key, value in (('start', start), ('end', end)) if value} for _, start, end in clips]
     job = {'sources': [str(clip[0]) for clip in clips], 'destination': str(output),
-           'trims': [dict(trim, unit='frames') for trim in trims], **(job or {})}
+           'trims': [dict(trim, unit='seconds' if times else 'frames') for trim in trims], **(job or {})}
     with patch.object(worker, 'start_run_log', return_value=(output.with_suffix('.log'), None)), \
             patch.object(worker, 'close_run_log'), patch.object(worker, 'report_failure',
                                                                lambda stage, error: print(f'{stage}: {error}')), \

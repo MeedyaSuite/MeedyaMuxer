@@ -10958,6 +10958,56 @@ def recompression_bytes(movie, pictures):
     return int(pictures * video.get('width', 0) * video.get('height', 0) * Fraction(3, 2) * deep * Fraction(3, 2))
 
 
+# How many pictures a file's video stores after its first keyframe but shows before it, as a cut made at a keyframe
+# of an "open group of pictures" leaves, and how many of those no decoder can show on its own, or have no time at
+# all. Returns (leading, undecodable, untimed). Read from the first packets and a decode of the first pictures.
+def leading_pictures(path, video_index):
+    options = ('-ignore_editlist', '1') if Path(path).suffix.lower() in ORIGINAL_CLIP_TYPES else ()
+    text = run(tool('ffprobe'), '-v', 'error', *options, '-select_streams', str(video_index), '-read_intervals',
+               '%+#120', '-show_entries', 'packet=pts_time,flags', '-of', 'compact=p=0', str(path))
+    packets = [packet_fields(line) for line in text.splitlines() if 'flags' in line]
+    if not packets or 'K' not in packets[0].get('flags', ''):
+        return 0, 0, 0
+    key = packets[0].get('pts_time')
+    later = next((number for number, packet in enumerate(packets[1:], 1) if 'K' in packet.get('flags', '')),
+                 len(packets))
+    leading = [packet.get('pts_time') for packet in packets[1:later]
+               if packet.get('pts_time') in (None, 'N/A') or key not in (None, 'N/A')
+               and Fraction(packet['pts_time']) < Fraction(key)]
+    untimed = sum(time in (None, 'N/A') for time in leading)
+    if not leading or key in (None, 'N/A'):
+        return len(leading), 0, untimed
+    listing = run(tool('ffmpeg'), '-v', 'error', '-nostdin', *options, '-copyts', '-i', str(path), '-map',
+                  f'0:{video_index}', '-frames:v', str(len(leading) + 1), '-fps_mode', 'passthrough',
+                  '-enc_time_base:v', 'demux', '-f', 'framemd5', '-')
+    base = re.search(r'^#tb 0: (\d+)/(\d+)', listing, re.M)
+    unit = Fraction(int(base[1]), int(base[2])) if base else Fraction(1, 1000)
+    shown = sum(int(line.split(',')[2]) * unit < Fraction(key) - Fraction(1, 2000)
+                for line in listing.splitlines() if line and not line.startswith('#'))
+    return len(leading), max(len(leading) - untimed - shown, 0), untimed
+
+
+class CannotJoin(ValueError):
+    """A clip that joining cannot use, with the reason in plain words. Making the join again would not help."""
+
+
+# Refuse a clip that a join could not carry because of what its first pictures need. A first clip may begin with
+# pictures that nothing can decode, since players show nothing there; after another clip they would be decoded
+# against that clip's pictures and shown mixed with them (#166). start is the clip's chosen start, or None.
+def check_leading_pictures(position, source, path, video_index, first, start=None):
+    leading, undecodable, untimed = leading_pictures(path, video_index)
+    if untimed:
+        raise CannotJoin(f'Clip {position} ({source.name}) holds {untimed} picture{"s" if untimed != 1 else ""} '
+                         'without a time, which a cut at a keyframe of this kind leaves behind. Joining cannot use '
+                         'such a file. Join the file it was cut from instead. Nothing was saved.')
+    if undecodable and not first:
+        raise CannotJoin(f'Clip {position} ({source.name}) begins with {undecodable} picture'
+                         f'{"s" if undecodable != 1 else ""} that need pictures from before the cut, which are not '
+                         'in the file. After another clip they would be shown mixed with that clip\'s pictures. Put '
+                         'this clip first, start it at a later keyframe, or join the file it was cut from instead. '
+                         'Nothing was saved.')
+
+
 # A file may be used again, for another section, but not twice in a row.
 def check_clip_order(sources):
     for position, (first, second) in enumerate(zip(sources, sources[1:]), 1):
@@ -10985,8 +11035,21 @@ def falling_back(methods):
     try:
         yield
     except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
-        if exact_starts.RECOMPRESS in methods and not isinstance(error, ExactJoinFailed):
+        if exact_starts.RECOMPRESS in methods and not isinstance(error, (ExactJoinFailed, CannotJoin)):
             raise ExactJoinFailed(str(error)) from error
+        raise
+
+
+# Say in plain words why a join failed when its first clip begins with pictures left by a cut (#166, #167).
+@contextmanager
+def explained_by_leading(leaving):
+    try:
+        yield
+    except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
+        if leaving and not isinstance(error, CannotJoin):
+            raise CannotJoin(f'Clip 1 ({leaving[0].name}) begins with pictures that a cut left behind, and this app '
+                             f'could not join it ({str(error).rstrip(".")}). Join the file it was cut from instead. '
+                             'Nothing was saved.') from error
         raise
 
 
@@ -11173,6 +11236,11 @@ def run_join_check(job):
         check_clip_order(sources)
         trims = join_job_trims(job, len(sources))
         movies = read_join_inputs(sources)
+        # Said now for a clip that is used from its start; one with a later start is checked by the join itself.
+        for position, (source, movie, (start, _)) in enumerate(zip(sources, movies, trims)):
+            if start is None:
+                video = next(track for track in movie['streams'] if is_motion_video(track))
+                check_leading_pictures(position + 1, source, source, video['index'], position == 0)
         trees = check_joinable_chapters(sources)
         mark_auro_clips(job, sources, movies)
         mark_found_auro(job, movies)
@@ -11308,6 +11376,12 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 progress(early[-1])
                 staged[i], movies[i] = cut(untouched, attempt_folder / f'cut-{i}-keyframe', methods[i])
             source_ids[i] = movies[i]['kept_chapter_ids']
+    leaving = []
+    for i, part in enumerate(staged):
+        video = next(track for track in movies[i]['streams'] if is_motion_video(track))
+        check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
+        if i == 0 and leading_pictures(part, video['index'])[0]:
+            leaving.append(sources[0])
     if layout is not None:
         at('Arranging the paired tracks')
         check_video_counts(sources, movies)
@@ -11362,10 +11436,13 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 if sound_led and track['codec_type'] == 'audio' and can_line_up(track.get('codec_name'))}
     failure = None
     # Level 2 (4.4): with a re-compressed start, any failure from here on makes the whole join again without it.
-    with falling_back(methods):
+    with falling_back(methods), explained_by_leading(leaving):
         if mkvmerge and not reordered:
             try:
                 parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder)
+                for i, part in enumerate(parts):
+                    video = next(track for track in part_movies[i]['streams'] if is_motion_video(track))
+                    check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
                 progress('Appending with MKVToolNix…')
                 append_join_clips(parts, output, mkvmerge, part_movies, recorded)
                 if exact_starts.RECOMPRESS in methods:
@@ -11378,6 +11455,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 staged, movies = parts, part_movies
                 if extension == '.mkv':
                     report_played_priming(primed, movies, ended)
+            except CannotJoin:
+                raise
             except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
                 failure = error
                 progress(f'MKVToolNix join could not be verified: {error}' + (
@@ -11587,7 +11666,7 @@ def run_join_job(job):
             except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
                 # A re-compressed start is given up when the joined file cannot be made or checked; a hidden lead-in
                 # when anything about the join with it cannot (4.4). The whole join is made again once.
-                if exact_starts.LEAD_IN not in methods and not (
+                if isinstance(error, CannotJoin) or exact_starts.LEAD_IN not in methods and not (
                         isinstance(error, ExactJoinFailed) and exact_starts.RECOMPRESS in methods):
                     raise
                 LOG.warning('The join with exact starts could not be made.', exc_info=True)
