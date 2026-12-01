@@ -81,6 +81,28 @@ def ebml_children(file, end):
         file.seek(finish)
 
 
+def mkv_segment_title(path):
+    """The title in the Matroska segment information, or None when there is none.
+
+    FFprobe reports a TITLE tag in its place when a file has both.
+    """
+    path = Path(path)
+    with path.open('rb') as file:
+        for kind, start, end in ebml_children(file, path.stat().st_size):
+            if kind != 0x18538067:
+                continue
+            file.seek(start)
+            for kind, start, end in ebml_children(file, end):
+                if kind != 0x1549a966:
+                    continue
+                file.seek(start)
+                for kind, start, end in ebml_children(file, end):
+                    if kind == 0x7ba9:
+                        return file.read(end - start).rstrip(b'\0').decode('utf-8', 'replace')
+                return None
+    return None
+
+
 def mkv_video_signals(path):
     """Read per-track Matroska stereo mode, projection and track relationships."""
     path = Path(path)

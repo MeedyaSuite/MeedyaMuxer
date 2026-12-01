@@ -1548,6 +1548,13 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         expected = deepcopy(before)
         expected['streams'] = []
         audio_start_edits = {}
+        if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv'):
+            segment_title = stereo_video.mkv_segment_title(source)
+            if segment_title and segment_title != user_tags(before['format']).get('title'):
+                # MP4 and MOV have one title, which the TITLE tag takes. Keep the other under its own name.
+                report('Keeping the segment title as a second tag named segment_title.')
+                command.extend(('-metadata', f'segment_title={segment_title}'))
+                expected['format'].setdefault('tags', {})['segment_title'] = segment_title
         chapter_titles = timestamp_chapter_titles(before)
         if chapter_titles:
             report(f'Naming {len(chapter_titles)} timestamp-only chapters…')
@@ -1834,6 +1841,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             update_progress(0.75)
         else:
             run(*command, '-f', muxer, '-n', str(partial))
+        if extension == '.mkv' and same_container(before, '.mkv'):
+            keep_matroska_title(source, partial, user_tags(before['format']).get('title'),
+                                matroska_chapter_tools(), stage, report)
         if extension == '.mkv' and before.get('chapters') and same_container(before, '.mkv'):
             if tools := matroska_chapter_tools():
                 renamed = {before['chapters'][index].get('id', 0) & (2 ** 64 - 1): title
@@ -8939,6 +8949,71 @@ def confirm_lost_details(names):
 
 
 # Put the source's own chapter document back on a copied MKV, applying any approved renaming.
+# The whole-file tags of a Matroska tag document that carry a TITLE, each with only those entries.
+def global_title_tags(root):
+    found = []
+    for tag in root.findall('Tag') if root is not None else ():
+        targets = tag.find('Targets')
+        if targets is not None and any(targets.find(name) is not None for name in
+                                       ('TrackUID', 'EditionUID', 'ChapterUID', 'AttachmentUID')):
+            continue
+        titles = [entry for entry in tag.findall('Simple') if entry.findtext('Name', '').upper() == 'TITLE']
+        if titles:
+            found.append((tag, titles))
+    return found
+
+
+def read_matroska_tags(path, extract, target):
+    target.unlink(missing_ok=True)
+    run(extract, str(path), 'tags', str(target))
+    if not target.is_file() or not target.stat().st_size:
+        return None
+    return ElementTree.parse(target).getroot()
+
+
+def keep_matroska_title(source, output, shown_title, tools, scratch, report):
+    """Keep the segment title and any TITLE tag apart. FFmpeg writes the tag over the title and drops the tag.
+
+    `shown_title` is the title FFprobe reports for the source, which is the tag's when there is one.
+    """
+    wanted = stereo_video.mkv_segment_title(source)
+    if not tools:
+        if wanted is not None and wanted != shown_title:
+            raise RuntimeError('This file has a segment title and a different TITLE tag. MKVToolNix is needed to '
+                               'keep both. Use Set Up Tools, then try again.')
+        if wanted is None and shown_title is not None:
+            report('MKVToolNix is not installed, so the TITLE tag is written as the file title.')
+        return
+    titled = global_title_tags(read_matroska_tags(source, tools[0], Path(scratch, 'source-tags.xml')))
+    if not titled:
+        return
+    run(tools[1], str(output), '--edit', 'info',
+        *(('--delete', 'title') if wanted is None else ('--set', f'title={wanted}')))
+    written = read_matroska_tags(output, tools[0], Path(scratch, 'output-tags.xml'))
+    if written is None:
+        written = ElementTree.Element('Tags')
+    for tag, entries in global_title_tags(written):
+        for entry in entries:
+            tag.remove(entry)
+    for tag in list(written.findall('Tag')):
+        targets = tag.find('Targets')
+        if targets is not None and any(targets.find(name) is not None for name in
+                                       ('TrackUID', 'EditionUID', 'ChapterUID', 'AttachmentUID')):
+            written.remove(tag)
+        elif tag.find('Simple') is None:
+            written.remove(tag)
+    for tag, entries in titled:
+        copy = ElementTree.SubElement(written, 'Tag')
+        copy.extend([*[child for child in tag if child.tag == 'Targets'], *entries])
+    document = Path(scratch, 'global-tags.xml')
+    ElementTree.ElementTree(written).write(document, encoding='UTF-8', xml_declaration=True)
+    run(tools[1], str(output), '--tags', f'global:{document}')
+    kept = global_title_tags(read_matroska_tags(output, tools[0], Path(scratch, 'kept-tags.xml')))
+    texts = lambda tags: sorted(entry.findtext('String', '') for _, entries in tags for entry in entries)
+    if stereo_video.mkv_segment_title(output) != wanted or texts(kept) != texts(titled):
+        raise RuntimeError('The segment title and TITLE tag could not both be kept.')
+
+
 def keep_matroska_chapters(source, output, renamed, tools, scratch):
     root = read_matroska_chapters(source, tools[0])
     if root is None:

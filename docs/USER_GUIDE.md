@@ -174,6 +174,10 @@ Apple lookup needs no key. TheTVDB and TMDB need your own key, entered in **Sett
 
 Orientation, the setting that tells a player to turn or mirror the picture (as in video from a phone held upright), is kept when files are copied or joined.
 
+### File titles
+
+An MKV file can hold a segment title and a separate TITLE tag. A remux to MKV keeps both, which needs MKVToolNix when the two differ. MP4 and MOV have one title, which takes the TITLE tag; the segment title is kept beside it as a tag named segment_title.
+
 ### Cover pictures
 
 A remux keeps cover pictures in MKV, MP4 and MOV. MP4 and MOV show only the pictures to other players, so the app stores each picture's file name and description beside them and gives them back in a later remux. MP4 and MOV take JPEG, PNG and BMP covers; for any other kind, use MKV. Joining does not accept files with cover pictures.

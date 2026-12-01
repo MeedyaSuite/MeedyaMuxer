@@ -311,5 +311,45 @@ class MetadataTitleTests(GeneratedFileTests):
                 self.assertNotIn(b'Old title', packaged.read_bytes().split(b'Library Metadata')[0])
 
 
+@unittest.skipUnless(shutil.which('mkvmerge') and shutil.which('mkvextract') and shutil.which('mkvpropedit'),
+                     'MKVToolNix is not installed')
+class SegmentTitleTests(GeneratedFileTests):
+    def source(self, title=True):
+        draft = self.make('draft.mkv', *VIDEO, *SOUND, *PICTURE, '-c:a', 'aac')
+        tags = self.folder / 'tags.xml'
+        tags.write_text('<Tags><Tag><Targets><TargetTypeValue>70</TargetTypeValue></Targets><Simple>'
+                        '<Name>TITLE</Name><String>Tag title</String></Simple></Tag></Tags>', encoding='utf-8')
+        movie = self.folder / f'titled-{title}.mkv'
+        subprocess.run(('mkvmerge', '-q', *(('--title', 'Segment title') if title else ()), '--global-tags',
+                        str(tags), '-o', str(movie), str(draft)), check=True, capture_output=True)
+        return movie
+
+    def test_segment_title_and_title_tag_stay_apart(self):
+        for title in (True, False):
+            with self.subTest(title=title):
+                source = self.source(title)
+                output = self.folder / f'out-{title}.mkv'
+                worker.remux(source, output, lambda _: None)
+                self.assertEqual(worker.stereo_video.mkv_segment_title(output), 'Segment title' if title else None)
+                root = worker.read_matroska_tags(output, shutil.which('mkvextract'), self.folder / 'check.xml')
+                (tag, entries), = worker.global_title_tags(root)
+                self.assertEqual((tag.findtext('Targets/TargetTypeValue'), entries[0].findtext('String')),
+                                 ('70', 'Tag title'))
+
+    def test_mp4_keeps_both_titles(self):
+        output = self.folder / 'out.mp4'
+        worker.remux(self.source(), output, lambda _: None)
+        tags = {key.lower(): value for key, value in worker.probe(output)['format']['tags'].items()}
+        self.assertEqual((tags['title'], tags['segment_title']), ('Tag title', 'Segment title'))
+
+    def test_without_the_tools_nothing_is_replaced(self):
+        source = self.source()
+        output = self.folder / 'refused.mkv'
+        with patch.object(worker, 'matroska_chapter_tools', return_value=None), \
+                self.assertRaisesRegex(RuntimeError, 'MKVToolNix is needed'):
+            worker.remux(source, output, lambda _: None)
+        self.assertFalse(output.exists())
+
+
 if __name__ == '__main__':
     unittest.main()
