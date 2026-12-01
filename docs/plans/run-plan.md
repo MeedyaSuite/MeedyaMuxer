@@ -350,7 +350,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R4.
 - **After:** P11.
 - **Ships alone:** yes.
-- **State (1 December 2026):** built and on, not reviewed (R4); decision D-073. Tests in `tests/test_picture_metadata.py`; differences in exact-starts, "As built (P12)". Dolby Vision units are copied by the code but stay refused (`DOLBY_COPY`, notice F, #74). Not covered: real HDR10+, Dolby Vision or HDR10 recordings, a real second video layer, playback.
+- **State (1 December 2026):** built and on, not reviewed (R4); decision D-073. Tests in `tests/test_picture_metadata.py`; differences in exact-starts, "As built (P12)". Dolby Vision was switched on afterwards (D-077, #74: `DOLBY_COPY` true, notice F removed). Not covered: real HDR10+, Dolby Vision or HDR10 recordings, a real second video layer, playback.
 
 **P13: space, progress, stop, records** (Haiku or Sonnet)
 - **Issues:** #65, #45.
@@ -448,7 +448,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 **P20: open-GOP lead-in picture, and Dolby Vision joins**
 - **Issues:** #72 item 1, #74 item 4, then the Dolby Vision row of exact-starts section 2.
 - **Files:** as DS1 (b) and (c) say.
-- **Do:** the DS1 designs. When Dolby Vision joins pass, remove notice F from `exact_starts.choose_start_method` and run the Dolby Vision fixture end to end (exact-starts step 7).
+- **Do:** the DS1 designs. Notice F is already removed (D-077); the Dolby Vision fixture ran end to end on generated clips.
 - **Accept:** the designs' tests and exact-starts section 5, test 5, with Dolby Vision switched on.
 - **Risk:** high.
 - **Review:** yes, R5.
