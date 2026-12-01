@@ -1,6 +1,6 @@
 # Run plan: known faults, exact joins and the format work (D-048)
 
-Status, 1 December 2026: the order of work for the autonomous run that D-048 describes. Written on Opus for builders on Sonnet or Haiku. Nothing below is built unless the package says so. P04 was redesigned after it was built (exact-starts E16); its rework, P04b, is built with open points (#122, #123). The designs live in [exact-starts.md](exact-starts.md) and [metadata-and-formats.md](metadata-and-formats.md); this file only orders and scopes the work. When the run ends, give this file one terminal line and move it to the history folder.
+Status, 1 December 2026: the order of work for the autonomous run that D-048 describes. Written on Opus for builders on Sonnet or Haiku. Nothing below is built unless the package says so. P04 was redesigned after it was built (exact-starts E16); its rework, P04b, is built with open points (#122, #123). The designs live in [exact-starts.md](exact-starts.md) and [metadata-and-formats.md](metadata-and-formats.md); this file only orders and scopes the work. When the run ends, give this file one terminal line and move it to the history folder. **Changed after review R2 (1 December 2026):** MP4 and MOV joins move to the sound-led layout (exact-starts 4.12, E17); package P04c, next in the queue, replaces P04b's sound edits and level 3; items 1, 2 and 9 of section 2 are amended, and section 3 asks the owner for one viewing check.
 
 Starting point: branch `feature/audio-formats`, HEAD `59a46f2`, 233 tests. Package P01 is being built, partly committed and partly in the working tree. Already built but not yet used by joins: `src/exact_starts.py` and `plan_exact_start` (exact-starts step 1), `src/mp4_edits.py` (step 2) and `src/lossless.py` (step 4).
 
@@ -33,20 +33,26 @@ Starting point: branch `feature/audio-formats`, HEAD `59a46f2`, 233 tests. Packa
 
 These were settled by applying recorded decisions and the owner's standing principles. They are listed so that they can be checked, not asked.
 
-1. **Sound at join points in MP4 and MOV** (#45, exact-starts 4.10, redesigned after P04 with E16). Every MP4 or MOV join whose sound is AAC gets one edit per section, after the sound's true sample durations are restored. Each later section's sound edit starts on a whole sound packet at or before its first picture, and no sound track has an empty edit inside it.
-   - Apple's frameworks and FFmpeg reading by timestamps then keep the sound in step to within 0.05 ms, whole and trimmed, H.264 and HEVC, 48 and 44.1 kHz, AAC from FFmpeg or Apple (E16 f).
-   - Between trimmed sections, the next section's sound may start up to one sound frame (about 23 ms) before its first picture. That is what lets every player start it on a whole frame; sync is unchanged. Settled from the principles (sensible, nothing lost): the alternative leaves FFmpeg-based players up to 21 ms early in every later trimmed section.
-   - Something that plays the sound as one continuous run still drifts by up to one sound frame per join point, about as without edits. That cannot be fixed without re-encoding sound, so the join check says so (notice J) and points to MKV.
-   - Settled by "never lose": nothing is cut or re-encoded. It is also settled by D-038: this is the best supported method, exact in Apple's players and no worse than today elsewhere.
-2. **When the edits cannot be written** (sound other than AAC, a gap in a clip's sound that its neighbours' own sound cannot cover, text tracks until P05, or a failed check), the plain export is published only when its drift, read from its own tables, is under half a frame. Then notice H is shown. Otherwise the join stops and suggests MKV (notice I). Settled by "never publish a wrong file": FFmpeg plays the opening of the file inside an empty edit (E16 c), so a gap is never written as one.
+1. **Sound at join points in MP4 and MOV: the sound-led layout** (#45, exact-starts 4.12, E17; replaces the aligned sound edits of 4.10.5, D-053 to D-055). Sound is never cut at a join: each sound track plays as one run, each section's pictures are placed where their own sound plays, and the earlier section's last picture is held over the end padding and start-up sound between them (0 to 76 ms measured, at most 0.1 s). Video decode times are rebuilt so that every edit has the same decode delay.
+   - **Why:** review R2 measured the earlier layout's pictures 17 to 139 ms late against their sound in FFmpeg-based players. The cause is the export's unequal decode delays (E17 a); with the rebuild and the sound-led layout, AVFoundation, FFmpeg by timestamps and FFmpeg as one run are all within 0.05 ms, for AAC (FFmpeg and Apple), AC-3, E-AC-3, PCM and MP3, whole, trimmed and with lead-ins (E17 d). Aligned sound edits also decoded the first sound frame after each trimmed HEVC join wrongly in FFmpeg (E17 e).
+   - **Settled from the principles, not asked:** never publish a wrong file; right first time (one rule for every measured codec); sensible (MKV joins already hold the picture in the same way). The owner may overturn it; the alternative keeps pictures tight but lets players that play sound as one run drift 5 to 21 ms per join (exact-starts section 3 point 6).
+   - A second sound track that runs longer than the first (for example AAC beside AC-3) gets 4.10.5's aligned edits and notice J; it is in step in Apple's players and those that follow timestamps (E17 f).
+2. **When the layout cannot be used** (a clip's sound stops before its pictures, sound the app cannot line up, or a failed check), the join stops before anything is published and suggests MKV (notice I). The plain export is no longer published with notice H: it is the file R2 measured out of step. A lead-in section whose check fails is first retried as a keyframe start (notice E).
+2a. **Rulings on other sound in MP4 and MOV joins** (R2 finding 2, #129; all measured in E17 d, none asked):
+   - **PCM:** whole and trimmed joins into MOV are allowed under the sound-led layout (in step in all readings). Until P04c lands, nothing changes.
+   - **E-AC-3:** allowed, whole and trimmed (in step in all readings).
+   - **AC-3:** allowed, whole and trimmed, with no special rule. D-055's half-picture test "with and without 256 samples" goes: AVFoundation's 256-sample earlier reading is in the sources too, so it is a property of the decoder, not of the join; this also removes the guide/log mismatch R2 found.
+   - **MP3:** carried through, not refused. The output takes its start skip from the sources' own facts, so the marks MKVToolNix loses do not matter for MP4 and MOV (exact-starts 4.12, "The export's start-offset check"). Three packets are kept before a cut (E17 i). This answers #129's choice between "keep D-055 and give the plain refusal" and "carry MP3 through": carry it through. No stop-gap is built, because P04c is next. AVFoundation lists no MP3 track in these files at all, so Apple's players will not play MP3 sound in MP4 whatever the app does; the guide says so.
+   - **`stage_for_append`** keeps staging every codec that declares a start skip (AC-3 needs it; the builder's measurement in #129). R2's suggested AAC-only limit is wrong.
+   - **Codecs not measured** (ALAC, FLAC, Opus, Vorbis, TrueHD): joins of two or more sections into MP4 or MOV stop with notice I, as now. An issue is filed to measure them.
 3. **HEVC setup data added for MKVToolNix is removed again at the MP4 or MOV export**, when no source carried any of its own. The SEI messages copied from the setup data go too, when no source packet carries SEI of its own (#112). The output then holds the sources' own packets. Apple decodes both forms (E14 e, E16 i). Setup data that a source carried itself is always kept (D-044); where a source also carries its own SEI, the copied SEI stays and the log says why (keep both).
 4. **TrueHD cuts (#42)** start each TrueHD track at its first major sync packet at or after the cut. The section's sound starts up to 16 access units (about 13 ms at 48 kHz) after its first picture, as silence, with sync kept by timestamps. Settled by "never lose sync, change nothing unsure": nothing is decoded or invented.
 5. **Opus cuts** keep today's rule. The log names the possible late start, and an issue is filed for pre-roll handling. Only AAC was tested (4.10.3).
 6. **D-049 settings**: the three choices go under Settings → Remuxing as "When a recording changes picture shape (MKV)", with Longest-running part as the default (D-049). The same choice is offered for each file and each join when shapes differ.
 7. **CodeQL is not used.** Its licence allows only open-source codebases, or a GitHub Advanced Security licence. This repository is private with no licence, and the organisation is on GitHub Free. Other scanners are used instead (section 5).
 8. **The release goes to the main checkout's `build/release/`.** The files already there are moved, never deleted, into a subfolder named after their version and build ID before the new ones are copied in (P41).
-9. **Method for each exact start in MP4 and MOV** (D-050, exact-starts 4.11). Automatic prefers lossless re-compression for HEVC where it can be used and the run is within the limits (250 pictures, 2 GB); otherwise a hidden lead-in; otherwise a keyframe start. MKV keeps D-047.
-    - **Why:** D-038 asks for the best supported method. E15 measured re-compression in one `hvc1` sample description exact in AVFoundation, FFmpeg (software and VideoToolbox) and VLC 3, where a lead-in is exact only in Apple's players.
+9. **Method for each exact start in MP4 and MOV** (D-050, exact-starts 4.11). Automatic prefers lossless re-compression for HEVC where it can be used and the run is within the limits (250 pictures, 2 GB); otherwise a hidden lead-in; otherwise a keyframe start. MKV keeps D-047. **Amended after E17:** a lead-in is exact in FFmpeg-based players too once P04c's decode-delay rule is in (E17 c), so lead-ins need not be avoided for FFmpeg's sake; VLC 3 still shows a hidden picture (E6). **H.264 with B-frames gets a keyframe start with notice K** until the owner's QuickTime check (section 3), because AVFoundation's reader stalled on 12 of 99 decodes of such lead-in joins (E17 h); the lead-in stays available by choice with the caution shown.
+    - **Why:** D-038 asks for the best supported method. E15 measured re-compression in one `hvc1` sample description exact in AVFoundation, FFmpeg (software and VideoToolbox) and VLC 3; a lead-in is exact in AVFoundation and, with the decode-delay rule, FFmpeg, but not in VLC (E6, E17 c).
     - **The user can change it:** a setting in Settings → Joining with a safe default (Automatic), and a per-section choice in the trim player, the same pattern as D-049.
     - The limits are named constants that can be changed later without a new decision.
 10. **Not in this run** (D-048 covers faults, exact joins and the format plan; these are neither). They stay open with their reasons:
@@ -58,7 +64,14 @@ These were settled by applying recorded decisions and the owner's standing princ
 
 ## 3. Questions for the owner
 
-**None.** Nothing in this run needs a new answer. These are already waiting on the owner and are not asked again:
+**No new decision is needed. One viewing check only the owner can do** (it was not possible here, where nothing may be played):
+
+- **Background.** To start a joined section on a frame between keyframes, an MP4 or MOV can keep the few pictures before it in the file and tell players to skip them (a "hidden lead-in"). Nothing is re-encoded. For H.264 video that uses B-frames (most H.264 from cameras, phones and encoders), Apple's video reading engine stalled on about one decode in eight in tests on this Mac, and on a few files more often (E17 h); HEVC and H.264 without B-frames never stalled. A stall may or may not mean a frozen picture in QuickTime Player; that can only be seen by playing.
+- **The check.** Play two generated test joins (the P04c builder leaves them in a named folder) in QuickTime Player from start to end, twice each, and say whether the picture ever freezes or stutters at a join.
+- **Effect.** If both play smoothly, H.264 B-frame cuts in MP4 and MOV start exactly on the chosen frame (notice K is removed). If either freezes, they keep starting at the keyframe before (a few frames early, as today) and the app says why.
+- **Recommendation.** Do the check when convenient; until then the app takes the safe choice (keyframe start), so nothing waits on it.
+
+These are already waiting on the owner and are not asked again:
 
 - D-035 (adjacent sections of one file);
 - merging pull request #61 and then the branch;
@@ -167,6 +180,23 @@ Each package gives these fields:
 - **After:** P04b.
 - **Ships alone:** together with P03, P04 and P04b.
 
+**P04c: the sound-led layout for MP4 and MOV joins, and the R2 fixes** (Sonnet at medium effort builds; Opus reviews in R2b)
+- **State (1 December 2026):** designed (exact-starts 4.12, E17, corrections 19 to 28); not built.
+- **Issues:** #45 (R2 finding 1), #129 (MP3), #121 (AC-3 rule), #108, #92 F18 (for joins), #65 (the decode-delay rule that lead-ins need). File new issues in the same sitting for: (a) measuring ALAC, FLAC, Opus, Vorbis and TrueHD at join points in MP4 and MOV; (b) the QuickTime Player check of H.264 B-frame lead-ins (section 3), labelled as waiting on the owner; (c) per-section edits for sound other than AAC that runs longer than the pictures' layout (stops with notice I meanwhile).
+- **Files:** `src/mp4_edits.py` (new: `section_starts`, `decode_delay_tables`, the sound-led writer, checks 1 to 5; keep `apply_edits`, `new_index`, the text re-timing and the aligned planner); `src/remux_helper.py` (`line_up_join_sound` calls the new layout for MP4 and MOV joins of two or more sections; `keep_plain_export`, `plain_join_measure` and the AC-3 drift rule go; `section_facts` gains samples per packet for every accepted codec; `remux`'s start-offset check skips sound tracks of such joins; `verify_join_packets` accepts lost skip and padding marks on sound tracks when the output is MP4 or MOV; `plan_clip_trim` keeps three packets before a cut for MP3 and applies the MP4/MOV end rule to every sound codec; notices H withdrawn, I reworded, J narrowed, K added; `stage_for_append` unchanged, every codec with a start skip); `src/exact_starts.py` (notice K and the H.264 B-frame row, which `choose_start_method` applies only once P08 turns lead-ins on); `src/MacRemuxHelperApp.swift` only if notice texts live there; `tests/test_mp4_edits.py`, `tests/test_joining.py`, `tests/media_fixtures.py` (MP3, E-AC-3, PCM-in-MOV and AAC + AC-3 variants); `docs/USER_GUIDE.md` ("Sound at join points" rewritten; the AC-3 rule and every claim that only Apple's players stay in step removed; MP3 in MP4 not played by Apple's players).
+- **Do, in this order** (each step leaves the tests passing):
+  1. **The decode-delay rule** (exact-starts 4.12, "Decode times"), with checks 2 and 3. On its own, against today's edits, this already fixes R2 finding 1 for AAC joins: rebuilding only the video decode times put R2's own files exactly on time in FFmpeg with AVFoundation unchanged (E17 b). Commit.
+  2. **Section starts from the sound, one sound edit per track, merged video edits, the hold** (4.12 "Positions" to "Other tables"), with checks 1, 4 and 5, the multi-track rule and `HOLD_LIMIT`. Remove level 3's plain-export publishing and notice H. Commit.
+  3. **Other codecs and #129:** samples per packet for MP3, MP2, AC-3, E-AC-3, DTS and PCM; three packets before an MP3 cut; the start-offset check limited to video; `verify_join_packets`' allowance; notice I for codecs not accepted. Commit.
+  4. **Words:** notices I, J, K, the log line, the guide paragraph, and a decision record (next free number) that supersedes D-055: "MP4 and MOV joins hold the earlier picture instead of cutting sound; decode delay equal at every edit; AC-3, E-AC-3, PCM and MP3 accepted; H.264 B-frame lead-ins wait for a viewing check". Applied from D-038 and the principles, not asked (section 2 items 1, 2, 2a). Add it to the decisions README and to #45 and #129. Also make two test joins for the owner's check (section 3): H.264 with B-frames + AAC, lead-ins in sections 2 and 3, MP4 and MOV, saved in `build/owner-checks/` (git-ignored), and name them in HANDOFF.
+- **Accept:** exact-starts 4.12 tests 1 to 7 (test 7 with P08); every case of test 2 within 2 samples in AVFoundation and 1 ms in FFmpeg by timestamps and as one run, with FFmpeg's picture starts at `T_k` within 1 ms; R2's cases re-run on the built code with FFmpeg sound compared against FFmpeg's own picture times (the comparison R2 found missing) all within 1 ms; whole AC-3, E-AC-3, PCM-in-MOV and MP3 joins saved; the short-sound fixture stops with notice I before export; all tests pass; `check_decisions_recorded.py` passes.
+- **Risk:** high (index writing, sound timing, a changed user-visible behaviour: the hold).
+- **Review:** yes, R2b on Opus: re-run E17's cases on the built code, in all three readings, and the R2 cases.
+- **After:** P05 (built). It needs no other package.
+- **Ships alone:** yes, and it should ship before any release: without step 1, MP4 and MOV joins published today are out of step in FFmpeg-based players.
+
+**R2b: Opus review of P04c.** It re-runs E17 (exact-starts 9.11) and R2's measurements on the built code. When clean, close #45 and #129 if every case passes.
+
 **R2: Opus review of P02 to P05, P04b included.** It includes re-running the E14 measurements on the built code. When it is clean, close #45 if every case passes, and comment on #92 and #73.
 
 ### Block C: exact starts in MP4 and MOV (exact-starts steps 1 and 3)
@@ -198,6 +228,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Ships alone:** yes. It is inactive until a section is re-compressed and tested by monkeypatching.
 
 **P08: lead-ins switched on for MP4 and MOV**
+- **Changed after E17:** lead-ins use P04c's decode-delay rule and sound-led layout (exact-starts 4.5.2 point 8, 4.12). H.264 with B-frames gets a keyframe start with notice K unless chosen by hand, until the owner's QuickTime check (section 3). Acceptance adds exact-starts 4.12 test 7, and an AVFoundation decode of every lead-in output under a 60 s limit (a stall fails the check and falls back with notice E).
 - **Issues:** #65, #42 (from the lead-in design only).
 - **Files:** `src/remux_helper.py`, `src/mp4_edits.py`, tests.
 - **Do:**
@@ -212,7 +243,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
   - the Apple check shows exactly the chosen pictures, with sound within 2 samples.
 - **Risk:** high.
 - **Review:** yes, R3.
-- **After:** P05, P07.
+- **After:** P05, P07, P04c.
 - **Ships alone:** with P09, which supplies the texts.
 
 **P09: trim player, join check and guide for exact starts**
@@ -682,6 +713,8 @@ The findings and their triage go in the run's scan report, and anything left bec
 
 ## 6. What cannot be verified on this Mac, and needs the owner
 
+- **H.264 B-frame lead-ins in QuickTime Player** (section 3): whether the picture freezes at a join, after AVFoundation's reader stalled on some decodes (exact-starts E17 h). Two test joins from P04c.
+- **The hold at joins** (exact-starts 4.12): whether a held picture of up to about 0.1 s at each join is noticeable in normal viewing. Measured, not watched.
 - **Watching and listening:** QuickTime Player's window, IINA, VLC, Infuse, Plex and TVs. This includes sound at join points in players other than Apple's, MKV re-compressed sections on TVs, and lead-in seams in VLC. Builders check decoded pictures and sound with FFmpeg and AVFoundation only.
 - **The app in use:** clicking through the trim player, the picture-shape setting and chooser, the programme chooser, drags from Finder, and keyboard focus (#68). Builders check by building, Swift fixtures and offscreen renders.
 - **Signing and first run:** notarisation (not done by the build), Gatekeeper on a clean Mac, first-run tool setup, and real Keychain prompts after an update (#56).
@@ -722,13 +755,13 @@ The findings and their triage go in the run's scan report, and anything left bec
 
 ## 8. The next packages to hand out
 
-P01 is being built. Next, in order:
+Updated after review R2 (1 December 2026). Built so far: P01 to P05 (and fixes), not all reviewed. Next, in order:
 
-1. **R1**, the Opus review of P01. It is read-only and can start as soon as P01's last commit is pushed.
-2. **P02**: fixtures and the Apple check (Haiku or Sonnet).
-3. **P03**: 2a-i (Sonnet, then R2 later).
+1. **P04c** (Sonnet, medium): the sound-led layout and R2's fixes (Block B). Its step 1 alone fixes the late pictures in FFmpeg-based players, so commit it first.
+2. **R2b** (Opus, high): review of P04c.
+3. Then Block C from P06, with P08 changed as noted there.
 
-After those come P01-fix (if R1 finds anything serious), then P04b (the rework of P04 after E16) and P05. The Opus diagnosis sessions DS1 (a) to (c) can run alongside.
+The owner's viewing check (section 3) can happen at any time after P04c; nothing waits on it.
 
 ## Added after the plan was written (1 December 2026)
 
