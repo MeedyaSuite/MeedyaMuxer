@@ -260,7 +260,8 @@ class JoinCheckStartTests(unittest.TestCase):
                                            'it hidden, so this section starts exactly at frame 716.'), message)
         first, window = self.intervals(reads, self.often.resolve())
         self.assertEqual((first, window), ('%+#64', '41.500000%101.500000'))
-        self.assertEqual(self.intervals(reads, self.seldom.resolve()), [])
+        # A clip with no start is looked at only for how it begins, in its first 120 packets (#166).
+        self.assertEqual(self.intervals(reads, self.seldom.resolve()), ['%+#120'])
         # The window held fewer pictures than the clip.
         self.assertLess(len(worker.window_packets(self.often, 0, window)), 700)
 
