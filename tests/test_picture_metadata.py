@@ -362,57 +362,84 @@ class MetadataTests(unittest.TestCase):
         self.check_pictures(self.folder / 'caught.mkv', [(clips[0], None, None), (clips[1], 1, None)])
 
     @unittest.skipUnless(DOVI and HDR10PLUS, 'dovi_tool is not installed')
-    def test_dolby_vision_units_are_copied_when_switched_on_and_refused_otherwise(self):
+    def dolby_clips(self, name, profile, shots=True):
+        """Two MKV clips of generated HDR10 pictures with a Dolby Vision RPU on every picture (a different one for each
+        shot, if shots), and the same two as MP4 with their configuration record kept."""
         clips = []
         for seed in range(2):
-            plain = self.folder / f'dv-{seed}.hevc'
+            plain = self.folder / f'{name}-{seed}.hevc'
             write(plain, self.plain(seed, 'yuv420p10le', ':colorprim=bt2020:transfer=smpte2084:'
                                     'colormatrix=bt2020nc:hdr10=1'))
-            generated = self.folder / f'dv-{seed}.json'
-            generated.write_text(json.dumps({'cm_version': 'V29', 'length': PICTURES, 'level6': {
+            config = {'cm_version': 'V29', 'length': PICTURES, 'level6': {
                 'max_display_mastering_luminance': 1000, 'min_display_mastering_luminance': 1,
-                'max_content_light_level': 1000 + seed, 'max_frame_average_light_level': 400},
-                'profile': '8.1'}))
-            rpu = self.folder / f'dv-{seed}.bin'
+                'max_content_light_level': 1000 + seed, 'max_frame_average_light_level': 400}, 'profile': profile}
+            if shots:
+                config['shots'] = [{'start': n * 10, 'duration': 10, 'metadata_blocks': [{'Level1': {
+                    'min_pq': n * 5, 'max_pq': 2000 + n * 100 + seed, 'avg_pq': 800 + n}}]} for n in range(10)]
+            generated = self.folder / f'{name}-{seed}.json'
+            generated.write_text(json.dumps(config))
+            rpu = self.folder / f'{name}-{seed}.bin'
             run(DOVI, 'generate', '-j', generated, '-o', rpu)
-            edits = self.folder / f'dv-{seed}-edit.json'
-            edits.write_text(json.dumps({'active_area': {'crop': False, 'presets': [{
-                'id': 0, 'left': 0, 'right': 0, 'top': 0, 'bottom': 2}], 'edits': {'all': 0}}}))
-            injected = self.folder / f'dv-{seed}-injected.hevc'
+            injected = self.folder / f'{name}-{seed}-injected.hevc'
             run(DOVI, 'inject-rpu', '-i', plain, '--rpu-in', rpu, '-o', injected)
-            clips.append(self.clip(f'dv-{seed}', split(injected.read_bytes())))
-        # Refused with the switch off (#74), by the join's own check for Dolby Vision or by the copy.
-        _, text = self.join(clips, 'dv-off.mkv')
-        self.assertNotIn('the re-compressed pictures match', text)
-        # On, and past the join check that stays in force until #74: the units are copied and equal.
-        real = worker.exact_starts.choose_start_method
+            clips.append(self.clip(f'{name}-{seed}', split(injected.read_bytes())))
+        quicktime = []
+        for number, clip in enumerate(clips):
+            made = clip.with_suffix('.mp4')
+            run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', clip, '-c', 'copy', '-tag:v', 'hvc1', '-strict',
+                'unofficial', made)
+            quicktime.append(made)
+        return clips, quicktime
 
-        def without_record(video, *arguments, **named):
-            return real(dict(video, side_data_list=[]), *arguments, **named)
-        with patch.object(lossless, 'DOLBY_COPY', True), patch.object(worker, 'dolby_in_pictures', lambda *a: None), \
-                patch.object(worker.exact_starts, 'choose_start_method', without_record):
-            chosen, text = self.join(clips, 'dv-on.mkv')
+    def record(self, path):
+        listing = json.loads(run(media.FFMPEG.replace('ffmpeg', 'ffprobe'), '-v', 'error', '-select_streams', 'v:0',
+                                 '-show_entries', 'stream_side_data', '-of', 'json', path))
+        return [item for item in listing['streams'][0].get('side_data_list', [])
+                if item.get('side_data_type') == 'DOVI configuration record']
+
+    def check_dolby(self, clips, output, expect_profile):
+        chosen, text = self.join(clips, output)
         self.exact(text, 1)
-        output = self.folder / 'dv-on.mkv'
-        self.check_pictures(output, chosen)
-        self.check_messages(output, chosen)
-        raw = self.folder / 'dv-out.hevc'
-        raw.write_bytes(run(media.FFMPEG, '-v', 'error', '-nostdin', '-i', output, '-map', '0:v:0', '-c', 'copy',
-                            '-bsf:v', 'hevc_mp4toannexb', '-f', 'hevc', '-'))
-        found = self.folder / 'dv-out.bin'
-        run(DOVI, 'extract-rpu', '-i', raw, '-o', found)
-        wanted = []
-        for number, start in enumerate((0, 12)):
-            copy = self.folder / f'dv-{number}-in.bin'
-            source = self.folder / f'dv-{number}-injected.hevc'
-            run(DOVI, 'extract-rpu', '-i', source, '-o', copy)
-            wanted.append(copy.read_bytes())
-        # RPU files hold each unit with its own framing, so compare their number of bytes per picture instead of
-        # matching offsets: the output's list is the first source whole, then the second from its picture 13.
-        self.assertGreater(found.stat().st_size, 0)
-        self.assertEqual(len(self.messages(output)), PICTURES * 2 - 12)
-        rpus = [[item for item in picture if item[1] == 62] for picture in self.messages(output)]
+        found = self.folder / output
+        self.check_pictures(found, chosen)
+        self.check_messages(found, chosen)
+        rpus = [[item for item in picture if item[1] == 62] for picture in self.messages(found)]
+        self.assertEqual(len(rpus), PICTURES * 2 - 12)
         self.assertTrue(all(len(item) == 1 for item in rpus))
+        # The configuration record survives, and the independent reader finds the data in the finished file.
+        records = self.record(found)
+        self.assertEqual([item['dv_profile'] for item in records], [expect_profile])
+        raw = self.folder / f'{output}.hevc'
+        raw.write_bytes(run(media.FFMPEG, '-v', 'error', '-nostdin', '-i', found, '-map', '0:v:0', '-c', 'copy',
+                            '-bsf:v', 'hevc_mp4toannexb', '-f', 'hevc', '-'))
+        extracted = self.folder / f'{output}.bin'
+        run(DOVI, 'extract-rpu', '-i', raw, '-o', extracted)
+        self.assertGreater(extracted.stat().st_size, 0)
+
+    def test_dolby_vision_is_refused_with_the_copy_switched_off_and_not_by_default(self):
+        self.assertTrue(lossless.DOLBY_COPY)
+        clips, _ = self.dolby_clips('dv-off', '8.1')
+        with patch.object(lossless, 'DOLBY_COPY', False):
+            _, text = self.join(clips, 'dv-off.mkv')
+        self.assertNotIn('the re-compressed pictures match', text)
+        self.assertIn('Dolby Vision', text)
+
+    def test_dolby_vision_8_with_a_different_rpu_for_each_shot_starts_exactly_in_every_output(self):
+        clips, quicktime = self.dolby_clips('dv8', '8.1')
+        self.check_dolby(clips, 'dv8.mkv', 8)
+        self.check_dolby(quicktime, 'dv8.mp4', 8)
+        self.check_dolby(quicktime, 'dv8.mov', 8)
+        self.check_dolby(clips, 'dv8-from-mkv.mov', 8)
+
+    def test_dolby_vision_5_starts_exactly(self):
+        clips, quicktime = self.dolby_clips('dv5', '5', shots=False)
+        self.check_dolby(clips, 'dv5.mkv', 5)
+        self.check_dolby(quicktime, 'dv5.mov', 5)
+
+    def test_a_whole_join_keeps_the_dolby_vision_record_in_mov(self):
+        _, quicktime = self.dolby_clips('dvw', '8.1')
+        sections_joined([(quicktime[0], None, None), (quicktime[1], None, None)], self.folder / 'dvw.mov')
+        self.assertEqual([item['dv_profile'] for item in self.record(self.folder / 'dvw.mov')], [8])
 
 
 class UnitTests(unittest.TestCase):

@@ -519,6 +519,12 @@ Built 1 December 2026, not reviewed, version unchanged. A section that starts by
 
 Built 1 December 2026, not reviewed, version unchanged. The space estimate and Stop handling were already in place from P08 to P11c; P13 adds a test that a join with too little room stops before anything is made, a check of the re-compression estimate, a message that says why a preferred start method was passed over (#170 point 5) and a note on the cost of a long re-compressed run (#170 point 6). Two decision records bring the exact-start table (D-074) and the rule for sound at join points (D-075) into one place each. Not covered: a cap on the Apple check for long runs, a real full disk, playback.
 
+### Dolby Vision switched on for exact starts, and kept in MOV joins (#74, D-077)
+
+[Design](plans/exact-starts.md), "Dolby Vision switched on"
+
+Built 1 December 2026, not reviewed, version unchanged. Dolby Vision video (profiles 5 and 8) starts a section exactly like other HEVC, with its per-picture data copied and checked, and a join into MOV keeps the Dolby Vision record that FFmpeg's MOV writer leaves out. Tested on generated clips with `dovi_tool`; no real recordings, profile 7 or 8.4, or playback.
+
 ### Files that hide pictures (#151, package P09b, D-067, D-068)
 
 [Design](plans/hidden-pictures.md), with "As built (P09b)"

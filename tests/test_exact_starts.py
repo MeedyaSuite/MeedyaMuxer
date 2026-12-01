@@ -133,9 +133,6 @@ class MethodTests(unittest.TestCase):
             (choose(dict(HEVC, pix_fmt='yuv420p12le'), '.mkv', 17), 'is 12-bit'),
             (choose(dict(HEVC, pix_fmt='yuv444p'), '.mkv', 17), '4:4:4'),
             (choose(dict(HEVC, field_order='tt'), '.mkv', 17), 'is interlaced'),
-            (choose(HEVC, '.mkv', 17, dolby={'dv_profile': 8}), '(#74)'),
-            (choose(HEVC, '.mp4', 17, dolby={'dv_profile': 8}), '(#74)'),
-            (choose(dict(HEVC, side_data_list=[{'side_data_type': 'DOVI configuration record'}]), '.mov', 17), '(#74)'),
             (choose(HEVC, '.mkv', 17, reordered=True), 'paired in a different order'),
             (choose(HEVC, '.mkv', 37), 'ends before its next keyframe'),
             (choose(HEVC, '.mkv', 17, end=Fraction(18, 25)), 'ends before its next keyframe'),
@@ -179,8 +176,9 @@ EXACT_START_CASES = (
     ('hevc', 'yuv420p', '.mp4', {'reordered': True}, 'lead-in'),
     ('hevc', 'yuv420p', '.mkv', {'encoder': False}, 'keyframe'),
     ('hevc', 'yuv420p', '.mkv', {'appender': False}, 'keyframe'),
-    ('hevc', 'yuv420p', '.mkv', {'dolby': {'dv_profile': 8}}, 'keyframe'),
-    ('hevc', 'yuv420p', '.mp4', {'dolby': {'dv_profile': 8}}, 'keyframe'),
+    # Dolby Vision is no longer a row of its own (#74): its video starts as any other HEVC does.
+    ('hevc', 'yuv420p', '.mkv', {'side_data_list': [{'side_data_type': 'DOVI configuration record'}]}, 'recompress'),
+    ('hevc', 'yuv420p', '.mp4', {'side_data_list': [{'side_data_type': 'DOVI configuration record'}]}, 'recompress'),
     ('mpeg2video', 'yuv420p', '.mp4', {}, 'keyframe'),
     ('mpeg2video', 'yuv420p', '.mkv', {}, 'keyframe'),
 )
@@ -188,7 +186,7 @@ EXACT_START_CASES = (
 
 class TableTests(unittest.TestCase):
     def test_every_row_of_the_method_table(self):
-        job = {'reordered', 'encoder', 'appender', 'dolby', 'prefer'}
+        job = {'reordered', 'encoder', 'appender', 'prefer'}
         for codec, pixels, extension, flags, method in EXACT_START_CASES:
             with self.subTest(codec=codec, pixels=pixels, extension=extension, flags=flags):
                 video = {'codec_name': codec, 'pix_fmt': pixels,
@@ -197,7 +195,7 @@ class TableTests(unittest.TestCase):
                 self.assertEqual(choice['method'], method)
 
     def test_every_row_says_what_the_join_will_do(self):
-        job = {'reordered', 'encoder', 'appender', 'dolby', 'prefer'}
+        job = {'reordered', 'encoder', 'appender', 'prefer'}
         for codec, pixels, extension, flags, method in EXACT_START_CASES:
             with self.subTest(codec=codec, extension=extension, flags=flags):
                 video = {'codec_name': codec, 'pix_fmt': pixels,
@@ -217,7 +215,7 @@ class TableTests(unittest.TestCase):
                 # MP4 or MOV is suggested only where it would start the section exactly.
                 if 'Choose MP4 or MOV for an exact start.' in made['message']:
                     self.assertTrue(extension == '.mkv' and codec in {'hevc', 'h264'}
-                                    and 'dolby' not in flags and 'has_b_frames' not in flags, made['message'])
+                                    and 'has_b_frames' not in flags, made['message'])
 
     def test_mp4_is_not_suggested_for_video_with_b_frames(self):
         made = choose(dict(H264, has_b_frames=2), '.mkv', 17)

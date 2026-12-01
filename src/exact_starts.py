@@ -61,12 +61,11 @@ def reordered_pictures(video, packets):
             or any(later['pts'] < earlier['pts'] for earlier, later in zip(packets, packets[1:])))
 
 
-def choose_start_method(video, extension, packets, start, end, dolby=None, encoder=True, appender=True,
+def choose_start_method(video, extension, packets, start, end, encoder=True, appender=True,
                         reordered=False, first_frame=0, obstacle=None, append_obstacle=None, prefer=AUTOMATIC):
     """How the section from start to end (seconds from the clip's first picture) can begin.
 
-    packets is the video track's table in stored order; dolby is its Dolby Vision configuration, if any;
-    encoder and appender say whether FFmpeg's x265 encoder and MKVToolNix are there; reordered says that
+    packets is the video track's table in stored order; encoder and appender say whether FFmpeg's x265 encoder and MKVToolNix are there; reordered says that
     pairing tracks changes their order, which only FFmpeg's joining handles. first_frame is the number of
     pictures shown before the table's first, where it holds only part of the video; messages count from the
     video's first picture, while the positions returned count from the table's. obstacle says, in words, why this
@@ -90,10 +89,8 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
     first_key = earlier[-1] if earlier else keys[0]
     next_key = next((position for position in keys if position > wanted), None)
     codec = video.get('codec_name')
-    records = dolby or any(item.get('side_data_type') == 'DOVI configuration record'
-                           for item in video.get('side_data_list', []))
     held_back = codec in {'h264', 'hevc'} and reordered_pictures(video, packets)
-    elsewhere = codec in {'h264', 'hevc'} and not (records or held_back or obstacle)
+    elsewhere = codec in {'h264', 'hevc'} and not (held_back or obstacle)
     result = {'method': COPY, 'message': '', 'notice': None, 'wanted': wanted, 'first_key': first_key,
               'next_key': next_key, 'frames': 0, 'elsewhere': elsewhere, 'alternative': None,
               'passed_over': None, 'preference_note': None}
@@ -110,10 +107,6 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
     if prefer == KEYFRAME:
         return fallback('S', f'Frame {frame} is not a keyframe. You asked for sections to start at a keyframe, so '
                         f'{_early(early, keyframe)}')
-    # Until Dolby Vision clips join correctly (#74), their sections start on a keyframe.
-    if records:
-        return fallback('F', f'Frame {frame} is not a keyframe. Exact starts for Dolby Vision video wait for a fix '
-                        f'to how Dolby Vision clips are joined (#74), so {_early(early, keyframe)}')
     if extension == '.mkv' and reordered:
         return fallback('G', f'Frame {frame} is not a keyframe. These clips\' tracks have to be paired in a '
                         'different order, and that kind of MKV join cannot carry an exact start, so '

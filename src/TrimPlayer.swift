@@ -105,7 +105,6 @@ struct VideoFacts {
     var height = 0
     /// FFmpeg says the video has B-frames.
     var hasBFrames = false
-    var dolbyVision = false
     /// The first sound a join cannot line up around hidden pictures, by the name the app gives it.
     var unlinedSound: String?
     /// The clip has PCM sound, which a join can place around hidden pictures in its first section only.
@@ -155,7 +154,6 @@ extension VideoFacts {
             width = video.width ?? 0
             height = video.height ?? 0
             hasBFrames = (video.has_b_frames ?? 0) > 0
-            dolbyVision = video.side_data_list?.contains { $0.side_data_type == "DOVI configuration record" } ?? false
         }
         pcmSound = found.streams.contains { $0.codec_type == "audio" && ($0.codec_name ?? "").hasPrefix("pcm_") }
         unlinedSound = found.streams.filter { $0.codec_type == "audio" }
@@ -291,17 +289,13 @@ struct ClipTimeline {
         let known = ["h264", "hevc"].contains(video.codec)
         let heldBack = known && reordersPictures
         let latePCM = later && video.pcmSound
-        let advice = known && !video.dolbyVision && !heldBack && video.unlinedSound == nil && !latePCM
+        let advice = known && !heldBack && video.unlinedSound == nil && !latePCM
             ? " Choose MP4 or MOV for an exact start." : ""
         let notKeyframe = "Frame \(frame) is not a keyframe."
         let otherCodec = "\(notKeyframe) Exact starts are available for H.264 and HEVC video, so this section starts "
             + "\(early) frame(s) early, at keyframe \(first + 1)."
         if prefer == "keyframe" {
             return .keyframe("\(notKeyframe) You asked for sections to start at a keyframe, so \(starts)")
-        }
-        if video.dolbyVision {
-            return .keyframe("\(notKeyframe) Exact starts for Dolby Vision video wait for a fix to how Dolby Vision "
-                             + "clips are joined (#74), so \(starts)")
         }
         if quickTime {
             guard known else { return .keyframe(otherCodec) }

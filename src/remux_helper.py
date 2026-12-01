@@ -1934,7 +1934,18 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                                 Path(stage, 'hdr', f'track-{index + 1}'), hdr_tools, report, hdr_update)
             hdr_inputs[index] = next_input + position
             command.extend(('-i', str(hdr_staged[index]['path'])))
-        restore_dovi = extension in QUICKTIME_EXTENSIONS and bool(hdr_staged)
+        # FFmpeg's MOV writer leaves out the Dolby Vision configuration box that its MP4 writer keeps (#74), so for MOV
+        # the box is written from the source's own record afterwards. Tracks converted above carry their own.
+        dovi_records = {}
+        if extension == '.mov':
+            compression = {'none': 0, 'limited': 1, 'extended': 2}
+            for stream in before['streams']:
+                for item in stream.get('side_data_list', []) if is_motion_video(stream) else ():
+                    if item.get('side_data_type') == DOVI_SIDE_DATA and stream['index'] not in hdr_staged:
+                        dovi_records[stream['index']] = hdr_metadata.record_from_side_data(
+                            dict(item, dv_md_compression=compression.get(item.get('dv_md_compression'), 0)))
+        dovi_records.update({index: staged['record'] for index, staged in hdr_staged.items()})
+        restore_dovi = extension in QUICKTIME_EXTENSIONS and bool(dovi_records)
         chapter_input = '0'
         listed_chapters = plain_chapters
         if carry and listed_chapters is None and before.get('chapters'):
@@ -2355,8 +2366,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 library.write_delayed_aac_edits(partial, edits)
         if restore_dovi:
             staged = probe(partial)['streams']
-            records = {int(staged[position]['id'], 0): hdr_staged[original['index']]['record']
-                       for position, (original, _, _) in enumerate(planned) if original['index'] in hdr_staged}
+            records = {int(staged[position]['id'], 0): dovi_records[original['index']]
+                       for position, (original, _, _) in enumerate(planned) if original['index'] in dovi_records}
             hdr_metadata.set_mp4_dovi_boxes(partial, records)
         if extension in QUICKTIME_EXTENSIONS and cover_pictures:
             report(f'Writing {len(cover_pictures)} cover picture(s)…')
@@ -11147,17 +11158,6 @@ def window_packets(source, index, interval=None):
     return packets
 
 
-# Whether the first ten seconds of HEVC video carry Dolby Vision data (unit types 62 and 63), which a file may
-# hold without saying so in its description.
-def dolby_in_pictures(source, video):
-    if video.get('codec_name') != 'hevc':
-        return None
-    text = run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-t', '10', '-i', str(source), '-map',
-               f'0:{video["index"]}', '-c', 'copy', '-bsf:v', 'filter_units=pass_types=62|63', '-f', 'framehash', '-')
-    found = any(line and not line.startswith('#') for line in text.splitlines())
-    return {'units': True} if found else None
-
-
 # The paired tracks of a chosen layout, or none where there is no layout or it cannot be read (the join says why).
 def pairing_rows(layout, movies):
     if layout is None:
@@ -11245,7 +11245,7 @@ def forecast_start(source, movie, start, end, extension, reordered, obstacle=Non
         encoder=extension != '.mkv' or has_libx265(),
         appender=bool(find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))),
         reordered=reordered, first_frame=first_frame, obstacle=obstacle, append_obstacle=unappended,
-        dolby=dolby_in_pictures(source, video), prefer=prefer)
+        prefer=prefer)
     if choice['method'] == exact_starts.RECOMPRESS:
         choice = recompression_forecast(source, video, packets, choice, first_frame)
     message = choice['message']
@@ -11382,7 +11382,7 @@ def join_start_choices(sources, movies, trims, extension, reordered, layout=None
         choices[number] = exact_starts.choose_start_method(
             video, extension, packets, start, end, encoder=extension != '.mkv' or has_libx265(),
             appender=bool(find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))),
-            reordered=reordered, dolby=dolby_in_pictures(source, video),
+            reordered=reordered,
             obstacle=lead_in_obstacle(movie, number, rows, converting), append_obstacle=unappended,
             prefer=(preferences or {}).get(number, exact_starts.AUTOMATIC))
         if choices[number]['passed_over']:

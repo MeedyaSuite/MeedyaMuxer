@@ -120,15 +120,15 @@ class TrimPlayerStartTests(unittest.TestCase):
         for codec, pixels, extension, flags, frame, sound, later, end in cases:
             rows.append({'codec': codec, 'pixels': pixels, 'output': extension[1:], 'frame': frame,
                          'bFrames': 'has_b_frames' in flags, 'fieldOrder': flags.get('field_order'),
-                         'dolby': 'dolby' in flags, 'sound': sound, 'later': later, 'end': end,
+                         'sound': sound, 'later': later, 'end': end,
                          'prefer': flags.get('prefer'), 'width': flags.get('width'), 'height': flags.get('height')})
             video = {'codec_name': codec, 'pix_fmt': pixels,
-                     **{key: value for key, value in flags.items() if key not in ('dolby', 'prefer')}}
+                     **{key: value for key, value in flags.items() if key not in ('prefer',)}}
             movie = {'streams': [{'codec_type': 'audio', 'codec_name': sound}] if sound else []}
             obstacle = worker.lead_in_obstacle(movie, int(later), None, False)
             wanted.append(self.worker_says(rules.choose_start_method(
                 video, extension, PACKETS, Fraction(frame - 1, 25), None if end is None else Fraction(end, 25),
-                dolby=flags.get('dolby'), obstacle=obstacle, append_obstacle=worker.append_obstacle([movie]),
+                obstacle=obstacle, append_obstacle=worker.append_obstacle([movie]),
                 prefer=flags.get('prefer', 'automatic'))))
         for row, found, expected in zip(rows, self.player('table', rows), wanted, strict=True):
             with self.subTest(**row):

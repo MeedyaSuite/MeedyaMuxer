@@ -8,7 +8,7 @@ one up to the next keyframe encoded again by x265 in its lossless mode. Every de
 identical to the source's. The per-picture data of the source (HDR10+, captions, time codes and other messages)
 is then copied unchanged onto the new pictures, and the keyframe's lasting messages (HDR details, 3D, orientation)
 onto the first of them (part 4.3.3, package P12). Data that cannot be copied, such as a second video layer, still
-makes the run refuse, and Dolby Vision units are refused while DOLBY_COPY is off (#74).
+makes the run refuse. Dolby Vision per-picture units (type 62) are copied (#74); a second layer (type 63) refuses.
 """
 from fractions import Fraction
 from hashlib import sha256
@@ -23,8 +23,8 @@ SKIPPED_SEI = {0, 1, 6, 128, 129, 130, 131, 132, 133, 134, 139, 145, 146}
 PICTURE_SEI = {2, 3, 4, 5, 136}
 SEI_UNITS = {39, 40}
 DOLBY_UNITS = {62, 63}
-# Dolby Vision data (unit 62) can be copied, but stays refused until #74 is settled. The copy is tested with this on.
-DOLBY_COPY = False
+# Dolby Vision per-picture data (unit 62) is copied; its enhancement layer (unit 63) is not, and refuses (#74).
+DOLBY_COPY = True
 # Unit types 41 to 63 have no fixed meaning, so what they hold cannot be rebuilt.
 OTHER_UNITS = range(41, 64)
 # Messages on a keyframe that hold for every picture after it, up to the next one: frame packing (3D), display

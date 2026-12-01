@@ -44,7 +44,7 @@ struct StartMethodCheck {
                                             fileStart: 1)
                 timeline.video = VideoFacts(codec: row.codec, pixelFormat: row.pixels, fieldOrder: row.fieldOrder,
                                             width: row.width ?? 0, height: row.height ?? 0,
-                                            hasBFrames: row.bFrames ?? false, dolbyVision: row.dolby ?? false,
+                                            hasBFrames: row.bFrames ?? false,
                                             unlinedSound: row.sound.flatMap { VideoFacts.unlined($0) },
                                             pcmSound: row.sound?.hasPrefix("pcm_") ?? false,
                                             unappendedSound: row.sound.flatMap { VideoFacts.unappended($0) })
