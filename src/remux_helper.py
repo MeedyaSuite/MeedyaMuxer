@@ -341,6 +341,13 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
                 if (str(source.get('codec_name', '')).startswith('pcm_')
                         and output.get(field) == {6: '5.1', 8: '7.1'}.get(source.get('channels'))):
                     continue
+            # The reverse: Matroska holds only the channel count of PCM, where one channel already means
+            # mono and two mean left and right. Any other name would be lost, so it still stops the job.
+            if (field == 'channel_layout' and 'matroska' in after['format'].get('format_name', '').split(',')
+                    and str(source.get('codec_name', '')).startswith('pcm_')
+                    and output.get(field) in (None, 'unknown')
+                    and source.get(field) == {1: 'mono', 2: 'stereo'}.get(output.get('channels'))):
+                continue
             if source.get(field) != output.get(field):
                 raise RuntimeError(f'{prefix} changed its {field.replace("_", " ")}.')
         tags = user_tags(output)

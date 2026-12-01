@@ -71,5 +71,36 @@ class OpusRemuxTests(GeneratedFileTests):
         worker.remux(source, self.folder / 'opus.mp4', lambda _: None)
 
 
+class PlainPcmLayoutTests(unittest.TestCase):
+    def movie(self, container, layout, channels):
+        track = {'index': 0, 'codec_type': 'audio', 'codec_name': 'pcm_s16le', 'channels': channels,
+                 'disposition': {}}
+        if layout:
+            track['channel_layout'] = layout
+        return {'format': {'format_name': container}, 'streams': [track]}
+
+    def test_only_plain_mono_and_stereo_may_go_unnamed_in_mkv(self):
+        for layout, channels in (('mono', 1), ('stereo', 2)):
+            worker.verify_metadata(self.movie('mov,mp4', layout, channels),
+                                   self.movie('matroska,webm', None, channels))
+        for layout, channels, container in (('downmix', 2, 'matroska,webm'), ('5.1', 6, 'matroska,webm'),
+                                            ('stereo', 2, 'mov,mp4')):
+            with self.subTest(layout=layout, container=container), \
+                    self.assertRaisesRegex(RuntimeError, 'channel layout'):
+                worker.verify_metadata(self.movie('mov,mp4', layout, channels),
+                                       self.movie(container, None, channels))
+
+
+class PcmRemuxTests(GeneratedFileTests):
+    def test_mono_and_stereo_pcm_mov_become_mkv(self):
+        for channels in (1, 2):
+            with self.subTest(channels=channels):
+                source = self.make(f'pcm{channels}.mov', *VIDEO, *SOUND, *PICTURE, '-c:a', 'pcm_s24le',
+                                   '-ac', channels, '-fflags', '+bitexact')
+                output = self.folder / f'pcm{channels}.mkv'
+                worker.remux(source, output, lambda _: None)
+                self.assertTrue(output.is_file())
+
+
 if __name__ == '__main__':
     unittest.main()
