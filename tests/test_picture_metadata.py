@@ -325,6 +325,18 @@ class MetadataTests(unittest.TestCase):
                 self.check_pictures(self.folder / f'refused-{name[:6]}.mkv', [(clips[0], None, None),
                                                                               (clips[1], 1, None)])
 
+    def test_a_lasting_message_that_is_not_carried_starts_at_the_keyframe_and_says_so(self):
+        # Colour remapping (142) and 360-degree projection (150) on every keyframe would be silently lost (#171).
+        def extra(number, key):
+            return ([sei(39, (142, b'\x01\x02'), (150, b'\x03'))] if key else [], [])
+        clips = [self.clip(f'unknown-{n}', decorated(self.plain(n), extra)) for n in range(2)]
+        chosen, text = self.join(clips, 'unknown.mkv')
+        self.assertIn('cannot be copied', text)
+        self.assertIn('message type 142', text)
+        self.assertIn('message type 150', text)
+        self.assertIn('so it starts 12 frame(s) early, at keyframe 1.', text)
+        self.check_pictures(self.folder / 'unknown.mkv', [(clips[0], None, None), (clips[1], 1, None)])
+
     def test_a_copy_that_differs_from_the_source_is_caught_and_starts_at_the_keyframe(self):
         def extra(number, key):
             return [caption(number)], []
@@ -424,6 +436,16 @@ class UnitTests(unittest.TestCase):
         self.assertEqual([place for place, _ in kept], ['before', 'after'])
         self.assertEqual(lossless.sei_messages(kept[0][1]), [(4, b'\xb5\x01')])
         self.assertEqual(lossless.signature([both]), [('before', 4, 'b501')])
+
+    def test_unknown_kinds_and_skipped_kinds(self):
+        self.assertEqual(lossless.unknown_data([sei(39, (142, b'\x01'), (4, b'\x01'), (137, b'\x01'), (139, b'\x01'))]),
+                         {'a video message (message type 142)'})
+        for kind in (128, 131, 134, 139, 145, 146):
+            self.assertEqual(lossless.copied_units([sei(39, (kind, b'\x01'))]), [])
+
+    def test_a_copied_unit_takes_the_first_temporal_layer(self):
+        copied = lossless.copied_units([bytes([39 << 1, 3]) + sei(39, (4, b'\xb5\x01'))[2:], bytes([62 << 1, 4, 7])])
+        self.assertEqual([unit[1] for _, unit in copied], [1, 1])
 
 
 if __name__ == '__main__':

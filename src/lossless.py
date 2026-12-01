@@ -16,7 +16,11 @@ import re
 import subprocess
 
 # Messages that describe only the old compressed data, so they are not carried over.
-SKIPPED_SEI = {0, 1, 6, 129, 130, 132, 133}
+SKIPPED_SEI = {0, 1, 6, 128, 129, 130, 131, 132, 133, 134, 139, 145, 146}
+# Messages about one picture only, which are copied with it wherever they are: filler, user data (HDR10+ and captions
+# among it), recorder notes and time codes. Any other kind on the keyframe before a run is not carried, and a kind
+# not on this list, LASTING_SEI or SKIPPED_SEI makes the run refuse rather than lose it (#171).
+PICTURE_SEI = {2, 3, 4, 5, 136}
 SEI_UNITS = {39, 40}
 DOLBY_UNITS = {62, 63}
 # Dolby Vision data (unit 62) can be copied, but stays refused until #74 is settled. The copy is tested with this on.
@@ -187,10 +191,23 @@ def carried_data(units):
     return found
 
 
+def unknown_data(units):
+    """Names of message kinds in these units that are neither copied, nor skipped on purpose, nor lasting."""
+    known = PICTURE_SEI | LASTING_SEI | SKIPPED_SEI
+    return {_message(kind) for unit in units if _kind(unit) in SEI_UNITS for kind, _ in sei_messages(unit)
+            if kind not in known}
+
+
 def lasting_data(units):
     """Names of what one keyframe sets for the pictures after it."""
     return {_message(kind) for unit in units if _kind(unit) in SEI_UNITS for kind, _ in sei_messages(unit)
             if kind in LASTING_SEI}
+
+
+def _first_layer(unit):
+    """The unit with the run's own temporal layer number (the second header byte is 1: layer 0, temporal layer 0),
+    since the new picture is in its own first layer whatever the source's was (#171)."""
+    return unit if unit[1] != 1 and unit[1] & 0xf8 else unit[:1] + b'\x01' + unit[2:]
 
 
 def copied_units(units):
@@ -208,9 +225,9 @@ def copied_units(units):
             wanted = [item for item in messages if item[0] not in SKIPPED_SEI]
             if wanted:
                 kept.append(('before' if kind == 39 else 'after',
-                             unit if len(wanted) == len(messages) else sei_unit(kind, wanted)))
+                             _first_layer(unit) if len(wanted) == len(messages) else sei_unit(kind, wanted)))
         elif kind == 62:
-            kept.append(('after', unit))
+            kept.append(('after', _first_layer(unit)))
     return kept
 
 
@@ -269,8 +286,14 @@ def read_source(ffprobe, source, index, times, key_time, first_key, frame):
         raise ValueError('The source packets for the planned pictures could not all be read.')
     lasting = [(kind, payload) for unit in keyframe if _kind(unit) in SEI_UNITS
                for kind, payload in sei_messages(unit) if kind in LASTING_SEI]
-    if any(lasting_data(parts) for parts in others):
-        refused.add('a message about the whole sequence that changes partway')
+    refused |= unknown_data(keyframe)
+    held = {(kind, payload) for unit in keyframe if _kind(unit) in SEI_UNITS
+            for kind, payload in sei_messages(unit) if kind in LASTING_SEI}
+    for parts in others:
+        refused |= unknown_data(parts)
+        if any(item not in held for unit in parts if _kind(unit) in SEI_UNITS
+               for item in sei_messages(unit) if item[0] in LASTING_SEI):
+            refused.add('a message about the whole sequence that changes partway')
     ordered = [units[time] for time in times]
     own = {kind for unit in ordered[0] if _kind(unit) in SEI_UNITS for kind, _ in sei_messages(unit)}
     return {'units': ordered, 'lasting': [item for item in lasting if item[0] not in own], 'refused': refused}

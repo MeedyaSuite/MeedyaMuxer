@@ -905,6 +905,8 @@ Per-picture data is copied (D-073). Where the build differs from 4.3.3:
 
 ---
 
+**After the P12 review (D-076, #171 finding 1 and minor 1, 2 and 4).** The run now refuses when the keyframe, or a picture between it and the run, carries a message kind that is not per-picture (2, 3, 4, 5, 136), lasting (the seven of point 1) or skipped on purpose (0, 1, 6, 128 to 134, 139, 145, 146): `unknown_data`. A lasting message before the run refuses only when it differs from the keyframe's. A copied unit gets the second header byte 1. Tested with 142 and 150 on every keyframe (refused, with both kinds named, keyframe start); the identical-message case and a real film-grain or projection recording were not tested.
+
 #### As built (P13, 1 December 2026; not reviewed)
 
 Where the build differs from 4.7 to 4.9:

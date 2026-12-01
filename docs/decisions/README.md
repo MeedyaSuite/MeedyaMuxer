@@ -118,3 +118,4 @@ machine-detectable:
 | [D-073](073-per-picture-data-is-copied-onto-re-compressed-pictures.md) | 2026-12-01 | Re-compressed pictures keep the data their source pictures carry; Dolby Vision stays switched off | in force |
 | [D-074](074-exact-start-method-for-each-output.md) | 2026-12-01 | Exact-start method for each output: the whole table in one place | in force |
 | [D-075](075-sound-at-join-points.md) | 2026-12-01 | Sound at join points: nothing cut, nothing dropped, and how the earlier pieces fit together | in force |
+| [D-076](076-unknown-lasting-messages-stop-an-exact-start.md) | 2026-12-01 | A start by re-compression is refused when the keyframe carries a message the app does not know how to carry | in force |
