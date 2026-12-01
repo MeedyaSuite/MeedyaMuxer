@@ -44,7 +44,8 @@ def make_clip(path, kind=H264, number=0, seconds=4, sound=True):
     if sound:
         # Noise substitution makes a decoder's output depend on what it decoded before.
         command += ['-c:a', 'aac', '-b:a', '128k', '-aac_pns', '0', '-ac', '1']
-    run(*command, '-t', seconds, path)
+    # Without the writing program's own tag, a MOV clip has no recording detail that MKV would lose.
+    run(*command, '-t', seconds, '-fflags', '+bitexact', path)
     return path
 
 

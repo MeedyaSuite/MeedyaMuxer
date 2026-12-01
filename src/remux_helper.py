@@ -7428,9 +7428,23 @@ def clip_time_label(value):
     return f'{hours}:{minutes:02}:{rest // 1000:02}.{rest % 1000:03}'
 
 
+# How many samples of start-up sound a track says a player should skip: the first packet's mark, or else
+# the stream's own figure.
+def declared_skip(track, packets):
+    return (packets[0].get('skip', 0) if packets else 0) or int(track.get('initial_padding') or 0)
+
+
+# An AAC decoder needs the packet before the first one it plays. In a cut section that packet takes the
+# place of the start-up sound the track declares, so that none of the chosen sound is skipped instead.
+def keep_priming_packet(kept):
+    if kept and kept[0] > 0:
+        kept.insert(0, kept[0] - 1)
+    return kept
+
+
 # Choose whole packets for a copy-only section. Cuts move outwards to video keyframes,
-# so the section always contains the requested range.
-def plan_clip_trim(packets, video_index, start, end, subtitles=()):
+# so the section always contains the requested range. primed names the sound tracks that need one packet more.
+def plan_clip_trim(packets, video_index, start, end, subtitles=(), primed=()):
     video = packets[video_index]
     keys = [i for i, packet in enumerate(video) if packet['key']]
     if not keys:
@@ -7475,6 +7489,8 @@ def plan_clip_trim(packets, video_index, start, end, subtitles=()):
         ends = until if stop < len(video) else None
         kept[index] = (subtitles_between(track, starts, ends, origin) if index in subtitles
                        else sound_between(track, starts, ends))
+        if index in primed:
+            keep_priming_packet(kept[index])
     return kept, from_time - origin, until - origin
 
 
@@ -7502,10 +7518,10 @@ def subtitles_between(track, starts, ends, origin):
 # Returns the packets to copy and, from the clip's first picture: from_time (where copied pictures and the
 # section's times begin), until, shown_from (the first picture a viewer sees) and lead_in (how much is hidden).
 # 'recompress' and key_pts are the file's own picture times, to be encoded again, and the keyframe after them.
-def plan_exact_start(packets, video_index, start, end, subtitles, choice):
+def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed=()):
     method = choice['method']
     if method not in (exact_starts.LEAD_IN, exact_starts.RECOMPRESS):
-        kept, from_time, until = plan_clip_trim(packets, video_index, start, end, subtitles)
+        kept, from_time, until = plan_clip_trim(packets, video_index, start, end, subtitles, primed)
         return {'kept': kept, 'from_time': from_time, 'until': until, 'shown_from': from_time, 'lead_in': Fraction(0),
                 'recompress': [], 'key_pts': None}
     video = packets[video_index]
@@ -7538,6 +7554,8 @@ def plan_exact_start(packets, video_index, start, end, subtitles, choice):
         else:
             starts = origin + from_time if method == exact_starts.LEAD_IN else chosen
             kept[index] = sound_between(track, starts, ends)
+            if index in primed:
+                keep_priming_packet(kept[index])
     return {'kept': kept, 'from_time': from_time, 'until': until, 'shown_from': chosen - origin,
             'lead_in': chosen - origin - from_time if method == exact_starts.LEAD_IN else Fraction(0),
             'recompress': recompress, 'key_pts': key_pts}
@@ -7561,7 +7579,8 @@ def read_clip_packets(path):
         packets.setdefault(index, []).append({
             'pts': Fraction(packet['pts_time']),
             'duration': Fraction(duration) if duration not in (None, 'N/A') else Fraction(0),
-            'key': 'K' in packet.get('flags', ''), 'hash': packet['data_hash']})
+            'key': 'K' in packet.get('flags', ''), 'hash': packet['data_hash'],
+            'skip': int(packet.get('skip_samples', 0)), 'padding': int(packet.get('discard_padding', 0))})
 
     scan_join_packets(path, record)
     return packets
@@ -7603,9 +7622,13 @@ def trim_join_clip(source, movie, start, end, folder, packets=None):
     for track in tracks:
         packets.setdefault(track['index'], [])
     start, end = frame_range_times(packets[video_index], start, end)
+    skips = {track['index']: declared_skip(track, packets[track['index']])
+             for track in tracks if track['codec_type'] == 'audio'}
+    codecs = {track['index']: track.get('codec_name') for track in tracks}
     kept, from_time, until = plan_clip_trim(
         packets, video_index, start, end,
-        {track['index'] for track in tracks if track['codec_type'] == 'subtitle'})
+        {track['index'] for track in tracks if track['codec_type'] == 'subtitle'},
+        {index for index, skip in skips.items() if skip and codecs[index] == 'aac'})
     progress(f'{source.name}: using {clip_time_label(from_time)} to {clip_time_label(until)} '
              '(a start moves back to a keyframe; an end is exact where the video allows).')
     if any(track['codec_type'] == 'audio' and not kept[track['index']] for track in tracks):
@@ -7631,8 +7654,22 @@ def trim_join_clip(source, movie, start, end, folder, packets=None):
         *filters, *stale_statistic_options(tracks), str(output))
     if chapters:
         restore_join_chapters(output, [(chapter, Fraction(0)) for chapter in chapters])
+    positions = {track['index']: number for number, track in enumerate(tracks)}
+    written = read_clip_packets(output)
     verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()},
-                          output, {track['index']: number for number, track in enumerate(tracks)})
+                          output, positions, written)
+    for track in tracks:
+        index = track['index']
+        # Only a section that starts after the track's first packet is affected.
+        if not skips.get(index) or not kept[index] or packets[index][kept[index][0]] is packets[index][0]:
+            continue
+        if codecs[index] == 'aac':
+            if written[positions[index]][0]['skip'] != skips[index]:
+                raise ValueError(f'{source.name}: the chosen section lost the start-up setting of track {index + 1}.')
+        else:
+            late = skips[index] * 1000 / int(track['sample_rate'])
+            progress(f'{source.name}: track {index + 1}: sound may start up to {late:.0f} ms late at this cut '
+                     f'({codecs[index]}).')
     result = join_probe(output)
     if [join_track_signature(t) for t in result['streams']] != [join_track_signature(t) for t in tracks]:
         raise ValueError(f'{source.name}: the chosen section has different track parameters.')
@@ -8496,6 +8533,16 @@ def align_join_tracks(source, movie, baseline):
     return dict(movie, streams=aligned)
 
 
+# One line of FFprobe's compact packet list. Newer versions name priming and end padding after the kind
+# of side data, as side_datum/skip_samples:skip_samples. Older ones print the bare names.
+def packet_fields(line):
+    fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
+    for name in ('skip_samples', 'discard_padding'):
+        for key in [key for key in fields if key.endswith(':' + name)]:
+            fields[name] = fields.pop(key)
+    return fields
+
+
 # Read timing, payload hashes and padding used to verify a join.
 def scan_join_packets(path, consume):
     command = (tool('ffprobe'), '-v', 'error', '-show_packets', '-show_data_hash', 'sha256',
@@ -8506,7 +8553,7 @@ def scan_join_packets(path, consume):
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
             try:
                 for line in process.stdout:
-                    fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
+                    fields = packet_fields(line)
                     if 'stream_index' not in fields:
                         continue
                     if 'data_hash' not in fields or fields.get('pts_time') in (None, 'N/A'):
@@ -8520,8 +8567,11 @@ def scan_join_packets(path, consume):
                 raise command_failure(command[0], status, errors.read())
 
 
-# Check the order and timing of all copied packets at clip boundaries.
-def verify_join_packets(sources, output, movies, scratch):
+# Check the order and timing of all copied packets at clip boundaries. Priming and end padding must stay
+# as they were, with one exception that Matroska forces: it holds a start skip only once for each track,
+# so the first sound packet of a later section may arrive without its skip. primed, when given, receives
+# each skip dropped that way, in samples, by (section, track).
+def verify_join_packets(sources, output, movies, scratch, primed=None):
     from contextlib import ExitStack
 
     streams = movies[0]['streams']
@@ -8541,10 +8591,11 @@ def verify_join_packets(sources, output, movies, scratch):
                 slot = indices[index]
                 if slot not in started and streams[slot]['codec_type'] == 'video' and 'K' not in packet.get('flags', ''):
                     raise ValueError(f'{source.name} track {slot + 1} does not begin at a keyframe.')
+                first = slot not in started
                 started.add(slot)
                 records[slot].write(json.dumps([segment, packet['pts_time'], packet.get('duration_time'),
                                                 packet['data_hash'], int(packet.get('skip_samples', 0)),
-                                                int(packet.get('discard_padding', 0))]) + '\n')
+                                                int(packet.get('discard_padding', 0)), first]) + '\n')
 
             scan_join_packets(source, record)
             if any(track['codec_type'] in {'video', 'audio'} and i not in started for i, track in enumerate(streams)):
@@ -8560,9 +8611,14 @@ def verify_join_packets(sources, output, movies, scratch):
             record_line = records[slot].readline()
             if not record_line:
                 raise ValueError(f'Joining added packets to track {slot + 1}.')
-            segment, pts, duration, digest, skip, padding = json.loads(record_line)
-            if (skip, padding) != (int(packet.get('skip_samples', 0)), int(packet.get('discard_padding', 0))):
+            segment, pts, duration, digest, skip, padding, first = json.loads(record_line)
+            kept_skip = int(packet.get('skip_samples', 0))
+            dropped = (segment > 0 and first and streams[slot]['codec_type'] == 'audio' and skip > 0
+                       and kept_skip == 0)
+            if padding != int(packet.get('discard_padding', 0)) or (kept_skip != skip and not dropped):
                 raise ValueError(f'Joining changed audio priming or end padding in track {slot + 1}.')
+            if dropped and primed is not None:
+                primed[segment, slot] = skip
             if packet['data_hash'] != digest:
                 raise ValueError(f'Joining changed packet content or order in {sources[segment].name}, track {slot + 1}.')
             delta = Fraction(packet['pts_time']) - Fraction(pts)
@@ -8595,6 +8651,214 @@ def verify_join_packets(sources, output, movies, scratch):
             raise ValueError(f'The join leaves a gap between {sources[i - 1].name} and {sources[i].name}. '
                              'A subtitle or other track may run past the end of the video.')
     return offsets, bounds
+
+
+# HEVC setup data is the video, sequence and picture parameter sets (unit types 32, 33 and 34). SEI is 39.
+HEVC_SETUP_UNITS = (32, 33, 34)
+HEVC_SEI_UNIT = 39
+ORIGINAL_CLIP_TYPES = {'.mp4', '.mov', '.m4v'}
+
+
+# Read a copied video stream's keyframes through bitstream filters, without decoding anything.
+def keyframe_command(path, video_index, filters, muxer):
+    chain = 'noise=drop=not(key)' + (f',{filters}' if filters else '')
+    return (tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{video_index}', '-c', 'copy',
+            '-bsf:v', chain, *muxer)
+
+
+# One hash for each keyframe that has anything left after the filters, in stored order.
+def keyframe_hashes(path, video_index, filters=''):
+    text = run(*keyframe_command(path, video_index, filters, ('-f', 'framehash', '-hash', 'sha256', '-')))
+    return [line.rsplit(',', 1)[1].strip() for line in text.splitlines() if line and not line.startswith('#')]
+
+
+# Count the keyframes, and those that carry each kind of setup data inside the video.
+def setup_coverage(path, video_index):
+    count = lambda filters: len(keyframe_hashes(path, video_index, filters))
+    return {'keyframes': count(''), **{name: count(f'filter_units=pass_types={kind}')
+                                       for name, kind in zip(('vps', 'sps', 'pps'), HEVC_SETUP_UNITS)}}
+
+
+def setup_is_complete(coverage):
+    return coverage['keyframes'] == coverage['vps'] == coverage['sps'] == coverage['pps']
+
+
+# The units listed in HEVC setup data (hvcC), as (type, bytes) in the order stored.
+def hvcc_units(data):
+    if len(data) < 23 or data[0] != 1:
+        return []
+    units, position = [], 23
+    for _ in range(data[22]):
+        if position + 3 > len(data):
+            raise ValueError('The video setup data could not be read.')
+        kind = data[position] & 0x3f
+        count = int.from_bytes(data[position + 1:position + 3], 'big')
+        position += 3
+        for _ in range(count):
+            size = int.from_bytes(data[position:position + 2], 'big')
+            position += 2
+            if position + size > len(data):
+                raise ValueError('The video setup data could not be read.')
+            units.append((kind, bytes(data[position:position + size])))
+            position += size
+    return units
+
+
+# Every SEI unit in the keyframes, counted by content.
+def keyframe_sei(path, video_index):
+    command = keyframe_command(path, video_index, f'filter_units=pass_types={HEVC_SEI_UNIT}',
+                               ('-f', 'rawvideo', '-'))
+    result = subprocess.run(command, capture_output=True)
+    if result.returncode:
+        raise command_failure(command[0], result.returncode, result.stderr.decode(errors='replace'))
+    # The filter hands units on between start codes. A unit never ends in a zero byte.
+    return Counter(unit.rstrip(b'\0') for unit in re.split(b'\0\0\x01', result.stdout)[1:])
+
+
+# Confirm that a copy differs from its source only by setup data added to video keyframes.
+def verify_inband_setup(before, after, video_index):
+    # The copy is Matroska, which keeps times to the millisecond.
+    tolerance = Fraction(1, 1000)
+    old, new = read_clip_packets(before), read_clip_packets(after)
+    video = sorted(old).index(video_index) if video_index in old else None
+    if video is None or len(old) != len(new):
+        raise ValueError('Adding setup data changed the tracks.')
+    for source_index, written_index in zip(sorted(old), sorted(new)):
+        wanted, written = old[source_index], new[written_index]
+        if len(wanted) != len(written):
+            raise ValueError(f'Adding setup data changed the number of packets in track {source_index + 1}.')
+        for first, second in zip(wanted, written):
+            if (abs(first['pts'] - second['pts']) > tolerance
+                    or abs(first['duration'] - second['duration']) > tolerance
+                    or any(first[key] != second[key] for key in ('key', 'skip', 'padding'))):
+                raise ValueError(f'Adding setup data changed packet timing or flags in track {source_index + 1}.')
+            if not (source_index == video_index and first['key']) and first['hash'] != second['hash']:
+                raise ValueError(f'Adding setup data changed packet content in track {source_index + 1}.')
+    written_video = sorted(new)[video]
+    stored = hvcc_units(video_extradata(before, video_index))
+    sei = Counter(unit for kind, unit in stored if kind == HEVC_SEI_UNIT)
+    removed = '|'.join(map(str, (*HEVC_SETUP_UNITS, *((HEVC_SEI_UNIT,) if sei else ()))))
+    strip = f'filter_units=remove_types={removed}'
+    if keyframe_hashes(before, video_index, strip) != keyframe_hashes(after, written_video, strip):
+        raise ValueError('Adding setup data changed a keyframe picture.')
+    if sei:
+        # The stored SEI messages are inserted with the setup data. Each keyframe's own must remain, and
+        # nothing may appear that the setup data does not hold.
+        had, has = keyframe_sei(before, video_index), keyframe_sei(after, written_video)
+        if had - has or set(has - had) - set(sei):
+            raise ValueError('Adding setup data lost or added a keyframe message.')
+        progress('Keyframe SEI messages were compared as a count of each message.')
+    coverage = setup_coverage(after, written_video)
+    if not setup_is_complete(coverage) or coverage['keyframes'] != sum(p['key'] for p in new[written_video]):
+        raise ValueError('Some keyframes still lack their setup data.')
+    passed = 'filter_units=pass_types=' + '|'.join(map(str, HEVC_SETUP_UNITS))
+    allowed = set(keyframe_hashes(before, video_index, passed))
+    packet = b''.join(b'\0\0\0\x01' + unit for kind, unit in stored if kind in HEVC_SETUP_UNITS)
+    allowed.add(hashlib.sha256(packet).hexdigest())
+    if not set(keyframe_hashes(after, written_video, passed)) <= allowed:
+        raise ValueError('Setup data that the source does not hold was added to a keyframe.')
+
+
+# Copy a part into MKV with its setup data inside every keyframe, and prove that nothing else changed.
+def add_inband_setup(before, folder, video_index):
+    movie = probe(before)
+    videos = [track['index'] for track in movie['streams'] if track['codec_type'] == 'video']
+    folder.mkdir()
+    after = folder / f'{before.stem}.mkv'
+    run(tool('ffmpeg'), '-nostdin', '-v', 'error', '-n', '-i', str(before), '-map', '0', '-c', 'copy',
+        f'-bsf:v:{videos.index(video_index)}', 'hevc_mp4toannexb', *stale_statistic_options(movie['streams']),
+        str(after))
+    verify_inband_setup(before, after, video_index)
+    return after
+
+
+# Prepare the parts that MKVToolNix would not append faithfully as they are. An MP4 or MOV clip whose sound
+# declares start-up samples is first copied to MKV by FFmpeg, which keeps that mark. HEVC keyframes without
+# their own setup data are given it, or MKVToolNix would write one clip's setup data into another's.
+def stage_for_append(sources, staged, movies, scratch):
+    parts, described = list(staged), list(movies)
+    for number, (source, part, movie) in enumerate(zip(sources, staged, movies)):
+        tracks = movie['streams']
+        video = next(track for track in tracks if is_motion_video(track))
+        needs_setup = video.get('codec_name') == 'hevc' and not setup_is_complete(
+            setup_coverage(part, video['index']))
+        original = part == source and part.suffix.lower() in ORIGINAL_CLIP_TYPES
+        skips = []
+        if original:
+            for track in tracks:
+                if track['codec_type'] == 'audio' and (skip := declared_skip(track, first_packet(part, track))):
+                    skips.append((track['index'], skip))
+        if not needs_setup and not skips:
+            continue
+        if original:
+            folder = scratch / f'stage-{number}'
+            folder.mkdir()
+            output = folder / f'{source.stem}.mkv'
+            mapping = [option for track in tracks for option in ('-map', f'0:{track["index"]}')]
+            filters = ['-bsf:v:0', 'hevc_mp4toannexb'] if needs_setup else []
+            flags = []
+            for position, track in enumerate(tracks):
+                value = '+'.join(key for key, on in track.get('disposition', {}).items() if on)
+                flags.extend((f'-disposition:{position}', value or '0'))
+            # Clips with chapters keep them. The check after the append expects each clip's chapters.
+            run(tool('ffmpeg'), '-nostdin', '-v', 'error', '-n', '-i', str(part), *mapping, '-c', 'copy', *filters,
+                '-map_chapters', '0' if movie.get('chapters') else '-1', *flags,
+                *stale_statistic_options(tracks), str(output))
+            positions = {track['index']: position for position, track in enumerate(tracks)}
+            if needs_setup:
+                verify_inband_setup(part, output, video['index'])
+                after = read_clip_packets(output)
+            else:
+                before = read_clip_packets(part)
+                after = read_clip_packets(output)
+                verify_staged_packets(before, output, positions, after)
+                if len(after) != len(before):
+                    raise ValueError(f'{source.name}: preparing the clip changed its tracks.')
+                for index, packets in before.items():
+                    if [(p['skip'], p['padding']) for p in packets] != [
+                            (p['skip'], p['padding']) for p in after[positions[index]]]:
+                        raise ValueError(f'{source.name}: preparing the clip changed audio priming or end padding '
+                                         f'in track {index + 1}.')
+            for index, skip in skips:
+                if not (kept := after.get(positions[index])) or kept[0]['skip'] != skip:
+                    raise ValueError(f'{source.name}: preparing the clip lost the start-up setting of track '
+                                     f'{index + 1}.')
+        else:
+            output = add_inband_setup(part, scratch / f'setup-{number}', video['index'])
+        result = join_probe(output)
+        if [join_track_signature(t) for t in result['streams']] != [join_track_signature(t) for t in tracks]:
+            raise ValueError(f'{source.name}: preparing the clip changed its track parameters.')
+        for old, new in zip(tracks, result['streams']):
+            for key in ('slot', 'generated', 'auro'):
+                if key in old:
+                    new[key] = old[key]
+        result['chapters'] = movie.get('chapters', [])
+        result.update({key: movie[key] for key in ('kept_chapter_ids', 'trim_window') if key in movie})
+        parts[number], described[number] = output, result
+        if needs_setup:
+            progress(f'Clip {number + 1}: its keyframes now carry their setup data inside the video, as many '
+                     'files already do. Picture data is unchanged and checked.')
+        else:
+            progress(f'Clip {number + 1}: copied to MKV first, so that the start-up setting of its sound is kept.')
+    return parts, described
+
+
+# The first packet of one track, for the start skip it declares.
+def first_packet(path, track):
+    text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(track['index']), '-read_intervals', '%+#1',
+               '-show_entries', 'packet=pts_time:packet_side_data=skip_samples', '-of', 'compact=p=0', str(path))
+    return [{'skip': int(packet_fields(line).get('skip_samples', 0))} for line in text.splitlines()[:1]]
+
+
+# Say what MKV's single start skip means for the later sections of a join.
+def report_played_priming(primed, movies):
+    if not primed:
+        return
+    longest = max(skip * 1000 / int(movies[segment]['streams'][slot]['sample_rate'])
+                  for (segment, slot), skip in primed.items())
+    progress(f'MKV keeps sound priming only at the very start. At each later join point about {longest:.0f} ms of '
+             'decoder start-up sound is played while the previous picture stays on screen. Sound and pictures stay '
+             'in step.')
 
 
 # Stage a copy-only Matroska append before checking the joined output.
@@ -9227,12 +9491,13 @@ def added_chapter(title, start, end):
 
 
 # Verify tracks, packets and chapters before publishing the join.
-def verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=0, check_chapters=True):
+def verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=0, check_chapters=True,
+                       primed=None):
     movie = join_probe(output)
     if [join_track_signature(track) for track in movie['streams']] != baseline:
         raise ValueError('The joined MKV has different track parameters or roles.')
     progress('Checking every packet, clip order and within-clip sync…')
-    shifts, bounds = verify_join_packets(sources, output, movies, scratch)
+    shifts, bounds = verify_join_packets(sources, output, movies, scratch, primed)
     if not check_chapters:
         return shifts, bounds
     expected = join_chapter_plan(movies, shifts, bounds)
@@ -9246,7 +9511,7 @@ def verify_join_output(sources, output, movies, baseline, scratch, restore_chapt
         progress('Copying chapter names and shifting chapter times to the joined timeline…')
         restore_join_chapters(output, expected)
         # The rewrite can move the start of the timeline, so measure the new file again.
-        return verify_join_output(sources, output, movies, baseline, scratch, restore_chapters - 1)
+        return verify_join_output(sources, output, movies, baseline, scratch, restore_chapters - 1, primed=primed)
     if not matches:
         raise ValueError('Joining changed or lost source chapter metadata or chapter times.')
     return expected
@@ -9528,6 +9793,11 @@ def run_join_job(job):
             factor = (3 if extension == '.mkv' else 4) + staged_work + (layout is not None)
             needed = factor * sum(section_bytes(source, movie, trim)
                                   for source, movie, trim in zip(sources, movies, trims))
+            # Some parts are copied once more before MKVToolNix appends them.
+            needed += sum(section_bytes(source, movie, trim) for source, movie, trim in zip(sources, movies, trims)
+                          if any(track.get('codec_name') == 'hevc' for track in movie['streams'])
+                          or trim == (None, None) and source.suffix.lower() in ORIGINAL_CLIP_TYPES
+                          and any(track.get('codec_name') == 'aac' for track in movie['streams']))
             if reference == LOSSLESS_AUDIO:
                 # Allow for uncompressed audio in every staged copy.
                 needed += factor * sum(
@@ -9601,11 +9871,16 @@ def run_join_job(job):
             mkvmerge = find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
             if mkvmerge and not reordered:
                 try:
+                    parts, part_movies = stage_for_append(sources, staged, movies, scratch)
                     progress('Appending with MKVToolNix…')
-                    append_join_clips(staged, output, mkvmerge, movies, recorded)
-                    verified = verify_join_output(staged, output, movies, baseline, scratch,
-                                                  check_chapters=not layered)
-                except (OSError, RuntimeError, ValueError) as error:
+                    append_join_clips(parts, output, mkvmerge, part_movies, recorded)
+                    primed = {}
+                    verified = verify_join_output(parts, output, part_movies, baseline, scratch,
+                                                  check_chapters=not layered, primed=primed)
+                    # Later checks compare the output with the parts it was made from.
+                    staged, movies = parts, part_movies
+                    report_played_priming(primed, movies)
+                except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
                     progress(f'MKVToolNix join could not be verified: {error} Trying FFmpeg stream copy.')
                     output.unlink(missing_ok=True)
             if not output.exists():

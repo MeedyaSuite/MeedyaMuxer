@@ -102,6 +102,16 @@ Add the same file again, or click **Use Again**, and give each entry its own sec
 
 If clips have different audio or subtitle tracks, a table lets you say which tracks belong together. If audio formats or speaker layouts differ, the app lists the changes and waits for your choice. Nothing is converted without it. Video must match: the same format, picture size, frame settings and orientation (how the player turns or mirrors the picture). One file cannot hold two orientations without re-encoding.
 
+### Sound at join points
+
+AAC and most other compressed sound needs a short start-up stretch before the first sound a player should hear. A join keeps it.
+
+- **MKV** keeps sound and pictures in step. At each join point after the first, the start-up sound of the next clip (about 20 ms for AAC) is played while the previous picture stays on screen. When a section starts partway through an AAC clip, one more packet of sound is kept before it, so the start of the section is not lost. Sound with longer start-up than one packet, such as some AAC made by Apple's software, can still lose about 20 ms at the start of the first section.
+- **MP4** and **MOV** hold the sound as one unbroken run, so it can move a little earlier or later against the pictures after each join point, by up to about one packet of sound (about 20 ms) each time. Choose **MKV** if that matters.
+- Other sound with a start-up stretch, such as MP3 or Opus, may start a few milliseconds late at a cut. The Run Log says so.
+
+HEVC video is sometimes copied once more first, so that every keyframe carries the settings a decoder needs. The pictures are unchanged and checked.
+
 ### Chapters
 
 Chapters from every clip are kept and moved to their new times. MP4 and MOV hold a plain list, so the app asks before simplifying a more detailed one.

@@ -1,15 +1,24 @@
 # Exercise clip trimming, audio matching and the other Joining rules.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
-"""Regression tests for clip sections and audio matching in Joining. No media tools needed."""
+"""Regression tests for clip sections and audio matching in Joining.
+
+Most need no media tools. The join tests at the end use small generated clips and are skipped without
+FFmpeg with x265 and MKVToolNix.
+"""
 from fractions import Fraction
+import io
 from pathlib import Path
+import shutil
 import struct
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import media_fixtures as media
 import remux_helper as worker
 
 
@@ -552,6 +561,220 @@ class TrackFlagTests(unittest.TestCase):
         command = worker.plain_copy.command('ffmpeg', 'in.ts', 'out.mkv', self.movie(), '.mkv')
         self.assertEqual(command[command.index('-disposition:0') + 1], '0')
         self.assertIn('passthrough', command)
+
+
+class PrimingTests(unittest.TestCase):
+    def test_both_names_of_priming_and_end_padding_are_read(self):
+        new = ('packet|stream_index=1|pts_time=-0.021333|side_datum/skip_samples:skip_samples=1024|'
+               'side_datum/skip_samples:discard_padding=512')
+        old = 'stream_index=1|pts_time=-0.021333|skip_samples=1024|discard_padding=512'
+        for line in (new, old):
+            fields = worker.packet_fields(line)
+            self.assertEqual((fields['skip_samples'], fields['discard_padding']), ('1024', '512'), line)
+
+    def check(self, written):
+        """Join two sections of one sound track, each of two packets with priming and end padding."""
+        def row(pts, digest, skip=0, padding=0):
+            fields = {'pts_time': str(pts), 'duration_time': '0.02', 'data_hash': digest, 'flags': 'K'}
+            if skip:
+                fields['skip_samples'] = str(skip)
+            if padding:
+                fields['discard_padding'] = str(padding)
+            return fields
+
+        parts = {'a': [row(0, 'a1', 1024), row(0.02, 'a2', padding=512)],
+                 'b': [row(0, 'b1', 1024), row(0.02, 'b2', padding=512)]}
+        joined = [dict(entry, pts_time=str(round(float(entry['pts_time']) + offset, 3)))
+                  for name, offset in (('a', 0), ('b', 0.04)) for entry in parts[name]]
+        for number, changes in written.items():
+            joined[number].update(changes)
+        movie = {'streams': [{'index': 0, 'codec_type': 'audio'}]}
+
+        def scan(path, consume):
+            for entry in parts.get(path.name, joined):
+                consume(0, entry)
+
+        primed = {}
+        with tempfile.TemporaryDirectory() as folder, patch.object(worker, 'scan_join_packets', side_effect=scan), \
+                patch.object(worker, 'probe', return_value=movie):
+            worker.verify_join_packets([Path('a'), Path('b')], Path('joined'), [movie, movie], Path(folder), primed)
+        return primed
+
+    def test_unchanged_priming_and_padding_pass(self):
+        self.assertEqual(self.check({}), {})
+
+    def test_only_a_later_sections_first_packet_may_lose_its_skip(self):
+        self.assertEqual(self.check({2: {'skip_samples': '0'}}), {(1, 0): 1024})
+
+    def test_every_other_change_fails(self):
+        cases = {'the first section lost its priming': {0: {'skip_samples': '0'}},
+                 'a later skip changed to another value': {2: {'skip_samples': '512'}},
+                 'a later packet gained a skip': {3: {'skip_samples': '1024'}},
+                 'a later first packet gained end padding': {2: {'discard_padding': '1'}},
+                 'the first section lost its end padding': {1: {'discard_padding': '0'}},
+                 'a later section changed its end padding': {3: {'discard_padding': '100'}},
+                 'a later section lost its end padding': {3: {'discard_padding': '0'}}}
+        for name, written in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'priming or end padding'):
+                self.check(written)
+
+    def test_an_aac_cut_keeps_one_packet_more(self):
+        packets = {0: video(), 1: [packet(Fraction(i, 50), '0.02') for i in range(20)]}
+        kept, *_ = worker.plan_clip_trim(packets, 0, Fraction('0.2'), Fraction('0.25'), primed={1})
+        self.assertEqual(kept[1], list(range(7, 14)))
+        whole, *_ = worker.plan_clip_trim(packets, 0, None, Fraction('0.25'), primed={1})
+        self.assertEqual(whole[1][0], 0)
+        self.assertEqual(len(whole[1]), len(set(whole[1])))
+
+    def test_exact_starts_keep_it_too(self):
+        packets = {0: [packet(Fraction(i, 25), key=i % 5 == 0) for i in range(15)],
+                   1: [packet(Fraction(i, 50), '0.02') for i in range(30)]}
+        for method, first in (('lead-in', 9), ('recompress', 13)):
+            choice = {'method': method, 'wanted': 7, 'first_key': 5, 'next_key': 10}
+            plan = worker.plan_exact_start(packets, 0, Fraction(7, 25), None, set(), choice, primed={1})
+            self.assertEqual(plan['kept'][1][0], first, method)
+
+    def test_the_declared_skip_comes_from_the_packet_or_the_track(self):
+        self.assertEqual(worker.declared_skip({}, [{'skip': 1024}]), 1024)
+        self.assertEqual(worker.declared_skip({'initial_padding': 312}, [{'skip': 0}]), 312)
+        self.assertEqual(worker.declared_skip({}, []), 0)
+
+    def test_stored_setup_units_are_listed_in_order(self):
+        def entry(kind, *units):
+            body = b''.join(len(unit).to_bytes(2, 'big') + unit for unit in units)
+            return bytes([0x80 | kind]) + len(units).to_bytes(2, 'big') + body
+
+        data = bytes([1]) + bytes(21) + bytes([2]) + entry(32, b'vps') + entry(33, b'sps', b'two')
+        self.assertEqual(worker.hvcc_units(data), [(32, b'vps'), (33, b'sps'), (33, b'two')])
+        self.assertEqual(worker.hvcc_units(b'\0\0\0\x01'), [])
+        with self.assertRaises(ValueError):
+            worker.hvcc_units(data[:-1])
+
+
+@unittest.skipUnless(media.has_encoder('libx265') and media.has_encoder('libx264') and shutil.which('mkvmerge'),
+                     'FFmpeg with x264 and x265, and MKVToolNix, are needed')
+class GeneratedJoinTests(unittest.TestCase):
+    """The checks of docs/plans/exact-starts.md 4.10 that need no edit lists."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.clips = {kind: [media.make_clip(cls.folder / f'{kind}-{n}{extension}', kind, n) for n in range(4)]
+                     for kind, extension in ((media.H264, '.mp4'), (media.HEVC, '.mov'))}
+        cls.sound = {kind: [media.timed_sound(clip, media.KINDS[kind][1]) for clip in clips]
+                     for kind, clips in cls.clips.items()}
+
+    def join(self, clips, name, trims=None):
+        output = self.folder / name
+        job = {'sources': list(map(str, clips)), 'destination': str(output)}
+        if trims:
+            job['trims'] = trims
+        with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
+                patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO) as printed:
+            try:
+                worker.run_join_job(job)
+            except SystemExit:
+                self.fail(printed.getvalue()[-3000:])
+        text = printed.getvalue()
+        self.assertIn('Appending with MKVToolNix', text)
+        self.assertNotIn('FFmpeg stream copy', text)
+        return output, text
+
+    def check_mkv(self, kind, output, sections, offsets):
+        """sections: for each, its clip number, first picture and number of pictures."""
+        rate = media.KINDS[kind][1]
+        clips = self.clips[kind]
+        wanted = [digest for number, first, count in sections
+                  for digest in media.picture_hashes(clips[number])[first:first + count]]
+        self.assertEqual(media.picture_hashes(output), wanted)
+        shown = sorted(packet['pts'] for packet in worker.read_clip_packets(output)[0])
+        starts, total, source = [], 0, []
+        for number, first, count in sections:
+            starts.append(shown[total])
+            total += count
+            source.append((self.sound[kind][number], round(first / media.KINDS[kind][0] * rate)))
+        lags = media.sound_lags(source, media.timed_sound(output, rate), rate, starts, offsets)
+        for number, row in enumerate(lags, 1):
+            for offset, lag, _ in row:
+                self.assertLessEqual(abs(lag), 2, f'section {number} at {offset} s: {lag:.2f} ms ({lags})')
+
+    def test_whole_clips_join_with_mkvtoolnix_into_every_output(self):
+        for kind, clips in self.clips.items():
+            for extension in ('.mkv', '.mp4', '.mov'):
+                with self.subTest(kind=kind, extension=extension):
+                    output, text = self.join(clips, f'whole-{kind}{extension}')
+                    self.assertIn('MKV keeps sound priming only at the very start', text)
+                    self.assertEqual('setup data inside the video' in text, kind == media.HEVC)
+                    if extension == '.mkv':
+                        count = len(media.picture_hashes(clips[0]))
+                        self.check_mkv(kind, output, [(number, 0, count) for number in range(4)], (0.5, 2.0, 3.5))
+
+    def test_trimmed_sections_keep_their_priming_and_stay_in_step(self):
+        trims = [{'start': '1', 'end': '3'}] * 3
+        for kind, clips in self.clips.items():
+            sections = []
+            for number, clip in enumerate(clips[:3]):
+                movie = worker.join_probe(clip)
+                staged, _ = worker.trim_join_clip(clip, movie, Fraction(1), Fraction(3),
+                                                  self.folder / f'section-{kind}-{number}')
+                self.assertEqual(worker.read_clip_packets(staged)[1][0]['skip'], 1024)
+                table = worker.read_clip_packets(clip)
+                kept, start, _ = worker.plan_clip_trim(table, 0, Fraction(1), Fraction(3))
+                shown = sorted(packet['pts'] for packet in table[0])
+                sections.append((number, shown.index(start + shown[0]), len(kept[0])))
+            for extension in ('.mkv', '.mp4', '.mov'):
+                with self.subTest(kind=kind, extension=extension):
+                    output, _ = self.join(clips[:3], f'trim-{kind}{extension}', trims)
+                    if extension == '.mkv':
+                        self.check_mkv(kind, output, sections, (0.2, 1.0, 1.7))
+
+    def test_a_joined_file_with_changed_end_padding_is_refused(self):
+        clips = self.clips[media.H264][:2]
+        parts, movies = worker.stage_for_append(clips, list(clips), [worker.join_probe(c) for c in clips],
+                                                Path(tempfile.mkdtemp(dir=self.folder)))
+        output = self.folder / 'padding.mkv'
+        worker.append_join_clips(parts, output, shutil.which('mkvmerge'), movies)
+        check = Path(tempfile.mkdtemp(dir=self.folder))
+        primed = {}
+        worker.verify_join_packets(parts, output, movies, check, primed)
+        # The second section arrived without its start skip, which is allowed and reported.
+        self.assertEqual(primed, {(1, 1): 1024})
+        data = bytearray(output.read_bytes())
+        # Matroska's DiscardPadding element holds the end padding in nanoseconds. Halve the last one.
+        at = data.rfind(b'\x75\xa2')
+        length = data[at + 2] & 0x7f
+        value = int.from_bytes(data[at + 3:at + 3 + length], 'big')
+        self.assertGreater(value, 0)
+        data[at + 3:at + 3 + length] = (value // 2).to_bytes(length, 'big')
+        bad = self.folder / 'padding-changed.mkv'
+        bad.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, 'priming or end padding'):
+            worker.verify_join_packets(parts, bad, movies, check)
+
+    def test_added_setup_data_is_checked_against_the_source(self):
+        clip = self.clips[media.HEVC][0]
+        self.assertFalse(worker.setup_is_complete(worker.setup_coverage(clip, 0)))
+        after = worker.add_inband_setup(clip, self.folder / 'inband', 0)
+        self.assertTrue(worker.setup_is_complete(worker.setup_coverage(after, 0)))
+        # A copy that gained nothing is refused.
+        plain = self.folder / 'plain.mkv'
+        media.run(media.FFMPEG, '-v', 'error', '-i', clip, '-c', 'copy', plain)
+        with self.assertRaisesRegex(ValueError, 'lack their setup data'):
+            worker.verify_inband_setup(clip, plain, 0)
+        # So is another clip's video.
+        other = worker.add_inband_setup(self.clips[media.HEVC][1], self.folder / 'other', 0)
+        with self.assertRaisesRegex(ValueError, 'Adding setup data'):
+            worker.verify_inband_setup(clip, other, 0)
+        # And setup data that is not the one the source holds.
+        stored = bytearray(worker.video_extradata(clip, 0))
+        units = worker.hvcc_units(bytes(stored))
+        last = next(unit for kind, unit in units if kind == 34)
+        stored[stored.index(last) + len(last) - 1] ^= 1
+        with patch.object(worker, 'video_extradata', return_value=bytes(stored)), \
+                self.assertRaisesRegex(ValueError, 'the source does not hold'):
+            worker.verify_inband_setup(clip, after, 0)
 
 
 if __name__ == '__main__':

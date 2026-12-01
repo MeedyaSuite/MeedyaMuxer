@@ -447,6 +447,12 @@ Built 29 November 2026. Joining pairs differing tracks in a table, fills missing
 
 An independent Opus review then found: unnamed surround PCM could not be paired with fewer speakers; MP4 joins could keep a clip's non-main chapter set (D-019); paired joins dropped regional language codes; look-alike tracks were paired without review; longer-delayed Dolby audio still failed in MP4/MOV; MP4 text subtitles failed only after the check. All are fixed or refused early in build 36 and rechecked on the review's cases, but not re-reviewed. Build 36 also replaces the audio choice prompt with titled radio buttons and one action button. Still open: regional codes in MP4/MOV output, and MP4/MOV clips with chapters ([#43](https://github.com/MeedyaSuite/MacRemuxHelper/issues/43)).
 
+### Sound priming and HEVC setup data at join points (#45, step 2a-i)
+
+[Late start #45](https://github.com/MeedyaSuite/MacRemuxHelper/issues/45) · [Design](plans/exact-starts.md) 4.10.1 to 4.10.4 and 4.3.5
+
+Built 1 December 2026, not reviewed, version unchanged. The join check now reads sound priming and end padding (it had read names FFprobe does not print, so it never fired) and applies one rule: only the first sound packet of a later section may arrive without its priming skip. A cut AAC section keeps one packet before it. Before MKVToolNix appends, MP4 and MOV clips with a start skip are copied to MKV by FFmpeg, and HEVC keyframes are given their setup data, each checked against its source. Measured on generated H.264 + AAC 48 kHz and HEVC + AAC 44.1 kHz clips: MKV sound within 2 ms by timestamps and pictures identical. MP4 and MOV exports now succeed but still drift (up to 17 ms per join on whole clips, and 20 ms early per join on some trimmed ones) until the edit lists of 4.10.5 are built; do not release without them. Not done: playback, real recordings.
+
 ### Whole-file figures on Properties (v0.10.0)
 
 [Properties measurements #50](https://github.com/MeedyaSuite/MacRemuxHelper/issues/50) · Decision D-020
