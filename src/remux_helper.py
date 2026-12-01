@@ -11256,7 +11256,7 @@ def forecast_start(source, movie, start, end, extension, reordered, obstacle=Non
                            if choice['method'] == exact_starts.RECOMPRESS else 0), 'message': message}
 
 
-# Where the pictures to re-compress carry something that cannot be copied yet, the join starts at the keyframe, and
+# Where the pictures to re-compress carry something that cannot be copied, the join starts at the keyframe, and
 # the check says so. packets is a part of the video's table that holds the run and the keyframes either side.
 def recompression_forecast(source, video, packets, choice, first_frame):
     shown = sorted(packets, key=lambda packet: packet['pts'])
@@ -11274,7 +11274,7 @@ def recompression_forecast(source, video, packets, choice, first_frame):
     early = choice['wanted'] - choice['first_key']
     return dict(choice, method=exact_starts.KEYFRAME, frames=early, message=(
         f'Frame {first_frame + choice["wanted"] + 1} is not a keyframe, and the pictures to re-compress carry data '
-        f'that cannot be copied yet ({", ".join(sorted(found))}), so this section starts {early} frame(s) early, at '
+        f'that cannot be copied ({", ".join(sorted(found))}), so this section starts {early} frame(s) early, at '
         f'keyframe {first_frame + choice["first_key"] + 1}.'))
 
 

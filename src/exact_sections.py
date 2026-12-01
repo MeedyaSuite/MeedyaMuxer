@@ -191,6 +191,7 @@ def verify_section(host, source, movie, packets, planned, made):
                     raise ValueError(f'The start-up or end setting of track {number + 1} changed in the section.')
 
     _check_pictures(host, source, video, packets[index], planned, made)
+    _check_metadata(host, source, video, planned, made, positions[index])
     return written
 
 
@@ -223,6 +224,18 @@ def _check_pictures(host, source, video, table, planned, made):
     # amount, as it does where sound is kept from before the first picture, so the times are compared as steps.
     if any(abs((time - found[0][0]) - (pts - shown[0])) > TOLERANCE for (time, _), pts in zip(found, shown)):
         raise ValueError('The pictures of the section are not at their own times.')
+
+
+def _check_metadata(host, source, video, planned, made, position):
+    """The data each re-compressed picture carries must be the source's, read again from the source (4.3.3)."""
+    times, key_time = planned['recompress'], planned['key_pts']
+    found = lossless.read_source(host.tool('ffprobe'), source, video['index'], times, key_time, made['first_key'],
+                                 made['step'])
+    if found['refused']:
+        raise ValueError('The section carries data that cannot be copied: ' + ', '.join(sorted(found['refused'])))
+    stored = lossless.stored_signatures(host.tool('ffprobe'), made['output'], position, len(times))
+    if stored != lossless.expected_signatures(found):
+        raise ValueError('The data the re-compressed pictures carry is not the source\'s.')
 
 
 def measure_join_offsets(host, parts, output, movies):

@@ -499,13 +499,19 @@ Built 1 December 2026, not reviewed, version unchanged. The trim player shows ho
 
 [Design](plans/exact-starts.md) 4.3 and 4.4, with "As built (P10 and P11)"
 
-Built 1 December 2026, not reviewed, version unchanged. An MKV join re-compresses the pictures from the chosen one to the next keyframe for suitable HEVC video and copies the rest. Every section is checked against its source before it is joined, and a section or join that fails starts at its keyframe. Pictures that carry data not yet copied (HDR10+, captions, Dolby Vision, HDR10 details on keyframes) start at the keyframe until P12. Tested on generated 320x180 clips only (8 and 10-bit, open groups of pictures, variable frame rate, rotated and mirrored, MP4, MOV and MKV sources, joined again, Stop during encoding at 1920x1080). Not done: playback, hardware players, real recordings, 4K, long runs, review.
+Built 1 December 2026, not reviewed, version unchanged. An MKV join re-compresses the pictures from the chosen one to the next keyframe for suitable HEVC video and copies the rest. Every section is checked against its source before it is joined, and a section or join that fails starts at its keyframe. Pictures that carry data that was not yet copied (HDR10+, captions, Dolby Vision, HDR10 details on keyframes) started at the keyframe until P12 (below). Tested on generated 320x180 clips only (8 and 10-bit, open groups of pictures, variable frame rate, rotated and mirrored, MP4, MOV and MKV sources, joined again, Stop during encoding at 1920x1080). Not done: playback, hardware players, real recordings, 4K, long runs, review.
 
 ### Exact starts: re-compression in MP4 and MOV, the method chain and the settings (#65, packages P11b and P11c, D-072)
 
 [Design](plans/exact-starts.md) 4.11 and 4.4, with "As built (P11b and P11c)"
 
 Built 1 December 2026, not reviewed, version unchanged. An MP4 or MOV join starts a section between keyframes by lossless re-compression for suitable HEVC (also with B-frames), up to 250 pictures and about 2 GB of room, and otherwise by a hidden lead-in, then the keyframe start. A failed cut, check or join gives way to the next method, up to three attempts. The new file is checked with FFmpeg and with Apple's decoder against the source's own pictures. Settings, Joining (Automatic, Prefer hidden lead-in, Prefer re-compression, Always keyframe; MKV: Automatic or Always keyframe) and a Start method menu for one section in the trim player. Tested on generated 320x180 clips (8 and 10-bit, MP4 and MOV, from MP4 and MKV sources, the chain under injected failures, Stop with a real signal) and the trim player's rules against the worker's. Not done: playback, 4K, long runs, HDR, real recordings, clicking through the new Swift, review. D-049 picture-shape settings are P32 and P33.
+
+### Exact starts: per-picture data is copied onto re-compressed pictures (#65, package P12, D-073)
+
+[Design](plans/exact-starts.md) 4.3.3, with "As built (P12)"
+
+Built 1 December 2026, not reviewed, version unchanged. A section that starts by re-compression now keeps what its source pictures carried: HDR10+, captions, time codes and other per-picture messages are copied unchanged, and the HDR, 3D and orientation messages the keyframe before sets are copied onto the first new picture. The copy is read back, and the finished section is compared again with a fresh reading of the source; anything not provably identical starts at the keyframe with the reason (a second video layer, data kept beside the picture by the container, a message that changes partway, unreadable data). Dolby Vision units are copied by the code but stay refused until #74 is settled. Tested on generated 320x180 clips in MKV, MP4 and MOV, with HDR10+ and Dolby Vision made by `hdr10plus_tool` and `dovi_tool` and read back by them. Not done: real HDR10+, Dolby Vision or HDR10 recordings, playback, 4K, long runs, review.
 
 ### Files that hide pictures (#151, package P09b, D-067, D-068)
 

@@ -335,7 +335,7 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(list(clips[0].parent.glob('.meedya-join-*')), [])
         return text
 
-    def test_pictures_that_carry_data_start_at_the_keyframe_and_say_so(self):
+    def test_pictures_that_carry_data_keep_it_and_start_exactly(self):
         base = self.folder / 'carried'
         base.mkdir()
         # Timing hints and a picture hash on every picture.
@@ -351,16 +351,12 @@ class JoinTests(unittest.TestCase):
         hdr = [make(base / f'hdr-{n}.mp4', n, 'yuv420p10le', extra=(
             ':colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:hdr10=1:repeat-headers=1:max-cll=1000,400:'
             'master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)')) for n in range(2)]
+        # The mastering display and light levels are copied onto the new pictures (P12), so the start is exact.
         text = sections_joined([(hdr[0], None, None), (hdr[1], 13, None)], base / 'hdr.mkv')
-        self.assertIn('the exact start could not be checked (The pictures to re-compress carry data that cannot yet be '
-                      'copied: ', text)
-        self.assertIn('HDR mastering display details', text)
-        self.assertIn('so it starts 12 frame(s) early, at keyframe 1.', text)
-        self.check(base / 'hdr.mkv', [(hdr[0], None, None), (hdr[1], 13, None)], text, 'yuv420p10le', exact=False)
-        # The join check says so before anything is made.
+        self.exact(text, 1)
+        self.check(base / 'hdr.mkv', [(hdr[0], None, None), (hdr[1], 13, None)], text, 'yuv420p10le')
         forecast = worker.forecast_start(hdr[1], worker.join_probe(hdr[1]), Fraction('0.48'), None, '.mkv', False)
-        self.assertEqual((forecast['method'], forecast['frames']), ('keyframe', 12))
-        self.assertIn('carry data that cannot be copied yet', forecast['message'])
+        self.assertEqual((forecast['method'], forecast['frames']), ('recompress', 13))
         # Timing hints and picture hashes describe only the old compressed pictures, so they do not stand in the way.
         output = base / 'hints.mkv'
         chosen = [(marked[0], None, None), (marked[1], 13, None)]

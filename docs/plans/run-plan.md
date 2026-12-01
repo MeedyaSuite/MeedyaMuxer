@@ -350,6 +350,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R4.
 - **After:** P11.
 - **Ships alone:** yes.
+- **State (1 December 2026):** built and on, not reviewed (R4); decision D-073. Tests in `tests/test_picture_metadata.py`; differences in exact-starts, "As built (P12)". Dolby Vision units are copied by the code but stay refused (`DOLBY_COPY`, notice F, #74). Not covered: real HDR10+, Dolby Vision or HDR10 recordings, a real second video layer, playback.
 
 **P13: space, progress, stop, records** (Haiku or Sonnet)
 - **Issues:** #65, #45.

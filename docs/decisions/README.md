@@ -115,3 +115,4 @@ machine-detectable:
 | [D-070](070-sound-that-plays-several-stretches.md) | 2026-12-01 | Sound that plays several stretches is copied as it is to MP4 and MOV, and refused for MKV and joins | in force |
 | [D-071](071-exact-starts-in-mkv-by-lossless-re-compression.md) | 2026-12-01 | MKV joins start HEVC sections exactly by lossless re-compression | in force |
 | [D-072](072-mp4-and-mov-recompress-hevc-starts-first.md) | 2026-12-01 | MP4 and MOV joins start HEVC sections by lossless re-compression first, then a hidden lead-in, then the keyframe | in force |
+| [D-073](073-per-picture-data-is-copied-onto-re-compressed-pictures.md) | 2026-12-01 | Re-compressed pictures keep the data their source pictures carry; Dolby Vision stays switched off | in force |

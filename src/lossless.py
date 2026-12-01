@@ -5,11 +5,13 @@
 
 An MKV cannot hide pictures, so a section that starts between keyframes has the pictures from the chosen
 one up to the next keyframe encoded again by x265 in its lossless mode. Every decoded picture must be
-identical to the source's. Until per-picture data can be copied across (step 7), a run whose pictures
-carry any is refused, and so is one whose keyframe sets something, such as HDR details, that the new
-pictures would not repeat.
+identical to the source's. The per-picture data of the source (HDR10+, captions, time codes and other messages)
+is then copied unchanged onto the new pictures, and the keyframe's lasting messages (HDR details, 3D, orientation)
+onto the first of them (part 4.3.3, package P12). Data that cannot be copied, such as a second video layer, still
+makes the run refuse, and Dolby Vision units are refused while DOLBY_COPY is off (#74).
 """
 from fractions import Fraction
+from hashlib import sha256
 import re
 import subprocess
 
@@ -17,6 +19,8 @@ import subprocess
 SKIPPED_SEI = {0, 1, 6, 129, 130, 132, 133}
 SEI_UNITS = {39, 40}
 DOLBY_UNITS = {62, 63}
+# Dolby Vision data (unit 62) can be copied, but stays refused until #74 is settled. The copy is tested with this on.
+DOLBY_COPY = False
 # Unit types 41 to 63 have no fixed meaning, so what they hold cannot be rebuilt.
 OTHER_UNITS = range(41, 64)
 # Messages on a keyframe that hold for every picture after it, up to the next one: frame packing (3D), display
@@ -98,10 +102,27 @@ def nal_units(data, length_size=4):
     raise ValueError('A video packet could not be read.')
 
 
-def sei_types(unit):
-    """The kinds of message in one SEI unit."""
-    body = unit[2:].replace(b'\x00\x00\x03', b'\x00\x00')
-    kinds, position = [], 0
+def _unescaped(unit):
+    """The body of a unit without its two header bytes and without emulation prevention bytes."""
+    return unit[2:].replace(b'\x00\x00\x03', b'\x00\x00')
+
+
+def _escaped(body):
+    """A unit's body with emulation prevention bytes put back."""
+    out, zeros = bytearray(), 0
+    for byte in body:
+        if zeros >= 2 and byte <= 3:
+            out.append(3)
+            zeros = 0
+        out.append(byte)
+        zeros = zeros + 1 if byte == 0 else 0
+    return bytes(out)
+
+
+def sei_messages(unit):
+    """[(kind, payload)] of the messages in one SEI unit, payloads as they are before emulation prevention."""
+    body = _unescaped(unit)
+    messages, position = [], 0
     # The unit ends with a single stop bit.
     while position < len(body) - 1:
         values = []
@@ -114,36 +135,94 @@ def sei_types(unit):
                 raise ValueError('A video message could not be read.')
             values.append(value + body[position])
             position += 1
-        kinds.append(values[0])
+        if position + values[1] > len(body) - 1:
+            raise ValueError('A video message could not be read.')
+        messages.append((values[0], body[position:position + values[1]]))
         position += values[1]
-    return kinds
+    if body[-1:] != b'\x80' or position != len(body) - 1:
+        raise ValueError('A video message could not be read.')
+    return messages
+
+
+def _number(value):
+    return b'\xff' * (value // 255) + bytes([value % 255])
+
+
+def sei_unit(kind, messages):
+    """A prefix (39) or suffix (40) unit holding these [(message kind, payload)], or None where there are none."""
+    if not messages:
+        return None
+    body = b''.join(_number(message) + _number(len(payload)) + payload for message, payload in messages)
+    return bytes([kind << 1, 1]) + _escaped(body + b'\x80')
+
+
+def sei_types(unit):
+    """The kinds of message in one SEI unit."""
+    return [kind for kind, _ in sei_messages(unit)]
 
 
 def _message(kind):
     return f'{SEI_NAMES.get(kind, "a video message")} (message type {kind})'
 
 
+def _kind(unit):
+    return (unit[0] >> 1) & 0x3f
+
+
 def carried_data(units):
-    """Names of per-picture data in one packet that a re-compressed picture would lose."""
+    """Names of per-picture data in one packet that a re-compressed picture would lose even after copying."""
     found = set()
     for unit in units:
-        kind = (unit[0] >> 1) & 0x3f
+        kind = _kind(unit)
         # A second layer, such as the other eye of spatial video, is not encoded again.
         if (unit[0] & 1) << 5 | unit[1] >> 3:
             found.add('a second video layer')
         elif kind in DOLBY_UNITS:
-            found.add('Dolby Vision data')
-        elif kind in SEI_UNITS:
-            found.update(_message(message) for message in sei_types(unit) if message not in SKIPPED_SEI)
+            if kind == 63 or not DOLBY_COPY:
+                found.add('Dolby Vision data')
         elif kind in OTHER_UNITS:
             found.add(f'data of an unknown kind (unit type {kind})')
+        elif kind in SEI_UNITS:
+            sei_messages(unit)
     return found
 
 
 def lasting_data(units):
-    """Names of what one keyframe sets for the pictures after it, which new pictures would not repeat."""
-    return {_message(message) for unit in units if (unit[0] >> 1) & 0x3f in SEI_UNITS
-            for message in sei_types(unit) if message in LASTING_SEI}
+    """Names of what one keyframe sets for the pictures after it."""
+    return {_message(kind) for unit in units if _kind(unit) in SEI_UNITS for kind, _ in sei_messages(unit)
+            if kind in LASTING_SEI}
+
+
+def copied_units(units):
+    """What a packet's picture carries that is copied onto its new picture, as [(place, unit)] in the source's order.
+
+    place is 'before' (prefix messages, which go in front of the picture) or 'after' (suffix messages and Dolby
+    Vision units). Messages that describe only the old compressed data are left out, and a unit is rebuilt only
+    where some of its messages are.
+    """
+    kept = []
+    for unit in units:
+        kind = _kind(unit)
+        if kind in SEI_UNITS:
+            messages = sei_messages(unit)
+            wanted = [item for item in messages if item[0] not in SKIPPED_SEI]
+            if wanted:
+                kept.append(('before' if kind == 39 else 'after',
+                             unit if len(wanted) == len(messages) else sei_unit(kind, wanted)))
+        elif kind == 62:
+            kept.append(('after', unit))
+    return kept
+
+
+def signature(units):
+    """What a picture carries, as comparable values: [(place, message kind, payload)] or ('rpu', hash), sorted."""
+    result = []
+    for place, unit in copied_units(units):
+        if _kind(unit) == 62:
+            result.append((place, 62, sha256(unit).hexdigest()))
+        else:
+            result.extend((place, kind, payload.hex()) for kind, payload in sei_messages(unit))
+    return sorted(result)
 
 
 def _packets(ffprobe, source, index, window):
@@ -160,35 +239,112 @@ def _packets(ffprobe, source, index, window):
                set(re.findall(r'^side_data_type=(.+)$', block, re.M)))
 
 
-def run_metadata(ffprobe, source, index, times, key_time, seek, frame):
-    """Per-picture data held by the source packets of the run."""
-    window = f'{float(max(seek, 0)):.6f}%{float(key_time + 8 * frame):.6f}'
-    found, seen = set(), 0
-    for time, data, side in _packets(ffprobe, source, index, window):
-        if not any(abs(time - wanted) <= frame / 4 for wanted in times):
-            continue
-        found |= carried_data(nal_units(data)) | {f'{kind} held by the container' for kind in side - PLAIN_SIDE_DATA}
-        seen += 1
-    if seen != len(times):
-        raise ValueError('The source packets for the planned pictures could not all be read.')
-    return found
+def read_source(ffprobe, source, index, times, key_time, first_key, frame):
+    """What the source's packets from the keyframe before the run to the keyframe after it carry (4.3.3 steps 1 to 4).
 
-
-def keyframe_metadata(ffprobe, source, index, key_time, frame):
-    """What the keyframe before the run sets for the pictures after it."""
+    Returns {'units': one list of units for each picture of the run, in time order, 'lasting': [(kind, payload)] of
+    the keyframe's lasting messages that the first picture does not carry itself, 'refused': names of data that
+    cannot be copied}.
+    """
     end = f'%{float(key_time + 8 * frame):.6f}'
     # Some containers, such as transport streams, cannot be entered accurately, so then read from the start.
-    for window in (f'{float(max(key_time - frame, 0)):.6f}{end}', end):
-        for time, data, _ in _packets(ffprobe, source, index, window):
-            if abs(time - key_time) <= frame / 4:
-                return lasting_data(nal_units(data))
-    raise ValueError('The keyframe before the planned pictures could not be read.')
+    for window in (f'{float(max(first_key - frame, 0)):.6f}{end}', end):
+        packets = list(_packets(ffprobe, source, index, window))
+        if any(abs(time - first_key) <= frame / 4 for time, _, _ in packets):
+            break
+    else:
+        raise ValueError('The keyframe before the planned pictures could not be read.')
+    refused, units, keyframe, others = set(), {}, None, []
+    for time, data, side in packets:
+        parts = nal_units(data)
+        if abs(time - first_key) <= frame / 4:
+            keyframe = parts
+        elif any(abs(time - wanted) <= frame / 4 for wanted in times):
+            units[min(times, key=lambda wanted: abs(time - wanted))] = parts
+            refused |= carried_data(parts)
+            refused |= {f'{kind} held by the container' for kind in side - PLAIN_SIDE_DATA}
+        elif first_key < time < key_time - frame / 4:
+            others.append(parts)
+    if keyframe is None or len(units) != len(times):
+        raise ValueError('The source packets for the planned pictures could not all be read.')
+    lasting = [(kind, payload) for unit in keyframe if _kind(unit) in SEI_UNITS
+               for kind, payload in sei_messages(unit) if kind in LASTING_SEI]
+    if any(lasting_data(parts) for parts in others):
+        refused.add('a message about the whole sequence that changes partway')
+    ordered = [units[time] for time in times]
+    own = {kind for unit in ordered[0] if _kind(unit) in SEI_UNITS for kind, _ in sei_messages(unit)}
+    return {'units': ordered, 'lasting': [item for item in lasting if item[0] not in own], 'refused': refused}
 
 
 def uncopied_data(ffprobe, source, index, times, key_time, first_key, frame):
-    """Everything that re-compressing these pictures would lose. first_key is the keyframe before them."""
-    return (run_metadata(ffprobe, source, index, times, key_time, times[0] - frame * 4, frame)
-            | keyframe_metadata(ffprobe, source, index, first_key, frame))
+    """Everything that re-compressing these pictures would lose even with the copy. first_key is the keyframe
+    before them."""
+    return read_source(ffprobe, source, index, times, key_time, first_key, frame)['refused']
+
+
+def stored_signatures(ffprobe, path, index, count):
+    """The signatures of the first count video packets of a finished file, in the order they are stored."""
+    return [signature(nal_units(data)) for _, data, _ in
+            _packets(ffprobe, path, index, f'%+#{count}')][:count]
+
+
+def _annex_b(data):
+    return [unit for unit in (part.rstrip(b'\x00') for part in re.split(rb'\x00\x00\x01', data)[1:]) if unit]
+
+
+def _by_picture(units):
+    """The units of an Annex B file, grouped by picture."""
+    pictures, seen = [], False
+    for unit in units:
+        kind = _kind(unit)
+        opens = kind in (32, 33, 34, 35, 39) or 41 <= kind <= 44 or 48 <= kind <= 55
+        if not pictures or (seen and (opens or kind < 32 and unit[2] & 0x80)):
+            pictures.append([])
+            seen = False
+        pictures[-1].append(unit)
+        seen = seen or kind < 32
+    return pictures
+
+
+def copy_picture_metadata(path, found):
+    """Rewrite the encoder's file so that each picture carries the source's data and none of the encoder's own.
+
+    Returns the units that were put in, for each picture in order, so that a second reading can compare.
+    """
+    pictures = _by_picture(_annex_b(path.read_bytes()))
+    if len(pictures) != len(found['units']):
+        raise ValueError('The re-compressed file does not hold the planned number of pictures.')
+    put, out = [], bytearray()
+    for number, (picture, units) in enumerate(zip(pictures, found['units'])):
+        copied = copied_units(units)
+        before = [unit for place, unit in copied if place == 'before']
+        if number == 0 and found['lasting']:
+            before.insert(0, sei_unit(39, found['lasting']))
+        after = [unit for place, unit in copied if place == 'after']
+        slices = [unit for unit in picture if _kind(unit) < 32]
+        first, last = picture.index(slices[0]), len(picture) - 1 - picture[::-1].index(slices[-1])
+        head = [unit for unit in picture[:first] if _kind(unit) not in SEI_UNITS]
+        rest = [unit for unit in picture[last + 1:] if _kind(unit) not in SEI_UNITS and _kind(unit) != 62]
+        put.append(before + after)
+        for unit in head + before + picture[first:last + 1] + after + rest:
+            out += b'\x00\x00\x00\x01' + unit
+    path.write_bytes(bytes(out))
+    return put
+
+
+def verify_copy(path, put):
+    """Read the file again: each picture must hold exactly the units that were put in and no other message."""
+    pictures = _by_picture(_annex_b(path.read_bytes()))
+    again = [[unit for unit in picture if _kind(unit) in SEI_UNITS or _kind(unit) == 62] for picture in pictures]
+    if again != put:
+        raise ValueError('The data copied onto the re-compressed pictures could not be read back as written.')
+
+
+def expected_signatures(found):
+    """What each picture of the run must carry, from the source: the signatures of 4.3.3 for each picture."""
+    result = [signature(units) for units in found['units']]
+    result[0] = sorted(result[0] + [('before', kind, payload.hex()) for kind, payload in found['lasting']])
+    return result
 
 
 def encode_lossless_run(ffmpeg, ffprobe, probe, source, video, plan, folder, frame, first_key):
@@ -205,9 +361,10 @@ def encode_lossless_run(ffmpeg, ffprobe, probe, source, video, plan, folder, fra
     # FFmpeg counts a seek from the file's start, and pictures are chosen by their own times.
     seek = times[0] - start - frame * 4
     seek = max(seek, Fraction(0))
-    if carried := uncopied_data(ffprobe, source, index, times, key_time, first_key, frame):
-        raise ValueError('The pictures to re-compress carry data that cannot yet be copied: '
-                         + ', '.join(sorted(carried)) + '.')
+    found = read_source(ffprobe, source, index, times, key_time, first_key, frame)
+    if found['refused']:
+        raise ValueError('The pictures to re-compress carry data that cannot be copied: '
+                         + ', '.join(sorted(found['refused'])) + '.')
     pixels = video['pix_fmt']
     try:
         wanted = reference_hashes(ffmpeg, source, index, pixels, times, key_time, seek, frame)
@@ -228,6 +385,8 @@ def encode_lossless_run(ffmpeg, ffprobe, probe, source, video, plan, folder, fra
     _run(_decode(ffmpeg, source, index, seek, _picture_filter(times, key_time, frame))
          + ['-frames:v', str(len(times)), '-c:v', 'libx265', '-preset', 'veryfast', '-pix_fmt', pixels,
             '-x265-params', options, '-f', 'hevc', str(run)])
+    put = copy_picture_metadata(run, found)
+    verify_copy(run, put)
     written = next(stream for stream in probe(run)['streams'] if stream['codec_type'] == 'video')
     for field in SAME:
         old, new = video.get(field), written.get(field)
