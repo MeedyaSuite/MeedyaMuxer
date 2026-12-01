@@ -480,12 +480,12 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R5.
 - **After:** DS1 (b) and (c), P12.
 - **Ships alone:** yes.
-- **State (1 December 2026):** diagnosed; NOT built, waiting on the owner (question in section 3). Dolby Vision half done by D-077 and D-078.
+- **State (1 December 2026):** diagnosed; NOT built. The owner question was answered from principles (D-084, section 3): nothing changes; the optional setting is #174. Dolby Vision half done by D-077 and D-078.
 - **Design (DS1 b, written 1 December 2026 by the builder after measuring):**
   - **Measured (FFmpeg 9.0.2, generated 320x180 HEVC, open group, 3 B-frames, a keyframe each second):** clip A (100 pictures) then clip B from its keyframe at picture 51, start method "keyframe", MKV and MP4. All 150 pictures are there and unchanged, but B's keyframe is shown after A's picture 98 and before 99, two places early. Cause: B's keyframe is a clean random access picture (CRA) with no end-of-sequence unit before it, so a decoder numbers it by the pictures before it in the file (its order number is lower than A's last two), and shows it first.
   - **The cure named earlier does not work here.** An end-of-sequence unit before the keyframe (what D-071 does for re-compressed starts) was inserted into the joined stream and decoded: FFmpeg then shows the keyframe in the right place, but A's last two pictures (still waiting to be shown) are thrown away, 148 pictures instead of 150. This is what the H.265 standard asks of a decoder (pictures not yet shown are dropped at such a keyframe). It is harmless in D-071 only because those runs have no reordering at their end.
   - **What would work without losing a picture:** start such a section by re-compression (D-072's first method), not at its keyframe, even when the asked start is a keyframe; the run starts a new sequence, and the A tail is complete before it. Cost: encoding time and different packets for the first second of that section; the pictures are identical.
-  - **Not built, waiting on the owner:** this is a trade between a one-picture glitch in FFmpeg-based players (Apple's players show the right order) and re-compressing a second of video for every such join. Recorded as a question in section 3, not decided here. Nothing in `src` changes for it.
+  - **Not built (answered from principles, D-084):** this was a trade between a one-picture glitch in FFmpeg-based players (Apple's players show the right order) and re-compressing a second of video for every such join. Decided: no by default, offered later as a setting off by default (#174). Nothing in `src` changes for it.
   - **Dolby Vision half of P20 (DS1 c, #74 item 4):** already done by D-077 and D-078: not reproducible with generated profile 8.1 and 5 clips; mixed clips are refused. No further change.
 
 **P21: MV-HEVC spatial and spherical joins into MOV and MP4**

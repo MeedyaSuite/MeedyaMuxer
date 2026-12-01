@@ -126,3 +126,5 @@ machine-detectable:
 | [D-081](081-apple-spatial-audio-copies-keep-languages-and-chapters.md) | 2026-12-01 | Apple spatial audio copies keep languages and chapters, and are checked | in force |
 | [D-082](082-joins-refuse-what-they-would-lose-without-saying.md) | 2026-12-01 | Joins refuse clips placed differently or holding two views, instead of losing it silently | in force |
 | [D-083](083-unspecified-colour-range-equals-limited-in-mp4-and-mov.md) | 2026-12-01 | An unspecified colour range equals limited range in MP4 and MOV | in force |
+| [D-084](084-open-group-mid-clip-join-start-is-not-re-compressed.md) | 2026-12-01 | A join section starting on a mid-clip keyframe of out-of-order video is not re-compressed by default | in force |
+| [D-085](085-trimmed-first-clip-keeps-recording-date-and-place-as-stated.md) | 2026-12-01 | A trimmed first clip keeps its recording date and place as the file states them | in force |
