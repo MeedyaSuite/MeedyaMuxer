@@ -531,5 +531,21 @@ class AppleHevcNameTests(unittest.TestCase):
         self.assertIsNone(worker.apple_hevc_tag(five))
 
 
+class TrackFlagTests(unittest.TestCase):
+    def movie(self, **flags):
+        return {'streams': [{'index': 0, 'codec_type': 'audio', 'codec_name': 'ac3', 'disposition': flags}]}
+
+    def test_flags_that_did_not_arrive_are_named(self):
+        lost = worker.plain_copy.lost_roles
+        before = self.movie(visual_impaired=1, descriptions=1, default=0)
+        self.assertEqual(lost(before, self.movie(visual_impaired=1), '.mkv'), [])
+        self.assertEqual(lost(before, self.movie(), '.mkv'), ['visual impaired flag on track 1'])
+
+    def test_every_track_has_its_flags_stated(self):
+        command = worker.plain_copy.command('ffmpeg', 'in.ts', 'out.mkv', self.movie(), '.mkv')
+        self.assertEqual(command[command.index('-disposition:0') + 1], '0')
+        self.assertIn('passthrough', command)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -214,13 +214,31 @@ def inventory(path):
     return found
 
 
+def program_tags(path):
+    """The names a transport stream gives its channel, when it holds exactly one."""
+    result = subprocess.run((_ffprobe(), '-v', 'error', '-show_entries', 'program_tags', '-of', 'json', str(path)),
+                            capture_output=True, text=True, check=True)
+    named = [program['tags'] for program in json.loads(result.stdout).get('programs', []) if program.get('tags')]
+    return named[0] if len(named) == 1 else {}
+
+
+def with_program_tags(command, source, extension):
+    """The FFmpeg command, also writing the channel's names as tags of the new file."""
+    tags = program_tags(source)
+    extra = [option for key, value in tags.items() for option in ('-metadata', f'{key}={value}')]
+    if extra and extension in EXACT_OUTPUTS:
+        # Without this, MP4 and MOV silently drop tags they have no standard place for.
+        extra += ['-movflags', '+use_metadata_tags']
+    return [*command[:-1], *extra, command[-1]]
+
+
 def text_tags(path):
     """Tags another kind of file reports, lower-cased: {name: {values}}."""
-    result = subprocess.run((_ffprobe(), '-v', 'error', '-show_entries', 'format_tags:stream_tags', '-of', 'json',
+    result = subprocess.run((_ffprobe(), '-v', 'error', '-show_entries', 'format_tags:stream_tags:program_tags', '-of', 'json',
                              str(path)), capture_output=True, text=True, check=True)
     data = json.loads(result.stdout)
     tags = {}
-    for group in [data.get('format', {})] + data.get('streams', []):
+    for group in [data.get('format', {})] + data.get('streams', []) + data.get('programs', []):
         for key, value in group.get('tags', {}).items():
             tags.setdefault(key.lower(), set()).add(value)
     return tags
@@ -292,9 +310,9 @@ def _trial_losses(source, extension):
     with tempfile.TemporaryDirectory(prefix='meedya-tags-') as folder:
         trial = Path(folder) / f'trial{extension}'
         maps = ('-map', '0:a') if extension in {'.m4a', '.mp3', '.ogg', '.flac'} else ('-map', '0:v?', '-map', '0:a?')
-        result = subprocess.run((_ffprobe().replace('ffprobe', 'ffmpeg'), '-v', 'error', '-nostdin', '-i',
-                                 str(source), *maps, '-t', '1', '-c', 'copy', '-map_metadata', '0', str(trial)),
-                                capture_output=True)
+        command = [_ffprobe().replace('ffprobe', 'ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source), *maps,
+                   '-t', '1', '-c', 'copy', '-map_metadata', '0', str(trial)]
+        result = subprocess.run(with_program_tags(command, source, extension), capture_output=True)
         return [] if result.returncode else _tag_losses(source, trial)
 
 

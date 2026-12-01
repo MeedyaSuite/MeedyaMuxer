@@ -701,3 +701,7 @@ D-043. Tested with generated H.264 clips turned 90°, 180°, 270° and mirrored:
 ## Re-check fixes (v0.19.3)
 
 Joined HEVC in MOV and MP4 is now named `hvc1` (Dolby Vision profile 5 excepted); before, Apple frameworks could not decode it although verification passed. Trimmed joins also work when the source's user data is read by FFmpeg as tags. Checked with generated phone-style clips: pictures matched the sources and an AVFoundation reader opened every output (it counted 81 samples for 80 pictures in the HEVC cases, unexplained). Verification still does not itself test Apple decoding.
+
+## Writing lost details back (v0.19.4)
+
+D-046. Plain copies write a transport stream's channel name and provider into MKV, MP4, MOV and M4A, state every track's flags, add the audio description characteristic in MOV and M4A, and name any flag that still did not arrive so it must be agreed. Checked with generated M2TS and VOB files. Open: files with several channels (their names are reported, not written), MP4 and MOV still mark a first track as default, and the other paths await the survey (#70).

@@ -111,6 +111,15 @@ class DetailTests(unittest.TestCase):
             self.assertIn(b'com.apple.quicktime.model', output.read_bytes())
             self.assertNotIn(b'FIRMWARE', output.read_bytes())
 
+    def test_channel_names_are_written_to_the_new_file(self):
+        with patch.object(details, 'program_tags', return_value={'service_name': 'One'}):
+            command = details.with_program_tags(['ffmpeg', '-f', 'mp4', 'out.mp4'], 'in.ts', '.mp4')
+            self.assertEqual(command, ['ffmpeg', '-f', 'mp4', '-metadata', 'service_name=One',
+                                       '-movflags', '+use_metadata_tags', 'out.mp4'])
+            self.assertNotIn('-movflags', details.with_program_tags(['ffmpeg', 'out.mkv'], 'in.ts', '.mkv'))
+        with patch.object(details, 'program_tags', return_value={}):
+            self.assertEqual(details.with_program_tags(['ffmpeg', 'out.mp4'], 'in.mkv', '.mp4'), ['ffmpeg', 'out.mp4'])
+
     def test_a_file_without_a_creation_date_has_none_to_lose(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder, 'a.mov')

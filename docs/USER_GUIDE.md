@@ -180,6 +180,10 @@ Audio can be saved to the formats below without re-encoding. Only suitable forma
 
 Many other types, such as WebM, MPEG, transport streams, AVI and WMV, can be copied into a container that holds their tracks. Save as MKV first if you want the other options.
 
+### Names and track flags
+
+When copying other file types, the app writes the channel name of a TV recording and each track's flags (such as audio description) into the new file. If something cannot be written in the chosen format, the app names it and asks before saving without it.
+
 ### Recordings from a phone or camera
 
 The device, lens, location, date and other recording details are kept for QuickTime-family files. If the format you chose cannot keep something, the app lists it and asks whether to switch format, continue without it, or cancel.

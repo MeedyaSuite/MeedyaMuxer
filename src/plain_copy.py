@@ -38,6 +38,10 @@ COMMON_FORM = {
     'aac': ('-bsf:a', 'aac_adtstoasc'),
 }
 TEXT_SUBTITLES = {'subrip', 'ass', 'ssa', 'mov_text', 'webvtt', 'text'}
+# Track flags that say what a track is for. In sound and subtitles, the last two mean the same thing.
+ROLES = ('default', 'dub', 'original', 'comment', 'lyrics', 'karaoke', 'forced', 'hearing_impaired',
+         'clean_effects', 'captions', 'visual_impaired', 'descriptions')
+DESCRIBED = {'visual_impaired', 'descriptions'}
 # Largest difference that is only rounding between container clocks, in seconds.
 TOLERANCE = Fraction(1, 10)
 
@@ -81,6 +85,18 @@ def plan(movie, extension):
     return tracks, subtitles, left_out
 
 
+def roles(stream):
+    held = {role for role in ROLES if stream.get('disposition', {}).get(role)}
+    return held - DESCRIBED | ({'visual_impaired'} if held & DESCRIBED else set())
+
+
+def lost_roles(before, after, extension):
+    """Track flags of the source that the output does not carry, in words."""
+    pairs = zip(plan(before, extension)[0], media_tracks(after))
+    return [f'{role.replace("_", " ")} flag on track {number}'
+            for number, (old, new) in enumerate(pairs, 1) for role in sorted(roles(old) - roles(new))]
+
+
 def command(ffmpeg, source, partial, movie, extension):
     muxer = CONTAINERS[extension][0]
     tracks, subtitles, _ = plan(movie, extension)
@@ -91,6 +107,12 @@ def command(ffmpeg, source, partial, movie, extension):
     arguments.extend(('-c', 'copy', '-map_metadata', '0', '-map_chapters', '0'))
     for position, (_, codec) in enumerate(subtitles):
         arguments.extend((f'-c:s:{position}', codec))
+    # State every track's flags, so that none is added or forgotten.
+    for number, stream in enumerate(tracks + [stream for stream, _ in subtitles]):
+        held = [role for role in ROLES if stream.get('disposition', {}).get(role)]
+        arguments.extend((f'-disposition:{number}', '+'.join(held) or '0'))
+    if extension == '.mkv':
+        arguments.extend(('-default_mode', 'passthrough'))
     if extension in {'.mp4', '.mov'}:
         arguments.extend(('-strict', 'experimental'))
         videos = [track for track in tracks if track['codec_type'] == 'video']

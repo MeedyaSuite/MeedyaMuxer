@@ -811,6 +811,14 @@ def read_mux_progress(lines, duration, hdr_share, update_progress, report_statis
             fields = {}
 
 
+# FFmpeg writes the audio description flag to MP4 but not to MOV or M4A, which get it as a track characteristic.
+def mark_described_audio(partial, tracks):
+    ids = {int(new['id'], 0) for old, new in zip(tracks, plain_copy.media_tracks(probe(partial)))
+           if old['codec_type'] == 'audio' and 'visual_impaired' in plain_copy.roles(old)}
+    if ids:
+        library.write_mp4_characteristics(partial, {library.AUDIO_DESCRIPTION_TAG: ids})
+
+
 # Find the bundled helper that copies audio with Apple's frameworks.
 def apple_audio_copy():
     helper = Path(__file__).resolve().parent.parent / 'MacOS' / 'AppleAudioCopy'
@@ -826,8 +834,8 @@ detail_approval = {'accepted': set(), 'confirm': None}
 
 
 # Put a recording's device, place, camera and date details back, and never drop one without agreement.
-def keep_recording_details(source, output, report):
-    if not recording_details.checked(source):
+def keep_recording_details(source, output, report, also_lost=()):
+    if not recording_details.checked(source) and not also_lost:
         return
     recording_details.use_ffprobe(tool('ffprobe'))
     try:
@@ -837,6 +845,7 @@ def keep_recording_details(source, output, report):
         LOG.warning('Recording details could not be read.', exc_info=True)
         lost = [UNREADABLE_DETAILS]
         report(f'Recording details could not be checked: {error}')
+    lost = [*lost, *also_lost]
     unapproved = [name for name in lost if name not in detail_approval['accepted']]
     if unapproved and not (detail_approval['confirm'] and detail_approval['confirm'](unapproved)):
         raise RuntimeError(f'This output would not keep: {", ".join(unapproved)}. Nothing was saved. Choose MOV '
@@ -967,8 +976,13 @@ def copy_plain(source, destination, report, update_progress=None):
                    'when it declares none. Check the speed of the result.')
         partial = Path(stage, f'copy{extension}')
         report('Copying every track without re-encoding…')
-        run(*plain_copy.command(tool('ffmpeg'), origin, partial, working, extension))
-        keep_recording_details(source, partial, report)
+        recording_details.use_ffprobe(tool('ffprobe'))
+        run(*recording_details.with_program_tags(
+            plain_copy.command(tool('ffmpeg'), origin, partial, working, extension), source, extension))
+        if extension == '.mov':
+            mark_described_audio(partial, tracks)
+        keep_recording_details(source, partial, report,
+                               plain_copy.lost_roles(working, probe(partial), extension))
         if update_progress:
             update_progress(0.6)
         report('Verifying every track…')
@@ -1004,8 +1018,16 @@ def export_audio(source, destination, report, update_progress=None):
             run(apple_audio_copy(), 'copy', str(source), str(partial), 'audio')
             run(apple_audio_copy(), 'decode', str(partial))
         else:
-            run(*audio_export.command(tool('ffmpeg'), source, partial, before, extension))
-        keep_recording_details(source, partial, report)
+            recording_details.use_ffprobe(tool('ffprobe'))
+            run(*recording_details.with_program_tags(
+                audio_export.command(tool('ffmpeg'), source, partial, before, extension), source, extension))
+        if extension == '.m4a' and not spatial:
+            mark_described_audio(partial, kept)
+        written_roles = plain_copy.media_tracks(probe(partial))
+        keep_recording_details(source, partial, report, [
+            f'{role.replace("_", " ")} flag on audio track {number}'
+            for number, (old, new) in enumerate(zip(kept, written_roles), 1)
+            for role in sorted(plain_copy.roles(old) - plain_copy.roles(new) - {'default'})])
         if update_progress:
             update_progress(0.7)
         report('Verifying the copied audio…')

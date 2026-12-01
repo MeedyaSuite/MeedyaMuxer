@@ -156,8 +156,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>MeedyaMuxer</string>
     <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>61</string>
-    <key>CFBundleShortVersionString</key><string>0.19.3</string>
+    <key>CFBundleVersion</key><string>62</string>
+    <key>CFBundleShortVersionString</key><string>0.19.4</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>CFBundleDocumentTypes</key>
     <array>
