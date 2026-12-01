@@ -119,6 +119,11 @@ class TrimTests(unittest.TestCase):
         self.assertGreaterEqual(end, Fraction('0.3'))
         self.assertIn(8, kept[0])
 
+    def test_end_is_exact_without_reordered_pictures(self):
+        pictures = [packet(Fraction(n, 25), key=n % 5 == 0) for n in range(15)]
+        kept, start, end = worker.plan_clip_trim({0: pictures}, 0, Fraction(5, 25), Fraction(8, 25))
+        self.assertEqual((kept[0], start, end), ([5, 6, 7], Fraction(5, 25), Fraction(8, 25)))
+
     def test_refuses_to_cut_through_a_subtitle(self):
         packets = dict(self.packets(), **{})
         packets[2] = [packet('0.1', '0.1')]

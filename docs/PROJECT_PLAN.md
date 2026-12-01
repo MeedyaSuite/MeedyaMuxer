@@ -495,6 +495,12 @@ Built 30 November 2026. On generated MPEG-2, H.264 and HEVC (open GOP) clips, a 
 
 Opus review of builds 48–52: Joining to MKV dropped whole-file details unasked; text details of other inputs were never checked; numeric details blocked MP4 and MOV remuxes; track details could move between tracks; the player showed wrong pictures for files with hidden lead-ins and took keys meant for other windows. Fixed, with one regression found and fixed while verifying (M4A from recordings failed on an uncopied timed track). A second keyed metadata box garbles tag reading, so a copy now keeps exactly one. Next: independent review of these fixes, then the owner's trial.
 
+### Frame-accurate section ends (v0.17.0)
+
+[#34](https://github.com/MeedyaSuite/MacRemuxHelper/issues/34) · Decision D-036 · 1 December 2026
+
+Ends are cut after the first stored picture where everything kept is shown before everything left out. On generated clips, a join of sections without B-frames matched the chosen frames picture for picture; B-frame H.264 and MPEG-2 kept 1 and 5 extra frames. Starts still need a keyframe. Open: re-encoding boundary pictures (needs a decision against D-002); staging uses up to four times the section sizes and could release intermediate files sooner.
+
 ## Publish locally built GitHub releases
 
 Use a separate local archive build to preserve the FDK-enabled developer build. Version 0.5.0 marks the Joining workflow. Build with `./BuildApp.command --release`, verify the extracted signature and version, exercise the worker and AAC availability check, then publish the matching version from the approved pushed commit. The archive uses external FFmpeg and excludes the local FDK-enabled binary. See the [release instructions](../README.md#build-and-publish-a-github-release).

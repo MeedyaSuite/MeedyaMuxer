@@ -78,3 +78,4 @@ machine-detectable:
 | [D-033](033-accept-variant-containers.md) | 2026-11-30 | Further video and audio file types are accepted | in force |
 | [D-034](034-trim-player-for-joining.md) | 2026-11-30 | Joining has a player for choosing start and end | in force |
 | [D-035](035-a-file-may-repeat-but-not-in-a-row.md) | 2026-11-30 | A file may be joined more than once, but not twice in a row | in force |
+| [D-036](036-ends-are-cut-at-the-frame-where-possible.md) | 2026-12-01 | Join sections end at the chosen frame where the video allows | in force |

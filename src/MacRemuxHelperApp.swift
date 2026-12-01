@@ -3636,7 +3636,7 @@ struct MacRemuxHelperApp: App {
             Text("Blank uses the very start and very end of a clip. "
                  + (workflow.joinUnit == "frames" ? "Frames count from 1, and the end frame is included. "
                                                   : "Enter seconds, mm:ss or hh:mm:ss, to the millisecond. ")
-                 + "Cuts move outwards to the nearest video keyframe so video is never re-encoded. "
+                 + "Video is never re-encoded: a start moves back to a keyframe, and an end is exact where the video allows. "
                  + "Drag clips to change their order.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {

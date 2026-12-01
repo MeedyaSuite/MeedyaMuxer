@@ -7219,15 +7219,18 @@ def plan_clip_trim(packets, video_index, start, end, subtitles=()):
         first = earlier[-1] if earlier else keys[0]
     stop = len(video)
     if end is not None:
-        # Pictures stored after a keyframe can be shown before it, so measure what the section would hold.
-        covered, position = None, first
-        for key in (i for i in keys if i > first):
-            for packet in video[position:key]:
-                shown = packet['pts'] + packet['duration']
-                covered = shown if covered is None else max(covered, shown)
-            position = key
-            if covered >= origin + end - Fraction(1, 1000):
-                stop = key
+        # A section may stop after any stored picture where everything kept is shown before everything left
+        # out. Without reordered pictures that is every picture, so the cut is exact.
+        later = [None] * (len(video) + 1)
+        for position in range(len(video) - 1, -1, -1):
+            pts = video[position]['pts']
+            later[position] = pts if later[position + 1] is None else min(pts, later[position + 1])
+        covered = None
+        for position in range(first, len(video) - 1):
+            shown = video[position]['pts'] + video[position]['duration']
+            covered = shown if covered is None else max(covered, shown)
+            if covered >= origin + end - Fraction(1, 1000) and later[position + 1] >= covered - Fraction(2, 1000):
+                stop = position + 1
                 break
     begin = video[first]['pts'] if first != keys[0] else None
     # Pictures shown before the first keyframe depend on frames that are being removed.
@@ -7319,7 +7322,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None):
         packets, video_index, start, end,
         {track['index'] for track in tracks if track['codec_type'] == 'subtitle'})
     progress(f'{source.name}: using {clip_time_label(from_time)} to {clip_time_label(until)} '
-             '(cuts move outwards to the nearest video keyframes).')
+             '(a start moves back to a keyframe; an end is exact where the video allows).')
     if any(track['codec_type'] == 'audio' and not kept[track['index']] for track in tracks):
         raise ValueError(f'{source.name} has no audio in the chosen section.')
     zero = min(p['pts'] for p in packets[video_index]) + from_time

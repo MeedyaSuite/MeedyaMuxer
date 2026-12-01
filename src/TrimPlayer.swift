@@ -85,20 +85,28 @@ struct ClipTimeline {
         return (keys.last?.time ?? origin) - origin
     }
 
-    /// Where the kept section really ends: before the first keyframe by which the chosen end is covered.
+    /// Where the kept section really ends: after the first stored picture by which the chosen end is covered
+    /// and everything left out is shown later. Without reordered pictures that is exactly the chosen end.
     func cutEnd(_ end: Double?, start: Double?) -> Double {
         guard let end else { return length }
         let begin = cutStart(start)
         guard let first = storedOrder.firstIndex(where: { $0.key && abs($0.time - origin - begin) < 0.0005 })
             ?? storedOrder.firstIndex(where: { $0.key }) else { return length }
+        var later = [Double](repeating: .infinity, count: storedOrder.count + 1)
+        for position in storedOrder.indices.reversed() {
+            later[position] = min(storedOrder[position].time, later[position + 1])
+        }
         var covered = -Double.infinity
-        var position = first
-        for key in storedOrder.indices where key > first && storedOrder[key].key {
-            for picture in storedOrder[position..<key] { covered = max(covered, picture.time + picture.duration) }
-            position = key
-            if covered >= origin + end - 0.001 { return covered - origin }
+        for position in first..<max(storedOrder.count - 1, first) {
+            covered = max(covered, storedOrder[position].time + storedOrder[position].duration)
+            if covered >= origin + end - 0.001 && later[position + 1] >= covered - 0.002 { return covered - origin }
         }
         return length
+    }
+
+    /// The first keyframe after a frame, if there is one.
+    func nextKeyframe(after frame: Int) -> Int? {
+        (frame + 1..<max(count, frame + 1)).first { pictures[$0].key }
     }
 
     static func label(_ seconds: Double) -> String {
@@ -603,6 +611,40 @@ struct TrimPlayerView: View {
         }
     }
 
+    /// What the join will really keep, as frames and times, with a way to make an inexact start exact.
+    @ViewBuilder
+    private func cutSummary(_ timeline: ClipTimeline, start: Double?, end: Double?) -> some View {
+        let from = timeline.cutStart(start), to = timeline.cutEnd(end, start: start)
+        let first = timeline.frame(atOrBefore: from), last = timeline.frame(atOrBefore: to - 0.001)
+        let wanted = start.map { timeline.frame(atOrBefore: $0) } ?? 0
+        let wantedLast = end.map { timeline.frame(atOrBefore: $0 - 0.001) } ?? timeline.count - 1
+        Text("The join will keep frames \(first + 1) to \(last + 1) (\(ClipTimeline.label(from)) to "
+             + "\(ClipTimeline.label(to))).")
+            .monospacedDigit()
+        if first == wanted && last == wantedLast {
+            Text("Exactly the frames you chose, without re-encoding.").font(.caption).foregroundStyle(.secondary)
+        } else {
+            if first != wanted {
+                HStack {
+                    Text("A section can only start on a keyframe, so it starts \(wanted - first) frame(s) early.")
+                        .font(.caption).foregroundStyle(.orange)
+                    if let next = timeline.nextKeyframe(after: wanted) {
+                        Button("Start at Frame \(next + 1) Instead") {
+                            apply(selected, unit == "frames" ? String(next + 1)
+                                  : ClipTimeline.label(timeline.time(of: next)), nil)
+                            model.show(next)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+            if last != wantedLast {
+                Text("This video stores pictures out of order here, so the end is \(last - wantedLast) frame(s) later.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
     @ViewBuilder
     private func controls(_ timeline: ClipTimeline) -> some View {
         let chosen = values(selected)
@@ -655,11 +697,7 @@ struct TrimPlayerView: View {
             if let start, let end, end <= start {
                 Text("The end must be after the start.").foregroundStyle(.red)
             } else {
-                Text("The join will keep \(ClipTimeline.label(timeline.cutStart(start))) to "
-                     + "\(ClipTimeline.label(timeline.cutEnd(end, start: start))). Video is never re-encoded, so cuts "
-                     + "move outwards to keyframes. Choose a keyframe (up and down arrows) for an exact cut.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                cutSummary(timeline, start: start, end: end)
             }
             Text("Keys: Space play · ← → one frame · Shift ten frames · Option one second · ↑ ↓ keyframes · "
                  + "Home and End · I start · O end")
