@@ -477,6 +477,12 @@ Built 1 December 2026, not reviewed, version unchanged (D-055). An AC-3 join int
 
 Built 1 December 2026, not reviewed, version unchanged. Replaces the aligned sound edits, the plain-export fallback and the AC-3 drift rule described in the two sections above and below. Sound is not cut at joins; each section's pictures start where its own sound plays and the picture before is held (at most 0.1 s); video decode times are rebuilt to one decode delay; MP3, E-AC-3, DTS and PCM are accepted; a failed check publishes nothing. Measured on generated clips: pictures and sound within 0.35 ms in AVFoundation, FFmpeg by timestamps and FFmpeg as one run, except a longer second AAC track (notice J). Differences from the design and limits: exact-starts 4.12, "As built". Not done: playback, QuickTime Player, VLC, IINA, real recordings, review.
 
+### Exact starts: join check, forecast and guard (#65, package P06)
+
+[Design](plans/exact-starts.md) 2 and 4.3.6
+
+Built 1 December 2026, not reviewed, version unchanged. The join check reports where each chosen start will fall, reading the first 64 pictures and a window of 30 seconds either side (120 if no keyframe follows), not the whole file. No start between keyframes is exact yet, and the messages say so. The Run Log says how early each section starts. Tested on generated H.264 clips. The app does not show the new check results yet.
+
 ### Sound that ends just before the pictures (#142, D-063)
 
 Built 1 December 2026, not reviewed, version unchanged. A section whose sound runs out less than one picture before its pictures ends its last picture that much early, instead of refusing the join. Measured on generated clips (AC-3 at 29.97, E-AC-3 at 23.976, DTS at 59.94 pictures a second, three whole clips): pictures at the planned times and sound within 2 samples in AVFoundation (not measured for DTS) and within 1 ms in FFmpeg by timestamps and as one run. Whole PCM clips still stop at export (#118). Not done: playback, real recordings, review.

@@ -1,14 +1,22 @@
 # Exercise the rules that choose how a section starts.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
-"""Regression tests for exact-start rules. No media tools needed."""
+"""Regression tests for exact-start rules. Most need no media tools; the join check tests use generated clips and
+are skipped without FFmpeg with x265.
+"""
 from fractions import Fraction
+import io
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import exact_starts as rules
+import media_fixtures as media
 import remux_helper as worker
 
 # Forty pictures at 25 a second with a keyframe every tenth, shown in stored order.
@@ -83,6 +91,183 @@ class MethodTests(unittest.TestCase):
     def test_a_video_without_keyframes_is_refused(self):
         with self.assertRaises(ValueError):
             rules.choose_start_method(HEVC, '.mkv', [dict(p, key=False) for p in PACKETS], 1, None)
+
+
+# How a start at frame 17 begins, in the rules' own terms (docs/plans/exact-starts.md 4.1). The app's Swift copy of
+# the rules is checked against these rows. Each is (codec, pixel format, output, flags, method).
+EXACT_START_CASES = (
+    ('h264', 'yuv420p', '.mp4', {}, 'lead-in'),
+    ('h264', 'yuv420p', '.mov', {}, 'lead-in'),
+    ('h264', 'yuv420p', '.mp4', {'has_b_frames': 2}, 'keyframe'),
+    ('h264', 'yuv420p', '.mkv', {}, 'keyframe'),
+    ('hevc', 'yuv420p', '.mp4', {'has_b_frames': 2}, 'lead-in'),
+    ('hevc', 'yuv422p10le', '.mov', {}, 'lead-in'),
+    ('hevc', 'yuv420p', '.mkv', {}, 'recompress'),
+    ('hevc', 'yuv420p10le', '.mkv', {}, 'recompress'),
+    ('hevc', 'yuv420p12le', '.mkv', {}, 'keyframe'),
+    ('hevc', 'yuv420p', '.mkv', {'field_order': 'tt'}, 'keyframe'),
+    ('hevc', 'yuv420p', '.mkv', {'reordered': True}, 'keyframe'),
+    ('hevc', 'yuv420p', '.mp4', {'reordered': True}, 'lead-in'),
+    ('hevc', 'yuv420p', '.mkv', {'encoder': False}, 'keyframe'),
+    ('hevc', 'yuv420p', '.mkv', {'appender': False}, 'keyframe'),
+    ('hevc', 'yuv420p', '.mkv', {'dolby': {'dv_profile': 8}}, 'keyframe'),
+    ('hevc', 'yuv420p', '.mp4', {'dolby': {'dv_profile': 8}}, 'keyframe'),
+    ('mpeg2video', 'yuv420p', '.mp4', {}, 'keyframe'),
+    ('mpeg2video', 'yuv420p', '.mkv', {}, 'keyframe'),
+)
+
+
+class TableTests(unittest.TestCase):
+    def test_every_row_of_the_method_table(self):
+        job = {'reordered', 'encoder', 'appender', 'dolby'}
+        for codec, pixels, extension, flags, method in EXACT_START_CASES:
+            with self.subTest(codec=codec, pixels=pixels, extension=extension, flags=flags):
+                video = {'codec_name': codec, 'pix_fmt': pixels,
+                         **{key: value for key, value in flags.items() if key not in job}}
+                choice = choose(video, extension, 17, **{key: value for key, value in flags.items() if key in job})
+                self.assertEqual(choice['method'], method)
+
+    def test_no_exact_method_is_built_so_every_row_starts_at_the_keyframe_and_says_so(self):
+        self.assertEqual(rules.BUILT, frozenset())
+        for codec, pixels, extension, flags, _ in EXACT_START_CASES:
+            with self.subTest(codec=codec, extension=extension, flags=flags):
+                job = {key: value for key, value in flags.items()
+                       if key in {'reordered', 'encoder', 'appender', 'dolby'}}
+                video = {'codec_name': codec, 'pix_fmt': pixels,
+                         **{key: value for key, value in flags.items() if key not in job}}
+                made = rules.as_built(choose(video, extension, 17, **job))
+                self.assertEqual((made['method'], made['frames']), ('keyframe', 6))
+                self.assertIn('6 frame(s) early, at keyframe 11.', made['message'])
+                for promise in ('Choose MP4', 'choose MP4', 'are available', 'Set Up Tools'):
+                    self.assertNotIn(promise, made['message'])
+
+    def test_reasons_that_still_hold_are_kept(self):
+        made = rules.as_built(choose(HEVC, '.mkv', 17, reordered=True))
+        self.assertEqual(made['notice'], 'G')
+        self.assertIn('paired in a different order', made['message'])
+        made = rules.as_built(choose(HEVC, '.mp4', 17))
+        self.assertEqual(made['message'], 'Frame 17 is not a keyframe, so this section starts 6 frame(s) early, at '
+                         'keyframe 11. Starting on a frame between keyframes is not available yet.')
+
+    def test_a_start_on_a_keyframe_stays_a_copy(self):
+        self.assertEqual(rules.as_built(choose(HEVC, '.mp4', 21))['method'], 'copy')
+
+    def test_a_part_of_a_table_is_numbered_from_the_whole_video(self):
+        choice = choose(HEVC, '.mp4', 17, first_frame=100)
+        self.assertEqual((choice['wanted'], choice['first_key']), (16, 10))
+        self.assertIn('Frame 117 is not a keyframe', rules.as_built(choice, 100)['message'])
+        self.assertIn('at keyframe 111.', rules.as_built(choice, 100)['message'])
+        self.assertIn('Frame 117', choose(H264, '.mkv', 17, first_frame=100)['message'])
+
+
+class GuardTests(unittest.TestCase):
+    def test_ffmpeg_never_joins_a_recompressed_start(self):
+        worker.refuse_ffmpeg_join(['keyframe', 'copy', 'lead-in'])
+        with self.assertRaisesRegex(worker.ExactJoinFailed, 'cannot be joined by FFmpeg'):
+            worker.refuse_ffmpeg_join(['keyframe', 'recompress'])
+
+    def movies(self, second):
+        def movie(codecs):
+            return {'streams': [{'index': index, 'codec_type': 'video' if codec == 'hevc' else 'audio',
+                                 'codec_name': codec} for index, codec in enumerate(codecs)]}
+        return [movie(['hevc', 'aac', 'ac3']), movie(second)], [Path('a.mkv'), Path('b.mkv')]
+
+    def test_the_forecast_finds_tracks_that_pairing_will_reorder(self):
+        movies, sources = self.movies(['hevc', 'ac3', 'aac'])
+        before = [track['index'] for track in movies[1]['streams']]
+        self.assertTrue(worker.forecast_reordered(movies, sources))
+        self.assertEqual([track['index'] for track in movies[1]['streams']], before)
+        # A pairing the user chose is written into the staged files in order.
+        self.assertFalse(worker.forecast_reordered(movies, sources, layout=[]))
+
+    def test_the_forecast_is_no_when_order_matches_or_tracks_cannot_be_matched(self):
+        for second in (['hevc', 'aac', 'ac3'], ['hevc', 'aac', 'dts'], ['hevc', 'aac']):
+            with self.subTest(second=second):
+                self.assertFalse(worker.forecast_reordered(*self.movies(second)))
+
+
+@unittest.skipUnless(media.has_encoder('libx265') and media.FFMPEG, 'needs FFmpeg with x265')
+class JoinCheckStartTests(unittest.TestCase):
+    """The join check says where each start will fall, reading only the pictures around it."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        # A hundred seconds with a keyframe every two, and ninety with one every forty.
+        cls.often = cls.make('often.mp4', 100, 20)
+        cls.seldom = cls.make('seldom.mp4', 90, 400)
+
+    @classmethod
+    def make(cls, name, seconds, gop):
+        path = cls.folder / name
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
+                  f'testsrc2=s=160x90:r=10:d={seconds}', '-c:v', 'libx264', '-bf', 0, '-g', gop, '-keyint_min', gop,
+                  '-sc_threshold', 0, '-pix_fmt', 'yuv420p', path)
+        return path
+
+    def check(self, trims, sources=None):
+        sources = sources or [self.often, self.seldom]
+        job = {'sources': list(map(str, sources)), 'destination': str(self.folder / 'out.mp4'), 'trims': trims}
+        real, commands = worker.run, []
+
+        def seen(*command):
+            commands.append(command)
+            return real(*command)
+
+        with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
+                patch.object(worker, 'close_run_log'), patch.object(worker, 'run', seen), \
+                patch.object(worker, 'read_clip_packets', side_effect=AssertionError('the whole file was read')), \
+                patch.object(worker, 'scan_join_packets', side_effect=AssertionError('the whole file was read')), \
+                patch('sys.stdout', new_callable=io.StringIO) as printed:
+            worker.run_join_check(job)
+        line = next(line for line in printed.getvalue().splitlines() if line.startswith('MEEDYA_JOIN_CHECK='))
+        reads = [command for command in commands if any('packet=' in str(part) for part in command)]
+        return json.loads(line.split('=', 1)[1])['starts'], reads
+
+    def intervals(self, reads, source):
+        self.assertTrue(all('-read_intervals' in command for command in reads), reads)
+        return [command[command.index('-read_intervals') + 1] for command in reads if command[-1] == str(source)]
+
+    def test_only_the_window_around_each_start_is_read(self):
+        starts, reads = self.check([{'start': '71.5', 'end': '80'}, {}])
+        self.assertEqual(starts, [{'clip': 0, 'frame': 716, 'method': 'keyframe', 'frames': 15, 'extraBytes': 0,
+                                   'message': 'About frame 716 is not a keyframe, so this section starts 15 frame(s) '
+                                   'early, at keyframe 701. Starting on a frame between keyframes is not available '
+                                   'yet.'}])
+        first, window = self.intervals(reads, self.often.resolve())
+        self.assertEqual((first, window), ('%+#64', '41.500000%101.500000'))
+        self.assertEqual(self.intervals(reads, self.seldom.resolve()), [])
+        # The window held fewer pictures than the clip.
+        self.assertLess(len(worker.window_packets(self.often, 0, window)), 700)
+
+    def test_the_window_widens_once_when_no_keyframe_follows(self):
+        starts, reads = self.check([{}, {'start': '451', 'unit': 'frames'}])
+        self.assertEqual((starts[0]['clip'], starts[0]['frame'], starts[0]['frames']), (1, 451, 50))
+        self.assertEqual(self.intervals(reads, self.seldom.resolve()),
+                         ['%+#64', '15.000000%75.000000', '0.000000%165.000000'])
+
+    def test_a_start_on_a_keyframe_is_a_copy_without_a_message(self):
+        starts, _ = self.check([{'start': '70'}, {}])
+        self.assertEqual((starts[0]['method'], starts[0]['frames'], starts[0]['message']), ('copy', 0, ''))
+
+    def test_a_start_past_the_end_does_not_stop_the_check(self):
+        starts, _ = self.check([{'start': '500'}, {}])
+        self.assertIsNone(starts[0]['method'])
+        self.assertIn('could not be read in advance', starts[0]['message'])
+
+
+class EarlyStartLineTests(unittest.TestCase):
+    """The join's own words, from every picture of the clip."""
+
+    def test_says_how_early_a_section_starts(self):
+        self.assertEqual(worker.early_start_line(PACKETS, Fraction(16, 25), Fraction(2, 5)),
+                         'frame 17 is not a keyframe, so this section starts 6 frame(s) early, at keyframe 11.')
+
+    def test_says_nothing_when_it_starts_where_asked(self):
+        for start, begins in ((None, 0), (Fraction(2, 5), Fraction(2, 5))):
+            self.assertIsNone(worker.early_start_line(PACKETS, start, begins))
 
 
 class PlanTests(unittest.TestCase):

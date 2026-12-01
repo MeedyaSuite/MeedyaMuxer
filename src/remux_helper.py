@@ -7818,6 +7818,20 @@ def stale_statistic_options(tracks):
             for option in (f'-metadata:s:{number}', f'{key}=')]
 
 
+# Say how many pictures before the chosen one a section starts, or nothing when it starts on it. start is the time
+# asked for and from_time where the copied pictures begin, both counted from the first picture.
+def early_start_line(video, start, from_time):
+    if not start:
+        return None
+    shown = sorted(packet['pts'] for packet in video)
+    wanted = sum(pts <= shown[0] + start + exact_starts.SLACK for pts in shown)
+    first = sum(pts <= shown[0] + from_time for pts in shown)
+    if wanted <= first:
+        return None
+    return (f'frame {wanted} is not a keyframe, so this section starts {wanted - first} frame(s) early, at '
+            f'keyframe {first}.')
+
+
 # Write the chosen section of one clip to a staged MKV without re-encoding.
 def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=False, first_section=False,
                    joined=True):
@@ -7852,6 +7866,8 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         primed, led, quicktime, first_section)
     progress(f'{source.name}: using {clip_time_label(from_time)} to {clip_time_label(until)} '
              '(a start moves back to a keyframe; an end is exact where the video allows).')
+    if line := early_start_line(packets[video_index], start, from_time):
+        progress(f'{source.name}: {line}')
     if any(track['codec_type'] == 'audio' and not kept[track['index']] for track in tracks):
         raise ValueError(f'{source.name} has no audio in the chosen section.')
     zero = min(p['pts'] for p in packets[video_index]) + from_time
@@ -8748,7 +8764,7 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
 
 
 # Match tracks across clips even if their container order is different.
-def align_join_tracks(source, movie, baseline):
+def align_join_tracks(source, movie, baseline, quiet=False):
     tracks = movie['streams']
     signatures = [join_track_signature(track) for track in tracks]
     if signatures == baseline:
@@ -8773,7 +8789,8 @@ def align_join_tracks(source, movie, baseline):
         aligned.append(matches[0])
     if len({track['index'] for track in aligned}) != len(tracks):
         raise ValueError(f'{source.name} does not have a one-to-one match to the first clip’s tracks.')
-    progress(f'{source.name}: matching equivalent tracks to the first clip’s order.')
+    if not quiet:
+        progress(f'{source.name}: matching equivalent tracks to the first clip’s order.')
     return dict(movie, streams=aligned)
 
 
@@ -10171,6 +10188,114 @@ def check_clip_order(sources):
                              'clip between them, or remove one.')
 
 
+class ExactJoinFailed(RuntimeError):
+    """A join with a re-compressed start that could not be made or checked (docs/plans/exact-starts.md 4.3.6)."""
+
+
+# FFmpeg's joining scrambles the picture order of B-frame parts after a re-compressed start, so such a join never
+# reaches it. This is a real check, not an assertion, which Python can leave out.
+def refuse_ffmpeg_join(used_methods):
+    if exact_starts.RECOMPRESS in used_methods:
+        raise ExactJoinFailed('A section that starts with re-compressed pictures cannot be joined by FFmpeg '
+                              '(docs/plans/exact-starts.md 4.3.6).')
+
+
+# Whether FFmpeg can re-compress HEVC, which an exact start in MKV needs.
+@lru_cache(maxsize=None)
+def has_libx265():
+    return ' libx265 ' in run(tool('ffmpeg'), '-v', 'error', '-hide_banner', '-encoders')
+
+
+# Whether pairing tracks will give some clip's tracks another order than its file has, which only FFmpeg's joining
+# handles. Worked out before the cuts, from the clips' own probes. A chosen pairing writes its order into the
+# staged files, and tracks that cannot be matched stop the join later, so neither counts.
+def forecast_reordered(movies, sources, layout=None):
+    if layout is not None:
+        return False
+    baseline = [join_track_signature(track) for track in movies[0]['streams']]
+    try:
+        for source, movie in zip(sources, movies):
+            order = [track['index'] for track in
+                     align_join_tracks(source, deepcopy(movie), baseline, quiet=True)['streams']]
+            if order != sorted(order):
+                return True
+    except ValueError:
+        return False
+    return False
+
+
+# How far either side of a start the join check reads pictures, in seconds, and how far when no keyframe follows.
+START_WINDOWS = (30, 120)
+
+
+# The video packets FFprobe reads in one interval, in stored order.
+def window_packets(source, index, interval):
+    text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-read_intervals', interval,
+               '-show_entries', 'packet=pts_time,duration_time,flags', '-of', 'compact=p=0', str(source))
+    packets = []
+    for line in text.splitlines():
+        fields = packet_fields(line)
+        if fields.get('pts_time') in (None, 'N/A'):
+            continue
+        duration = fields.get('duration_time')
+        packets.append({'pts': Fraction(fields['pts_time']), 'key': 'K' in fields.get('flags', ''),
+                        'duration': Fraction(duration) if duration not in (None, 'N/A') else Fraction(0)})
+    return packets
+
+
+# What a clip's chosen start will do, read from the pictures around it only, not the whole file. Frame numbers
+# are estimated from the frame rate; the join itself reads every picture and has the last word.
+def forecast_start(source, movie, start, end, extension, reordered):
+    video = next(track for track in movie['streams'] if is_motion_video(track))
+    rate = next((Fraction(video[name]) for name in ('avg_frame_rate', 'r_frame_rate')
+                 if video.get(name) not in (None, '0/0')), Fraction(25))
+    start, end = (Fraction(int(value) - offset) / rate if isinstance(value, FrameNumber) else value
+                  for value, offset in ((start, 1), (end, 0)))
+    first = window_packets(source, video['index'], '%+#64')
+    if not first:
+        raise ValueError('The clip holds no readable pictures.')
+    origin = min(packet['pts'] for packet in first)
+    chosen = origin + start
+    for margin in START_WINDOWS:
+        packets = window_packets(source, video['index'], f'{float(max(chosen - margin, origin)):.6f}%'
+                                 f'{float(chosen + margin):.6f}')
+        if not packets or max(packet['pts'] for packet in packets) + Fraction(1) < chosen:
+            raise ValueError('The start is past the end of the clip.')
+        if any(packet['key'] and packet['pts'] > chosen + exact_starts.SLACK for packet in packets):
+            break
+    shown_from = min(packet['pts'] for packet in packets)
+    first_frame = max(round((shown_from - origin) * rate), 0)
+    choice = exact_starts.choose_start_method(
+        video, extension, packets, chosen - shown_from, None if end is None else origin + end - shown_from,
+        encoder=extension != '.mkv' or has_libx265(),
+        appender=bool(find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))),
+        reordered=reordered, first_frame=first_frame)
+    choice = exact_starts.as_built(choice, first_frame)
+    message = choice['message']
+    if message.startswith('Frame '):
+        message = 'About f' + message[1:]
+    return {'frame': first_frame + choice['wanted'] + 1, 'method': choice['method'], 'frames': choice['frames'],
+            'extraBytes': 0, 'message': message}
+
+
+# The join check's entry for each clip that has a start.
+def forecast_starts(job, sources, movies, trims):
+    extension = Path(job.get('destination') or '').suffix.lower() or '.mkv'
+    reordered = forecast_reordered(movies, sources, job.get('layout'))
+    result = []
+    for number, (source, movie, (start, end)) in enumerate(zip(sources, movies, trims)):
+        if start is None:
+            continue
+        try:
+            entry = forecast_start(source, movie, start, end, extension, reordered)
+        except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError):
+            LOG.warning('Where a start falls could not be read.', exc_info=True)
+            entry = {'frame': None, 'method': None, 'frames': None, 'extraBytes': 0,
+                     'message': 'Where this start falls could not be read in advance. The join reports it.'}
+        result.append(dict(entry, clip=number))
+    return result
+
+
 # Report whether the clips can be joined as they are, without writing any media.
 def run_join_check(job):
     log_path, handler = start_run_log()
@@ -10190,6 +10315,8 @@ def run_join_check(job):
                          if is_motion_video(t) and t.get('avg_frame_rate') not in (None, '0/0')), Fraction(25))
             start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in (start, end))
             durations.append(max(Fraction(0), min(end if end is not None else length, length) - (start or 0)))
+        # Read from the clips as they are, before pairing describes them differently.
+        starts = forecast_starts(job, sources, movies, trims)
         result = {'ready': False, 'differences': [], 'options': []}
         if job.get('layout') is None and needs_pairing(movies):
             check_video_counts(sources, movies)
@@ -10202,6 +10329,7 @@ def run_join_check(job):
                 movies = [planned_clip(movies, rows, i) for i in range(len(movies))]
             result = check_join_clips(sources, movies, durations, job.get('speakers') or 'keep')
         result['notices'] = notices
+        result['starts'] = starts
         print('MEEDYA_JOIN_CHECK=' + json.dumps(result), flush=True)
     except Exception as error:
         report_failure('Checking join inputs', error)
@@ -10248,6 +10376,9 @@ def run_join_job(job):
                     raise ValueError(f'{source.name} has chapters that cannot be combined with chapter sets.')
         speakers = job.get('speakers') or 'keep'
         auro = mark_auro_clips(job, movies)
+        # A join that has to be made again starts from these untouched descriptions: later steps replace the entries
+        # of movies and change their tracks in place.
+        original_movies = deepcopy(movies)
         source_ids = [[chapter.get('id', 0) for chapter in movie.get('chapters', [])] for movie in movies]
         # The source track each output track takes its description from.
         templates = [(0, track['index']) for track in movies[0]['streams']]
@@ -10277,6 +10408,8 @@ def run_join_job(job):
                                    f'GB is needed while the join is staged and checked, and {free // 1_000_000_000} GB '
                                    'is free. Choose another folder or drive under Save to, then join again.')
             staged = list(sources)
+            # How each section starts. Every start between keyframes moves back to the keyframe before.
+            methods = [exact_starts.KEYFRAME] * len(sources)
             stage_name = 'Cutting the chosen sections'
             tables = {}
             for i, (start, end) in enumerate(trims):
@@ -10360,6 +10493,7 @@ def run_join_job(job):
                     progress(f'MKVToolNix join could not be verified: {error} Trying FFmpeg stream copy.')
                     output.unlink(missing_ok=True)
             if not output.exists():
+                refuse_ffmpeg_join(methods)
                 progress('Appending with FFmpeg stream copy…')
                 append_join_clips(staged, output, None, movies, recorded)
                 verified = verify_join_output(staged, output, movies, baseline, scratch,

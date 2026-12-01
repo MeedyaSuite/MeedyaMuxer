@@ -206,6 +206,7 @@ Each package gives these fields:
 Under D-050, lead-ins come first here because they need no encoder and work for H.264. Block D then adds re-compression for MKV and, in P11b, for MP4 and MOV. From P11b on, Automatic prefers re-compression for HEVC in MP4 and MOV.
 
 **P06: rest of step 1, and the corrected guard**
+- **State (1 December 2026):** built, not reviewed (R3). Built: the join check's `starts` from window reads, the `reordered` forecast, `refuse_ffmpeg_join` and `ExactJoinFailed`, the untouched copy of the clips' descriptions, and the Run Log line saying how early a section starts. `exact_starts.BUILT` is empty, so every start between keyframes is reported as a keyframe start and no message offers another way. Differences: `clip` counts from 0; every frame number the check gives is an estimate and says "About frame"; there is one call of `refuse_ffmpeg_join`, because the join now has one FFmpeg append. The app does not show `starts` yet (P09).
 - **Issues:** #65.
 - **Files:** `src/remux_helper.py`, `src/exact_starts.py`, `tests/test_exact_starts.py`, `tests/test_joining.py`.
 - **Do:**

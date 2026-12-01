@@ -89,7 +89,7 @@ The Run Log shows what was joined and the result of the checks. **Add Output to 
 
 Choose **Time** or **Frame**. A blank box means the very start or the very end. Times can be seconds, minutes and seconds, or hours, minutes and seconds, to the millisecond. Frames count from 1 and the end frame is included.
 
-- A **start** moves back to the nearest keyframe.
+- A **start** moves back to the nearest keyframe. The Run Log says how many frames early the section then starts.
 - An **end** is exact where the video allows. Where the video stores pictures out of order, it moves a few frames later.
 
 The trim player and the Run Log show what will really be kept. A section cannot be cut through a subtitle that is on screen. Some clips cannot be trimmed at all, and the Run Log explains why.
