@@ -176,7 +176,7 @@ Orientation, the setting that tells a player to turn or mirror the picture (as i
 
 ### File titles
 
-An MKV file can hold a segment title and a separate TITLE tag. A remux to MKV keeps both, which needs MKVToolNix when the two differ. MP4 and MOV have one title, which takes the TITLE tag; the segment title is kept beside it as a tag named segment_title.
+An MKV file can hold a segment title and a separate TITLE tag. A remux to MKV keeps both, which needs MKVToolNix when the two differ. Where the file has a TITLE tag, the tags for its chapters, chapter sets and attached files stay with them. MP4 and MOV have one title, which takes the TITLE tag; the segment title is kept beside it as a tag named segment_title.
 
 ### Cover pictures
 

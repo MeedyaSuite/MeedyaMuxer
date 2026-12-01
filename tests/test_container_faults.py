@@ -336,6 +336,53 @@ class SegmentTitleTests(GeneratedFileTests):
                 self.assertEqual((tag.findtext('Targets/TargetTypeValue'), entries[0].findtext('String')),
                                  ('70', 'Tag title'))
 
+    def test_tags_aimed_at_chapters_editions_and_attachments_stay(self):
+        draft = self.make('draft.mkv', *VIDEO, *SOUND, *PICTURE, '-c:a', 'aac')
+        font = self.folder / 'font.ttf'
+        font.write_bytes(b'font')
+        picture = self.make('cover.jpg', '-f', 'lavfi', '-i', 'testsrc=s=60x60', '-frames:v', '1')
+        chapters = self.folder / 'chapters.xml'
+        atom = ('<ChapterAtom><ChapterUID>{}</ChapterUID><ChapterTimeStart>00:00:00.{}</ChapterTimeStart>'
+                '<ChapterTimeEnd>00:00:{}</ChapterTimeEnd><ChapterDisplay><ChapterString>{}</ChapterString>'
+                '</ChapterDisplay></ChapterAtom>')
+        chapters.write_text('<?xml version="1.0"?><Chapters><EditionEntry><EditionUID>111</EditionUID>'
+                            + atom.format(201, '000', '00.500', 'First') + atom.format(202, '500', '01.000', 'Second')
+                            + '</EditionEntry></Chapters>', encoding='utf-8')
+        movie = self.folder / 'aimed.mkv'
+        subprocess.run(('mkvmerge', '-q', '-o', str(movie), '--title', 'Segment title', '--chapters', str(chapters),
+                        '--attachment-mime-type', 'application/x-truetype-font', '--attach-file', str(font),
+                        '--attachment-mime-type', 'image/jpeg', '--attach-file', str(picture), str(draft)),
+                       check=True, capture_output=True)
+        identities = {name: str(identity) for identity, name, _ in worker.stereo_video.mkv_attachments(movie)}
+        wanted = [('TargetTypeValue', '70', {'TITLE': 'Tag title'}),
+                  ('ChapterUID', '202', {'COMMENT': 'Chapter note', 'TITLE': 'Chapter tag title'}),
+                  ('EditionUID', '111', {'COMMENT': 'Edition note'}),
+                  ('AttachmentUID', identities[b'font.ttf'], {'COMMENT': 'Font note'}),
+                  ('AttachmentUID', identities[b'cover.jpg'], {'COMMENT': 'Cover note'})]
+        tags = self.folder / 'tags.xml'
+        tags.write_text('<Tags>' + ''.join(
+            f'<Tag><Targets><{kind}>{value}</{kind}></Targets>'
+            + ''.join(f'<Simple><Name>{name}</Name><String>{text}</String></Simple>' for name, text in entries.items())
+            + '</Tag>' for kind, value, entries in wanted) + '</Tags>', encoding='utf-8')
+        subprocess.run(('mkvpropedit', '-q', str(movie), '--tags', f'global:{tags}'), check=True, capture_output=True)
+        output = self.folder / 'aimed-out.mkv'
+        worker.remux(movie, output, lambda _: None)
+        copies = {name: str(identity) for identity, name, _ in worker.stereo_video.mkv_attachments(output)}
+        expected = worker.Counter()
+        for kind, value, entries in wanted[1:]:
+            if kind == 'AttachmentUID':
+                value = copies[next(name for name, old in identities.items() if old == value)]
+            for name, text in entries.items():
+                expected[(((kind, value),), (name, text, '', ()))] += 1
+        root = worker.read_matroska_tags(output, shutil.which('mkvextract'), self.folder / 'check.xml')
+        self.assertEqual(worker.targeted_entries(root), expected)
+        self.assertEqual([entry.findtext('String') for _, entries in worker.global_title_tags(root)
+                          for entry in entries], ['Tag title'])
+        whole = [entry.findtext('Name') for tag in root.findall('Tag') if worker.about_whole_file(tag)
+                 for entry in tag.findall('Simple')]
+        self.assertNotIn('COMMENT', whole)
+        self.assertEqual(worker.stereo_video.mkv_segment_title(output), 'Segment title')
+
     def test_mp4_keeps_both_titles(self):
         output = self.folder / 'out.mp4'
         worker.remux(self.source(), output, lambda _: None)

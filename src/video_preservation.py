@@ -3,6 +3,7 @@
 # Reference: https://developer.apple.com/documentation/quicktime-file-format/track_atom
 
 """Container and codec checks for copied stereoscopic video."""
+import hashlib
 from pathlib import Path
 import struct
 
@@ -101,6 +102,40 @@ def mkv_segment_title(path):
                         return file.read(end - start).rstrip(b'\0').decode('utf-8', 'replace')
                 return None
     return None
+
+
+def mkv_attachments(path):
+    """(identifier, file name, content digest) for every Matroska attachment."""
+    path = Path(path)
+    found = []
+    with path.open('rb') as file:
+        for kind, start, end in ebml_children(file, path.stat().st_size):
+            if kind != 0x18538067:
+                continue
+            file.seek(start)
+            for kind, start, end in ebml_children(file, end):
+                if kind != 0x1941a469:
+                    continue
+                file.seek(start)
+                for kind, start, end in ebml_children(file, end):
+                    if kind != 0x61a7:
+                        continue
+                    file.seek(start)
+                    identity, name, content = None, b'', None
+                    for kind, start, end in ebml_children(file, end):
+                        if kind == 0x46ae:
+                            identity = int.from_bytes(file.read(end - start), 'big')
+                        elif kind == 0x466e:
+                            name = file.read(end - start).rstrip(b'\0')
+                        elif kind == 0x465c:
+                            digest = hashlib.sha256()
+                            left = end - start
+                            while left and (block := file.read(min(left, 1 << 20))):
+                                digest.update(block)
+                                left -= len(block)
+                            content = digest.hexdigest()
+                    found.append((identity, name, content))
+    return found
 
 
 def mkv_video_signals(path):
