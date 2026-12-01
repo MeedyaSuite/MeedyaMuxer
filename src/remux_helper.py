@@ -36,6 +36,7 @@ import audio_export
 import caption_tracks
 import embedded_captions
 import flac_removal
+import exact_starts
 import hdr_metadata
 import job_control
 import library_metadata as library
@@ -7328,21 +7329,76 @@ def plan_clip_trim(packets, video_index, start, end, subtitles=()):
     for index, track in packets.items():
         if index == video_index:
             continue
-        if index in subtitles:
-            cuts = ([from_time] if begin is not None else []) + ([until] if stop < len(video) else [])
-            for packet in track:
-                shown, hidden = packet['pts'], packet['pts'] + packet['duration']
-                if any(shown < cut - Fraction(1, 1000) and hidden > cut + Fraction(1, 1000) for cut in cuts):
-                    raise ValueError(f'A subtitle is on screen across the cut at {clip_time_label(shown - origin)} '
-                                     f'to {clip_time_label(hidden - origin)}. Move the Start or End time clear of it.')
-            kept[index] = [i for i, packet in enumerate(track)
-                           if (begin is None or packet['pts'] >= from_time - Fraction(1, 1000))
-                           and (stop == len(video) or packet['pts'] < until - Fraction(1, 1000))]
-            continue
-        kept[index] = [i for i, packet in enumerate(track)
-                       if (begin is None or packet['pts'] >= from_time)
-                       and (stop == len(video) or packet['pts'] + packet['duration'] / 2 < until)]
+        starts = None if begin is None else from_time
+        ends = until if stop < len(video) else None
+        kept[index] = (subtitles_between(track, starts, ends, origin) if index in subtitles
+                       else sound_between(track, starts, ends))
     return kept, from_time - origin, until - origin
+
+
+# Sound packets of a section. None means the section is not cut at that side.
+def sound_between(track, starts, ends):
+    return [i for i, packet in enumerate(track)
+            if (starts is None or packet['pts'] >= starts)
+            and (ends is None or packet['pts'] + packet['duration'] / 2 < ends)]
+
+
+# Subtitle packets of a section, refusing a cut through one that is on screen.
+def subtitles_between(track, starts, ends, origin):
+    cuts = [cut for cut in (starts, ends) if cut is not None]
+    for packet in track:
+        shown, hidden = packet['pts'], packet['pts'] + packet['duration']
+        if any(shown < cut - Fraction(1, 1000) and hidden > cut + Fraction(1, 1000) for cut in cuts):
+            raise ValueError(f'A subtitle is on screen across the cut at {clip_time_label(shown - origin)} '
+                             f'to {clip_time_label(hidden - origin)}. Move the Start or End time clear of it.')
+    return [i for i, packet in enumerate(track)
+            if (starts is None or packet['pts'] >= starts - Fraction(1, 1000))
+            and (ends is None or packet['pts'] < ends - Fraction(1, 1000))]
+
+
+# Plan a section that begins on exactly the chosen picture. choice comes from exact_starts.choose_start_method.
+# Returns the packets to copy and, from the clip's first picture: from_time (where copied pictures and the
+# section's times begin), until, shown_from (the first picture a viewer sees) and lead_in (how much is hidden).
+# 'recompress' and key_pts are the file's own picture times, to be encoded again, and the keyframe after them.
+def plan_exact_start(packets, video_index, start, end, subtitles, choice):
+    method = choice['method']
+    if method not in (exact_starts.LEAD_IN, exact_starts.RECOMPRESS):
+        kept, from_time, until = plan_clip_trim(packets, video_index, start, end, subtitles)
+        return {'kept': kept, 'from_time': from_time, 'until': until, 'shown_from': from_time, 'lead_in': Fraction(0),
+                'recompress': [], 'key_pts': None}
+    video = packets[video_index]
+    shown = sorted(packet['pts'] for packet in video)
+    origin = shown[0]
+    chosen = shown[choice['wanted']]
+    ends = None
+    if method == exact_starts.LEAD_IN:
+        kept, from_time, until = plan_clip_trim(packets, video_index, start, end)
+        recompress, key_pts = [], None
+    else:
+        key_pts = shown[choice['next_key']]
+        kept, _, until = plan_clip_trim(packets, video_index, key_pts - origin, end)
+        recompress = [pts for pts in shown[choice['wanted']:choice['next_key']] if pts < key_pts]
+        if not recompress:
+            raise ValueError('There are no pictures to re-compress at this start.')
+        longest = max(packet['duration'] for packet in video)
+        covered = shown[choice['first_key']:choice['next_key'] + 1]
+        if longest and any(later - earlier > longest * Fraction(3, 2) for earlier, later in zip(covered, covered[1:])):
+            raise ValueError('Pictures are missing before the next keyframe.')
+        from_time = chosen - origin
+    # The section ends where plan_clip_trim ended the pictures.
+    if end is not None and kept[video_index] and kept[video_index][-1] < len(video) - 1:
+        ends = origin + until
+    for index, track in packets.items():
+        if index == video_index:
+            continue
+        if index in subtitles:
+            kept[index] = subtitles_between(track, chosen, ends, origin)
+        else:
+            starts = origin + from_time if method == exact_starts.LEAD_IN else chosen
+            kept[index] = sound_between(track, starts, ends)
+    return {'kept': kept, 'from_time': from_time, 'until': until, 'shown_from': chosen - origin,
+            'lead_in': chosen - origin - from_time if method == exact_starts.LEAD_IN else Fraction(0),
+            'recompress': recompress, 'key_pts': key_pts}
 
 
 # Express chosen packet numbers as an FFmpeg drop expression.
