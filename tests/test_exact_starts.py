@@ -87,7 +87,8 @@ class MethodTests(unittest.TestCase):
         many = [{'pts': Fraction(n, 25) + 1, 'duration': Fraction(1, 25), 'key': n % 300 == 0} for n in range(600)]
         asked = rules.choose_start_method(HEVC, '.mov', many, Fraction(16, 25), None, prefer=rules.RECOMPRESS)
         self.assertEqual(asked['method'], 'recompress')
-        self.assertIn('This run is long', asked['message'])
+        self.assertIn('this run is long', asked['preference_note'])
+        self.assertNotIn('run is long', asked['message'])
 
     def test_what_stops_re_compression_in_mp4_leaves_the_lead_in(self):
         for tools in ({'encoder': False}, {'appender': False}, {'reordered': True},

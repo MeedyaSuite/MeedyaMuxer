@@ -168,10 +168,10 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
                     'IINA, and VLC. Where that cannot be done or checked, for example for frames that carry HDR10+ '
                     'or caption data, the join uses '
                     + (f'a hidden lead-in of {early} frame(s) instead.' if lead_choice else
-                       f'keyframe {keyframe} instead and says so.')
-                    + (' This run is long: encoding it takes a while, and if Apple\'s decoder cannot check it within '
-                       f'{APPLE_CHECK_SECONDS} seconds the join gives way to the next method only after that work.'
-                       if long_run else '')))
+                       f'keyframe {keyframe} instead and says so.')),
+                    preference_note=('this run is long: encoding it takes a while, and if Apple\'s decoder cannot check '
+                                     f'it within {APPLE_CHECK_SECONDS} seconds the join gives way to the next method '
+                                     'only after that work' if long_run else None))
             elif prefer in (RECOMPRESS, AUTOMATIC):
                 passed_over = why
         first, second = (lead_choice, recompress) if prefer == LEAD_IN else (recompress, lead_choice)
@@ -187,7 +187,7 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
                 note = ('H.264 cannot be re-compressed in a way common players show correctly' if codec == 'h264'
                         else passed_over)
                 note = f're-compression was asked for but not used, because {note}' if note else None
-            result.update(chosen, passed_over=passed_over, preference_note=note)
+            result.update(chosen, passed_over=passed_over, preference_note=note or chosen.get('preference_note'))
             return result
         return fallback(*(lead or ('L', f'Frame {frame} is not a keyframe, so {_early(early, keyframe)}')))
     if extension == '.mkv' and codec == 'hevc':
