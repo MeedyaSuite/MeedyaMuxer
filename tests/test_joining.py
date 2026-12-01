@@ -498,7 +498,7 @@ class HevcSetupTests(unittest.TestCase):
 class OrientationTests(unittest.TestCase):
     def track(self, *turn):
         rows = (turn[:2] + (0,), turn[2:] + (0,))
-        text = ''.join(f'\n0000000{n}: ' + ' '.join(str(v * 65536) for v in row) for n, row in enumerate(rows))
+        text = ''.join(f'\n0000000{n}: ' + ' '.join(str(round(v * 65536)) for v in row) for n, row in enumerate(rows))
         text += '\n00000002: 0 0 1073741824\n'
         return {'codec_type': 'video', 'side_data_list': [{'side_data_type': 'Display Matrix', 'displaymatrix': text}]}
 
@@ -509,6 +509,9 @@ class OrientationTests(unittest.TestCase):
         self.assertEqual(turned['orientation'], 'turned 90° anticlockwise')
         self.assertEqual(upright, worker.join_track_signature(self.track(1, 0, 0, 1)))
         self.assertNotEqual(upright, turned)
+
+    def test_a_slight_tilt_is_not_upright(self):
+        self.assertNotEqual(worker.video_orientation(self.track(0.98, -0.174, 0.174, 0.98)), 'upright')
 
     def test_only_plain_turning_projections_may_leave_matroska(self):
         part = lambda kind, value: kind.to_bytes(2, 'big') + bytes([0x80 | len(value)]) + value

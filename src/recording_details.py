@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -244,15 +245,16 @@ def text_tags(path):
     return tags
 
 
-_probe_path = ['/opt/homebrew/bin/ffprobe']
+# How to find FFprobe. The worker supplies its own search, so no caller has to set a path first.
+_find_probe = [lambda: shutil.which('ffprobe') or '/opt/homebrew/bin/ffprobe']
 
 
-def use_ffprobe(path):
-    _probe_path[0] = path
+def find_ffprobe_with(finder):
+    _find_probe[0] = finder
 
 
 def _ffprobe():
-    return _probe_path[0]
+    return _find_probe[0]()
 
 
 def _tag_losses(source, output):

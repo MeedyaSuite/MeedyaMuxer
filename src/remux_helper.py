@@ -125,6 +125,9 @@ def tool(name):
     return path
 
 
+recording_details.find_ffprobe_with(lambda: tool('ffprobe'))
+
+
 # Find the FDK-enabled FFmpeg independently of the general remux binary.
 def fdk_ffmpeg():
     script = Path(__file__).resolve()
@@ -837,11 +840,10 @@ detail_approval = {'accepted': set(), 'confirm': None}
 def keep_recording_details(source, output, report, also_lost=()):
     if not recording_details.checked(source) and not also_lost:
         return
-    recording_details.use_ffprobe(tool('ffprobe'))
     try:
         recording_details.restore(source, output)
         lost = recording_details.lost(source, output)
-    except (KeyError, IndexError, struct.error, ValueError) as error:
+    except (KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError) as error:
         LOG.warning('Recording details could not be read.', exc_info=True)
         lost = [UNREADABLE_DETAILS]
         report(f'Recording details could not be checked: {error}')
@@ -976,7 +978,6 @@ def copy_plain(source, destination, report, update_progress=None):
                    'when it declares none. Check the speed of the result.')
         partial = Path(stage, f'copy{extension}')
         report('Copying every track without re-encoding…')
-        recording_details.use_ffprobe(tool('ffprobe'))
         run(*recording_details.with_program_tags(
             plain_copy.command(tool('ffmpeg'), origin, partial, working, extension), source, extension))
         if extension == '.mov':
@@ -1018,7 +1019,6 @@ def export_audio(source, destination, report, update_progress=None):
             run(apple_audio_copy(), 'copy', str(source), str(partial), 'audio')
             run(apple_audio_copy(), 'decode', str(partial))
         else:
-            recording_details.use_ffprobe(tool('ffprobe'))
             run(*recording_details.with_program_tags(
                 audio_export.command(tool('ffmpeg'), source, partial, before, extension), source, extension))
         if extension == '.m4a' and not spatial:
@@ -1800,7 +1800,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         if recording_details.applies(source):
             try:
                 recording_details.restore(source, partial)
-            except (KeyError, IndexError, struct.error, ValueError):
+            except (KeyError, IndexError, struct.error, ValueError, OSError, subprocess.CalledProcessError):
                 LOG.warning('Recording details could not be put back before verification.', exc_info=True)
         report('Checking track offsets, chapters and compressed packets…')
         after = probe(partial)
@@ -6555,7 +6555,6 @@ def embedded_caption_capability(path, movie):
 def predicted_detail_loss(path, errors):
     if path is None or not recording_details.checked(path):
         return {}
-    recording_details.use_ffprobe(tool('ffprobe'))
     result = {}
     for container, blockers in errors.items():
         extension = f'.{container.lower()}'
@@ -7161,7 +7160,8 @@ def video_orientation(track):
                    for value in line.split(':', 1)[1].split()]
         if len(numbers) != 9:
             return 'unreadable orientation'
-        turn = tuple(round(numbers[place] / 65536) for place in (0, 1, 3, 4))
+        # A slight tilt must not read as upright, so only the stored rounding is removed.
+        turn = tuple(int(v) if (v := round(numbers[place] / 65536, 3)).is_integer() else v for place in (0, 1, 3, 4))
         names = {(1, 0, 0, 1): 'upright', (0, -1, 1, 0): 'turned 90° anticlockwise',
                  (-1, 0, 0, -1): 'upside down', (0, 1, -1, 0): 'turned 90° clockwise',
                  (-1, 0, 0, 1): 'mirrored left to right', (1, 0, 0, -1): 'mirrored top to bottom'}
@@ -9022,7 +9022,6 @@ def join_detail_losses(job, sources):
     extension = Path(job.get('destination') or '').suffix.lower()
     if not extension:
         return [], set()
-    recording_details.use_ffprobe(tool('ffprobe'))
     notices, names, listed = [], set(), set()
     for position, source in enumerate(sources):
         if not recording_details.checked(source) or source in listed:
