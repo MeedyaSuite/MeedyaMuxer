@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apple_check
 import media_fixtures as media
 import remux_helper as worker
 
@@ -654,7 +655,11 @@ class PrimingTests(unittest.TestCase):
 @unittest.skipUnless(media.has_encoder('libx265') and media.has_encoder('libx264') and shutil.which('mkvmerge'),
                      'FFmpeg with x264 and x265, and MKVToolNix, are needed')
 class GeneratedJoinTests(unittest.TestCase):
-    """The checks of docs/plans/exact-starts.md 4.10 that need no edit lists."""
+    """The checks of docs/plans/exact-starts.md 4.10.
+
+    MP4 and MOV joins whose sound needs a gap inside the file (these HEVC clips, and trimmed sections) are
+    refused for now: FFmpeg plays an extra packet at such a gap, which the edit check rejects (#111).
+    """
 
     @classmethod
     def setUpClass(cls):
@@ -665,6 +670,38 @@ class GeneratedJoinTests(unittest.TestCase):
                      for kind, extension in ((media.H264, '.mp4'), (media.HEVC, '.mov'))}
         cls.sound = {kind: [media.timed_sound(clip, media.KINDS[kind][1]) for clip in clips]
                      for kind, clips in cls.clips.items()}
+
+    def refused(self, clips, name, trims=None):
+        """A join that must stop with notice I and save nothing. Returns why it stopped."""
+        output = self.folder / name
+        job = {'sources': list(map(str, clips)), 'destination': str(output)}
+        if trims:
+            job['trims'] = trims
+        with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
+                patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO), \
+                patch.object(worker, 'report_failure') as failed, self.assertRaises(SystemExit):
+            worker.run_join_job(job)
+        self.assertFalse(output.exists())
+        stage, error = failed.call_args.args
+        self.assertEqual(stage, 'Lining up the sound at each join point')
+        self.assertIn('Choose MKV, which keeps it in step. Nothing was saved.', str(error))
+        return str(error)
+
+    def check_apple(self, output, clips, sections, offsets):
+        """AVFoundation decodes every chosen picture, and every section's sound lands within two samples."""
+        rate = media.KINDS[media.H264][1]
+        pictures, sound = apple_check.decode(output, rate)
+        wanted, starts, source, total = [], [], [], 0
+        for number, first, count in sections:
+            wanted += [whole for _, whole, _ in apple_check.decode(clips[number])[0]][first:first + count]
+            starts.append(total / 30)
+            self.assertAlmostEqual(pictures[total][0], total / 30, places=3)
+            total += count
+            source.append((self.sound[media.H264][number], round(first / 30 * rate)))
+        self.assertEqual([whole for _, whole, _ in pictures], wanted)
+        for number, row in enumerate(media.sound_lags(source, sound, rate, starts, offsets), 1):
+            for offset, lag, _ in row:
+                self.assertLessEqual(abs(lag) * rate / 1000, 2, f'section {number} at {offset} s: {lag:.3f} ms')
 
     def join(self, clips, name, trims=None):
         output = self.folder / name
@@ -704,7 +741,12 @@ class GeneratedJoinTests(unittest.TestCase):
         for kind, clips in self.clips.items():
             for extension in ('.mkv', '.mp4', '.mov'):
                 with self.subTest(kind=kind, extension=extension):
+                    if kind == media.HEVC and extension != '.mkv':
+                        self.refused(clips, f'whole-{kind}{extension}')
+                        continue
                     output, text = self.join(clips, f'whole-{kind}{extension}')
+                    if extension != '.mkv':
+                        self.assertIn('Sound and pictures are lined up and checked at the start of each of 4', text)
                     self.assertIn('MKV keeps sound priming only at the very start', text)
                     self.assertEqual('setup data inside the video' in text, kind == media.HEVC)
                     if extension == '.mkv':
@@ -726,9 +768,76 @@ class GeneratedJoinTests(unittest.TestCase):
                 sections.append((number, shown.index(start + shown[0]), len(kept[0])))
             for extension in ('.mkv', '.mp4', '.mov'):
                 with self.subTest(kind=kind, extension=extension):
+                    if extension != '.mkv':
+                        self.refused(clips[:3], f'trim-{kind}{extension}', trims)
+                        continue
                     output, _ = self.join(clips[:3], f'trim-{kind}{extension}', trims)
                     if extension == '.mkv':
                         self.check_mkv(kind, output, sections, (0.2, 1.0, 1.7))
+
+    @unittest.skipUnless(apple_check.SWIFTC, 'swiftc is not installed')
+    def test_apple_finds_every_section_of_an_mp4_or_mov_join_in_place(self):
+        clips = self.clips[media.H264]
+        for extension in ('.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                output, _ = self.join(clips, f'apple{extension}')
+                self.check_apple(output, clips, [(number, 0, 120) for number in range(4)], (0.5, 2.0, 3.5))
+                output, text = self.join(clips[:1], f'apple-one{extension}', [{'start': '1', 'end': '3'}])
+                self.assertIn('at the start of each of 1 section', text)
+                self.check_apple(output, clips, [(0, 30, 60)], (0.2, 1.0, 1.7))
+
+    def test_edits_that_cannot_be_checked_are_published_only_when_drift_is_small(self):
+        clips = self.clips[media.H264]
+        with patch.object(worker.mp4_edits, 'verify_join_edits', side_effect=ValueError('A test failure')):
+            output, text = self.join(clips[:1], 'one-unchecked.mp4')
+            self.assertIn('The sound could not be lined up exactly at each join in this MP4 (a test failure). '
+                          'It may be up to 0 ms out of step by the end', text)
+            self.assertEqual(media.picture_hashes(output), media.picture_hashes(clips[0]))
+            self.assertIn('because a test failure.', self.refused(clips, 'four-unchecked.mp4'))
+        self.assertEqual(list(self.folder.glob('.meedya-join-*')), [])
+
+    def test_hevc_without_sound_keeps_the_sources_own_packets(self):
+        clips = []
+        for number in range(3):
+            path = self.folder / f'quiet-{number}.mov'
+            media.run(media.FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                      f'testsrc2=s=320x180:r=30:d=2,hue=h={number * 67}', '-vf',
+                      'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p',
+                      '-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params',
+                      'log-level=none:keyint=30:min-keyint=30:scenecut=0:info=0', path)
+            clips.append(path)
+
+        def packets(path):
+            return [p['data_hash'] for p in worker.mp4_edits._packets(worker.tool('ffprobe'), path, True)]
+
+        for extension in ('.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                output, text = self.join(clips, f'quiet{extension}')
+                self.assertIn('setup data inside the video', text)
+                coverage = worker.setup_coverage(output, 0)
+                self.assertEqual((coverage['vps'], coverage['sps'], coverage['pps']), (0, 0, 0))
+                self.assertEqual(packets(output), [digest for clip in clips for digest in packets(clip)])
+
+    def test_the_join_check_says_what_other_players_may_do(self):
+        job = {'sources': list(map(str, self.clips[media.H264][:3])), 'destination': str(self.folder / 'n.mp4')}
+        movies = [worker.join_probe(clip) for clip in self.clips[media.H264][:3]]
+        [notice] = worker.join_sound_notice(job, self.clips[media.H264][:3], movies)
+        self.assertIn('about 43 ms late', notice)
+        self.assertEqual(worker.join_sound_notice(dict(job, destination='a.mkv'), self.clips[media.H264][:3], movies), [])
+
+    @unittest.skipUnless(media.has_encoder('aac_at'), 'The Apple AAC encoder is not available')
+    def test_sound_lost_to_a_long_start_skip_is_named_in_the_log(self):
+        clip = self.folder / 'long-priming.mp4'
+        media.run(media.FFMPEG, '-v', 'error', '-y', '-i', self.clips[media.H264][0], '-c:v', 'copy', '-c:a',
+                  'aac_at', clip)
+        movie = worker.join_probe(clip)
+        _, staged = worker.trim_join_clip(clip, movie, Fraction(1), Fraction(3), self.folder / 'long-cut')
+        self.assertEqual(staged['sound_lost'], [(1, 2112 - 1024, 48000)])
+        with patch('sys.stdout', new_callable=io.StringIO) as printed:
+            worker.report_lost_cut_sound([clip, clip], [staged, staged], every_section=False)
+        self.assertEqual(printed.getvalue().count('about 23 ms of sound is missing'), 1)
+        _, whole_start = worker.trim_join_clip(clip, movie, None, Fraction(2), self.folder / 'long-first')
+        self.assertEqual(whole_start['sound_lost'], [])
 
     def test_a_joined_file_with_changed_end_padding_is_refused(self):
         clips = self.clips[media.H264][:2]

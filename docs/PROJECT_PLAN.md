@@ -453,6 +453,14 @@ An independent Opus review then found: unnamed surround PCM could not be paired 
 
 Built 1 December 2026, not reviewed, version unchanged. The join check now reads sound priming and end padding (it had read names FFprobe does not print, so it never fired) and applies one rule: only the first sound packet of a later section may arrive without its priming skip. A cut AAC section keeps one packet before it. Before MKVToolNix appends, MP4 and MOV clips with a start skip are copied to MKV by FFmpeg, and HEVC keyframes are given their setup data, each checked against its source. Measured on generated H.264 + AAC 48 kHz and HEVC + AAC 44.1 kHz clips: MKV sound within 2 ms by timestamps and pictures identical. MP4 and MOV exports now succeed but still drift (up to 17 ms per join on whole clips, and 20 ms early per join on some trimmed ones) until the edit lists of 4.10.5 are built; do not release without them. Not done: playback, real recordings.
 
+### One edit per section in MP4 and MOV joins (#45, step 2a-ii)
+
+[Late start #45](https://github.com/MeedyaSuite/MacRemuxHelper/issues/45) · [Design](plans/exact-starts.md) 4.10.5 · Decision D-053 · open: [#111](https://github.com/MeedyaSuite/MacRemuxHelper/issues/111), [#112](https://github.com/MeedyaSuite/MacRemuxHelper/issues/112), [#113](https://github.com/MeedyaSuite/MacRemuxHelper/issues/113)
+
+Partly working, 1 December 2026, not reviewed, version unchanged. Every MP4 or MOV join now gets the sound's true sample durations and one edit per section, checked from the written file; setup data that joining added is removed at export; a failed check publishes the plain export only when its drift is under half a picture; the join check says what other players may do; the Run Log names sound lost to a start skip longer than a packet (#107).
+
+Measured on generated clips, AVFoundation: four whole H.264 + AAC 48 kHz clips had sound 0.3, 11.3, 23.3 and 34.3 ms late without edits and 0 samples with them, MP4, all pictures identical; MOV passes the same check within 2 samples. FFmpeg by timestamps: 0 ms; FFmpeg as one run: 0, 10.7, 21.3, 32.0 ms. Edited HEVC and trimmed files also measured within 1 sample in AVFoundation, but they need a gap inside the sound track, where FFmpeg plays an extra packet; the check refuses them, so those joins now stop and suggest MKV (#111). HEVC keyframes keep SEI copied from the setup data (#112). Not done: playback, real recordings, text and chapter re-timing (P05).
+
 ### Whole-file figures on Properties (v0.10.0)
 
 [Properties measurements #50](https://github.com/MeedyaSuite/MacRemuxHelper/issues/50) · Decision D-020

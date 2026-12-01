@@ -95,3 +95,4 @@ machine-detectable:
 | [D-050](050-mp4-and-mov-cut-method-chosen-per-case.md) | 2026-12-01 | Hidden lead-in is not the fixed method for MP4 and MOV | in force |
 | [D-051](051-detect-auro-3d-automatically.md) | 2026-12-01 | Auro-3D is detected automatically, with a manual override | in force |
 | [D-052](052-auro-3d-is-marked-per-track.md) | 2026-12-01 | Auro-3D is shown and overridden per audio track | in force |
+| [D-053](053-sound-at-join-points-in-mp4-and-mov.md) | 2026-12-01 | Sound at join points in MP4 and MOV | in force |

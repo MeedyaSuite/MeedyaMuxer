@@ -106,11 +106,12 @@ If clips have different audio or subtitle tracks, a table lets you say which tra
 
 AAC and most other compressed sound needs a short start-up stretch before the first sound a player should hear. A join keeps it.
 
-- **MKV** keeps sound and pictures in step. At each join point after the first, the start-up sound of the next clip (about 20 ms for AAC) is played while the previous picture stays on screen. When a section starts partway through an AAC clip, one more packet of sound is kept before it, so the start of the section is not lost. Sound with longer start-up than one packet, such as some AAC made by Apple's software, can still lose about 20 ms at the start of the first section.
-- **MP4** and **MOV** hold the sound as one unbroken run, so it can move a little earlier or later against the pictures after each join point, by up to about one packet of sound (about 20 ms) each time. Choose **MKV** if that matters.
+- **MKV** keeps sound and pictures in step. At each join point after the first, the start-up sound of the next clip (about 20 ms for AAC) is played while the previous picture stays on screen. When a section starts partway through an AAC clip, one more packet of sound is kept before it, so the start of the section is not lost. Sound with longer start-up than one packet, such as some AAC made by Apple's software, can still lose about 20 ms at the start of the first section (in MP4 and MOV, at the start of each cut section). The Run Log says when this happens.
+- **MP4** and **MOV** hold the sound as one unbroken run. The app writes a note in the file for each section, telling a player where its pictures and sound begin, and checks it. Apple players then keep sound and pictures in step at every join point. Some other players, for example IINA, mpv or Plex, may let the sound run up to about one packet (about 20 ms) later after each join point. The app says this while it joins. Choose **MKV** if you mainly use those.
+- When the app cannot write and check those notes, it saves the file only if the sound would end less than half a picture out of step, and says so in the Run Log. Otherwise it saves nothing and asks you to choose **MKV**. Today this happens for most joins of two or more trimmed sections, for clips whose sound is a little shorter or later than their picture (such as some HEVC clips with 44.1 kHz sound), and for files with subtitles or chapters.
 - Other sound with a start-up stretch, such as MP3 or Opus, may start a few milliseconds late at a cut. The Run Log says so.
 
-HEVC video is sometimes copied once more first, so that every keyframe carries the settings a decoder needs. The pictures are unchanged and checked.
+HEVC video is sometimes copied once more first, so that every keyframe carries the settings a decoder needs. For MP4 and MOV, settings added this way are taken out again. Some clips keep a small extra note about the encoder in those keyframes. The pictures are unchanged and checked.
 
 ### Chapters
 

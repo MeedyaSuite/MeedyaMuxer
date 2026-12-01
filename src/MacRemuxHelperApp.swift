@@ -371,6 +371,7 @@ private struct JoinCheck: Decodable {
     let pairing: Pairing?
     let askSpeakers: Bool?
     let notices: [String]?
+    let information: [String]?
 }
 
 /// One radio button per audio choice, with an action button that names the selected one.
@@ -980,6 +981,8 @@ final class Workflow: ObservableObject {
     }
     @Published fileprivate var joinAuro: Set<UUID> = []
     @Published fileprivate var joinedFile: URL?
+    // Something to know about the current join that needs no approval.
+    @Published fileprivate var joinInformation: [String] = []
     // Where joined files are saved. Nil means beside the first clip.
     @Published fileprivate var joinFolder = UserDefaults.standard.string(forKey: SavedChoices.joinFolder)
         .flatMap { SavedChoices.folderExists($0) ? URL(fileURLWithPath: $0, isDirectory: true) : nil } {
@@ -2223,6 +2226,7 @@ final class Workflow: ObservableObject {
         running = true
         joining = true
         joinedFile = nil
+        joinInformation = []
         progressValue = 0
         status = "Joining clips…"
         transcript = ""
@@ -2252,6 +2256,8 @@ final class Workflow: ObservableObject {
                 }
                 check = next
             }
+            joinInformation = check.information ?? []
+            for line in joinInformation { transcript.append(line + "\n") }
             if !check.ready && check.options.isEmpty {
                 transcript.append("These clips cannot be joined:\n" + check.differences.joined(separator: "\n") + "\n")
                 return stopJoin("These clips cannot be joined. See the Run Log.")
@@ -3714,6 +3720,9 @@ struct MacRemuxHelperApp: App {
             .disabled(workflow.joining)
             if let problem = workflow.joinOrderProblem {
                 Text(problem).font(.caption).foregroundStyle(.red)
+            }
+            ForEach(workflow.joinInformation, id: \.self) { line in
+                Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Text(workflow.status).font(.caption)

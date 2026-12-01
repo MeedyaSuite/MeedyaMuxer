@@ -126,6 +126,7 @@ Each package gives these fields:
 - **Ships alone:** for MKV output, yes. For MP4 and MOV, no: they would export with the drift of E14 f until P04.
 
 **P04: 2a-ii, setup data at export, true sound durations and one edit per section**
+- **State (1 December 2026):** partly built, not reviewed (R2). Built as designed: setup-data removal, true durations, one edit per section, the checks, level 3, notices H, I and J, and the log line for #107. Met: test 7, and tests 2 to 6 for whole H.264 + AAC clips, one trimmed section and HEVC without sound. Not met: HEVC with these sound clips and joins of several trimmed sections need a gap inside the sound track, which check 3 refuses because FFmpeg plays an extra packet there (#111); HEVC keyframes keep SEI copied from the setup data (#112). Further gaps: #113. Do not release: those joins now stop with notice I.
 - **Issues:** #45, #92 F18 (for joins), #65 step 2 changes.
 - **Files:** `src/mp4_edits.py`; `src/remux_helper.py` (the export stage in `run_join_job`, `remux(..., apple_hevc=True)` setup-data removal, section facts from `verify_join_packets`, notices H, I and J); `src/MacRemuxHelperApp.swift`, only if the join check needs a field to show notice J; `tests/test_mp4_edits.py`, `tests/test_joining.py`.
 - **Do:** exact-starts 4.10.5, except text and chapter re-timing. Joins with text tracks or chapters into MP4 or MOV take the level 3 decision of 4.4 until P05.
