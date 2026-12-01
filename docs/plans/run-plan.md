@@ -71,6 +71,12 @@ These were settled by applying recorded decisions and the owner's standing princ
 - **Effect.** If both play smoothly, H.264 B-frame cuts in MP4 and MOV start exactly on the chosen frame (notice K is removed). If either freezes, they keep starting at the keyframe before (a few frames early, as today) and the app says why.
 - **Recommendation.** Do the check when convenient; until then the app takes the safe choice (keyframe start), so nothing waits on it.
 
+**Question from P20 (1 December 2026), open:** when a section of a joined video starts on a keyframe in the middle of a clip that stores its pictures out of order (open-group HEVC, common from cameras and encoders), should the app re-compress that section's first second so that VLC, mpv and other FFmpeg-based players show every picture in the right place?
+- **Background.** Measured: the first picture of such a section is shown two places early in those players (Apple's players are right); no picture is lost or changed. The cheap cure (marking the keyframe as the start of a new stretch) was tried and makes those players drop the two pictures of the clip before it, so it is ruled out.
+- **If yes:** the first second of the section is re-compressed without loss (the pictures are identical; the file bytes for that second differ), which costs encoding time and a little disk space at every such join.
+- **If no:** nothing changes: the join stays exactly as the source packets are, with the one early picture in FFmpeg-based players.
+- **Recommendation:** no for now (keep packets unchanged, the glitch is one picture), and offer it as a setting later. The same question covers whether a trimmed first clip's recording date and place should be recomputed or dropped; today they are kept and a log line says what they mean.
+
 These are already waiting on the owner and are not asked again:
 
 - D-035 (adjacent sections of one file);
@@ -455,6 +461,15 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R5.
 - **After:** R2.
 - **Ships alone:** yes.
+- **State (1 December 2026):** built, not reviewed (R5). Tests: `tests/test_lesser_findings.py`; each fails on the parent commit.
+  - Dolby Vision is now part of `join_track_signature` (D-078 already refused mixed clips at the door; this makes pairing agree).
+  - One function clears the HEVC completeness mark: `video_preservation.hevc_configuration_without_completeness`; the join's name for it points at it.
+  - Joins refuse clips turned alike but placed differently (`refuse_mixed_placement`, `video_placement`; D-043). Not put into the signature, because the output's own matrix keeps no offsets and its check would then fail.
+  - Keys that name the file's brand are not put back from a source's own key box (`FILE_BRAND_KEYS`); reproduced on a generated file, as the issue said.
+  - Names instead of four-letter codes for known entries (`detail_name`, more `NAMES`); unknown codes keep their code.
+  - Blank-named iTunes-style entries: could NOT reproduce a block of the MP4 remux (all three generated shapes remuxed to MP4 and MOV with nothing lost). What did fail: an MKV copy crashed on an entry whose kind is four zero bytes, and a blank name was shown as an empty “” . Now named "(no name)", never passed to FFmpeg.
+  - Camera details after a trim: nothing is dropped or changed (keep-both principle); the log says the kept date or place tells when the whole clip began, not the chosen start (`trimmed_detail_note`). Whether to recompute them instead is a question for the owner.
+  - #72 item 3 (Apple decoding of joined HEVC) is P11b's work (`check_apple_runs`), not repeated here.
 
 **P20: open-GOP lead-in picture, and Dolby Vision joins**
 - **Issues:** #72 item 1, #74 item 4, then the Dolby Vision row of exact-starts section 2.
@@ -465,6 +480,12 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R5.
 - **After:** DS1 (b) and (c), P12.
 - **Ships alone:** yes.
+- **Design (DS1 b, written 1 December 2026 by the builder after measuring):**
+  - **Measured (FFmpeg 9.0.2, generated 320x180 HEVC, open group, 3 B-frames, a keyframe each second):** clip A (100 pictures) then clip B from its keyframe at picture 51, start method "keyframe", MKV and MP4. All 150 pictures are there and unchanged, but B's keyframe is shown after A's picture 98 and before 99, two places early. Cause: B's keyframe is a clean random access picture (CRA) with no end-of-sequence unit before it, so a decoder numbers it by the pictures before it in the file (its order number is lower than A's last two), and shows it first.
+  - **The cure named earlier does not work here.** An end-of-sequence unit before the keyframe (what D-071 does for re-compressed starts) was inserted into the joined stream and decoded: FFmpeg then shows the keyframe in the right place, but A's last two pictures (still waiting to be shown) are thrown away, 148 pictures instead of 150. This is what the H.265 standard asks of a decoder (pictures not yet shown are dropped at such a keyframe). It is harmless in D-071 only because those runs have no reordering at their end.
+  - **What would work without losing a picture:** start such a section by re-compression (D-072's first method), not at its keyframe, even when the asked start is a keyframe; the run starts a new sequence, and the A tail is complete before it. Cost: encoding time and different packets for the first second of that section; the pictures are identical.
+  - **Not built, waiting on the owner:** this is a trade between a one-picture glitch in FFmpeg-based players (Apple's players show the right order) and re-compressing a second of video for every such join. Recorded as a question in section 3, not decided here. Nothing in `src` changes for it.
+  - **Dolby Vision half of P20 (DS1 c, #74 item 4):** already done by D-077 and D-078: not reproducible with generated profile 8.1 and 5 clips; mixed clips are refused. No further change.
 
 **P21: MV-HEVC spatial and spherical joins into MOV and MP4**
 - **Issues:** #74 item 3, #60.
@@ -475,6 +496,10 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R5.
 - **After:** DS1 (c), R2.
 - **Ships alone:** yes.
+- **Design (DS1 c, written 1 December 2026 by the builder after measuring):**
+  - **Measured (generated Matroska clips made with MKVToolNix, joined by the worker; `tests/test_spatial_joins.py`):** side-by-side stereo is kept in an MKV join and in an MP4 join (the layout box is written and read back), and a MOV join is refused ("lost its MP4 stereo layout box"). A spherical (equirectangular, yaw 20) join is kept in MKV and refused in MP4 and MOV with "Use MKV to retain them". So nothing is lost silently for these; the refusals come after the whole intermediate join has run (slow, safe).
+  - **Found and fixed:** a join of clips with two views in one track (Apple spatial video, MV-HEVC) went through FFmpeg, which copies the first view only. Joins now refuse such a clip at the start, saying so (`has_second_view`; Dolby Vision's `dvh1` and `dva1` sample names are not a second view). Tested with described clips only.
+  - **Not built, needs real recordings:** a native MP4 and MOV join that appends the sample tables of clips with identical sample entries (`hvc1` with `lhvC`, `vexu`, `hfov`, `st3d`, `sv3d`, as Apple writes them). `mp4_edits.py` already writes edit lists and rewrites the index, so the writer exists in part. It cannot be proven here: no MV-HEVC or spherical MP4 can be generated, and the one iPhone recording tested in #60 is not available to this run. Said on #60.
 
 **P22: trim player and saving**
 - **Issues:** #64, #68.

@@ -11188,6 +11188,11 @@ def read_join_inputs(sources):
         if uneven := [track for track in uneven_edits(source) if track['kind'] != 'other']:
             refuse_join_clip(position, source, uneven, 'it would not keep that, so the joined file would not play as '
                              'this clip does')
+        if layered := [track for track in tracks if has_second_view(track)]:
+            raise ValueError(
+                f'Clip {position} ({source.name}) is spatial video with two views (one for each eye). Joining cannot '
+                'carry the second view yet, so the joined file would show one eye only and nothing was joined. To '
+                'keep this clip as it is in another container, remux it to MP4 or MOV.')
         if not any(is_motion_video(track) for track in tracks) or any(
                 track['codec_type'] not in {'video', 'audio', 'subtitle'}
                 or track.get('disposition', {}).get('attached_pic') for track in tracks):
@@ -11195,6 +11200,18 @@ def read_join_inputs(sources):
     refuse_mixed_dolby_vision(sources, movies)
     refuse_mixed_placement(sources, movies)
     return movies
+
+
+# Whether a video track holds more than one view of the picture (Apple spatial video, MV-HEVC). FFmpeg copies only
+# the first view, so a join made through it would silently lose the other eye (P21, #74 point 3, #60). The sample
+# entry names that Dolby Vision uses (dvh1, dva1) are not a second view.
+def has_second_view(track):
+    if track.get('codec_type') != 'video':
+        return False
+    views = [view for view in str(track.get('view_ids_available', '')).split(',') if view]
+    return (len(views) > 1 or track.get('codec_tag_string') in {'mvc1', 'mvc2'}
+            or 'multiview' in (track.get('profile') or '').casefold()
+            or bool(track.get('disposition', {}).get('multilayer')))
 
 
 # What a clip's picture says about Dolby Vision: None for a plain clip, else its profile, level and compatibility ID.

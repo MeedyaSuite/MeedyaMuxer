@@ -179,5 +179,28 @@ class BlankNameTests(unittest.TestCase):
                     self.assertRegex(str(error), r'would not keep: (the custom tag “\(no name\)”|\\x00)')
 
 
+class SecondViewTests(unittest.TestCase):
+    """Spatial video with two views cannot be joined yet (P21): the join says so before writing anything."""
+
+    def read(self, **fields):
+        track = dict(video(), **fields)
+        sources = [Path('a.mov'), Path('b.mov')]
+        movies = [{'streams': [dict(track)], 'format': {}}, {'streams': [video()], 'format': {}}]
+        with patch.object(worker, 'join_probe', side_effect=movies), patch.object(worker, 'picture_edits', return_value=None), \
+                patch.object(worker, 'uneven_edits', return_value=[]), patch.object(worker.library, 'refuse_apac'), \
+                patch.object(worker, 'progress'):
+            return worker.read_join_inputs(sources)
+
+    def test_clips_with_two_views_are_refused_with_the_reason(self):
+        for fields in ({'view_ids_available': '0,1'}, {'codec_tag_string': 'mvc1'}, {'profile': 'Multiview Main'},
+                       {'disposition': {'multilayer': 1}}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, r'Clip 1 \(a.mov\).*two views.*nothing was joined'):
+                self.read(**fields)
+
+    def test_dolby_vision_sample_names_are_not_a_second_view(self):
+        self.read(codec_tag_string='dvh1')
+        self.read(codec_tag_string='hvc1')
+
+
 if __name__ == '__main__':
     unittest.main()
