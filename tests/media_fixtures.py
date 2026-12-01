@@ -1,0 +1,120 @@
+# Make small test clips and measure where their pictures and sound ended up.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""Generated clips for joining tests (docs/plans/exact-starts.md E14), and measurements of the results.
+
+Every clip has different pictures and different noise, so that each picture and each stretch of sound
+can be found again in a joined file. Nothing here uses real recordings or plays anything.
+"""
+from array import array
+from fractions import Fraction
+import shutil
+import subprocess
+
+FFMPEG = shutil.which('ffmpeg') if shutil.which('ffprobe') else None
+H264, HEVC = 'h264', 'hevc'
+# Picture rate and sound rate of each kind of clip.
+KINDS = {H264: (Fraction(30), 48000), HEVC: (Fraction(24000, 1001), 44100)}
+WIDTH, HEIGHT = 320, 180
+
+
+def run(*arguments):
+    return subprocess.run(list(map(str, arguments)), check=True, capture_output=True).stdout
+
+
+def has_encoder(name):
+    return bool(FFMPEG) and f' {name} '.encode() in run(FFMPEG, '-hide_banner', '-encoders')
+
+
+def make_clip(path, kind=H264, number=0, seconds=4, sound=True):
+    """A closed-GOP clip with B-frames, a keyframe every second and mono AAC. path decides the container."""
+    rate, sound_rate = KINDS[kind]
+    gop = round(rate)
+    command = [FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
+               f'testsrc2=s={WIDTH}x{HEIGHT}:r={rate}:d={seconds},hue=h={number * 67 % 360}']
+    if sound:
+        command += ['-f', 'lavfi', '-i', f'anoisesrc=r={sound_rate}:a=0.3:seed={number + 11}:d={seconds}']
+    command += ['-vf', 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p']
+    if kind == H264:
+        command += ['-c:v', 'libx264', '-bf', '3', '-g', gop, '-keyint_min', gop, '-sc_threshold', '0',
+                    '-flags', '+cgop']
+    else:
+        command += ['-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params',
+                    f'log-level=none:keyint={gop}:min-keyint={gop}:scenecut=0:bframes=3:open-gop=0']
+    if sound:
+        # Noise substitution makes a decoder's output depend on what it decoded before.
+        command += ['-c:a', 'aac', '-b:a', '128k', '-aac_pns', '0', '-ac', '1']
+    run(*command, '-t', seconds, path)
+    return path
+
+
+def picture_hashes(path, brightness=False):
+    """The MD5 of every picture FFmpeg decodes, in display order, laid out as the Apple tool hashes them.
+
+    With brightness, only the brightness plane of each picture is hashed.
+    """
+    text = run(FFMPEG, '-v', 'error', '-nostdin', '-i', path, '-map', '0:v:0', '-fps_mode', 'passthrough',
+               *(('-vf', 'extractplanes=y', '-pix_fmt', 'gray') if brightness else ('-pix_fmt', 'nv12')),
+               '-f', 'framemd5', '-').decode()
+    return [line.split(',')[-1].strip() for line in text.splitlines() if line and not line.startswith('#')]
+
+
+def first_picture_time(path):
+    text = run(shutil.which('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time',
+               '-of', 'csv=p=0', path).decode()
+    return min(Fraction(line.strip().strip(',')) for line in text.split() if line.strip(',') != 'N/A')
+
+
+def timed_sound(path, rate):
+    """The first sound track as mono 16-bit samples placed by their times. Sample 0 is time 0 of the file."""
+    data = run(FFMPEG, '-v', 'error', '-nostdin', '-i', path, '-map', '0:a:0', '-af',
+               'aresample=async=1:min_hard_comp=0.0005:first_pts=0', '-ac', '1', '-ar', rate, '-f', 's16le', '-')
+    return array('h', data)
+
+
+def find_sound(source, source_at, output, expected, reach=3000, length=1024):
+    """How many samples later than expected the stretch of source starting at source_at appears in output.
+
+    Returns (lag, mean difference per sample). A difference of 0 means the same samples.
+    """
+    wanted = source[source_at:source_at + length]
+    if len(wanted) != length:
+        raise ValueError('The source is too short for this measurement.')
+    best = None
+    # The likeliest places come first, so that poor places are given up on early.
+    for lag in sorted(range(-reach, reach + 1), key=abs):
+        start = expected + lag
+        if start < 0 or start + length > len(output):
+            continue
+        total = 0
+        for offset in range(0, length, 64):
+            total += sum(abs(a - b) for a, b in zip(wanted[offset:offset + 64],
+                                                    output[start + offset:start + offset + 64]))
+            if best is not None and total >= best[0]:
+                break
+        else:
+            best = total, lag
+            if not total:
+                break
+    if best is None:
+        raise ValueError('The output is too short for this measurement.')
+    return best[1], best[0] / length
+
+
+def sound_lags(source, output, rate, sections, offsets=(0.5, 2.0, 3.5)):
+    """Where each section's sound landed, in milliseconds late against its own pictures.
+
+    source maps a section to (its samples, the sample at which its first picture is shown).
+    sections gives, for each, the time in the output at which that first picture is shown.
+    Returns a list per section of (offset, lag in ms, mean difference).
+    """
+    results = []
+    for (samples, origin), shown, chosen in zip(source, sections,
+                                                offsets if isinstance(offsets[0], tuple) else [offsets] * len(sections)):
+        row = []
+        for offset in chosen:
+            step = round(offset * rate)
+            lag, difference = find_sound(samples, origin + step, output, round(shown * rate) + step)
+            row.append((offset, lag * 1000 / rate, difference))
+        results.append(row)
+    return results
