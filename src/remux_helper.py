@@ -7931,6 +7931,11 @@ def hevc_setup_without_completeness(data):
 # may differ in declared bit rate, because the decoder reads each clip's own header.
 def join_probe(path):
     movie = probe(path)
+    # A QuickTime chapter text track is the clip's chapters, which `chapters` already lists, not a track to pair
+    # or copy (#43). Its place is kept in `chapter_tracks`. Chapters are carried by the chapter logic.
+    if hidden := chapter_index_streams(path, movie):
+        movie['streams'] = [track for track in movie['streams'] if track['index'] not in hidden]
+        movie['chapter_tracks'] = sorted(hidden)
     for track in movie['streams']:
         if track.get('codec_name') not in {'mpeg2video', 'hevc'}:
             continue

@@ -399,6 +399,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R5.
 - **After:** R2.
 - **Ships alone:** yes.
+- **State (1 December 2026):** built, not reviewed (R5). Reproduced first: both clip types were refused with "needs a video track and can only contain video, audio and subtitle tracks". The fix is in `join_probe`, not `read_join_inputs`, so every later probe of the clip agrees. Tests: `tests/test_quicktime_chapters.py`.
 
 **P16: `mov_text` in joins**
 - **Issues:** #48.
