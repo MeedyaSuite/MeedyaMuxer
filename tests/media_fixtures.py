@@ -28,7 +28,8 @@ def has_encoder(name):
 
 # AAC from FFmpeg declares 1024 samples of start-up sound; Apple's encoder declares 2112.
 SOUND = {'aac': ('-c:a', 'aac', '-b:a', '128k', '-aac_pns', '0'), 'aac_at': ('-c:a', 'aac_at', '-b:a', '128k'),
-         'ac3': ('-c:a', 'ac3', '-b:a', '192k'), 'eac3': ('-c:a', 'eac3', '-b:a', '192k')}
+         'ac3': ('-c:a', 'ac3', '-b:a', '192k'), 'eac3': ('-c:a', 'eac3', '-b:a', '192k'),
+         'mp3': ('-c:a', 'libmp3lame', '-b:a', '128k'), 'pcm': ('-c:a', 'pcm_s16le'), 'alac': ('-c:a', 'alac')}
 
 
 # A 1 ms burst of 4 kHz every 250 ms, from 7 ms, whose level counts the bursts from 0 to 5, so that its place can
@@ -62,6 +63,13 @@ def make_clip(path, kind=H264, number=0, seconds=4, sound=True, codec='aac', sou
         command += [*SOUND[codec], '-ac', '1']
     # Without the writing program's own tag, a MOV clip has no recording detail that MKV would lose.
     run(*command, '-t', seconds, '-fflags', '+bitexact', path)
+    return path
+
+
+def add_sound(clip, other, path):
+    """A copy of a clip with the sound of another as a second track."""
+    run(FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', clip, '-i', other, '-map', '0', '-map', '1:a', '-c', 'copy',
+        '-fflags', '+bitexact', path)
     return path
 
 

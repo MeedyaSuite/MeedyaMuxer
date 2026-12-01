@@ -597,7 +597,7 @@ class PrimingTests(unittest.TestCase):
             fields = worker.packet_fields(line)
             self.assertEqual((fields['skip_samples'], fields['discard_padding']), ('1024', '512'), line)
 
-    def check(self, written):
+    def check(self, written, lined_up=()):
         """Join two sections of one sound track, each of two packets with priming and end padding."""
         def row(pts, digest, skip=0, padding=0):
             fields = {'pts_time': str(pts), 'duration_time': '0.02', 'data_hash': digest, 'flags': 'K'}
@@ -622,7 +622,8 @@ class PrimingTests(unittest.TestCase):
         primed = {}
         with tempfile.TemporaryDirectory() as folder, patch.object(worker, 'scan_join_packets', side_effect=scan), \
                 patch.object(worker, 'probe', return_value=movie):
-            worker.verify_join_packets([Path('a'), Path('b')], Path('joined'), [movie, movie], Path(folder), primed)
+            worker.verify_join_packets([Path('a'), Path('b')], Path('joined'), [movie, movie], Path(folder), primed,
+                                       lined_up=lined_up)
         return primed
 
     def test_unchanged_priming_and_padding_pass(self):
@@ -642,6 +643,27 @@ class PrimingTests(unittest.TestCase):
         for name, written in cases.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, 'priming or end padding'):
                 self.check(written)
+
+    def test_a_lined_up_track_may_lose_priming_and_padding_on_any_section(self):
+        # In MP4 and MOV joins the layout places such tracks from the sources' own facts (4.12).
+        self.assertEqual(self.check({0: {'skip_samples': '0'}, 1: {'discard_padding': '0'},
+                                     2: {'skip_samples': '0'}, 3: {'discard_padding': '0'}}, lined_up={0}),
+                         {(0, 0): 1024, (1, 0): 1024})
+        cases = {'a skip changed to another value': {0: {'skip_samples': '512'}},
+                 'a later packet gained a skip': {3: {'skip_samples': '1024'}},
+                 'a section changed its end padding': {3: {'discard_padding': '100'}},
+                 'a packet gained end padding': {2: {'discard_padding': '1'}}}
+        for name, written in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'priming or end padding'):
+                self.check(written, lined_up={0})
+
+    def test_mp4_and_mov_joins_keep_more_sound_before_a_cut_for_every_lined_up_codec(self):
+        self.assertEqual([worker.join_priming(codec) for codec in ('aac', 'ac3', 'eac3', 'pcm_s16le', 'mp3')],
+                         [2, 2, 2, 2, 3])
+        for codec in ('aac', 'mp3', 'mp2', 'ac3', 'eac3', 'dts', 'pcm_s24le'):
+            self.assertTrue(worker.can_line_up(codec), codec)
+        for codec in ('alac', 'flac', 'opus', 'vorbis', 'truehd', None):
+            self.assertFalse(worker.can_line_up(codec), codec)
 
     def test_an_aac_cut_keeps_one_packet_more(self):
         packets = {0: video(), 1: [packet(Fraction(i, 50), '0.02') for i in range(20)]}
@@ -1173,9 +1195,11 @@ class GeneratedJoinTests(unittest.TestCase):
                                  'are not where the pictures moved them)')
 
     def test_other_sound_across_a_join_point_is_still_refused(self):
-        clips = [media.make_clip(self.folder / f'eac3-{n}.mp4', media.H264, n, codec='eac3') for n in range(2)]
-        reason = self.refused(clips, 'eac3.mp4')
-        self.assertIn('because clip 1 (eac3-0.mp4) has E-AC-3 sound, which this app cannot yet line up in MP4 or '
+        clips = [media.make_clip(self.folder / f'alac-{n}.mp4', media.H264, n, codec='alac') for n in range(2)]
+        with patch.object(worker, 'remux') as export:
+            reason = self.refused(clips, 'alac.mp4')
+        export.assert_not_called()
+        self.assertIn('because clip 1 (alac-0.mp4) has ALAC sound, which this app cannot yet line up in MP4 or '
                       'MOV.', reason)
 
     def test_ac3_packets_must_each_hold_one_frame(self):
@@ -1317,8 +1341,9 @@ class SoundPositionTests(unittest.TestCase):
     def clips(self, container, kind, codec):
         key = container, kind, codec
         if key not in self.made:
-            clips = [media.make_clip(self.folder / f'{kind}-{codec}-{n}.{"mov" if codec.startswith("pcm") else "mp4"}',
-                                     kind, n, codec=codec, bursts=True) for n in range(3)]
+            extension = 'mov' if codec == 'pcm' else 'mp4'
+            clips = [media.make_clip(self.folder / f'{kind}-{codec}-{n}.{extension}', kind, n, codec=codec,
+                                     bursts=True) for n in range(3)]
             if container == '.mkv':
                 copies = [clip.with_name(f'{clip.stem}-copy.mkv') for clip in clips]
                 for clip, copy in zip(clips, copies):
@@ -1332,7 +1357,7 @@ class SoundPositionTests(unittest.TestCase):
         output = self.folder / name
         job = {'sources': list(map(str, clips)), 'destination': str(output)}
         if trim:
-            job['trims'] = [{'start': '1', 'end': '3'}] * len(clips)
+            job['trims'] = trim if isinstance(trim, list) else [{'start': '1', 'end': '3'}] * len(clips)
         real, planned = worker.mp4_edits.write_join_edits, {}
 
         def written(*arguments):
@@ -1365,19 +1390,23 @@ class SoundPositionTests(unittest.TestCase):
         return result
 
     def check(self, clips, references, output, planned, rate, trim, apple=True, tracks=('Apple', 'by time', 'one run'),
-              rounded=False):
+              rounded=False, sections=None, joined=()):
+        # sections gives each section's first picture and number of pictures, where they are not those of a cut at
+        # 1 to 3 s. joined names the readings whose sound is not checked within 30 ms after a join (see below).
         # rounded: the sources are Matroska, which keeps their times to the millisecond only (E16 g).
         found = self.readings(output, rate, apple)
         wanted = {reading: [] for reading in found}
         total, worst = 0, {}
         sources = []
-        for clip, reference in zip(clips, references):
+        for number, (clip, reference) in enumerate(zip(clips, references)):
             table = worker.read_clip_packets(clip)
             video = next(t['index'] for t in worker.join_probe(clip)['streams'] if t['codec_type'] == 'video')
             shown = sorted(packet['pts'] for packet in table[video])
             first, count = 0, len(shown)
-            if trim:
-                kept, begin, _ = worker.plan_clip_trim(table, video, Fraction(1), Fraction(3))
+            if sections:
+                first, count = sections[number]
+            elif trim:
+                kept, begin, _ = worker.plan_clip_trim(table, video, Fraction(1), Fraction(3), quicktime=True)
                 first, count = shown.index(begin + shown[0]), len(kept[video])
             sources.append((self.readings(reference, rate, apple), first, count))
         for number, ((source, first, count), start) in enumerate(zip(sources, planned['starts']), 1):
@@ -1394,6 +1423,8 @@ class SoundPositionTests(unittest.TestCase):
                             if begins <= time < ends - 0.002]
                 self.assertGreater(len(expected), 5)
                 for time, level in expected:
+                    if reading in joined and number > 1 and time - float(start) < 0.03:
+                        continue
                     near = min(bursts, key=lambda burst: abs(burst[0] - time))
                     lag = near[0] - time
                     self.assertLessEqual(abs(near[1] - level), 1, f'{reading}: section {number} sound damaged')
@@ -1412,6 +1443,16 @@ class SoundPositionTests(unittest.TestCase):
              ('.mp4', media.HEVC, 'aac', False, ('.mov',)),
              ('.mp4', media.HEVC, 'aac', True, ('.mov',)),
              ('.mp4', media.H264, 'aac_at', False, ('.mp4',)),
+             ('.mp4', media.H264, 'ac3', False, ('.mp4', '.mov')),
+             ('.mp4', media.H264, 'ac3', True, ('.mp4', '.mov')),
+             ('.mp4', media.H264, 'eac3', False, ('.mp4',)),
+             ('.mp4', media.H264, 'eac3', True, ('.mp4',)),
+             ('.mp4', media.H264, 'pcm', False, ('.mov',)),
+             ('.mp4', media.H264, 'pcm', True, ('.mov',)),
+             # AVFoundation lists no sound track in these MP3 files, the sources included (E17 i), so MP3 sound is
+             # measured in FFmpeg only. Whole clips are #129.
+             ('.mp4', media.H264, 'mp3', False, ('.mp4', '.mov')),
+             ('.mp4', media.H264, 'mp3', True, ('.mp4', '.mov')),
              ('.mkv', media.H264, 'aac', False, ('.mp4',)),
              ('.mkv', media.H264, 'aac', True, ('.mp4',)))
 
@@ -1420,8 +1461,102 @@ class SoundPositionTests(unittest.TestCase):
             clips, references = self.clips(container, kind, codec)
             for extension in outputs:
                 with self.subTest(source=container, kind=kind, sound=codec, trim=trim, output=extension):
-                    output, planned, _ = self.join(clips, f'{container[1:]}-{kind}-{codec}-{trim}{extension}', trim)
-                    self.check(clips, references, output, planned, media.KINDS[kind][1], trim, rounded=container == '.mkv')
+                    output, planned, text = self.join(clips, f'{container[1:]}-{kind}-{codec}-{trim}{extension}', trim)
+                    self.assertNotIn('start offset changed', text)
+                    self.assertNotIn('runs longer than the others', text)
+                    tracks = ('by time', 'one run') if codec == 'mp3' else ('Apple', 'by time', 'one run')
+                    worst = self.check(clips, references, output, planned, media.KINDS[kind][1], trim,
+                                       rounded=container == '.mkv', tracks=tracks)
+                    self.assertEqual(set(worst), set(tracks))
+
+    def test_a_join_made_by_ffmpeg_is_in_step_too(self):
+        """#108 and #117: without MKVToolNix, AAC joins from MKV sources now reach MP4."""
+        real = worker.find_tool
+        clips, references = self.clips('.mkv', media.H264, 'aac')
+        with patch.object(worker, 'find_tool',
+                          side_effect=lambda name, where: None if name == 'mkvmerge' else real(name, where)):
+            output, planned, text = self.join(clips, 'ffmpeg-path.mp4', False)
+        self.assertIn('Appending with FFmpeg stream copy', text)
+        self.check(clips, references, output, planned, 48000, False, rounded=True)
+
+    def test_a_longer_aac_track_gets_its_own_edits_beside_ac3(self):
+        """4.12, test 3, with the tracks in both orders."""
+        aac, _ = self.clips('.mp4', media.H264, 'aac')
+        ac3, _ = self.clips('.mp4', media.H264, 'ac3')
+        for first, second, name in ((aac, ac3, 'aac'), (ac3, aac, 'ac3')):
+            clips = [media.add_sound(one, other, self.folder / f'two-{name}-{n}.mp4')
+                     for n, (one, other) in enumerate(zip(first, second))]
+            with self.subTest(first=name):
+                output, planned, text = self.join(clips, f'two-{name}.mp4', False)
+                self.assertIn('In this join the AAC sound track runs longer than the others, so it is lined up with '
+                              'edit lists.', text)
+                self.assertIn('drift up to about 64 ms late by the end', text)
+                self.assertEqual([number for number, _ in planned['aligned']], [0 if name == 'aac' else 1])
+                # Only the first track is measured. Where that is the AAC one, FFmpeg gets the first frame after each
+                # join wrong (E17 e), and a player that runs the sound together hears it drift (notice J).
+                self.check(clips, clips, output, planned, 48000, False, sections=[(0, 120)] * 3,
+                           tracks=('Apple', 'by time') if name == 'aac' else ('Apple', 'by time', 'one run'),
+                           joined=('by time',) if name == 'aac' else ())
+
+    def lead_in_join(self, clips, name, hidden=11):
+        """Sections 2 and 3 start 11 pictures after a keyframe, hidden as P08 will hide them (4.12, test 7).
+
+        Joins do not choose lead-ins yet, so the cut is made as one would make it: pictures from the keyframe before,
+        sound from the chosen picture.
+        """
+        real_plan, real_trim = worker.plan_clip_trim, worker.trim_join_clip
+        chosen = {}
+
+        def plan(packets, video_index, start, end, subtitles=(), primed=(), aac=(), quicktime=False,
+                 first_section=False):
+            kept, from_time, until = real_plan(packets, video_index, start, end, subtitles, primed, aac, quicktime,
+                                               first_section)
+            origin = min(packet['pts'] for packet in packets[video_index])
+            picture = min(packet['pts'] for packet in packets[video_index]
+                          if packet['pts'] >= origin + start - Fraction(1, 1000))
+            ends = origin + until if kept[video_index][-1] < len(packets[video_index]) - 1 else None
+            for index, track in packets.items():
+                if index != video_index:
+                    kept[index] = worker.section_sound(track, index, picture, ends, primed, aac, quicktime,
+                                                       first_section)
+            shown = min(packets[video_index][i]['pts'] for i in kept[video_index])
+            chosen.update(hidden=sum(packets[video_index][i]['pts'] < picture for i in kept[video_index]),
+                          by=picture - shown)
+            return kept, from_time, until
+
+        def trim(*arguments, **named):
+            output, movie = real_trim(*arguments, **named)
+            movie['lead_in'] = chosen['hidden']
+            movie['source_length'] -= chosen['by']
+            for track in movie['streams']:
+                if 'source_lead' in track:
+                    track['source_lead'] -= chosen['by']
+            return output, movie
+
+        rate = media.KINDS[clips[0][1]][0]
+        start = str(float(1 + Fraction(hidden) / rate))
+        trims = [{}] + [{'start': start, 'end': '3'}] * 2
+        with patch.object(worker, 'plan_clip_trim', plan), patch.object(worker, 'trim_join_clip', trim):
+            return self.join([clip for clip, _ in clips], name, trims)
+
+    def test_lead_ins_show_exactly_the_chosen_pictures(self):
+        """4.12, test 7."""
+        for kind, b_frames, extension in ((media.HEVC, 3, '.mp4'), (media.HEVC, 3, '.mov'),
+                                          (media.H264, 0, '.mp4'), (media.H264, 0, '.mov')):
+            with self.subTest(kind=kind, b_frames=b_frames, output=extension):
+                clips = [media.make_clip(self.folder / f'lead-{kind}-{b_frames}-{n}.mp4', kind, n, bursts=True,
+                                         b_frames=b_frames) for n in range(3)]
+                output, planned, _ = self.lead_in_join([(clip, kind) for clip in clips],
+                                                       f'lead-{kind}-{b_frames}{extension}')
+                total = len(media.picture_times(clips[0]))
+                sections = [(0, total)]
+                for clip in clips[1:]:
+                    shown = sorted(packet['pts'] for packet in worker.read_clip_packets(clip)[0])
+                    kept, begin, _ = worker.plan_clip_trim(worker.read_clip_packets(clip), 0, Fraction(1),
+                                                           Fraction(3))
+                    sections.append((shown.index(begin + shown[0]) + 11, len(kept[0]) - 11))
+                # Equal picture hashes: no hidden picture is presented, by FFmpeg or by AVFoundation.
+                self.check(clips, clips, output, planned, media.KINDS[kind][1], False, sections=sections)
 
 
 if __name__ == '__main__':

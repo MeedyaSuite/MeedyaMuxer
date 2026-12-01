@@ -786,7 +786,7 @@ def write_join_edits(source, destination, sections):
 def _packets(ffprobe, path, ignore_edits):
     command = [ffprobe, '-v', 'error', *(('-ignore_editlist', '1') if ignore_edits else ()), '-show_packets',
                '-show_data_hash', 'sha256', '-show_entries',
-               'packet=stream_index,size,data_hash,dts,pts,pts_time,duration,flags,pos',
+               'packet=stream_index,size,data_hash,dts,pts,pts_time,duration,flags,pos:packet_side_data=skip_samples',
                '-of', 'json', str(path)]
     return json.loads(subprocess.run(command, capture_output=True, text=True, check=True).stdout)['packets']
 
@@ -1114,6 +1114,18 @@ def _check_text(before, after, plan, sections, old, new, ffprobe):
             raise ValueError('The subtitles are not where the pictures moved them')
 
 
+def _heard(packets):
+    """The sound packets FFmpeg plays: those it does not mark as discarded, less any wholly inside the samples it
+    says to skip at the start. For some codecs it marks a packet before the first edit only in that way."""
+    kept = [packet for packet in packets if 'D' not in packet.get('flags', '')]
+    skip = sum(item.get('skip_samples', 0) for item in kept[0].get('side_data_list', [])) if kept else 0
+    first = 0
+    while first < len(kept) and 0 < kept[first].get('duration', 0) <= skip:
+        skip -= kept[first]['duration']
+        first += 1
+    return kept[first:]
+
+
 def _edits_match(written, plan):
     return all(position in written and _edits(written[position]) == entries
                for position, entries in plan['edits'].items())
@@ -1171,8 +1183,9 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
         if position in texts:
             continue
         number = numbers[position]
-        shown = Counter(p['data_hash'] for p in presented
-                        if p['stream_index'] == number and 'D' not in p.get('flags', ''))
+        mine_shown = [p for p in presented if p['stream_index'] == number]
+        shown = Counter(p['data_hash'] for p in (mine_shown if handler == b'vide' else _heard(mine_shown))
+                        if 'D' not in p.get('flags', ''))
         mine = [p['data_hash'] for p in original if p['stream_index'] == number]
         if handler == b'vide':
             if shown != Counter(mine[sample] for sample in plan['visible'][position]):

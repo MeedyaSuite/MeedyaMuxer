@@ -40,6 +40,12 @@ def _reason_against_recompression(video, next_time, end_time):
     return None
 
 
+def reordered_pictures(video, packets):
+    """Whether the video has B-frames: FFmpeg says so, or a picture is stored before one that is shown earlier."""
+    return (int(video.get('has_b_frames') or 0) > 0
+            or any(later['pts'] < earlier['pts'] for earlier, later in zip(packets, packets[1:])))
+
+
 def choose_start_method(video, extension, packets, start, end, dolby=None, encoder=True, appender=True,
                         reordered=False):
     """How the section from start to end (seconds from the clip's first picture) can begin.
@@ -79,6 +85,12 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
         return fallback(f'Frame {wanted + 1} is not a keyframe. These clips\' tracks have to be paired in a '
                         'different order, and that kind of MKV join cannot carry an exact start, so '
                         f'{_early(wanted, first_key)} Choose MP4 or MOV for an exact start.')
+    # Until a person has watched such joins in QuickTime Player (run plan section 6), Apple's reader having
+    # stalled on some of them (E17 h). Joins use no lead-ins until package P08.
+    if extension in QUICKTIME and codec == 'h264' and reordered_pictures(video, packets):
+        return fallback(f'Frame {wanted + 1} is not a keyframe. Exact starts for H.264 video with B-frames in MP4 or '
+                        'MOV are not yet confirmed to play smoothly in Apple\'s players, so this section starts '
+                        f'{wanted - first_key} frame(s) early, at keyframe {first_key + 1}.')
     if extension in QUICKTIME and codec in {'h264', 'hevc'}:
         result.update(method=LEAD_IN, frames=wanted - first_key)
         return result

@@ -36,6 +36,22 @@ class MethodTests(unittest.TestCase):
                 self.assertEqual((choice['method'], choice['frames']), ('lead-in', 6))
                 self.assertEqual((choice['wanted'], choice['first_key'], choice['next_key']), (16, 10, 20))
 
+    def test_h264_with_b_frames_starts_at_the_keyframe_in_mp4_and_mov(self):
+        # Until a person has watched such joins in QuickTime Player (notice K, E17 h).
+        reordered = [dict(entry) for entry in PACKETS]
+        reordered[2]['pts'], reordered[3]['pts'] = reordered[3]['pts'], reordered[2]['pts']
+        cases = ((dict(H264, has_b_frames=2), PACKETS), (H264, reordered))
+        for video, packets in cases:
+            for extension in ('.mp4', '.mov'):
+                choice = rules.choose_start_method(video, extension, packets, Fraction(16, 25), None)
+                self.assertEqual((choice['method'], choice['frames']), ('keyframe', 6))
+                self.assertEqual(choice['message'], 'Frame 17 is not a keyframe. Exact starts for H.264 video with '
+                                 'B-frames in MP4 or MOV are not yet confirmed to play smoothly in Apple\'s players, '
+                                 'so this section starts 6 frame(s) early, at keyframe 11.')
+        # HEVC with B-frames, and a start on a keyframe, are not affected.
+        self.assertEqual(choose(dict(HEVC, has_b_frames=2), '.mp4', 17)['method'], 'lead-in')
+        self.assertEqual(choose(dict(H264, has_b_frames=2), '.mp4', 21)['method'], 'copy')
+
     def test_mkv_hevc_recompresses_up_to_the_next_keyframe(self):
         choice = choose(HEVC, '.mkv', 17)
         self.assertEqual((choice['method'], choice['frames']), ('recompress', 4))
