@@ -30,6 +30,12 @@ class UserGuideTests(unittest.TestCase):
         for heading in ('Starting a section on any frame', 'Sound at join points'):
             self.assertIn(f'\n### {heading}\n', joining)
 
+    def test_files_that_hide_pictures_are_explained(self):
+        for topic, heading in (('Remuxing', 'Files that hide pictures'),
+                               ('Joining', 'Files that hide pictures in a join')):
+            text = GUIDE.split(f'\n## {topic}\n', 1)[1].split('\n## ', 1)[0]
+            self.assertIn(f'\n### {heading}\n', text)
+
     def test_build_copies_the_guide(self):
         self.assertIn('docs/USER_GUIDE.md', (ROOT / 'BuildApp.command').read_text(encoding='utf-8'))
 

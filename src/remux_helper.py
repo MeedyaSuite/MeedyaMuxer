@@ -1098,6 +1098,121 @@ def is_quicktime_file(path):
     return header[4:8] == b'ftyp' and header[8:12] == b'qt  '
 
 
+# Files that hide pictures (#151, docs/plans/hidden-pictures.md): an edit list that players follow, left by a trim or
+# by an exact start. Nothing here may show a picture that the source hid.
+def picture_edits(path):
+    """mp4_edits.hidden_pictures, or None when the file's index cannot be read; such a file is handled as before."""
+    try:
+        return mp4_edits.hidden_pictures(path)
+    except (OSError, ValueError, KeyError, IndexError, struct.error):
+        LOG.warning('The edit lists of %s could not be read, so they were not checked.', path, exc_info=True)
+        return None
+
+
+def hidden_summary(tracks):
+    """What a file that hides pictures does, in words that follow its name."""
+    if hidden := sum(track['hidden'] for track in tracks):
+        return f'keeps {hidden} picture{"" if hidden == 1 else "s"} hidden, which players skip'
+    if any(track['unknown'] for track in tracks):
+        return ('stores its video in fragments with an edit list that leaves some of it out, so players may skip '
+                'pictures in it')
+    if any(track['speed_change'] for track in tracks):
+        return 'plays some parts of its video at another speed'
+    return 'plays chosen stretches of its stored video one after another'
+
+
+HIDDEN_CAUSE = ('(an edit list, left by an earlier cut: an exact start made by this app, or a trim in QuickTime '
+                'Player, Photos or another app)')
+
+
+def refuse_matroska_for_hidden(name, tracks, extension):
+    label = 'WebM' if extension == '.webm' else 'MKV'
+    if any(track['hidden'] for track in tracks):
+        why = (f'{label} cannot hide pictures in a way players follow, so they would be shown. Choose MP4 or MOV, '
+               'which keep them hidden.')
+    else:
+        why = (f'{label} cannot hold that in a way players follow. Choose MP4 or MOV, which keep the file playing as '
+               'it does now.')
+    raise RuntimeError(f'{name} {hidden_summary(tracks)} {HIDDEN_CAUSE}. {why} Nothing was saved.')
+
+
+def hidden_route(name, tracks, changes):
+    """How a file that hides pictures goes into MP4 or MOV. True: copy the tracks without the edit lists and then
+    write the source's own into the copy. False: FFmpeg's ordinary copy, which is right only where one stretch plays
+    at normal speed. changes names what the export would convert or add; raises where neither way can be used.
+    """
+    reason = None
+    if any(track['speed_change'] for track in tracks):
+        reason = 'it plays some parts at another speed, which this app cannot copy yet'
+    elif any(track['unknown'] for track in tracks):
+        reason = 'its video is stored in fragments, which this app cannot yet copy with those pictures kept hidden'
+    elif not changes:
+        return True
+    elif all(track['stretches'] == 1 for track in tracks if mp4_edits.hides(track)):
+        return False
+    if reason is None:
+        reason = (f'{" and ".join(changes)} cannot be done to such a file yet. Remux it without conversions or added '
+                  'tracks, or convert it first in another app')
+    raise RuntimeError(f'{name} {hidden_summary(tracks)} {HIDDEN_CAUSE}, and {reason}. Nothing was saved.')
+
+
+def check_hidden_output(source_tracks, output, videos):
+    """Raise unless an MP4 or MOV output keeps from view exactly what its source did, read from its own index.
+
+    source_tracks is picture_edits of the source; videos lists, for each video track of the output in order, the
+    number of the source track it holds. A source that hides nothing (any MKV among them) must give an output that
+    hides nothing. Does nothing when the source's index could not be read.
+    """
+    if source_tracks is None:
+        return
+    written = mp4_edits.hidden_pictures(output)
+    if len(written) != len(videos):
+        raise RuntimeError('The video tracks of the new file could not be checked for hidden pictures.')
+    held = {track['track']: track for track in source_tracks}
+    for number, (new, origin) in enumerate(zip(written, videos), 1):
+        old = held.get(origin)
+        if old is None or not mp4_edits.hides(old):
+            if mp4_edits.hides(new):
+                raise RuntimeError(f'Video track {number} of the new file would hide pictures that the source shows. '
+                                   'Nothing was saved.')
+        elif (new['pictures'] - new['hidden'] != old['pictures'] - old['hidden']
+              or new['stretches'] != old['stretches'] or new['speed_change'] != old['speed_change']
+              or new['unknown']):
+            raise RuntimeError(f'Video track {number} of the new file would not show the same pictures as the source, '
+                               'which hides some. Nothing was saved.')
+
+
+class NotCarried(RuntimeError):
+    """The source's edit lists could not be written into a copy made without them."""
+
+
+def carry_hidden_pictures(source, partial, sources):
+    """Write the source's edit lists into a copy made without them. sources maps output tracks to source tracks."""
+    try:
+        mp4_edits.carry_edits(source, partial, sources)
+    except (ValueError, KeyError, IndexError, struct.error) as error:
+        raise NotCarried(f'The hidden pictures could not be kept hidden in the new file: {error}. Nothing was '
+                         'saved.') from error
+
+
+def verify_hidden_pictures(source, output, track_ids):
+    """Raise unless every carried track, found by its ID in the finished file, holds the source's samples and edits."""
+    movie = mp4_edits.read_movie(output)
+    numbers = {mp4_edits._track_number(boxes): number
+               for number, (_, _, boxes) in enumerate(mp4_edits._tracks(movie))}
+    try:
+        mp4_edits.verify_carried(source, output, {numbers[track_id]: origin for track_id, origin in track_ids.items()},
+                                 tool('ffprobe'))
+    except (ValueError, KeyError, IndexError, struct.error) as error:
+        raise RuntimeError(f'The hidden pictures could not be verified: {error}. Nothing was saved.') from error
+
+
+def track_ids_of(path, sources):
+    """{track ID in the file: source track} for a map from track numbers to source tracks."""
+    tracks = mp4_edits._tracks(mp4_edits.read_movie(path))
+    return {mp4_edits._track_number(tracks[number][2]): origin for number, origin in sources.items()}
+
+
 # Copy every track of a file with Apple spatial audio into MOV or MP4 using macOS, then prove nothing changed.
 def copy_spatial_movie(source, destination, report, update_progress=None):
     source, destination = Path(source).resolve(), Path(destination)
@@ -1106,6 +1221,7 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
     if os.path.lexists(destination):
         raise RuntimeError('That output already exists. Choose a new name.')
     before = probe(source)
+    pictures = picture_edits(source)
     with job_control.staging('.meedya-apple-', destination.parent) as stage:
         partial = Path(stage, f'copy{destination.suffix.lower()}')
         if partial.suffix == '.mov' and is_quicktime_file(source):
@@ -1131,6 +1247,7 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
             raise RuntimeError('The copy does not hold the same compressed data.')
         if library.track_links(source) != library.track_links(partial):
             raise RuntimeError('The copy changed how the tracks are linked or which ones play.')
+        check_hidden_output(pictures, partial, [track['track'] for track in pictures or ()])
         short = sum(old - new for old, new in zip(stored_pieces(source), stored_pieces(partial)) if old > new)
         if short:
             report(f'{short} stored piece(s) after the end of playback were not carried over. Choose MOV to keep '
@@ -1185,6 +1302,13 @@ def copy_plain(source, destination, report, update_progress=None):
     before = probe(source)
     library.refuse_apac(before)
     tracks, subtitles, left_out = plain_copy.plan(before, extension)
+    pictures = picture_edits(source)
+    hiding = [track for track in pictures or () if mp4_edits.hides(track)]
+    carry = False
+    if hiding:
+        if extension not in QUICKTIME_EXTENSIONS:
+            refuse_matroska_for_hidden(source.name, hiding, extension)
+        carry = hidden_route(source.name, hiding, ['adding subtitles'] if subtitles else [])
     # A Matroska file copied into MKV keeps everything it holds, its attached files included.
     matroska = extension == '.mkv' and same_container(before, '.mkv')
     if left_out:
@@ -1203,8 +1327,18 @@ def copy_plain(source, destination, report, update_progress=None):
                    'when it declares none. Check the speed of the result.')
         partial = Path(stage, f'copy{extension}')
         report('Copying every track without re-encoding…')
-        run(*recording_details.with_program_tags(
-            plain_copy.command(tool('ffmpeg'), origin, partial, working, extension), source, extension))
+        command = recording_details.with_program_tags(
+            plain_copy.command(tool('ffmpeg'), origin, partial, working, extension), source, extension)
+        if carry:
+            at = command.index('-i')
+            command = [*command[:at], '-copyts', '-ignore_editlist', '1', *command[at:at + 2], '-avoid_negative_ts',
+                       'disabled', *command[at + 2:]]
+        run(*command)
+        if carry:
+            report('Keeping the hidden pictures hidden…')
+            copied = {new: old['index'] for new, old in enumerate(tracks)}
+            carry_hidden_pictures(source, partial, copied)
+            carried = track_ids_of(partial, copied)
         if extension == '.mov':
             mark_described_audio(partial, tracks)
         if matroska:
@@ -1227,6 +1361,11 @@ def copy_plain(source, destination, report, update_progress=None):
                           track_times(origin, generate=True), track_times(partial))
         if matroska:
             verify_matroska_details(source, partial, matroska_plan, (), report)
+        if extension in QUICKTIME_EXTENSIONS:
+            check_hidden_output(pictures, partial, [track['index'] for track in tracks
+                                                    if track['codec_type'] == 'video'])
+            if carry:
+                verify_hidden_pictures(source, partial, carried)
         with job_control.unstoppable():
             library.publish_file(partial, destination)
     return f'Saved and verified {len(tracks)} track(s) and {len(subtitles)} subtitle track(s).\n{destination}'
@@ -1309,6 +1448,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         raise RuntimeError('That output already exists. Choose a new name.')
     before = probe(source)
     library.refuse_apac(before)
+    pictures = picture_edits(source)
+    hiding = [track for track in pictures or () if mp4_edits.hides(track)]
+    if hiding and extension == '.mkv':
+        refuse_matroska_for_hidden(source.name, hiding, extension)
     plain_chapters = None
     if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv') and (tools := matroska_chapter_tools()):
         tree = read_matroska_chapters(source, tools[0])
@@ -1522,6 +1665,20 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             raise RuntimeError(f'{", ".join(sorted(missing))} is required for the selected HDR conversion.')
         for index in sorted(hdr_conversions):
             report(f'Video track {index + 1} HDR: {hdr_analysis[index]["summary"]}')
+    # A file that hides pictures is copied without its edit lists, which are then written into the copy.
+    carry = False
+    if hiding:
+        changes = [words for words, asked in (
+            ('converting or adding sound', any(codec for _, codec, _ in planned)),
+            ('HDR conversion', hdr_conversions), ('adding CEA captions', cea_companions),
+            ('adding subtitles or lyrics', reviewed_subtitles or lyrics or pgs_tracks),
+            ('converting subtitles', any(stream.get('codec_name') in {'subrip', 'ass', 'ssa'}
+                                         for stream, _, _ in planned)),
+            ('keeping closed-caption tracks', preserved_captions)) if asked]
+        carry = hidden_route(source.name, hiding, changes)
+        report(f'{source.name} {hidden_summary(hiding)}. '
+               + ('They stay hidden: its edit lists are written into the new file.' if carry
+                  else 'The new file keeps them hidden.'))
     selections = {
         'Destination': str(destination),
         'Output': f'{extension[1:].upper()} · {"update existing" if replace_revision else "new copy"}',
@@ -1610,7 +1767,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 report(f'{AAC_ENCODER_NAMES[preference]} is unavailable. Using {AAC_ENCODER_NAMES[aac_encoder]}.')
             mode = f' mode {fdk_vbr_mode()} of 5' if aac_encoder == 'libfdk_aac' else ''
             report(f'Encoding AAC-LC with {AAC_ENCODER_NAMES[aac_encoder]} VBR{mode}.')
-        command = [ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-i', str(source)]
+        command = [ffmpeg, '-v', 'error', '-nostdin', '-copyts',
+                   *(('-ignore_editlist', '1') if carry else ()), '-i', str(source)]
         apple_inputs = {}
         for index, (stream, codec, _) in enumerate(planned):
             if codec != 'alac' or not targets[index]['apple_encoder']:
@@ -1688,9 +1846,13 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             command.extend(('-i', str(hdr_staged[index]['path'])))
         restore_dovi = extension in QUICKTIME_EXTENSIONS and bool(hdr_staged)
         chapter_input = '0'
-        if plain_chapters is not None:
+        listed_chapters = plain_chapters
+        if carry and listed_chapters is None and before.get('chapters'):
+            # Read without the edit lists, FFmpeg would give the chapters other times.
+            listed_chapters = before['chapters']
+        if listed_chapters is not None:
             listing = Path(stage) / 'plain-chapters.ffmeta'
-            write_chapter_metadata(listing, [(chapter, Fraction(0)) for chapter in plain_chapters])
+            write_chapter_metadata(listing, [(chapter, Fraction(0)) for chapter in listed_chapters])
             chapter_input = str(command.count('-i'))
             command.extend(('-f', 'ffmetadata', '-i', str(listing)))
         command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', chapter_input,
@@ -1765,7 +1927,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     find = delayed_aac_start if stream['codec_name'] == 'aac' else delayed_dolby_start
                     if start_edit := find(source, stream):
                         audio_start_edits[index] = start_edit
-            if codec == 'aac' and extension in QUICKTIME_EXTENSIONS:
+            if codec == 'aac' and extension in QUICKTIME_EXTENSIONS and not carry:
                 delay = Fraction(stream.get('start_time') or '0')
                 if delay > 0:
                     audio_start_edits[index] = delay, None
@@ -1965,7 +2127,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                             if key in library.TRACK_METADATA_KEYS}
                 if metadata:
                     track_metadata[index] = metadata
-            rewrite_index = rewrite_fallbacks or track_characteristics or track_metadata or restore_stereo or audio_start_edits or restore_dovi or covers
+            # Edit lists are written into an index at the end of the file, which is moved to the front afterwards.
+            rewrite_index = (rewrite_fallbacks or track_characteristics or track_metadata or restore_stereo
+                             or audio_start_edits or restore_dovi or covers or carry)
             faststart = tool('qt-faststart') if rewrite_index else None
             command.extend(('-movflags', '+use_metadata_tags' if rewrite_index else '+faststart+use_metadata_tags'))
             if before.get('chapters') and same_container(before, '.mkv'):
@@ -2002,7 +2166,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     command.extend((f'-metadata:s:{index}', f'{key}={value}'))
             cover_pictures.append((picture, tags))
             expected['streams'].append(dict(deepcopy(stream), index=index, tags=tags))
-        if update_progress:
+        def mux(command):
+            if not update_progress:
+                run(*command, '-f', muxer, '-n', str(partial))
+                return
             duration = float(before['format'].get('duration') or 0)
             if report_statistics:
                 report_statistics('Copying and encoding tracks')
@@ -2016,8 +2183,25 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             if report_statistics:
                 report_statistics('Verifying tracks and preparing output')
             update_progress(0.75)
-        else:
-            run(*command, '-f', muxer, '-n', str(partial))
+
+        mux(command)
+        if carry:
+            report('Keeping the hidden pictures hidden…')
+            copied = {index: stream['index'] for index, (stream, _, _) in enumerate(planned)}
+            try:
+                carry_hidden_pictures(source, partial, copied)
+                carried = track_ids_of(partial, copied)
+            except NotCarried:
+                if any(track['stretches'] > 1 for track in hiding):
+                    raise
+                # FFmpeg's own copy is right for a file that plays one stretch, and is checked like any other.
+                LOG.warning('The edit lists could not be carried.', exc_info=True)
+                report('The edit lists could not be copied as they are. Copying with FFmpeg\'s own, which keeps the '
+                       'same pictures hidden.')
+                carry = False
+                partial.unlink()
+                at = command.index('-ignore_editlist')
+                mux(command[:at] + command[at + 2:])
         renamed = {before['chapters'][index].get('id', 0) & (2 ** 64 - 1): title
                    for index, title in chapter_titles.items()}
         matroska_copy = extension == '.mkv' and same_container(before, '.mkv')
@@ -2381,6 +2565,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 manifest.append(entry)
             (sidecars / 'manifest.json').write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        if extension in QUICKTIME_EXTENSIONS:
+            # Read last, from the finished index, whatever the source: FFmpeg's reading of both files can agree
+            # while players see something else (#151).
+            check_hidden_output(pictures, partial, [stream['index'] for stream, _, _ in planned
+                                                    if is_motion_video(stream)])
+            if carry:
+                verify_hidden_pictures(source, partial, carried)
+        if pgs_tracks or text_sidecars:
             with job_control.unstoppable():
                 publish_pgs_export(partial, destination, sidecars)
         elif replace_revision is None:
@@ -10370,6 +10562,11 @@ def read_join_inputs(sources):
         progress(f'{position}. {source.name}')
         tracks = movie['streams']
         library.refuse_apac(movie)
+        pictures = picture_edits(source)
+        if hiding := [track for track in pictures or () if mp4_edits.hides(track)]:
+            raise ValueError(f'Clip {position} ({source.name}) {hidden_summary(hiding)} {HIDDEN_CAUSE}. Joining '
+                             'cannot use such a file yet: what players skip would come back. Join the original clips '
+                             'instead. To keep this file as it is in another container, remux it to MP4 or MOV.')
         if not any(is_motion_video(track) for track in tracks) or any(
                 track['codec_type'] not in {'video', 'audio', 'subtitle'}
                 or track.get('disposition', {}).get('attached_pic') for track in tracks):
@@ -10825,6 +11022,15 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
 
 
 # Dispatch a standalone verified join from the native app.
+def hidden_join_notice(count):
+    """What to tell the user about a joined file that hides lead-in pictures (D-065, D-067)."""
+    return (f'This file hides {count} lead-in picture{"" if count == 1 else "s"} so that sections start on the frames '
+            'you chose. In tests, Apple\'s video reader and FFmpeg, which players such as IINA are built on, skipped '
+            'them; VLC may show one at a join. This app cannot yet use this file in another join or remux it to MKV, '
+            'and tools that copy into MKV (such as MKVToolNix) show the hidden pictures. Keep the original clips if '
+            'you may want to join again.')
+
+
 def run_join_job(job):
     log_path, handler = start_run_log()
     progress(f'Run log: {log_path}')
@@ -11011,11 +11217,15 @@ def run_join_job(job):
                 output = attempt(2)
             if any(file_revision(source) != revision for source, revision in zip(sources, revisions)):
                 raise ValueError('An input changed during the join. No output was published.')
+            hidden = (sum(track['hidden'] for track in picture_edits(output) or ())
+                      if extension in QUICKTIME_EXTENSIONS else 0)
             library.publish_file(output, destination)
         print('MEEDYA_PROGRESS=1.000', flush=True)
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
         for line in early:
             progress(line)
+        if hidden:
+            progress(hidden_join_notice(hidden))
     except Exception as error:
         report_failure(stage_name, error)
         raise SystemExit(1)

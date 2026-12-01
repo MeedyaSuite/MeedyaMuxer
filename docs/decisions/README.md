@@ -110,3 +110,4 @@ machine-detectable:
 | [D-065](065-lead-ins-switched-on-for-video-without-b-frames.md) | 2026-12-01 | MP4 and MOV joins hide lead-in pictures for video without B-frames | in force |
 | [D-066](066-copy-the-auro-3d-detector-until-mediainfo-releases-its-own.md) | 2026-12-01 | Copy the Auro-3D detection code now; use MediaInfo's once released | in force |
 | [D-067](067-exact-starts-stay-on-while-their-files-cannot-be-reused.md) | 2026-12-01 | Exact starts stay on although the joined file cannot yet be joined again | in force |
+| [D-068](068-files-that-hide-pictures.md) | 2026-12-01 | Files that hide pictures: kept hidden in MP4 and MOV, refused for MKV and joins until supported | in force |

@@ -101,7 +101,8 @@ def sample_times(track):
             times.append((decode, duration))
             decode += duration
     if b'ctts' in table:
-        offsets = [value for count, value in _runs(table[b'ctts']) for _ in range(count)]
+        # Some writers store negative offsets in the unsigned form too, and FFmpeg reads both as signed.
+        offsets = [value for count, value in _runs(b'\x01' + table[b'ctts'][1:]) for _ in range(count)]
         if len(offsets) != len(times):
             raise ValueError('The video track timing tables disagree.')
         times = [(time + offset, duration) for (time, duration), offset in zip(times, offsets)]
@@ -1262,3 +1263,344 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
             # whole packets, so one that an edit's start or end cuts through may play or not.
             if inside - shown or shown - inside - touching:
                 raise ValueError('Players would not play the planned sound')
+
+
+# Files that hide pictures (docs/plans/hidden-pictures.md, #151).
+
+# The playing speed an edit list entry gives when it is the normal one, as a 16.16 fixed point number.
+NORMAL_SPEED = 0x10000
+# What an ISO media file (MP4, M4V, MOV, 3GP, 3G2) may start with.
+FIRST_BOXES = {b'ftyp', b'moov', b'mdat', b'wide', b'free', b'skip', b'pnot', b'uuid'}
+
+
+def edit_entries(track):
+    """[(duration in movie ticks, media time, speed)] of a track, empty when it has no edit list."""
+    elst = _children(track[b'edts']).get(b'elst') if track.get(b'edts') else None
+    if not elst:
+        return []
+    form, size = ('>QqI', 20) if elst[0] == 1 else ('>IiI', 12)
+    return [struct.unpack_from(form, elst, 8 + size * number)
+            for number in range(struct.unpack_from('>I', elst, 4)[0])]
+
+
+def read_movie(path):
+    """The boxes of a file's movie index, or None for a file that is not MP4, M4V, MOV or the like."""
+    with open(path, 'rb') as file:
+        header = file.read(8)
+        if len(header) < 8 or header[4:8] not in FIRST_BOXES:
+            return None
+        return library.mp4_movie_index(file)[2]
+
+
+def _track_number(track):
+    header = track[b'tkhd']
+    return struct.unpack_from('>I', header, 20 if header[0] == 1 else 12)[0]
+
+
+def _chapter_pictures(tracks):
+    """The numbers of the tracks that hold chapter pictures or names, which are not video anybody watches."""
+    result = set()
+    for _, _, boxes in tracks:
+        for kind, value in library.atoms(boxes.get(b'tref', b'')):
+            if kind == b'chap':
+                result.update(struct.unpack(f'>{len(value) // 4}I', value[:len(value) // 4 * 4]))
+    return result
+
+
+def _first_fragment_time(path, number, defaults):
+    """The earliest display time, in media ticks, of a track's pictures in the first fragment that holds any, or
+    None when that cannot be read. defaults holds the track's default sample duration from the movie index.
+    """
+    with open(path, 'rb') as file:
+        for kind, offset, length, header in library.find_boxes(file, 0, file.seek(0, 2)):
+            if kind != b'moof':
+                continue
+            file.seek(offset + header)
+            for name, fragment in library.atoms(file.read(length - header)):
+                if name != b'traf':
+                    continue
+                parts = list(library.atoms(fragment))
+                boxes = dict(parts)
+                head = boxes.get(b'tfhd', b'')
+                if len(head) < 8 or struct.unpack_from('>I', head, 4)[0] != number:
+                    continue
+                flags = int.from_bytes(head[1:4], 'big')
+                duration = defaults
+                if flags & 0x8:
+                    at = 8 + (8 if flags & 0x1 else 0) + (4 if flags & 0x2 else 0)
+                    duration = struct.unpack_from('>I', head, at)[0]
+                clock = 0
+                if b'tfdt' in boxes:
+                    box = boxes[b'tfdt']
+                    clock = struct.unpack_from('>Q' if box[0] == 1 else '>I', box, 4)[0]
+                earliest = None
+                for inner, run in parts:
+                    if inner != b'trun':
+                        continue
+                    flags = int.from_bytes(run[1:4], 'big')
+                    count = struct.unpack_from('>I', run, 4)[0]
+                    at = 8 + (4 if flags & 0x1 else 0) + (4 if flags & 0x4 else 0)
+                    for _ in range(count):
+                        length_here = duration
+                        if flags & 0x100:
+                            length_here = struct.unpack_from('>I', run, at)[0]
+                            at += 4
+                        at += (4 if flags & 0x200 else 0) + (4 if flags & 0x400 else 0)
+                        shift = 0
+                        if flags & 0x800:
+                            shift = struct.unpack_from('>i', run, at)[0]
+                            at += 4
+                        time = clock + shift
+                        earliest = time if earliest is None else min(earliest, time)
+                        clock += length_here
+                if earliest is not None:
+                    return earliest
+    return None
+
+
+def _fragments_hide(path, movie, number, entries, movie_scale):
+    """Whether a fragmented file's edit list does more than play the whole track once. Its movie index does not
+    list the pictures, so anything else counts as hiding some, because the app cannot tell.
+    """
+    real = [entry for entry in entries if entry[1] != -1]
+    if not entries:
+        return False
+    if len(real) != 1:
+        return True
+    duration, media, _ = real[0]
+    extends = dict(library.atoms(dict(movie)[b'mvex']))
+    if duration:
+        # A length is only the whole track when it reaches the length the file declares for itself.
+        whole = extends.get(b'mehd')
+        if not whole:
+            return True
+        declared = struct.unpack_from('>Q' if whole[0] == 1 else '>I', whole, 4)[0]
+        if duration + sum(each[0] for each in entries if each[1] == -1) + movie_scale // 1000 + 1 < declared:
+            return True
+    default = next((struct.unpack_from('>I', value, 12)[0] for kind, value in library.atoms(dict(movie)[b'mvex'])
+                    if kind == b'trex' and struct.unpack_from('>I', value, 4)[0] == number), 0)
+    earliest = _first_fragment_time(path, number, default)
+    return earliest is None or media > earliest
+
+
+def hidden_pictures(path):
+    """What each video track of an MP4, M4V, MOV, 3GP or 3G2 file keeps from view, read from its index alone.
+
+    Returns, for each video track, {track (its number among the file's tracks), pictures (stored), hidden (pictures
+    that no edit shows at all), stretches (edits that play pictures), speed_change, unknown (a fragmented file whose
+    hidden pictures cannot be counted), edits [(seconds, media time in seconds or -1, speed)]}. A file of another
+    kind gives an empty list. Raises ValueError, KeyError, IndexError or struct.error for a damaged index.
+    """
+    movie = read_movie(path)
+    if movie is None:
+        return []
+    movie_scale = _timed(dict(movie)[b'mvhd'])[0]
+    tracks = _tracks(movie)
+    chapters = _chapter_pictures(tracks)
+    result = []
+    for number, (_, handler, boxes) in enumerate(tracks):
+        if handler != b'vide' or _track_number(boxes) in chapters:
+            continue
+        scale = _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]
+        entries = edit_entries(boxes)
+        real = [entry for entry in entries if entry[1] != -1]
+        fragmented = b'mvex' in dict(movie)
+        times = sample_times(boxes)
+        hidden, unknown = 0, False
+        if fragmented and _fragments_hide(path, movie, _track_number(boxes), entries, movie_scale):
+            unknown = True
+        if real:
+            # In media ticks. A single edit without a length plays to the end.
+            ranges = [(media, None if not duration and len(real) == 1 else
+                       math.ceil(media + Fraction(duration * scale, movie_scale)))
+                      for duration, media, _ in real]
+            if fragmented:
+                ranges = [(media, None) for media, _ in ranges]
+            for time, length in times:
+                last = time + max(length, 1)
+                if not any(last > begin and (end is None or time < end) for begin, end in ranges):
+                    hidden += 1
+        elif entries:
+            # Only empty edits: nothing of the track is played.
+            hidden = len(times)
+        result.append({
+            'track': number, 'pictures': len(times), 'hidden': hidden, 'stretches': len(real),
+            'speed_change': any(rate != NORMAL_SPEED for _, _, rate in real), 'unknown': unknown,
+            'edits': [(Fraction(duration, movie_scale), -1 if media == -1 else Fraction(media, scale), rate)
+                      for duration, media, rate in entries]})
+    return result
+
+
+def hides(track):
+    """Whether one entry of hidden_pictures is a track that keeps something from view."""
+    return bool(track['hidden'] or track['stretches'] > 1 or track['speed_change'] or track['unknown'])
+
+
+def _same_timing(source, copy):
+    """How many seconds later every sample of one track of the copy is than in the source. Raises ValueError when
+    the two do not hold the same samples at the same times.
+    """
+    scales = [_timed(_children(boxes[b'mdia'])[b'mdhd'])[0] for boxes in (source, copy)]
+    text = _is_text(_children(source[b'mdia'])[b'hdlr'][8:12], source)
+    if all(b'ctts' not in _table(boxes) for boxes in (source, copy)):
+        # Runs of equal lengths, since uncompressed sound holds one sample for each moment of it.
+        # FFmpeg ends a subtitle track with an empty sample that lasts no time, beside any it already has.
+        runs = [[(count, Fraction(length, scale)) for count, length in _merged(_runs(_table(boxes)[b'stts']))
+                 if length or not text]
+                for boxes, scale in zip((source, copy), scales)]
+        if runs[0] == runs[1]:
+            return Fraction(0)
+        # A writer may give the last sample another length.
+        def without_last(held):
+            count, length = held[-1]
+            return _merged(held[:-1] + [(count - 1, length)])
+        if all(runs) and without_last(runs[0]) == without_last(runs[1]):
+            return Fraction(0)
+        raise ValueError('its samples are timed differently')
+    old, new = (sample_times(boxes) for boxes in (source, copy))
+    if len(old) != len(new) or not old:
+        raise ValueError('it holds another number of samples')
+    shift = Fraction(new[0][0], scales[1]) - Fraction(old[0][0], scales[0])
+    for (time, length), (other, width) in zip(old, new):
+        if (other * scales[0] - time * scales[1] != shift * scales[0] * scales[1]
+                or width * scales[0] != length * scales[1] and (time, length) != old[-1]):
+            raise ValueError('its samples are timed differently')
+    return shift
+
+
+def _long_header(kind, header):
+    """An mvhd or tkhd in the form with 64-bit times, which a long duration needs."""
+    if header[0] == 1:
+        return header
+    created, changed = struct.unpack_from('>II', header, 4)
+    start = b'\x01' + header[1:4] + struct.pack('>QQ', created, changed)
+    if kind == b'mvhd':
+        scale, duration = struct.unpack_from('>II', header, 12)
+        return start + struct.pack('>IQ', scale, duration) + header[20:]
+    number, reserved, duration = struct.unpack_from('>III', header, 12)
+    return start + struct.pack('>IIQ', number, reserved, duration) + header[24:]
+
+
+def _full_edit_box(entries):
+    body = b''.join(struct.pack('>QqI', *entry) for entry in entries)
+    return library.box(b'edts', library.box(b'elst', bytes([1, 0, 0, 0]) + struct.pack('>I', len(entries)) + body))
+
+
+def carried_movie(old, new, sources):
+    """The copy's movie boxes with the source's edit lists. old and new are the two lists of movie boxes, and sources
+    maps the number of a track in the copy to the number of the source track it copies.
+
+    The movie takes the source's clock, so that every edit's length is carried exactly. A track that copies nothing,
+    such as a chapter track, keeps its own edits, counted in that clock. Raises ValueError, in plain words, when an
+    edit cannot be carried exactly.
+    """
+    scale = _timed(dict(old)[b'mvhd'])[0]
+    previous = _timed(dict(new)[b'mvhd'])[0]
+    originals, copies = _tracks(old), _tracks(new)
+    planned = {}
+    for number, (position, handler, boxes) in enumerate(copies):
+        held = edit_entries(boxes)
+        if number not in sources:
+            if held:
+                planned[position] = [(round(Fraction(duration * scale, previous)), media, rate)
+                                     for duration, media, rate in held], None
+            else:
+                at, width = _track_duration_place(boxes[b'tkhd'])
+                length = struct.unpack_from(width, boxes[b'tkhd'], at)[0]
+                planned[position] = [], round(Fraction(length * scale, previous))
+            continue
+        _, kind, source = originals[sources[number]]
+        if kind != handler:
+            raise ValueError(f'track {number + 1} is of another kind than the one it copies')
+        try:
+            shift = _same_timing(source, boxes)
+        except ValueError as error:
+            raise ValueError(f'track {number + 1} could not be matched with the source, because {error}') from error
+        clocks = [_timed(_children(each[b'mdia'])[b'mdhd'])[0] for each in (source, boxes)]
+        entries = []
+        for duration, media, rate in edit_entries(source):
+            if media != -1:
+                moved = (Fraction(media, clocks[0]) + shift) * clocks[1]
+                if moved.denominator != 1 or moved < 0:
+                    raise ValueError(f'an edit of track {number + 1} cannot be written exactly')
+                media = int(moved)
+            entries.append((duration, media, rate))
+        if entries:
+            planned[position] = entries, None
+        else:
+            at, width = _track_duration_place(source[b'tkhd'])
+            planned[position] = [], struct.unpack_from(width, source[b'tkhd'], at)[0]
+    lengths = {position: sum(entry[0] for entry in entries) if entries else length
+               for position, (entries, length) in planned.items()}
+    total = max(lengths.values())
+    result = []
+    for position, (kind, payload) in enumerate(new):
+        if kind == b'mvhd':
+            payload = _long_header(kind, payload)
+            payload = payload[:20] + struct.pack('>IQ', scale, total) + payload[32:]
+        elif kind == b'trak':
+            rebuilt = []
+            entries = planned[position][0]
+            for name, value in library.atoms(payload):
+                if name == b'edts':
+                    continue
+                if name == b'tkhd':
+                    value = _long_header(name, value)
+                    value = value[:28] + struct.pack('>Q', lengths[position]) + value[36:]
+                rebuilt.append(library.box(name, value))
+                if name == b'tkhd' and entries:
+                    rebuilt.append(_full_edit_box(entries))
+            payload = b''.join(rebuilt)
+        result.append((kind, payload))
+    return result
+
+
+def carry_edits(source, destination, sources):
+    """Write the source's edit lists into destination, a copy of its tracks made without them, in place.
+
+    sources maps the number of a track in destination to the number of the source track it copies. The copy's movie
+    index must be at its end, as FFmpeg writes it, so only the index is written again.
+    """
+    old = read_movie(source)
+    if old is None:
+        raise ValueError('The source has no movie index.')
+    with open(destination, 'r+b') as file:
+        offset, at_end, new = library.mp4_movie_index(file)
+        if not at_end:
+            raise ValueError('The copy\'s movie index is not at its end.')
+        index = library.box(b'moov', library.encode_boxes(carried_movie(old, new, sources)))
+        file.seek(offset)
+        file.write(index)
+        file.truncate()
+
+
+def _stored(ffprobe, path):
+    """{track number: [(size, hash)]} of every stored sample, read without the edit lists."""
+    result = {}
+    for packet in _packets(ffprobe, path, True):
+        result.setdefault(packet['stream_index'], []).append((packet['size'], packet.get('data_hash')))
+    return result
+
+
+def verify_carried(source, destination, sources, ffprobe):
+    """Raise unless every copied track holds the source's samples and plays the same stretches of them."""
+    old, new = read_movie(source), read_movie(destination)
+    originals, copies = _tracks(old), _tracks(new)
+    scales = [_timed(dict(movie)[b'mvhd'])[0] for movie in (old, new)]
+    held, written = _stored(ffprobe, source), _stored(ffprobe, destination)
+    for number, origin in sources.items():
+        if _is_text(originals[origin][1], originals[origin][2]):
+            for samples in (held.get(origin, []), written.get(number, [])):
+                # An empty subtitle sample holds two bytes. Those at the end only say that nothing follows.
+                while samples and samples[-1][0] in ('2', 2):
+                    samples.pop()
+        if not held.get(origin) or held[origin] != written.get(number):
+            raise ValueError(f'track {number + 1} does not hold the same stored samples as the source')
+        boxes = originals[origin][2], copies[number][2]
+        shift = _same_timing(*boxes)
+        clocks = [_timed(_children(each[b'mdia'])[b'mdhd'])[0] for each in boxes]
+        played = [[(Fraction(duration, scale), -1 if media == -1 else Fraction(media, clock) + moved, rate)
+                   for duration, media, rate in edit_entries(each)]
+                  for each, scale, clock, moved in zip(boxes, scales, clocks, (shift, 0))]
+        if played[0] != played[1]:
+            raise ValueError(f'the edit list of track {number + 1} differs from the source\'s')

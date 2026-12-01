@@ -267,6 +267,17 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 
 **R3: Opus review of P06 to P09.**
 
+**P09b: files that hide pictures** ([design](hidden-pictures.md) section 2; release blocker, before P10)
+- **State (1 December 2026):** built, not reviewed (review R3b); decisions D-067 and D-068. Differences: "As built (P09b)" in the design.
+- **Issues:** #151.
+- **Files:** `src/mp4_edits.py` (`hidden_pictures`, `carry_edits`, `verify_carried`), `src/remux_helper.py` (`remux`, `copy_plain`, `copy_spatial_movie`, `read_join_inputs`, the completion message), tests, `docs/USER_GUIDE.md`.
+- **Do:** design section 2.
+- **Accept:** design section 2.5.
+- **Risk:** moderate.
+- **Review:** yes, R3b (Opus), with R3's fixes.
+- **After:** R3's fixes.
+- **Ships alone:** yes.
+
 ### Block D: exact starts in MKV (exact-starts steps 5, 7 and 8)
 
 **P10: assembling and checking a re-compressed section (functions only)**
@@ -304,7 +315,8 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Accept:**
   - 4.11 tests, HEVC 8-bit and 10-bit, MP4 and MOV;
   - every picture identical in FFmpeg software, VideoToolbox forced and the bundled Apple check;
-  - each fallback step taken under an injected failure.
+  - each fallback step taken under an injected failure;
+  - (from [hidden-pictures](hidden-pictures.md), #151) an HEVC MP4 or MOV join with re-compressed starts hides no picture, can be joined again whole, and remuxes to MKV with every picture identical.
 - **Risk:** high.
 - **Review:** yes, R4.
 - **After:** P11.
@@ -345,6 +357,12 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Ships alone:** yes.
 
 **R4: Opus review of P10 to P13, including P11b and P11c.** #65 stays open after it for the owner's manual acceptance (exact-starts step 9).
+
+**Later (after the release unless the owner asks otherwise): files that hide pictures** ([design](hidden-pictures.md) section 3). Each needs an Opus review.
+
+- **P13a: MKV and conversions for sources that hide pictures** (#156). HEVC only for MKV; H.264 stays refused. After P11.
+- **P13b: joins of files trimmed elsewhere (one stretch)** (#155). Times count from the first shown picture, in the worker and the trim player. After P11c.
+- **P13c: joins of files with several stretches, the app's own included** (#154, #158). Large and risky. After P13b.
 
 ### Block E: other known faults
 

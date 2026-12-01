@@ -1,6 +1,6 @@
 # Files that hide pictures: remux and join (#151): design
 
-Status: design only, 1 December 2026, written on Opus from commit `c9ef89a` (extracted copy; the worktree was not touched). Nothing here is built. Issue #151 (release blocker), with #152 for context. Applies D-038, D-040, D-042, D-044, D-050, D-060, D-065. Proposed new record: D-067 (section 6).
+Status: P09b (section 2) built 1 December 2026, not reviewed; see "As built (P09b)" at the end. P13a to P13c (section 3) are not built. Designed on Opus from commit `c9ef89a`. Issue #151 (release blocker), with #152 for context. Applies D-038, D-040, D-042, D-044, D-050, D-060, D-065. The owner answered section 4 (D-067: exact starts stay on); the rules of section 5 are recorded as D-068.
 
 **Words used here.**
 
@@ -14,7 +14,7 @@ Status: design only, 1 December 2026, written on Opus from commit `c9ef89a` (ext
 
 ## 1. What was measured (generated media only)
 
-Tools: FFmpeg 9.0.2, MKVToolNix 103.0, GPAC 26.07, macOS 27.2.1, AVFoundation (via `tools/applecheck.swift`). The worker was driven from the extracted copy as the tests drive it (`run_join_job`, `remux`). Clips came from `tests/media_fixtures.make_clip` (320×180, 4 s, keyframe every second, burst sound). "Shown" means the pictures a decoder presents (FFmpeg `framemd5`, or AVFoundation's reader). The scripts are in the scratch folder `scripts151/` beside this file (temporary).
+Tools: FFmpeg 9.0.2, MKVToolNix 103.0, GPAC 26.07, macOS 27.2.1, AVFoundation (via `tools/applecheck.swift`). The worker was driven from the extracted copy as the tests drive it (`run_join_job`, `remux`). Clips came from `tests/media_fixtures.make_clip` (320×180, 4 s, keyframe every second, burst sound). "Shown" means the pictures a decoder presents (FFmpeg `framemd5`, or AVFoundation's reader). The measuring scripts were temporary and are not kept.
 
 ### 1.1 Sources used
 
@@ -125,7 +125,7 @@ All generated; `tests/test_mp4_edits.py`, `tests/test_joining.py`, `tests/test_c
 ### 2.6 Documents (part of the change)
 
 - `docs/USER_GUIDE.md`: under Remuxing and Joining, "Files that hide pictures": what an edit list is in one sentence, what the app does (keeps them hidden in MP4 and MOV; refuses MKV and joins for now, and why), and that QuickTime Player's and Photos' trims make such files too.
-- `docs/decisions/067-…md` and its README line (section 6). `docs/plans/exact-starts.md` section 6 (Limits): add the re-join and MKV limits. `docs/plans/run-plan.md`: P09b, P13a–P13c (section 3). `docs/PROJECT_PLAN.md`, `docs/HANDOFF.md`. Comment on #151 with the commit.
+- `docs/decisions/068-…md` and its README line (section 5). `docs/plans/exact-starts.md` section 6 (Limits): add the re-join and MKV limits. `docs/plans/run-plan.md`: P09b, P13a–P13c (section 3). `docs/PROJECT_PLAN.md`, `docs/HANDOFF.md`. Comment on #151 with the commit.
 
 Risk: moderate (index writing, but a copy of tables the source already had). Build: Sonnet, medium. Review: Opus (R3b, with R3's fixes).
 
@@ -141,7 +141,7 @@ Risk: moderate (index writing, but a copy of tables the source already had). Bui
 | **P13b** | **Joins of single-edit files** (trimmed elsewhere). The clip's time origin becomes its first shown picture, in the worker (`frame_range_times`, `join_start_choices`, `trim_join_clip`) and the trim player (`ClipTimeline.origin`), so typed times (D-011) match what players show. A whole clip is planned as a section that starts on its first shown picture. Pictures the source hid are hidden again by the method chain of 4.11 (re-compression or lead-in in MP4 and MOV; re-compression in MKV for HEVC); where none can be used (H.264 into MKV, or B-frames under notice K), the join offers "Start at frame *K* instead" (the next keyframe after the first shown picture) rather than showing hidden pictures. New check: the pictures kept from a source that it hid are exactly those the plan hides again. | P11c | Uses the method chain and its settings. |
 | **P13c** | **Joins of several-edit files**, including the app's own. Read packets with `-ignore_editlist 1` and apply the source's edits in the worker; a section becomes a list of shown stretches; `reordered_pictures` reads `ctts`; parts are made from the raw media; `plan_join_edits`, `section_starts` and `decode_delay_tables` take several stretches per section. MKV: re-compression at every inner stretch (HEVC) or M3. | P13b | Large and risky; Opus review. |
 
-Then the M3 refusal shrinks to the cases P13a–P13c cannot cover, and D-067 is superseded by a new record.
+Then the M3 refusal shrinks to the cases P13a–P13c cannot cover, and D-068 is superseded by a new record.
 
 ---
 
@@ -165,7 +165,7 @@ This question is asked, not settled, because the principles pull both ways (exac
 
 ## 5. Decisions applied from the principles (listed, not asked), and issues to file
 
-Applied (proposed D-067, "Files that hide pictures: kept hidden in MP4 and MOV, refused for MKV and joins until supported"):
+Applied (D-068, "Files that hide pictures: kept hidden in MP4 and MOV, refused for MKV and joins until supported"):
 
 1. Never show pictures a source hid: MKV output and joins refuse (M1, M3) rather than show them ("never silently show wrong content").
 2. MP4 and MOV remuxes carry the edit list through (measured exact), because that is a pure copy: no data lost, nothing re-encoded (D-044).
@@ -173,7 +173,7 @@ Applied (proposed D-067, "Files that hide pictures: kept hidden in MP4 and MOV, 
 4. Every MP4 or MOV remux is checked for hidden pictures from the written index, independently of FFmpeg's reading (R3).
 5. MKV for H.264 sources that hide pictures stays refused for good (E10: no lossless H.264 that common players decode).
 
-Issues to file (one each, in the same sitting as the decision):
+Issues filed (#154 to #159, in this order: 1 is #154, 2 is #155, 3 is #156, 4 is #157, 5 is #158, 6 is #159):
 
 1. Several-edit join sources (P13c).
 2. Single-edit join sources and typed times counted from a hidden picture (P13b).
@@ -190,3 +190,20 @@ Issues to file (one each, in the same sitting as the decision):
 - The graft with text subtitle tracks, chapter tracks, covers, Dolby Vision, HDR10+, rotated video, files over 4 GB (`co64`) and more than three edits; slow-motion files.
 - Real phone recordings (the user's media was not touched; C is what AVFoundation's passthrough export writes, which is the same mechanism QuickTime Player and Photos use for a trim, but those apps were not run).
 - The trim player's handling of single-edit files in the window (it was read, not run).
+
+---
+
+## As built (P09b)
+
+Built 1 December 2026, not reviewed. Measured on generated 320x180 clips only; nothing was played. Where it differs from section 2:
+
+1. **Record.** The rules are D-068; D-067 is the owner's answer to section 4.
+2. **M2 is narrower.** A file that hides pictures but plays one stretch at normal speed (the usual trim) is converted, or given added tracks, by FFmpeg's ordinary copy, as before; refusing it would have stopped an export that gave a correct file (an AC-3 trim with an added AAC track showed the same 78 pictures as its source). Converting and adding are refused only for several stretches, another speed or a fragmented file. A file at another speed or in fragments is refused for any remux, which stops copies that worked before only if FFmpeg handled them; that was not measured.
+3. **Stretches are counted per edit**, also where one edit carries straight on from the one before: FFmpeg's copy of such files showed 121, 151 and 181 pictures instead of 120.
+4. **The last check (R3)** compares edit lists exactly only for copies whose edits were carried. FFmpeg's ordinary copy of a one-stretch file must show the same number of pictures in one stretch. Any other source (MKV included) must give an output that hides nothing. It also covers plain copies and the copy made by macOS, and runs last, before saving.
+5. **Reading the index:** composition offsets are read as signed in either version of the table, as FFmpeg reads them; chapter picture tracks are not judged; a source whose index cannot be read is handled as before and logged. A single edit without a length plays to the end. A fragmented file counts as hiding pictures when its edit list has more than one stretch, starts after the first fragment's first picture or ends before the declared length.
+6. **Writing:** the movie takes the source's movie clock, so every edit length is exact, and its headers take 64-bit times. Chapters are given to FFmpeg as the source reads them with its edits. FFmpeg adds an empty subtitle sample of no length at the end of a text track, which the matching allows. Should the edits of a one-stretch file not carry, FFmpeg's ordinary copy is made instead and checked.
+7. **WebM** is refused like MKV. M1 and M3 have other wording where no picture is counted as hidden; M3 does not count places.
+8. **Wording:** the completion message of 2.4 names Apple's video reader and FFmpeg as what was tested, instead of "Apple's players" (#152 point 3).
+9. **Not covered:** only video tracks are judged. A file whose video plays once but whose sound has several edits (a join with notice J) is handled as before, and FFmpeg's copy of such a file was measured writing more sound than the source plays (#160).
+

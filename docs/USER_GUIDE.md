@@ -69,6 +69,18 @@ Picture-based subtitles (as used on DVD and Blu-ray) can be saved as sidecars wh
 
 For suitable HEVC video the app can add Dolby Vision 8.1 from HDR10+ or HDR10, or remove Dolby Vision or HDR10+. The picture is not re-encoded. Switches that do not apply to a file are greyed out with the reason.
 
+### Files that hide pictures
+
+An MP4 or MOV file can carry an edit list, a short table telling players which stretches of the stored video to play, so that some stored pictures are never shown. An exact start made by this app leaves such a file, and so does a trim in QuickTime Player, Photos and many other apps.
+
+- **MP4** and **MOV** keep those pictures hidden. The tracks are copied unchanged and the source's own edit lists are written into the new file, which the app then checks.
+- **MKV** and **WebM** are refused, with nothing saved, because they cannot hide pictures in a way players follow. The pictures would be shown.
+- Where such a file plays one stretch at normal speed, as most trimmed files do, it can also be given added or converted sound or subtitles, as usual.
+- Where it plays more than one stretch (as this app's joins with several exact starts do), only a copy without conversions or added tracks is possible for now. A file that plays parts at another speed, or stores its video in fragments with part of it left out, cannot be remuxed yet.
+- Joining cannot use such a file yet. Join the original clips instead.
+
+Other tools that copy into MKV, such as MKVToolNix, show the hidden pictures of any such file.
+
 ### Originals
 
 Originals are kept unless you choose otherwise:
@@ -92,6 +104,10 @@ Some jobs always keep the original, and say so.
 6. Click **Join Clips…** and give the new file a name that is not in use.
 
 The Run Log shows what was joined and the result of the checks. **Add Output to Remuxing** passes the new file on for further work. **Show in Finder** reveals it.
+
+### Files that hide pictures in a join
+
+A clip whose edit list hides some of its stored pictures cannot be joined yet, whole or trimmed, into any output: what players skip would come back. Such a clip may come from an exact start made by this app, or from a trim in QuickTime Player, Photos or another app. The app names the clip and saves nothing. Join the original clips instead. To keep such a file as it is in another container, remux it to MP4 or MOV (see **Files that hide pictures** under Remuxing).
 
 ### Parts of clips
 
@@ -118,6 +134,8 @@ An **MKV** join starts at the keyframe before. An MKV cannot hide pictures this 
 **Checks.** The app checks the pictures where each exact start falls, with FFmpeg and with Apple's own video reader. If a join with hidden pictures fails or fails a check, the app makes it again with those sections starting at their keyframes, and says so. These checks look at a short stretch and cannot rule out every fault in a player.
 
 **Players.** Apple's video reader and FFmpeg, which players such as IINA are built on, gave exactly the chosen pictures in tests; no player was watched. VLC may show a frame or two of the hidden part where the section starts. Players and televisions that ignore this instruction show the hidden pictures. Seeking in an FFmpeg-based player to the very end of the section before may jump to the next section. If a file must play on a television, start on keyframes.
+
+**Using the new file again.** For now, a file with hidden pictures cannot be used in another join in this app, or remuxed to MKV: the app refuses and says why. It can be remuxed to MP4 or MOV, which keep the pictures hidden. Keep the original clips if you may want to join again. The app says this when such a join finishes.
 
 **Space.** A join with hidden pictures needs room for one more copy of the output while it works.
 
