@@ -1938,12 +1938,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         # the box is written from the source's own record afterwards. Tracks converted above carry their own.
         dovi_records = {}
         if extension == '.mov':
-            compression = {'none': 0, 'limited': 1, 'extended': 2}
             for stream in before['streams']:
                 for item in stream.get('side_data_list', []) if is_motion_video(stream) else ():
                     if item.get('side_data_type') == DOVI_SIDE_DATA and stream['index'] not in hdr_staged:
-                        dovi_records[stream['index']] = hdr_metadata.record_from_side_data(
-                            dict(item, dv_md_compression=compression.get(item.get('dv_md_compression'), 0)))
+                        dovi_records[stream['index']] = hdr_metadata.record_from_side_data(item)
         dovi_records.update({index: staged['record'] for index, staged in hdr_staged.items()})
         restore_dovi = extension in QUICKTIME_EXTENSIONS and bool(dovi_records)
         chapter_input = '0'
@@ -10958,7 +10956,38 @@ def read_join_inputs(sources):
         if any(track.get('codec_name') == 'mov_text' for track in tracks):
             raise ValueError(f'{source.name} has MP4 text subtitles, which Joining cannot carry yet. '
                              'Remux it to MKV with those subtitles converted or removed, then join that file.')
+    refuse_mixed_dolby_vision(sources, movies)
     return movies
+
+
+# What a clip's picture says about Dolby Vision: None for a plain clip, else its profile, level and compatibility ID.
+def dolby_vision_kind(movie):
+    video = next((track for track in movie['streams'] if is_motion_video(track)), None)
+    item = dovi_side_data(video) if video else None
+    if item is None:
+        return None
+    return (item.get('dv_profile'), item.get('dv_level'), item.get('dv_bl_signal_compatibility_id'))
+
+
+# Clips that differ in Dolby Vision cannot share one file: the joined file declares one Dolby Vision setting, and a
+# television or player that trusts it would meet pictures that do not match it (#172). When unsure, change nothing.
+def refuse_mixed_dolby_vision(sources, movies):
+    kinds = [dolby_vision_kind(movie) for movie in movies]
+    if all(kind == kinds[0] for kind in kinds):
+        return
+
+    def words(kind):
+        if kind is None:
+            return 'has no Dolby Vision'
+        profile, level, compatibility = kind
+        return f'is Dolby Vision profile {profile}, level {level}, compatibility ID {compatibility}'
+
+    first = next(position for position, kind in enumerate(kinds) if kind != kinds[0])
+    raise ValueError(
+        f'Clip 1 ({sources[0].name}) {words(kinds[0])}, but clip {first + 1} ({sources[first].name}) '
+        f'{words(kinds[first])}. A joined file can declare only one Dolby Vision setting, and a television that '
+        'trusts it could show the other clip wrongly, so nothing was joined. Join clips that match, or remove '
+        'Dolby Vision from the others first.')
 
 
 def check_video_counts(sources, movies):
