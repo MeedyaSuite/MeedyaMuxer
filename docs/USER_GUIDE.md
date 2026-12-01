@@ -35,7 +35,7 @@ The app uses free media tools that it does not all include. Click **Set Up Tools
 4. Choose where to save: **Save in Same Folder as Source**, or **Choose Output Folder…**.
 5. Click **Remux Now** for one file, **Queue File** or **Queue Ready Files** to line jobs up, then **Run Queue**.
 
-**Format** lists only the containers that can hold the file's tracks without re-encoding.
+**Format** lists only the containers that can hold the file's tracks without re-encoding. MOV cannot hold Opus, FLAC or Dolby TrueHD sound here, so use MP4 or MKV for those.
 
 **Advanced…** asks about each choice in turn for a single file: track order, track names, added audio, captions, lyrics, presets, and **Tag and Package**.
 

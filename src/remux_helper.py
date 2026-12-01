@@ -618,7 +618,7 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False):
         if any(s.get('codec_name') == 'mlp' for s in movie['streams']):
             raise RuntimeError('This file contains MLP. Use MKV to retain it.')
         if extension == '.mov':
-            mp4_only = {'flac': 'FLAC', 'truehd': 'Dolby TrueHD'}
+            mp4_only = {'flac': 'FLAC', 'truehd': 'Dolby TrueHD', 'opus': 'Opus'}
             blocked = sorted({mp4_only[s['codec_name']] for s in movie['streams']
                               if s.get('codec_name') in mp4_only})
             if blocked:
@@ -1156,8 +1156,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         raise RuntimeError('Position data must be paired with a reviewed SRT.')
     if reviewed_subtitles.keys() - pgs_indices:
         raise RuntimeError('Reviewed subtitles must be matched to a bitmap track being exported.')
+    # A track replaced by an AAC copy is not written, so the output does not have to hold its format.
+    replaced = {index for index, action in aac_actions.items() if action == 'replace'}
     check_mux_compatibility(dict(before, streams=[stream for stream in before['streams']
-                                                  if stream['index'] not in excluded]), extension, pgs_sidecars)
+                                                  if stream['index'] not in excluded | replaced]),
+                            extension, pgs_sidecars)
     source_streams = {stream['index']: stream for stream in before['streams']}
     alac_replacements = alac_replacements or {}
     valid_replacements = alac_replacement_pairs(before)

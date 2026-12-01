@@ -50,5 +50,26 @@ class RawAv1Tests(GeneratedFileTests):
                 self.assertTrue(output.is_file())
 
 
+class OpusMovTests(unittest.TestCase):
+    def test_mov_refuses_opus_before_any_work(self):
+        movie = {'format': {'format_name': 'matroska,webm'},
+                 'streams': [{'index': 0, 'codec_type': 'audio', 'codec_name': 'opus'}]}
+        with self.assertRaisesRegex(RuntimeError, 'MOV cannot copy Opus'):
+            worker.check_mux_compatibility(movie, '.mov')
+        for extension in ('.mp4', '.mkv'):
+            worker.check_mux_compatibility(movie, extension)
+
+
+class OpusRemuxTests(GeneratedFileTests):
+    @unittest.skipUnless(has_encoder('libopus'), 'No Opus encoder')
+    def test_opus_is_refused_for_mov_at_planning(self):
+        source = self.make('opus.mkv', *VIDEO, *SOUND, *PICTURE, '-c:a', 'libopus')
+        output = self.folder / 'opus.mov'
+        with self.assertRaisesRegex(RuntimeError, 'MOV cannot copy Opus with FFmpeg. Use MP4 or MKV.'):
+            worker.remux(source, output, lambda _: None)
+        self.assertFalse(output.exists())
+        worker.remux(source, self.folder / 'opus.mp4', lambda _: None)
+
+
 if __name__ == '__main__':
     unittest.main()
