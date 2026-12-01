@@ -89,3 +89,4 @@ machine-detectable:
 | [D-044](044-retain-every-flag-and-metadata.md) | 2026-12-01 | Every flag and item of metadata is retained | in force |
 | [D-045](045-transport-and-program-stream-inputs.md) | 2026-12-01 | TS, M2TS, MPEG and similar inputs are supported | in force |
 | [D-046](046-write-lost-details-back.md) | 2026-12-01 | A detail lost in a copy is written back wherever the format can hold it | in force |
+| [D-047](047-exact-starts-automatic-in-mkv.md) | 2026-12-01 | MKV joins choose the cut method automatically for each cut | in force |
