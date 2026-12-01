@@ -409,6 +409,16 @@ class OutputTests(unittest.TestCase):
         self.assertEqual([c['tags']['title'] for c, _ in plan], ['Opening', 'One', 'Part 3', 'Closing'])
         self.assertEqual(worker.join_chapter_plan([{}, {}], shifts, bounds), [])
 
+    def test_no_chapter_is_planned_before_the_file_starts(self):
+        movies = [{'chapters': [{'start_time': '0', 'end_time': '2', 'tags': {'title': 'One'}}]}] * 2
+        shifts = {0: Fraction(-21, 1000), 1: Fraction(2)}
+        plan = worker.join_chapter_plan(movies, shifts, {})
+        self.assertEqual([(Fraction(chapter['start_time']) + shift, Fraction(chapter['end_time']) + shift)
+                          for chapter, shift in plan],
+                         [(0, Fraction(1979, 1000)), (2, 4)])
+        # The clip's own chapter list is not changed.
+        self.assertEqual(movies[0]['chapters'][0]['start_time'], '0')
+
     def test_added_language_code_is_not_treated_as_a_change(self):
         parse = worker.ElementTree.fromstring
         intended = parse('<C><ChapterLanguage>eng</ChapterLanguage></C>')
@@ -458,6 +468,16 @@ class OutputTests(unittest.TestCase):
         plain = worker.plain_chapter_document(document)
         self.assertEqual(len(plain.findall('EditionEntry')), 1)
         self.assertIsNone(plain.find('EditionEntry/ChapterAtom/ChapterAtom'))
+
+    def test_a_chapter_set_does_not_start_before_the_file(self):
+        tree = worker.ElementTree.fromstring(
+            '<Chapters><EditionEntry><ChapterAtom><ChapterTimeStart>00:00:00</ChapterTimeStart>'
+            '<ChapterTimeEnd>00:00:02</ChapterTimeEnd></ChapterAtom></EditionEntry></Chapters>')
+        document = worker.joined_edition_document([tree], [(Fraction(0), Fraction(2))], {0: Fraction(-21, 1000)},
+                                                  {0: (0, 2)})
+        atom = document.find('EditionEntry/ChapterAtom')
+        self.assertEqual([worker.chapter_seconds(atom.findtext(tag))
+                          for tag in ('ChapterTimeStart', 'ChapterTimeEnd')], [0, Fraction(1979, 1000)])
 
     def test_statistics_are_ignored_and_disc_identifier_kept(self):
         tags = worker.user_tags({'tags': {'BPS-eng': '1', 'DURATION-eng': '2', 'SOURCE_ID-eng': 'x', 'title': 't'}})
@@ -1037,6 +1057,34 @@ class GeneratedJoinTests(unittest.TestCase):
             cues += [(start + cue / 1000 - float(begin), start + end / 1000 - float(begin))
                      for cue, end in self.CUES if cue / 1000 >= float(begin) and end / 1000 <= 3]
         self.check_text(output, cues, [])
+
+    def test_a_cut_places_its_chapters_on_its_pictures(self):
+        """#125: sound kept from before the cut comes first, so the first picture is not at 0."""
+        clips = self.text_clips('placed', media.H264, True, 4000)
+        for quicktime in (True, False):
+            with self.subTest(quicktime=quicktime), tempfile.TemporaryDirectory(dir=self.folder) as folder:
+                parts, movies = [], []
+                for number, clip in enumerate(clips):
+                    with patch('sys.stdout', new_callable=io.StringIO):
+                        part, movie = worker.trim_join_clip(
+                            clip, worker.join_probe(clip), Fraction(1), Fraction(3), Path(folder, str(number)),
+                            quicktime=quicktime, first_section=number == 0)
+                    parts.append(part)
+                    movies.append(movie)
+                    # Chapters do not move the part's timeline: its first picture stays at 0.
+                    first = media.first_picture_time(part)
+                    self.assertAlmostEqual(float(first), 0, delta=0.001)
+                    starts = [Fraction(chapter['start_time']) for chapter in worker.join_probe(part)['chapters']]
+                    for found, wanted in zip(starts, (0, Fraction(1, 2), Fraction(3, 2))):
+                        self.assertAlmostEqual(float(found - first), float(wanted), delta=0.001)
+                output = Path(folder, 'joined.mkv')
+                baseline = [worker.join_track_signature(track) for track in movies[0]['streams']]
+                with patch('sys.stdout', new_callable=io.StringIO):
+                    worker.append_join_clips(parts, output, None, movies, None)
+                    plan = worker.verify_join_output(parts, output, movies, baseline, Path(folder),
+                                                     restore_chapters=2)
+                self.assertEqual(len(plan), 9)
+                self.assertGreaterEqual(Fraction(worker.join_probe(output)['chapters'][0]['start_time']), 0)
 
     def test_chapters_that_cannot_be_checked_fall_back_to_the_plain_export(self):
         clips = self.text_clips('refused', media.H264, True, 4021)

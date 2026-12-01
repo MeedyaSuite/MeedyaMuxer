@@ -7704,7 +7704,9 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
     run(*command, *mapping, '-c', 'copy', '-map_chapters', '-1', '-avoid_negative_ts', 'disabled',
         *filters, *stale_statistic_options(tracks), str(output))
     if chapters:
-        restore_join_chapters(output, [(chapter, Fraction(0)) for chapter in chapters])
+        # Times count from the first picture, which is at 0. Sound kept from before the cut is before it, so
+        # the rewrite must not move the timeline to start at that sound.
+        restore_join_chapters(output, [(chapter, Fraction(0)) for chapter in chapters], keep_times=True)
     positions = {track['index']: number for number, track in enumerate(tracks)}
     written = read_clip_packets(output)
     verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()},
@@ -9422,7 +9424,7 @@ def shifted_atoms(atoms, offset, length, shift, limit):
             element = result.find(tag)
             if element is None:
                 element = ElementTree.SubElement(result, tag)
-            element.text = chapter_clock(value)
+            element.text = chapter_clock(max(value, Fraction(0)))
         result.extend(shifted_atoms(atom.findall('ChapterAtom'), offset, length, shift, end))
         moved.append(result)
     return moved
@@ -9776,13 +9778,13 @@ def joined_chapter_document(expected, written, sources, source_ids, movies, extr
 
 
 # Restore chapter identities and offsets for the joined clip timeline.
-def restore_join_chapters(output, expected):
+def restore_join_chapters(output, expected, keep_times=False):
     metadata = output.parent / 'joined-chapters.ffmeta'
     write_chapter_metadata(metadata, expected)
     revised = output.parent / 'with-chapters.mkv'
-    run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(output),
+    run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', *(('-copyts',) if keep_times else ()), '-i', str(output),
         '-f', 'ffmetadata', '-i', str(metadata), '-map', '0', '-map_chapters', '1',
-        '-c', 'copy', str(revised))
+        '-c', 'copy', *(('-avoid_negative_ts', 'disabled') if keep_times else ()), str(revised))
     revised.replace(output)
 
 
@@ -9811,7 +9813,12 @@ def join_chapter_plan(movies, shifts, bounds):
         if chapters:
             if i == 0 and (start := Fraction(chapters[0]['start_time']) + shifts[0]) >= 1:
                 plan.append((added_chapter('Opening', Fraction(0), start), Fraction(0)))
-            plan.extend((chapter, shifts[i]) for chapter in chapters)
+            for chapter in chapters:
+                # Sound kept from before the first picture can put a section's timeline before the file's
+                # start. No chapter can start there, so it starts where the file does.
+                if Fraction(chapter['start_time']) + shifts[i] < 0:
+                    chapter = dict(chapter, start_time=str(-shifts[i]))
+                plan.append((chapter, shifts[i]))
             continue
         start = bounds[i][0] if i else Fraction(0)
         if plan:
