@@ -488,8 +488,11 @@ def lost_text_tags(source, output):
     Stream tags (such as track titles) are not file details and are never written back as file tags.
     """
     original = text_tags(source, file_level=True)
-    return {key: sorted(original[key]) for key in _tag_losses(source, output)
-            if key in original and key not in STANDARD_TAGS}
+    # A tag is written back only when the output holds none of that name at all, in any capitals and at any level.
+    # A tag FFmpeg already writes under that name would otherwise be read as a second, replacing value (#173 point 1),
+    # and a tag FFmpeg never writes into this kind of file (director, rating, url) is not lost for being unknown (#175).
+    held = text_tags(output)
+    return {key: sorted(original[key]) for key in _tag_losses(source, output) if key in original and key not in held}
 
 
 def all_names(source):
@@ -512,10 +515,6 @@ FFMPEG_NAMES = {
     'pcst': 'podcast', 'rtng': 'rating', 'trkn': 'track', 'disk': 'disc',
 }
 
-# Names FFmpeg's MP4 writer already maps to standard tags. Writing one again under a free-form name of the same word
-# (in any capitals) would be read as a second, replacing value (#173 point 1).
-STANDARD_TAGS = set(FFMPEG_NAMES.values()) | {'track', 'disc', 'year', 'encoded_by', 'compilation', 'gapless_playback',
-                                              'media_type', 'hd_video', 'episode_id', 'encoder', 'creation_time'}
 # Other file types where a missing detail can be written as a tag of its own.
 TAGGED_OUTPUTS = {'.mkv'}
 
