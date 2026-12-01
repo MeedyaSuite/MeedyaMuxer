@@ -227,14 +227,15 @@ def _is_text(handler, track):
 def visible_map(sections):
     """A function from a time in the file without edits to the time it has once each section is edited.
 
-    sections holds (old start, new start, length) of each, in order, in seconds. A time where nothing is shown
-    goes to the end of that range, which is where the next section starts. A time within IN_STEP before a section's
-    start is that start: chapters keep their own clock, and one that begins where a section does must not stay with
-    the picture held before it.
+    sections holds (old start, new start, length, hidden) of each, in order, in seconds: old is where its first
+    shown picture was, and hidden how long the pictures kept before that one lasted. A time where nothing is shown
+    goes to the end of that range, which is where the next section starts: in the hidden pictures it is the start of
+    their own section. A time within IN_STEP before a section's start is that start: chapters keep their own clock,
+    and one that begins where a section does must not stay with the picture held before it.
     """
     def moved(time):
-        for old, new, length in reversed(sections):
-            if time >= old - IN_STEP:
+        for old, new, length, hidden in reversed(sections):
+            if time >= old - hidden - IN_STEP:
                 return new + max(min(time - old, length), 0)
         return sections[0][1]
 
@@ -530,8 +531,9 @@ def plan_join_edits(movie, sections):
     Subtitle and chapter tracks, and the chapter list in the movie's user data, are moved with the pictures.
 
     Returns {scale, total, starts (seconds), holds (seconds), edits, visible (video samples shown), video, timing,
-    samples, aligned [(sound track, seconds it runs past)], rounding, text, sections (old start, new start and
-    length of each), chapters (the new chapter list, or None)}.
+    samples, aligned [(sound track, seconds it runs past)], rounding, text, sections (old start, new start, length
+    and hidden time of each), pictures (the times of each section's shown pictures from its first), chapters (the new
+    chapter list, or None)}.
     """
     tracks = _tracks(movie)
     pictures = [entry for entry in tracks if entry[1] == b'vide']
@@ -554,7 +556,7 @@ def plan_join_edits(movie, sections):
     starts, total = section_starts(sections, scale)
     # A section's hold is negative where its last picture ends early.
     durations = [later - earlier for earlier, later in zip(starts, starts[1:] + [total])]
-    shown, firsts, first = [], [], 0
+    shown, firsts, unseen, relative, first = [], [], [], [], 0
     for section, duration in zip(sections, durations):
         count, hidden = section['pictures'], section.get('lead_in', 0)
         part = times[first:first + count]
@@ -567,6 +569,8 @@ def plan_join_edits(movie, sections):
         if len(visible) != count - hidden or any(times[number][0] >= begin + duration for number in visible):
             raise ValueError('A section is shorter than its pictures')
         firsts.append(begin)
+        unseen.append(Fraction(begin - min(time for time, _ in part), scale))
+        relative.append(sorted(Fraction(times[number][0] - begin, scale) for number in visible))
         shown.extend(visible)
         first += count
     tables = decode_delay_tables(times, [(section['pictures'], begin, duration)
@@ -583,8 +587,10 @@ def plan_join_edits(movie, sections):
                       for section, duration in zip(sections[:-1], durations)],
             'edits': {position: edits}, 'visible': {position: shown}, 'video': {position: tables},
             'timing': {}, 'samples': {}, 'aligned': [], 'rounding': Fraction(0)}
-    plan['sections'] = [(Fraction(begin, scale) - video_offset, Fraction(start, scale), Fraction(duration, scale))
-                        for begin, start, duration in zip(firsts, starts, durations)]
+    plan['sections'] = [(Fraction(begin, scale) - video_offset, Fraction(start, scale), Fraction(duration, scale),
+                         hidden) for begin, start, duration, hidden in zip(firsts, starts, durations, unseen)]
+    # When each shown picture of a section comes, counted from its first.
+    plan['pictures'] = relative
     moved = visible_map(plan['sections'])
     plan['text'] = {other: retime_text_track(boxes, movie_scale, moved) for other, _, boxes in texts}
     lists = [_children(payload)[b'chpl'] for kind, payload in movie
@@ -1104,8 +1110,10 @@ def _check_text(before, after, plan, sections, old, new, ffprobe):
     end = sum((Fraction(duration, movie_scale_new) for duration, _ in _edits(_video(new)[1])), Fraction(0))
     moves, first = [], 0
     for section, start, following in zip(sections, starts, starts[1:] + [end]):
-        media = sorted(time for time, _ in times[first:first + section['pictures']])[section.get('lead_in', 0)]
-        moves.append((Fraction(media, video_scale) - video_offset, start, following - start))
+        shown = sorted(time for time, _ in times[first:first + section['pictures']])
+        media = shown[section.get('lead_in', 0)]
+        moves.append((Fraction(media, video_scale) - video_offset, start, following - start,
+                      Fraction(media - shown[0], video_scale)))
         first += section['pictures']
     moved = visible_map(moves)
     millisecond = Fraction(1, 1000)

@@ -39,6 +39,7 @@ import caption_tracks
 import embedded_captions
 import flac_removal
 import exact_starts
+import lead_in_checks
 import hdr_metadata
 import job_control
 import library_metadata as library
@@ -7763,8 +7764,8 @@ def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed
         if index in subtitles:
             kept[index] = subtitles_between(track, chosen, ends, origin)
         else:
-            starts = origin + from_time if method == exact_starts.LEAD_IN else chosen
-            kept[index] = section_sound(track, index, starts, ends, primed, aac, quicktime, first_section)
+            # Sound begins at the chosen picture, even where hidden pictures are kept before it (4.12).
+            kept[index] = section_sound(track, index, chosen, ends, primed, aac, quicktime, first_section)
     return {'kept': kept, 'from_time': from_time, 'until': until, 'shown_from': chosen - origin,
             'lead_in': chosen - origin - from_time if method == exact_starts.LEAD_IN else Fraction(0),
             'recompress': recompress, 'key_pts': key_pts}
@@ -7832,11 +7833,13 @@ def early_start_line(video, start, from_time):
             f'keyframe {first}.')
 
 
-# Write the chosen section of one clip to a staged MKV without re-encoding.
+# Write the chosen section of one clip to a staged MKV without re-encoding. choice, which a lead-in needs, is what
+# exact_starts.choose_start_method decided from the whole video table.
 def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=False, first_section=False,
-                   joined=True, method=exact_starts.KEYFRAME):
+                   joined=True, method=exact_starts.KEYFRAME, choice=None):
+    lead = method == exact_starts.LEAD_IN
     # Never cut at the keyframe while another method is expected: the section would start early without a word.
-    if method not in (exact_starts.KEYFRAME, exact_starts.COPY):
+    if method not in (exact_starts.KEYFRAME, exact_starts.COPY, exact_starts.LEAD_IN) or lead and not quicktime:
         raise ValueError(f'Starting a section by {method} is not built yet')
     tracks = movie['streams']
     if sum(map(is_motion_video, tracks)) != 1:
@@ -7852,8 +7855,9 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
     skips = {track['index']: declared_skip(track, packets[track['index']])
              for track in tracks if track['codec_type'] == 'audio'}
     codecs = {track['index']: track.get('codec_name') for track in tracks}
-    # In an MP4 or MOV join of two or more sections (joined), every sound that can be lined up is cut as AAC is.
-    several = quicktime and joined
+    # In an MP4 or MOV join of two or more sections (joined), and in any section that hides lead-in pictures,
+    # every sound that can be lined up is cut as AAC is, because the join's layout then places it.
+    several = quicktime and (joined or lead)
     led = {index for index in skips if codecs[index] == 'aac' or several and can_line_up(codecs[index])}
     # How many packets each declared start skip covers, and, in such a join, the packets the decoder needs.
     primed = {}
@@ -7863,24 +7867,50 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
             continue
         covered = math.ceil(Fraction(skips[index], sound_frame_length(source, track))) if skips[index] else 0
         primed[index] = max(covered, join_priming(codecs[index]) if several else 0)
-    kept, from_time, until = plan_clip_trim(
-        packets, video_index, start, end,
-        {track['index'] for track in tracks if track['codec_type'] == 'subtitle'},
-        primed, led, quicktime, first_section)
-    progress(f'{source.name}: using {clip_time_label(from_time)} to {clip_time_label(until)} '
-             '(a start moves back to a keyframe; an end is exact where the video allows).')
-    if line := early_start_line(packets[video_index], start, from_time):
-        progress(f'{source.name}: {line}')
+    subtitles = {track['index'] for track in tracks if track['codec_type'] == 'subtitle'}
+    if lead:
+        if choice is None or choice['method'] != exact_starts.LEAD_IN:
+            raise ValueError(f'{source.name}: it is not known where the hidden pictures end.')
+        planned = plan_exact_start(packets, video_index, start, end, subtitles, choice, primed, led, quicktime,
+                                   first_section)
+        kept, from_time, until = planned['kept'], planned['from_time'], planned['until']
+        shown_from = planned['shown_from']
+    else:
+        kept, from_time, until = plan_clip_trim(packets, video_index, start, end, subtitles, primed, led, quicktime,
+                                                first_section)
+        shown_from = from_time
+    origin = min(p['pts'] for p in packets[video_index])
+    hidden = sum(packets[video_index][i]['pts'] < origin + shown_from for i in kept[video_index])
+    if lead:
+        if hidden != choice['frames'] or not any(packets[video_index][i]['pts'] == origin + shown_from
+                                                 for i in kept[video_index]):
+            raise ValueError(f'{source.name}: the section does not hold the chosen picture after the expected '
+                             'hidden pictures.')
+        progress(f'{source.name}: using {clip_time_label(shown_from)} to {clip_time_label(until)} (it starts exactly '
+                 'where chosen; an end is exact where the video allows).')
+        progress(f'{source.name}: starting exactly at frame {choice["wanted"] + 1} by hiding {hidden} lead-in '
+                 'frame(s) (edit list).')
+    else:
+        progress(f'{source.name}: using {clip_time_label(from_time)} to {clip_time_label(until)} '
+                 '(a start moves back to a keyframe; an end is exact where the video allows).')
+        if line := early_start_line(packets[video_index], start, from_time):
+            progress(f'{source.name}: {line}')
     if any(track['codec_type'] == 'audio' and not kept[track['index']] for track in tracks):
         raise ValueError(f'{source.name} has no audio in the chosen section.')
-    zero = min(p['pts'] for p in packets[video_index]) + from_time
+    zero = origin + from_time
+    # The first picture a viewer sees, which is later than zero where pictures are hidden before it.
+    seen = origin + shown_from
     folder.mkdir()
     output = folder / f'{source.stem}.mkv'
     chapters, kept_ids = [], []
     for chapter in movie.get('chapters', []):
-        first = max(Fraction(chapter['start_time']), zero)
+        first = max(Fraction(chapter['start_time']), seen)
         last = min(Fraction(chapter['end_time']), zero + until - from_time)
         if last - first > Fraction(2, 1000):
+            # A chapter under way at the first picture seen also covers the hidden pictures, so that the section's
+            # chapters have no gap at its start. The layout moves its start to that picture.
+            if hidden and first - seen <= Fraction(2, 1000):
+                first = zero
             chapters.append(dict(chapter, start_time=str(first - zero), end_time=str(last - zero)))
             kept_ids.append(chapter.get('id', 0))
     command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-copyts', '-i', str(source)]
@@ -7920,14 +7950,18 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
     shown = sorted(packets[video_index][i]['pts'] for i in kept[video_index])
     steps = Counter(later - earlier for earlier, later in zip(shown, shown[1:]) if later > earlier)
     picture = steps.most_common(1)[0][0] if steps else packets[video_index][kept[video_index][0]]['duration']
-    result['source_length'] = shown[-1] - shown[0] + picture
+    # The section's length and its sound's place count from the first picture seen.
+    if lead:
+        result['lead_in'] = hidden
+    first_seen = shown[hidden if lead else 0]
+    result['source_length'] = shown[-1] - first_seen + picture
     for track in tracks:
         index = track['index']
         if track['codec_type'] != 'audio':
             continue
         first = kept[index][0]
         written_track = result['streams'][positions[index]]
-        written_track['source_lead'] = packets[index][first]['pts'] - shown[0]
+        written_track['source_lead'] = packets[index][first]['pts'] - first_seen
         # The part's first packet then follows sound that was cut away.
         written_track['source_cut'] = first > 0
     return output, result
@@ -8972,6 +9006,9 @@ def section_facts(movie, held):
     times = sorted(held[video]['times'])
     steps = Counter(later - earlier for earlier, later in zip(times, times[1:]) if later > earlier)
     picture = steps.most_common(1)[0][0] if steps else Fraction(1, 25)
+    # lead_in counts the pictures kept before the section's first shown one; its length and its sound's lead then
+    # count from that picture.
+    lead_in = movie.get('lead_in', 0)
     sound = []
     for slot, track in enumerate(movie['streams']):
         if track['codec_type'] != 'audio':
@@ -8980,10 +9017,7 @@ def section_facts(movie, held):
         sound.append({'codec': track.get('codec_name'), 'rate': int(track['sample_rate']), 'sizes': found['sizes'],
                       'packets': sum(count for count, _ in found['sizes']), 'skip': found['skip'],
                       'padding': found['padding'], 'cut': track.get('source_cut', False),
-                      'lead': track.get('source_lead', found['first'] - times[0])})
-    # lead_in counts the pictures kept before the section's first shown one; its length and its sound's lead then
-    # count from that picture.
-    lead_in = movie.get('lead_in', 0)
+                      'lead': track.get('source_lead', found['first'] - times[lead_in])})
     length = movie.get('source_length') or times[-1] - times[0] + picture
     # How long the last picture is shown, counted as the length is from the first shown picture.
     return {'pictures': len(times), 'picture': picture, 'lead_in': lead_in, 'length': length,
@@ -9075,10 +9109,18 @@ def can_line_up(codec):
     return codec in FIXED_FRAME_SOUND or str(codec).startswith('pcm_')
 
 
+class JoinNotSaved(ValueError):
+    """An MP4 or MOV join that failed a check. reason says why in a few words, for a notice about trying again."""
+
+    def __init__(self, message, reason):
+        super().__init__(message)
+        self.reason = reason
+
+
 # Notice I: why a join cannot go into MP4 or MOV.
 def sound_out_of_step(reason):
-    return ValueError(f'Joining into MP4 or MOV would put the sound out of step, because {reason}. Choose MKV, '
-                      'which keeps it in step. Nothing was saved.')
+    return JoinNotSaved(f'Joining into MP4 or MOV would put the sound out of step, because {reason}. Choose MKV, '
+                        'which keeps it in step. Nothing was saved.', str(reason))
 
 
 # The sections of a join in the form the layout writer takes. path holds the joined sound, as the joined MKV or
@@ -9149,17 +9191,27 @@ def failed_check(error):
     return reason if reason[1:2].isupper() else reason[:1].lower() + reason[1:]
 
 
-# Place the pictures of an MP4 or MOV join of two or more sections where their sound plays. Nothing that fails a
-# check is published.
-def lay_out_join(exported, facts, sources):
+# Place the pictures of an MP4 or MOV join where their sound plays, and hide any lead-in pictures. This is used for
+# two or more sections, and for one section that hides pictures. Nothing that fails a check is published.
+def lay_out_join(exported, facts, sources, parts=None):
+    hiding = any(section.get('lead_in') for section in facts)
+    if hiding:
+        progress('Hiding lead-in frames and checking the edit lists…')
     try:
         output, plan, sections = write_join_layout(exported, facts, sources)
+        if hiding:
+            check_lead_ins(parts, exported, output, plan, sections)
+    except lead_in_checks.CheckFailed as error:
+        raise JoinNotSaved(f'The hidden lead-in frames could not be checked, because {error}. Nothing was saved.',
+                           str(error)) from error
     except mp4_edits.LayoutError as error:
         raise sound_out_of_step(error) from error
     except LAYOUT_ERRORS as error:
         LOG.warning('The join layout could not be written and checked.', exc_info=True)
         raise sound_out_of_step(f'the new file could not be written and checked ({failed_check(error)})') from error
     progress(f'Sound and pictures are lined up and checked at the start of each of {len(sections)} section(s).')
+    if len(sections) == 1:
+        return output
     # A hold, or an early end, shorter than a tick of the file's clock is rounding.
     tick = Fraction(1, plan['scale'])
     early = [(number, -hold) for number, hold in enumerate(plan['holds'], 1) if hold < -tick]
@@ -9181,6 +9233,26 @@ def lay_out_join(exported, facts, sources):
                  'in step. A player that plays sound as one continuous run could let that track drift up to about '
                  f'{max(math.ceil(overrun * 1000), 1)} ms late by the end. Choose MKV if you use such a player.')
     return output
+
+
+# Checks 5 and 6 of a file with hidden lead-in pictures: what FFmpeg and Apple's decoder show where its sections
+# start. The new file is removed when either fails.
+def check_lead_ins(parts, exported, output, plan, sections):
+    try:
+        expected = [(part, sorted(packet['pts'] for packet in window_packets(part, 'V:0'))[section['lead_in']:])
+                    for part, section in zip(parts, sections)]
+        lead_in_checks.check_seams(tool('ffmpeg'), expected, output, plan)
+        helper = lead_in_checks.apple_helper()
+        if helper:
+            hidden = [number for number, section in enumerate(sections) if section['lead_in']]
+            lead_in_checks.check_apple(helper, exported, output, plan, hidden)
+            progress('FFmpeg and Apple\'s decoder show the planned pictures where the sections start.')
+        else:
+            progress('FFmpeg shows the planned pictures where the sections start. The check with Apple\'s decoder '
+                     'was skipped, because this copy of the app does not include its helper.')
+    except BaseException:
+        output.unlink(missing_ok=True)
+        raise
 
 
 # A single section has no join. AAC is lined up with its pictures as before; otherwise, and when that fails, the
@@ -10232,8 +10304,9 @@ START_WINDOWS = (30, 120)
 
 
 # The video packets FFprobe reads in one interval, in stored order.
-def window_packets(source, index, interval):
-    text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-read_intervals', interval,
+def window_packets(source, index, interval=None):
+    text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index),
+               *(('-read_intervals', interval) if interval else ()),
                '-show_entries', 'packet=pts_time,duration_time,flags', '-of', 'compact=p=0', str(source))
     packets = []
     for line in text.splitlines():
@@ -10246,9 +10319,43 @@ def window_packets(source, index, interval):
     return packets
 
 
+# Whether the first ten seconds of HEVC video carry Dolby Vision data (unit types 62 and 63), which a file may
+# hold without saying so in its description.
+def dolby_in_pictures(source, video):
+    if video.get('codec_name') != 'hevc':
+        return None
+    text = run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-t', '10', '-i', str(source), '-map',
+               f'0:{video["index"]}', '-c', 'copy', '-bsf:v', 'filter_units=pass_types=62|63', '-f', 'framehash', '-')
+    found = any(line and not line.startswith('#') for line in text.splitlines())
+    return {'units': True} if found else None
+
+
+# The paired tracks of a chosen layout, or none where there is no layout or it cannot be read (the join says why).
+def pairing_rows(layout, movies):
+    if layout is None:
+        return None
+    try:
+        return read_layout(layout, movies)
+    except ValueError:
+        return None
+
+
+# Why a join cannot hide pictures before a clip's start, or None. Hidden pictures need every sound track cut at the
+# chosen picture and placed there by the join's layout.
+def lead_in_obstacle(movie, number, rows, converting):
+    if converting:
+        return 'this join converts sound'
+    if rows and any(row['type'] == 'audio' and row['cells'][number] is None for row in rows):
+        return 'the join adds a silent sound track to this clip'
+    for track in movie['streams']:
+        if track['codec_type'] == 'audio' and not can_line_up(track.get('codec_name')):
+            return f'its {sound_name(track)} sound cannot be lined up around hidden pictures'
+    return None
+
+
 # What a clip's chosen start will do, read from the pictures around it only, not the whole file. Frame numbers
 # are estimated from the frame rate; the join itself reads every picture and has the last word.
-def forecast_start(source, movie, start, end, extension, reordered):
+def forecast_start(source, movie, start, end, extension, reordered, obstacle=None):
     video = next(track for track in movie['streams'] if is_motion_video(track))
     rate = next((Fraction(video[name]) for name in ('avg_frame_rate', 'r_frame_rate')
                  if video.get(name) not in (None, '0/0')), Fraction(25))
@@ -10272,7 +10379,8 @@ def forecast_start(source, movie, start, end, extension, reordered):
         video, extension, packets, chosen - shown_from, None if end is None else origin + end - shown_from,
         encoder=extension != '.mkv' or has_libx265(),
         appender=bool(find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))),
-        reordered=reordered, first_frame=first_frame)
+        reordered=reordered, first_frame=first_frame, obstacle=obstacle,
+        dolby=dolby_in_pictures(source, video))
     choice = exact_starts.as_built(choice, first_frame)
     message = choice['message']
     if message.startswith('Frame '):
@@ -10285,12 +10393,14 @@ def forecast_start(source, movie, start, end, extension, reordered):
 def forecast_starts(job, sources, movies, trims):
     extension = Path(job.get('destination') or '').suffix.lower() or '.mkv'
     reordered = forecast_reordered(movies, sources, job.get('layout'))
+    rows = pairing_rows(job.get('layout'), movies)
     result = []
     for number, (source, movie, (start, end)) in enumerate(zip(sources, movies, trims)):
         if start is None:
             continue
         try:
-            entry = forecast_start(source, movie, start, end, extension, reordered)
+            entry = forecast_start(source, movie, start, end, extension, reordered,
+                                   lead_in_obstacle(movie, number, rows, False))
         except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError):
             LOG.warning('Where a start falls could not be read.', exc_info=True)
             entry = {'frame': None, 'method': None, 'frames': None, 'extraBytes': 0,
@@ -10341,22 +10451,29 @@ def run_join_check(job):
         close_run_log(handler)
 
 
-# How each clip's chosen start would be made, or None where it has none to decide. Reading a clip's every packet
-# is needed only once a method other than the keyframe start is built.
-def join_start_choices(sources, movies, trims, extension, reordered):
+# How each clip's chosen start is made, or None where it has none to decide. layout is the chosen track pairing and
+# converting says that the join converts sound.
+def join_start_choices(sources, movies, trims, extension, reordered, layout=None, converting=False):
     choices = [None] * len(sources)
-    if not exact_starts.BUILT:
-        return choices
+    rows = pairing_rows(layout, movies)
     for number, (source, movie, (start, end)) in enumerate(zip(sources, movies, trims)):
         if start is None:
             continue
         video = next(track for track in movie['streams'] if is_motion_video(track))
-        packets = read_clip_packets(source)[video['index']]
+        packets = window_packets(source, video['index'])
+        if not any(packet['key'] for packet in packets):
+            continue
         start, end = frame_range_times(packets, start, end)
+        origin = min(packet['pts'] for packet in packets)
+        length = max(packet['pts'] + packet['duration'] for packet in packets) - origin
+        # Times that make no section are refused by the cut itself, which says why.
+        if start is None or start >= length or end is not None and end <= start:
+            continue
         choices[number] = exact_starts.as_built(exact_starts.choose_start_method(
             video, extension, packets, start, end, encoder=extension != '.mkv' or has_libx265(),
             appender=bool(find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))),
-            reordered=reordered))
+            reordered=reordered, dolby=dolby_in_pictures(source, video),
+            obstacle=lead_in_obstacle(movie, number, rows, converting)))
     return choices
 
 
@@ -10366,6 +10483,10 @@ def exact_start_notice(number, source, choice, error):
     return (f'Clip {number + 1} ({source.name}): the exact start could not be checked ({reason}), so it starts '
             f'{choice["wanted"] - choice["first_key"]} frame(s) early, at keyframe {choice["first_key"] + 1}. The '
             'rest of the join was checked as usual.')
+
+
+# The ways of starting a section on exactly the chosen picture.
+EXACT_METHODS = (exact_starts.LEAD_IN, exact_starts.RECOMPRESS)
 
 
 # Cut, arrange, convert, stage, append and check one attempt at the joined MKV, all in a new folder (4.4).
@@ -10392,13 +10513,13 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 return trim_join_clip(
                     sources[i], movie, start, end, folder, tables.get(sources[i]),
                     quicktime=extension in QUICKTIME_EXTENSIONS, first_section=i == 0, joined=len(sources) > 1,
-                    method=method)
+                    method=method, choice=plan['choices'][i])
 
             untouched = deepcopy(movies[i])
             try:
                 staged[i], movies[i] = cut(movies[i], attempt_folder / f'cut-{i}', methods[i])
             except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
-                if methods[i] != exact_starts.RECOMPRESS:
+                if methods[i] not in EXACT_METHODS:
                     raise
                 # Level 1 (4.4): this clip alone starts at its keyframe, cut into a new folder.
                 LOG.warning('An exact start could not be made.', exc_info=True)
@@ -10459,8 +10580,9 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     sorted(track['index'] for track in movie['streams']) for movie in movies)
     mkvmerge = find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
     facts = {}
-    # Sound tracks whose place in an MP4 or MOV join comes from the sources' own facts.
-    sound_led = extension in QUICKTIME_EXTENSIONS and len(sources) > 1
+    # Sound tracks whose place in an MP4 or MOV join comes from the sources' own facts. One section on its own is
+    # placed that way when it hides lead-in pictures.
+    sound_led = extension in QUICKTIME_EXTENSIONS and (len(sources) > 1 or exact_starts.LEAD_IN in methods)
     lined_up = {slot for slot, track in enumerate(movies[0]['streams'])
                 if sound_led and track['codec_type'] == 'audio' and can_line_up(track.get('codec_name'))}
     failure = None
@@ -10500,7 +10622,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             raise ExactJoinFailed(str(error)) from error
         raise
     return {'output': output, 'verified': verified, 'staged': staged, 'movies': movies, 'templates': templates,
-            'baseline': baseline, 'source_ids': source_ids, 'facts': facts, 'lined_up': lined_up}
+            'baseline': baseline, 'source_ids': source_ids, 'facts': facts, 'lined_up': lined_up,
+            'sound_led': sound_led}
 
 
 # Dispatch a standalone verified join from the native app.
@@ -10570,103 +10693,121 @@ def run_join_job(job):
                 needed += factor * sum(
                     pcm_bytes(dict(track, codec_name='pcm_s24le'), Fraction(movie['format'].get('duration') or 0))
                     for movie in movies for track in movie['streams'] if track['codec_type'] == 'audio')
+            # How each section starts. A start between keyframes that no method can make moves back to one.
+            choices = join_start_choices(sources, original_movies, trims, extension,
+                                         forecast_reordered(original_movies, sources, layout), layout,
+                                         reference is not None)
+            methods = [choice['method'] if choice else exact_starts.KEYFRAME for choice in choices]
+            # Writing the edit lists makes one more copy of the output.
+            if exact_starts.LEAD_IN in methods:
+                needed += sum(section_bytes(source, movie, trim)
+                              for source, movie, trim in zip(sources, movies, trims))
             if shutil.disk_usage(scratch).free < needed:
                 free = shutil.disk_usage(scratch).free
                 raise RuntimeError(f'Not enough free space beside the destination. About {needed // 1_000_000_000 + 1} '
                                    f'GB is needed while the join is staged and checked, and {free // 1_000_000_000} GB '
                                    'is free. Choose another folder or drive under Save to, then join again.')
-            # How each section starts. Where no exact method is built, every start moves back to a keyframe.
-            choices = join_start_choices(sources, original_movies, trims, extension,
-                                         forecast_reordered(original_movies, sources, layout))
-            methods = [choice['method'] if choice else exact_starts.KEYFRAME for choice in choices]
+            for number, (source, choice) in enumerate(zip(sources, choices), 1):
+                if choice and choice['method'] == exact_starts.KEYFRAME:
+                    progress(f'Clip {number} ({source.name}): {choice["message"]}')
             plan = {'extension': extension, 'layout': layout, 'reference': reference, 'speakers': speakers,
                     'auro': auro, 'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at}
             early = []
 
+            # Make the whole join once, in a new folder, up to the file that is ready to publish.
             def attempt(number):
-                return build_join(sources, deepcopy(original_movies), trims, methods,
-                                  scratch / f'attempt-{number}', plan, early)
+                folder = scratch / f'attempt-{number}'
+                made = build_join(sources, deepcopy(original_movies), trims, methods, folder, plan, early)
+                return finish(made, folder)
+
+            def finish(made, folder):
+                output, verified, staged, movies, templates, baseline, source_ids, facts, lined_up, sound_led = (
+                    made[key] for key in ('output', 'verified', 'staged', 'movies', 'templates', 'baseline',
+                                          'source_ids', 'facts', 'lined_up', 'sound_led'))
+                chapters = [] if layered else verified
+                if layered:
+                    at('Combining chapter sets')
+                    progress('Combining chapter sets and nested chapters on the joined timeline…')
+                    shifts, bounds = verified
+                    windows = [movie.get('trim_window', (Fraction(0), None)) for movie in movies]
+                    tools = matroska_chapter_tools()
+                    document = joined_edition_document(trees, windows, shifts, bounds)
+                    if extension in QUICKTIME_EXTENSIONS:
+                        document = plain_chapter_document(document)
+                    write_edition_document(output, document, tools, folder)
+                    verify_join_output(staged, output, movies, baseline, folder, check_chapters=False,
+                                       lined_up=lined_up)
+                if extension == '.mkv' and chapters:
+                    if tools := matroska_chapter_tools():
+                        progress('Keeping each source’s chapter languages, identifiers and flags…')
+                        written = join_probe(output)['chapters']
+                        write_matroska_chapters(output, joined_chapter_document(
+                            chapters, written, sources, source_ids, movies, tools[0]), tools, folder)
+                        verify_join_output(staged, output, movies, baseline, folder)
+                    else:
+                        progress('MKVToolNix is not installed, so chapter languages and identifiers are not kept. '
+                                 'Chapter names and times are.')
+                if extension == '.mkv' and (tools := matroska_chapter_tools()):
+                    at('Keeping language codes')
+                    restore_regional_languages(output, sources, templates, baseline, tools)
+                if sound_led:
+                    at('Lining up the sound at each join point')
+                    check_join_sound(output, [facts[number] for number in range(len(sources))], sources)
+                if extension in QUICKTIME_EXTENSIONS:
+                    at(f'Exporting the verified join to {extension[1:].upper()}')
+                    exported = folder / destination.name
+                    progress(f'Writing and verifying {extension[1:].upper()}…')
+                    try:
+                        # Setup data that only Joining added comes out again, so the file holds the clips' own
+                        # video packets. Where any clip carried its own, all of it stays.
+                        added = [movie.get('setup_added', False) for movie in movies]
+                        remove_setup = bool(added) and all(added)
+                        # The copied SEI messages come out too, unless a clip's packets carry some of their own.
+                        own_sei = any(movie.get('own_sei', False) for movie in movies)
+                        if remove_setup and own_sei:
+                            progress('The keyframes keep a copy of the messages (SEI) from the video\'s setup data, '
+                                     'because this video also carries messages of its own and the two cannot be told '
+                                     'apart. Pictures are unchanged.')
+                        remux(output, exported, progress, apple_hevc=True, remove_added_setup=remove_setup,
+                              remove_added_sei=remove_setup and not own_sei, sound_placed_later=sound_led,
+                              update_progress=lambda fraction: print(
+                                  f'MEEDYA_PROGRESS={0.70 + 0.29 * fraction:.3f}', flush=True))
+                    except (RuntimeError, ValueError):
+                        progress('The intermediate MKV passed Joining verification. Choose MKV as the output '
+                                 'to keep that timeline and its tracks.')
+                        raise
+                    output = exported
+                if recording_details.applies(sources[0]) and extension in recording_details.EXACT_OUTPUTS:
+                    at('Keeping recording details')
+                    keep_recording_details(sources[0], output, progress)
+                if extension in QUICKTIME_EXTENSIONS:
+                    at('Lining up the sound at each join point')
+                    progress('Lining up the sound at each join point and checking it…')
+                    sections = [facts[number] for number in range(len(sources))]
+                    output = (lay_out_join(output, sections, sources, staged) if sound_led
+                              else line_up_single_section(output, sections, sources))
+                return output
 
             try:
-                made = attempt(1)
-            except ExactJoinFailed as error:
-                if exact_starts.RECOMPRESS not in methods:
+                output = attempt(1)
+            except (ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+                # A re-compressed start is given up when the joined MKV cannot be made or checked; a hidden lead-in
+                # when anything about the join with it cannot (4.4).
+                if exact_starts.LEAD_IN not in methods and not (
+                        isinstance(error, ExactJoinFailed) and exact_starts.RECOMPRESS in methods):
                     raise
                 LOG.warning('The join with exact starts could not be made.', exc_info=True)
                 # The space is needed again, and nothing from this attempt is reused.
                 shutil.rmtree(scratch / 'attempt-1', ignore_errors=True)
+                cause = error.__cause__ if isinstance(error, ExactJoinFailed) and error.__cause__ else error
                 for i, method in enumerate(methods):
-                    if method == exact_starts.RECOMPRESS:
+                    if method in EXACT_METHODS:
                         methods[i] = exact_starts.KEYFRAME
-                        early.append(exact_start_notice(i, sources[i], choices[i], error.__cause__ or error))
+                        early.append(exact_start_notice(i, sources[i], choices[i],
+                                                        getattr(cause, 'reason', cause)))
                         progress(early[-1])
                 progress('Joining again with those sections starting at their keyframes…')
-                made = attempt(2)
-            output, verified, staged, movies, templates, baseline, source_ids, facts, lined_up = (
-                made[key] for key in ('output', 'verified', 'staged', 'movies', 'templates', 'baseline',
-                                      'source_ids', 'facts', 'lined_up'))
-            sound_led = extension in QUICKTIME_EXTENSIONS and len(sources) > 1
-            chapters = [] if layered else verified
-            if layered:
-                stage_name = 'Combining chapter sets'
-                progress('Combining chapter sets and nested chapters on the joined timeline…')
-                shifts, bounds = verified
-                windows = [movie.get('trim_window', (Fraction(0), None)) for movie in movies]
-                tools = matroska_chapter_tools()
-                document = joined_edition_document(trees, windows, shifts, bounds)
-                if extension in QUICKTIME_EXTENSIONS:
-                    document = plain_chapter_document(document)
-                write_edition_document(output, document, tools, scratch)
-                verify_join_output(staged, output, movies, baseline, scratch, check_chapters=False,
-                                   lined_up=lined_up)
-            if extension == '.mkv' and chapters:
-                if tools := matroska_chapter_tools():
-                    progress('Keeping each source’s chapter languages, identifiers and flags…')
-                    written = join_probe(output)['chapters']
-                    write_matroska_chapters(output, joined_chapter_document(
-                        chapters, written, sources, source_ids, movies, tools[0]), tools, scratch)
-                    verify_join_output(staged, output, movies, baseline, scratch)
-                else:
-                    progress('MKVToolNix is not installed, so chapter languages and identifiers are not kept. '
-                             'Chapter names and times are.')
-            if extension == '.mkv' and (tools := matroska_chapter_tools()):
-                stage_name = 'Keeping language codes'
-                restore_regional_languages(output, sources, templates, baseline, tools)
-            if extension in QUICKTIME_EXTENSIONS and len(sources) > 1:
-                stage_name = 'Lining up the sound at each join point'
-                check_join_sound(output, [facts[number] for number in range(len(sources))], sources)
-            if extension in QUICKTIME_EXTENSIONS:
-                stage_name = f'Exporting the verified join to {extension[1:].upper()}'
-                exported = scratch / destination.name
-                progress(f'Writing and verifying {extension[1:].upper()}…')
-                try:
-                    # Setup data that only Joining added comes out again, so the file holds the clips' own
-                    # video packets. Where any clip carried its own, all of it stays.
-                    added = [movie.get('setup_added', False) for movie in movies]
-                    remove_setup = bool(added) and all(added)
-                    # The copied SEI messages come out too, unless a clip's packets carry some of their own.
-                    own_sei = any(movie.get('own_sei', False) for movie in movies)
-                    if remove_setup and own_sei:
-                        progress('The keyframes keep a copy of the messages (SEI) from the video\'s setup data, '
-                                 'because this video also carries messages of its own and the two cannot be told '
-                                 'apart. Pictures are unchanged.')
-                    remux(output, exported, progress, apple_hevc=True, remove_added_setup=remove_setup,
-                          remove_added_sei=remove_setup and not own_sei, sound_placed_later=sound_led,
-                          update_progress=lambda fraction: print(
-                              f'MEEDYA_PROGRESS={0.70 + 0.29 * fraction:.3f}', flush=True))
-                except (RuntimeError, ValueError):
-                    progress('The intermediate MKV passed Joining verification. Choose MKV as the output '
-                             'to keep that timeline and its tracks.')
-                    raise
-                output = exported
-            if recording_details.applies(sources[0]) and extension in recording_details.EXACT_OUTPUTS:
-                stage_name = 'Keeping recording details'
-                keep_recording_details(sources[0], output, progress)
-            if extension in QUICKTIME_EXTENSIONS:
-                stage_name = 'Lining up the sound at each join point'
-                progress('Lining up the sound at each join point and checking it…')
-                lay_out = lay_out_join if len(sources) > 1 else line_up_single_section
-                output = lay_out(output, [facts[number] for number in range(len(sources))], sources)
+                output = attempt(2)
             if any(file_revision(source) != revision for source, revision in zip(sources, revisions)):
                 raise ValueError('An input changed during the join. No output was published.')
             library.publish_file(output, destination)

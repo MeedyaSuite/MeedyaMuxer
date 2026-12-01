@@ -13,9 +13,11 @@ from fractions import Fraction
 import io
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -677,7 +679,8 @@ class PrimingTests(unittest.TestCase):
     def test_exact_starts_keep_it_too(self):
         packets = {0: [packet(Fraction(i, 25), key=i % 5 == 0) for i in range(15)],
                    1: [packet(Fraction(i, 50), '0.02') for i in range(30)]}
-        for method, first in (('lead-in', 9), ('recompress', 13)):
+        # Either way the sound starts at the chosen picture, with its priming packet before that.
+        for method, first in (('lead-in', 13), ('recompress', 13)):
             choice = {'method': method, 'wanted': 7, 'first_key': 5, 'next_key': 10}
             plan = worker.plan_exact_start(packets, 0, Fraction(7, 25), None, set(), choice, primed={1})
             self.assertEqual(plan['kept'][1][0], first, method)
@@ -1717,55 +1720,23 @@ class SoundPositionTests(unittest.TestCase):
                            joined=('by time',) if name == 'aac' else ())
 
     def lead_in_join(self, clips, name, hidden=11):
-        """Sections 2 and 3 start 11 pictures after a keyframe, hidden as P08 will hide them (4.12, test 7).
-
-        Joins do not choose lead-ins yet, so the cut is made as one would make it: pictures from the keyframe before,
-        sound from the chosen picture.
-        """
-        real_plan, real_trim = worker.plan_clip_trim, worker.trim_join_clip
-        chosen = {}
-
-        def plan(packets, video_index, start, end, subtitles=(), primed=(), aac=(), quicktime=False,
-                 first_section=False):
-            kept, from_time, until = real_plan(packets, video_index, start, end, subtitles, primed, aac, quicktime,
-                                               first_section)
-            origin = min(packet['pts'] for packet in packets[video_index])
-            picture = min(packet['pts'] for packet in packets[video_index]
-                          if packet['pts'] >= origin + start - Fraction(1, 1000))
-            ends = origin + until if kept[video_index][-1] < len(packets[video_index]) - 1 else None
-            for index, track in packets.items():
-                if index != video_index:
-                    kept[index] = worker.section_sound(track, index, picture, ends, primed, aac, quicktime,
-                                                       first_section)
-            shown = min(packets[video_index][i]['pts'] for i in kept[video_index])
-            chosen.update(hidden=sum(packets[video_index][i]['pts'] < picture for i in kept[video_index]),
-                          by=picture - shown)
-            return kept, from_time, until
-
-        def trim(*arguments, **named):
-            output, movie = real_trim(*arguments, **named)
-            movie['lead_in'] = chosen['hidden']
-            movie['source_length'] -= chosen['by']
-            for track in movie['streams']:
-                if 'source_lead' in track:
-                    track['source_lead'] -= chosen['by']
-            return output, movie
-
+        """Sections 2 and 3 start 11 pictures after a keyframe, which a join hides (4.12, test 7)."""
         rate = media.KINDS[clips[0][1]][0]
-        start = str(float(1 + Fraction(hidden) / rate))
-        trims = [{}] + [{'start': start, 'end': '3'}] * 2
-        with patch.object(worker, 'plan_clip_trim', plan), patch.object(worker, 'trim_join_clip', trim):
-            return self.join([clip for clip, _ in clips], name, trims)
+        start = f'{float((round(rate) + hidden) / rate):.6f}'
+        return self.join([clip for clip, _ in clips], name, [{}] + [{'start': start, 'end': '3'}] * 2)
 
     def test_lead_ins_show_exactly_the_chosen_pictures(self):
         """4.12, test 7."""
-        for kind, b_frames, extension in ((media.HEVC, 3, '.mp4'), (media.HEVC, 3, '.mov'),
+        for kind, b_frames, extension in ((media.HEVC, 0, '.mp4'), (media.HEVC, 3, '.mov'),
                                           (media.H264, 0, '.mp4'), (media.H264, 0, '.mov')):
             with self.subTest(kind=kind, b_frames=b_frames, output=extension):
                 clips = [media.make_clip(self.folder / f'lead-{kind}-{b_frames}-{n}.mp4', kind, n, bursts=True,
                                          b_frames=b_frames) for n in range(3)]
-                output, planned, _ = self.lead_in_join([(clip, kind) for clip in clips],
-                                                       f'lead-{kind}-{b_frames}{extension}')
+                # B-frame video is not hidden automatically (notice K), so those joins choose it here.
+                with patch.object(worker.exact_starts, 'reordered_pictures', return_value=False) if b_frames \
+                        else contextlib.nullcontext():
+                    output, planned, _ = self.lead_in_join([(clip, kind) for clip in clips],
+                                                           f'lead-{kind}-{b_frames}{extension}')
                 total = len(media.picture_times(clips[0]))
                 sections = [(0, total)]
                 for clip in clips[1:]:
@@ -1773,8 +1744,293 @@ class SoundPositionTests(unittest.TestCase):
                     kept, begin, _ = worker.plan_clip_trim(worker.read_clip_packets(clip), 0, Fraction(1),
                                                            Fraction(3))
                     sections.append((shown.index(begin + shown[0]) + 11, len(kept[0]) - 11))
-                # Equal picture hashes: no hidden picture is presented, by FFmpeg or by AVFoundation.
-                self.check(clips, clips, output, planned, media.KINDS[kind][1], False, sections=sections)
+                # Equal picture hashes: no hidden picture is presented, by FFmpeg or by AVFoundation. Apple's reader
+                # stalls on some decodes where B-frames are hidden (E17 h), so those are read by FFmpeg only.
+                apple = not b_frames
+                self.check(clips, clips, output, planned, media.KINDS[kind][1], False, sections=sections,
+                           apple=apple, tracks=('Apple', 'by time', 'one run') if apple else ('by time', 'one run'))
+
+
+@unittest.skipUnless(media.has_encoder('libx265') and media.has_encoder('libx264') and shutil.which('mkvmerge')
+                     and apple_check.SWIFTC, 'FFmpeg with x264 and x265, MKVToolNix and swiftc are needed')
+class LeadInTests(unittest.TestCase):
+    """Starting a section of an MP4 or MOV on a frame between keyframes, by hiding the pictures before it
+    (docs/plans/exact-starts.md 4.5 and 4.12; section 5, test 2). The app's own Apple check is built and used.
+    """
+
+    # The checks of pictures and sound that SoundPositionTests uses.
+    readings = SoundPositionTests.readings
+    check = SoundPositionTests.check
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.helper = cls.folder / 'AppleDecodeCheck'
+        subprocess.run((apple_check.SWIFTC, '-parse-as-library', '-suppress-warnings', '-module-cache-path',
+                        str(cls.folder / 'cache'), str(Path(worker.__file__).with_name('apple_decode_check.swift')),
+                        '-o', str(cls.helper)), check=True, capture_output=True)
+
+    def clips(self, name, kind=media.HEVC, count=3, container='.mp4', b_frames=0, **options):
+        options['b_frames'] = b_frames
+        return [media.make_clip(self.folder / f'{name}-{n}{container}', kind, n, bursts=True, **options)
+                for n in range(count)]
+
+    def join(self, clips, name, trims, patches=(), helper=None, fails=False):
+        """Run a join. Returns the output, the layout plan of the last attempt and what was printed."""
+        output = self.folder / name
+        job = {'sources': list(map(str, clips)), 'destination': str(output), 'trims': trims}
+        real, planned = worker.mp4_edits.write_join_edits, {}
+
+        def written(*arguments):
+            planned.clear()
+            planned.update(real(*arguments))
+            return planned
+
+        patches = [patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)),
+                   patch.object(worker, 'close_run_log'), patch.object(worker.mp4_edits, 'write_join_edits', written),
+                   patch.object(worker, 'report_failure'),
+                   patch.dict(os.environ, {'MEEDYA_APPLE_DECODE': str(helper or self.helper)}), *patches]
+        for each in patches:
+            each.start()
+        try:
+            with patch('sys.stdout', new_callable=io.StringIO) as printed:
+                try:
+                    worker.run_join_job(job)
+                except SystemExit:
+                    if not fails:
+                        self.fail(printed.getvalue()[-3000:])
+        finally:
+            for each in reversed(patches):
+                each.stop()
+        self.assertEqual(output.exists(), not fails, printed.getvalue()[-3000:])
+        self.assertEqual(list(self.folder.glob('.meedya-join-*')), [])
+        return output, planned, printed.getvalue()
+
+    def section(self, clip, start, end=None):
+        """(first picture, pictures) a viewer should see of a section asked to start and end at these times."""
+        table = worker.read_clip_packets(clip)
+        shown = sorted(packet['pts'] for packet in table[0])
+        if start is None:
+            first, kept = 0, worker.plan_clip_trim(table, 0, None, end)[0]
+        else:
+            first = max(n for n, time in enumerate(shown) if time <= shown[0] + start + Fraction(1, 1000))
+            kept = worker.plan_clip_trim(table, 0, start, end, quicktime=True)[0]
+        return first, sum(table[0][i]['pts'] >= shown[first] for i in kept[0])
+
+    def exact(self, clips, name, times, kind=media.HEVC, references=None, **checks):
+        """Join sections that start at the given times (None: whole clip) and end at 3 s, and check every shown
+        picture and the sound, in AVFoundation and FFmpeg.
+        """
+        trims = [{} if start is None else {'start': str(float(start)), 'end': '3'} for start in times]
+        output, planned, text = self.join(clips, name, trims)
+        sections = [self.section(clip, start, None if start is None else Fraction(3))
+                    for clip, start in zip(clips, times)]
+        for number, start in enumerate(times, 1):
+            if start is not None:
+                self.assertIn(f'starting exactly at frame {sections[number - 1][0] + 1} by hiding', text)
+        self.assertIn('FFmpeg and Apple\'s decoder show the planned pictures', text, text[-3000:])
+        self.assertNotIn('could not be checked', text)
+        self.check(clips, references or clips, output, planned, media.KINDS[kind][1], False, sections=sections,
+                   **checks)
+        return output, planned, text
+
+    def at(self, kind, pictures=11):
+        """The time of the picture this many after the second keyframe (they are a second of pictures apart)."""
+        rate = media.KINDS[kind][0]
+        return Fraction(f'{float((round(rate) + pictures) / rate):.6f}')
+
+    def hidden_start(self, kind, pictures=11):
+        return float(self.at(kind, pictures))
+
+    def test_a_lead_in_in_every_section_the_first_included(self):
+        for kind, extension in ((media.HEVC, '.mov'), (media.H264, '.mp4')):
+            with self.subTest(kind=kind, output=extension):
+                clips = self.clips(f'every-{kind}', kind)
+                self.exact(clips, f'every-{kind}{extension}', [self.at(kind, 5), self.at(kind, 9), self.at(kind, 1)],
+                           kind)
+
+    def test_one_section_alone_starts_exactly(self):
+        for codec, extension in (('aac', '.mp4'), ('ac3', '.mov'), ('eac3', '.mp4')):
+            with self.subTest(sound=codec):
+                clips = self.clips(f'alone-{codec}', count=1, codec=codec)
+                _, _, text = self.exact(clips, f'alone-{codec}{extension}', [self.at(media.HEVC)])
+                self.assertNotIn('At each join', text)
+
+    def test_an_open_gop_hevc_lead_in_with_b_frames(self):
+        """Not chosen automatically (notice K); the rest of the path is the same when it is. FFmpeg reads the result:
+        Apple's reader stalls on some decodes where B-frames are hidden.
+        """
+        clips = self.clips('open', b_frames=3, open_gop=True)
+        table = worker.read_clip_packets(clips[0])[0]
+        key = next(i for i, packet in enumerate(table) if packet['key'] and i)
+        # The fixture really is open: pictures stored after a keyframe are shown before it.
+        self.assertTrue(any(packet['pts'] < table[key]['pts'] for packet in table[key + 1:]))
+        start = table[key]['pts'] - min(p['pts'] for p in table) + Fraction(11) / media.KINDS[media.HEVC][0]
+        start = f'{float(start):.6f}'
+        output, planned, text = self.join(
+            clips, 'open.mp4', [{}] + [{'start': start, 'end': '3'}] * 2, helper=self.folder / 'no-apple-here',
+            patches=[patch.object(worker.exact_starts, 'reordered_pictures', return_value=False)])
+        self.assertNotIn('could not be checked', text)
+        sections = [self.section(clips[0], None)] + [self.section(clip, Fraction(start), Fraction(3))
+                                                     for clip in clips[1:]]
+        self.check(clips, clips, output, planned, media.KINDS[media.HEVC][1], False, sections=sections, apple=False,
+                   tracks=('by time', 'one run'))
+
+    def test_a_rotated_and_mirrored_copy_keeps_its_orientation(self):
+        plain = self.clips('upright')
+        turned = []
+        for number, clip in enumerate(plain):
+            copy = self.folder / f'turned-{number}.mp4'
+            media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-display_rotation', '90', '-display_hflip',
+                      '-i', clip, '-c', 'copy', '-fflags', '+bitexact', copy)
+            turned.append(copy)
+        wanted = worker.video_orientation(worker.probe(turned[0])['streams'][0])
+        self.assertNotEqual(wanted, 'upright')
+        output, _, _ = self.exact(turned, 'turned.mp4', [None, self.at(media.HEVC), self.at(media.HEVC)])
+        self.assertEqual(worker.video_orientation(worker.probe(output)['streams'][0]), wanted)
+
+    def test_a_lead_in_moves_subtitles_and_chapters_to_the_pictures_seen(self):
+        sources = []
+        for number, clip in enumerate(self.clips('text', media.H264)):
+            sources.append(media.add_text(
+                clip, self.folder / f'text-{number}.mkv', cues=((2000, 2500, f'cue {number}'),),
+                chapters=((0, 1700, f'first {number}'), (1700, 4000, f'second {number}'))))
+        start = self.at(media.H264)
+        trims = [{'start': str(float(start)), 'end': '3'}] * 3
+        output, planned, text = self.join(sources, 'chosen.mp4', trims)
+        self.assertNotIn('could not be checked', text)
+        sections = [self.section(self.folder / f'text-{n}.mp4', start, Fraction(3)) for n in range(3)]
+        references = [self.folder / f'text-{n}.mp4' for n in range(3)]
+        self.check(sources, references, output, planned, 48000, False, sections=sections, rounded=True)
+        listed = json.loads(media.run(shutil.which('ffprobe'), '-v', 'error', '-show_chapters', '-of', 'json',
+                                      output))['chapters']
+        starts = [float(value) for value in planned['starts']]
+        # Each section's first chapter starts where the section is first seen, and the next keeps its own place.
+        wanted = [(starts[n] + offset, f'{title} {n}') for n in range(3)
+                  for offset, title in ((0, 'first'), (1.7 - float(start), 'second'))]
+        self.assertEqual([chapter['tags']['title'] for chapter in listed], [title for _, title in wanted])
+        for chapter, (time, title) in zip(listed, wanted):
+            self.assertAlmostEqual(float(chapter['start_time']), time, delta=0.002, msg=title)
+        self.assertEqual([name for _, _, name in apple_check.chapters(output)], [title for _, title in wanted])
+        cues = [line.split(',') for line in media.run(
+            shutil.which('ffprobe'), '-v', 'error', '-select_streams', 's:0', '-show_entries',
+            'packet=pts_time,size', '-of', 'csv=p=0', output).decode().split()]
+        # Empty samples, which fill the time between cues, hold two bytes.
+        shown = [float(line[0]) for line in cues if int(line[1]) > 2]
+        for time, start_of_section in zip(shown, starts):
+            self.assertAlmostEqual(time, start_of_section + 2 - float(start), delta=0.002)
+        self.assertEqual(len(shown), 3)
+
+    def check_keyframe_start_instead(self, text, reason, clips=('retry-1.mp4', 'retry-2.mp4')):
+        for number, clip in enumerate(clips, 2):
+            notice = (f'Clip {number} ({clip}): the exact start could not be checked ({reason}), so it starts 11 '
+                      'frame(s) early, at keyframe 25. The rest of the join was checked as usual.')
+            self.assertEqual(text.count(notice), 2, text[-4000:])
+        self.assertIn('Joining again with those sections starting at their keyframes', text)
+        self.assertNotIn('by hiding', text.split('Joining again')[1])
+
+    def retried(self, name, patches=(), helper=None):
+        clips = self.clips('retry')
+        start = self.hidden_start(media.HEVC)
+        trims = [{}] + [{'start': str(start), 'end': '3'}] * 2
+        output, planned, text = self.join(clips, name, trims, patches=patches, helper=helper)
+        # What was saved is the keyframe join.
+        sections = [(0, 96)] + [(24, 48)] * 2
+        self.assertEqual(media.picture_hashes(output),
+                         [each for clip, (first, count) in zip(clips, sections)
+                          for each in media.picture_hashes(clip)[first:first + count]])
+        return text
+
+    def once(self, module, name, error, times=1):
+        real, calls = getattr(module, name), []
+
+        def failing(*arguments, **named):
+            calls.append(arguments)
+            if len(calls) <= times:
+                raise error
+            return real(*arguments, **named)
+
+        return patch.object(module, name, failing)
+
+    def test_a_failed_check_joins_again_from_the_keyframes(self):
+        cases = ((worker.lead_in_checks, 'check_seams', worker.lead_in_checks.CheckFailed('injected seam failure'),
+                  'injected seam failure'),
+                 (worker.mp4_edits, '_check_shown', ValueError('Injected: not shown'), None),
+                 (worker, 'verify_join_output', ValueError('injected join failure'), 'injected join failure'),
+                 (worker, 'remux', RuntimeError('injected export failure'), 'injected export failure'))
+        for module, name, error, reason in cases:
+            with self.subTest(failed=name):
+                # A join that MKVToolNix made is tried once more with FFmpeg's joining before it is given up.
+                times = 2 if name == 'verify_join_output' else 1
+                text = self.retried(f'retry-{name}.mp4', [self.once(module, name, error, times)])
+                self.check_keyframe_start_instead(
+                    text, reason or 'the new file could not be written and checked (injected: not shown)')
+
+    def test_apple_showing_other_pictures_joins_again(self):
+        wrong = self.folder / 'wrong-apple'
+        wrong.write_text('#!/bin/sh\necho "0.000000 0"\n')
+        wrong.chmod(0o755)
+        text = self.retried('retry-wrong.mp4', helper=wrong)
+        self.check_keyframe_start_instead(
+            text, 'Apple\'s decoder shows other pictures than planned where section 2 starts')
+
+    def test_apple_stalling_joins_again(self):
+        stalled = self.folder / 'stalled-apple'
+        stalled.write_text('#!/bin/sh\nexec /bin/sleep 30\n')
+        stalled.chmod(0o755)
+        text = self.retried('retry-stalled.mp4', [patch.object(worker.lead_in_checks, 'APPLE_LIMIT', 1)],
+                            helper=stalled)
+        self.check_keyframe_start_instead(text, 'Apple\'s decoder did not finish within 1 seconds')
+
+    def test_without_the_apple_helper_the_log_says_it_was_skipped(self):
+        clips = self.clips('skipped', count=1)
+        _, _, text = self.join(clips, 'skipped.mp4', [{'start': str(self.hidden_start(media.HEVC))}],
+                               helper=self.folder / 'no-such-helper')
+        self.assertIn('The check with Apple\'s decoder was skipped', text)
+
+    def test_a_lead_in_cut_that_fails_starts_that_clip_at_the_keyframe(self):
+        clips = self.clips('retry')
+        trims = [{}] + [{'start': str(self.hidden_start(media.HEVC)), 'end': '3'}] * 2
+        _, _, text = self.join(clips, 'retry-cut.mp4', trims,
+                               patches=[self.once(worker, 'plan_exact_start', ValueError('injected cut'))])
+        self.assertEqual(text.count('retry-2.mp4: starting exactly at frame 36'), 1)
+        self.assertEqual(text.count('Clip 2 (retry-1.mp4): the exact start could not be checked (injected cut)'), 2)
+        self.assertNotIn('Joining again', text)
+
+    def test_a_second_failure_publishes_nothing(self):
+        clips = self.clips('retry')
+        trims = [{}] + [{'start': str(self.hidden_start(media.HEVC)), 'end': '3'}] * 2
+        _, _, text = self.join(clips, 'twice.mp4', trims, fails=True,
+                               patches=[patch.object(worker, 'verify_join_output', side_effect=ValueError('always'))])
+        self.assertEqual(text.count('Joining again'), 1)
+
+    def test_stop_during_the_checks_is_not_retried(self):
+        clips = self.clips('retry')
+        trims = [{}] + [{'start': str(self.hidden_start(media.HEVC)), 'end': '3'}] * 2
+        job = {'sources': list(map(str, clips)), 'destination': str(self.folder / 'stopped.mp4'), 'trims': trims}
+        with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
+                patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO) as printed, \
+                patch.object(worker.lead_in_checks, 'check_seams', side_effect=worker.job_control.Cancelled()), \
+                self.assertRaises(worker.job_control.Cancelled):
+            worker.run_join_job(job)
+        self.assertNotIn('Joining again', printed.getvalue())
+        self.assertFalse((self.folder / 'stopped.mp4').exists())
+        self.assertEqual(list(self.folder.glob('.meedya-join-*')), [])
+
+    def test_what_stops_a_lead_in_is_said(self):
+        movie = {'streams': [{'codec_type': 'video'}, {'codec_type': 'audio', 'codec_name': 'aac'}]}
+        rows = [{'type': 'audio', 'cells': [1, None]}]
+        self.assertIsNone(worker.lead_in_obstacle(movie, 0, rows, False))
+        self.assertIn('silent sound track', worker.lead_in_obstacle(movie, 1, rows, False))
+        self.assertIn('converts sound', worker.lead_in_obstacle(movie, 0, None, True))
+        movie['streams'][1]['codec_name'] = 'alac'
+        self.assertIn('ALAC sound cannot be lined up', worker.lead_in_obstacle(movie, 0, None, False))
+        clips = self.clips('alac', count=1, codec='alac')
+        choice = worker.join_start_choices(clips, [worker.join_probe(clips[0])],
+                                           [(self.at(media.HEVC), None)], '.mp4', False)[0]
+        self.assertEqual((choice['method'], choice['notice']), ('keyframe', 'L'))
 
 
 if __name__ == '__main__':

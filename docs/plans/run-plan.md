@@ -232,6 +232,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Ships alone:** yes. It is inactive until a section is re-compressed and tested by monkeypatching.
 
 **P08: lead-ins switched on for MP4 and MOV**
+- **State (1 December 2026):** built, not reviewed (R3), with check 5 and the keyframe retry (#138); decision D-065. Narrower than planned: only video without B-frames, because Apple's reader also stalled on HEVC lead-ins with B-frames (#147, waiting for the owner). Differences: exact-starts, "As built (P08)". Open: #147, #148, #149.
 - **Changed after E17:** lead-ins use P04c's decode-delay rule and sound-led layout (exact-starts 4.5.2 point 8, 4.12). H.264 with B-frames gets a keyframe start with notice K unless chosen by hand, until the owner's QuickTime check (section 3). Acceptance adds exact-starts 4.12 test 7, and an AVFoundation decode of every lead-in output under a 60 s limit (a stall fails the check and falls back with notice E).
 - **Issues:** #65, #42 (from the lead-in design only).
 - **Files:** `src/remux_helper.py`, `src/mp4_edits.py`, tests.

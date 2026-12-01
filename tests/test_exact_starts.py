@@ -44,7 +44,7 @@ class MethodTests(unittest.TestCase):
                 self.assertEqual((choice['method'], choice['frames']), ('lead-in', 6))
                 self.assertEqual((choice['wanted'], choice['first_key'], choice['next_key']), (16, 10, 20))
 
-    def test_h264_with_b_frames_starts_at_the_keyframe_in_mp4_and_mov(self):
+    def test_video_with_b_frames_starts_at_the_keyframe_in_mp4_and_mov(self):
         # Until a person has watched such joins in QuickTime Player (notice K, E17 h).
         reordered = [dict(entry) for entry in PACKETS]
         reordered[2]['pts'], reordered[3]['pts'] = reordered[3]['pts'], reordered[2]['pts']
@@ -56,8 +56,10 @@ class MethodTests(unittest.TestCase):
                 self.assertEqual(choice['message'], 'Frame 17 is not a keyframe. Exact starts for H.264 video with '
                                  'B-frames in MP4 or MOV are not yet confirmed to play smoothly in Apple\'s players, '
                                  'so this section starts 6 frame(s) early, at keyframe 11.')
-        # HEVC with B-frames, and a start on a keyframe, are not affected.
-        self.assertEqual(choose(dict(HEVC, has_b_frames=2), '.mp4', 17)['method'], 'lead-in')
+        # HEVC with B-frames is held back too; a start on a keyframe is not affected.
+        choice = choose(dict(HEVC, has_b_frames=2), '.mp4', 17)
+        self.assertEqual((choice['method'], choice['notice']), ('keyframe', 'K'))
+        self.assertIn('Exact starts for HEVC video with B-frames', choice['message'])
         self.assertEqual(choose(dict(H264, has_b_frames=2), '.mp4', 21)['method'], 'copy')
 
     def test_mkv_hevc_recompresses_up_to_the_next_keyframe(self):
@@ -100,7 +102,8 @@ EXACT_START_CASES = (
     ('h264', 'yuv420p', '.mov', {}, 'lead-in'),
     ('h264', 'yuv420p', '.mp4', {'has_b_frames': 2}, 'keyframe'),
     ('h264', 'yuv420p', '.mkv', {}, 'keyframe'),
-    ('hevc', 'yuv420p', '.mp4', {'has_b_frames': 2}, 'lead-in'),
+    ('hevc', 'yuv420p', '.mp4', {'has_b_frames': 2}, 'keyframe'),
+    ('hevc', 'yuv420p', '.mp4', {}, 'lead-in'),
     ('hevc', 'yuv422p10le', '.mov', {}, 'lead-in'),
     ('hevc', 'yuv420p', '.mkv', {}, 'recompress'),
     ('hevc', 'yuv420p10le', '.mkv', {}, 'recompress'),
@@ -127,27 +130,47 @@ class TableTests(unittest.TestCase):
                 choice = choose(video, extension, 17, **{key: value for key, value in flags.items() if key in job})
                 self.assertEqual(choice['method'], method)
 
-    def test_no_exact_method_is_built_so_every_row_starts_at_the_keyframe_and_says_so(self):
-        self.assertEqual(rules.BUILT, frozenset())
-        for codec, pixels, extension, flags, _ in EXACT_START_CASES:
+    def test_every_row_as_built_hides_a_lead_in_or_starts_at_the_keyframe_and_says_so(self):
+        self.assertEqual(rules.BUILT, frozenset({'lead-in'}))
+        for codec, pixels, extension, flags, method in EXACT_START_CASES:
             with self.subTest(codec=codec, extension=extension, flags=flags):
                 job = {key: value for key, value in flags.items()
                        if key in {'reordered', 'encoder', 'appender', 'dolby'}}
                 video = {'codec_name': codec, 'pix_fmt': pixels,
                          **{key: value for key, value in flags.items() if key not in job}}
                 made = rules.as_built(choose(video, extension, 17, **job))
-                self.assertEqual((made['method'], made['frames']), ('keyframe', 6))
-                self.assertIn('6 frame(s) early, at keyframe 11.', made['message'])
-                for promise in ('Choose MP4', 'choose MP4', 'are available', 'Set Up Tools'):
-                    self.assertNotIn(promise, made['message'])
+                self.assertEqual((made['method'], made['frames']),
+                                 ('lead-in' if method == 'lead-in' else 'keyframe', 6))
+                self.assertNotIn('Set Up Tools', made['message'])
+                if method == 'lead-in':
+                    self.assertIn('starts exactly at frame 17', made['message'])
+                else:
+                    self.assertIn('6 frame(s) early, at keyframe 11.', made['message'])
+                # MP4 or MOV is suggested only where it would start the section exactly.
+                suggested = 'Choose MP4 or MOV for an exact start.' in made['message']
+                self.assertEqual(suggested, extension == '.mkv' and codec in {'hevc', 'h264'}
+                                 and 'dolby' not in flags and 'has_b_frames' not in flags, made['message'])
+
+    def test_mp4_is_not_suggested_for_video_with_b_frames(self):
+        for video, notice in ((H264, 'C'), (HEVC, None)):
+            made = rules.as_built(choose(dict(video, has_b_frames=2), '.mkv', 17))
+            self.assertEqual(made['notice'] if notice else None, notice)
+            self.assertNotIn('Choose MP4', made['message'])
+
+    def test_an_obstacle_keeps_the_keyframe_start_and_says_why(self):
+        made = rules.as_built(choose(HEVC, '.mp4', 17, obstacle='this join converts sound'))
+        self.assertEqual((made['method'], made['notice']), ('keyframe', 'L'))
+        self.assertIn('because this join converts sound, so it starts 6 frame(s) early', made['message'])
+        self.assertNotIn('Choose MP4', rules.as_built(choose(HEVC, '.mkv', 17, obstacle='x'))['message'])
 
     def test_reasons_that_still_hold_are_kept(self):
         made = rules.as_built(choose(HEVC, '.mkv', 17, reordered=True))
         self.assertEqual(made['notice'], 'G')
         self.assertIn('paired in a different order', made['message'])
-        made = rules.as_built(choose(HEVC, '.mp4', 17))
+        made = rules.as_built(choose(HEVC, '.mkv', 17))
         self.assertEqual(made['message'], 'Frame 17 is not a keyframe, so this section starts 6 frame(s) early, at '
-                         'keyframe 11. Starting on a frame between keyframes is not available yet.')
+                         'keyframe 11. Exact starts in MKV are not available yet. Choose MP4 or MOV for an exact '
+                         'start.')
 
     def test_a_start_on_a_keyframe_stays_a_copy(self):
         self.assertEqual(rules.as_built(choose(HEVC, '.mp4', 21))['method'], 'copy')
@@ -155,8 +178,9 @@ class TableTests(unittest.TestCase):
     def test_a_part_of_a_table_is_numbered_from_the_whole_video(self):
         choice = choose(HEVC, '.mp4', 17, first_frame=100)
         self.assertEqual((choice['wanted'], choice['first_key']), (16, 10))
-        self.assertIn('Frame 117 is not a keyframe', rules.as_built(choice, 100)['message'])
-        self.assertIn('at keyframe 111.', rules.as_built(choice, 100)['message'])
+        self.assertIn('starts exactly at frame 117', rules.as_built(choice, 100)['message'])
+        held = rules.as_built(choose(HEVC, '.mkv', 17, first_frame=100), 100)['message']
+        self.assertIn('at keyframe 111.', held)
         self.assertIn('Frame 117', choose(H264, '.mkv', 17, first_frame=100)['message'])
 
 
@@ -232,10 +256,10 @@ class JoinCheckStartTests(unittest.TestCase):
 
     def test_only_the_window_around_each_start_is_read(self):
         starts, reads = self.check([{'start': '71.5', 'end': '80'}, {}])
-        self.assertEqual(starts, [{'clip': 0, 'frame': 716, 'method': 'keyframe', 'frames': 15, 'extraBytes': 0,
-                                   'message': 'About frame 716 is not a keyframe, so this section starts 15 frame(s) '
-                                   'early, at keyframe 701. Starting on a frame between keyframes is not available '
-                                   'yet.'}])
+        message = starts[0].pop('message')
+        self.assertEqual(starts, [{'clip': 0, 'frame': 716, 'method': 'lead-in', 'frames': 15, 'extraBytes': 0}])
+        self.assertTrue(message.startswith('About frame 716 is not a keyframe. The join keeps the 15 frame(s) before '
+                                           'it hidden, so this section starts exactly at frame 716.'), message)
         first, window = self.intervals(reads, self.often.resolve())
         self.assertEqual((first, window), ('%+#64', '41.500000%101.500000'))
         self.assertEqual(self.intervals(reads, self.seldom.resolve()), [])
@@ -286,8 +310,8 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(plan['kept'][0][0], 10)
         self.assertEqual((plan['from_time'], plan['shown_from'], plan['lead_in']),
                          (Fraction(2, 5), Fraction(16, 25), Fraction(6, 25)))
-        # Sound from the keyframe, subtitles from the first picture seen.
-        self.assertEqual(self.SOUND[plan['kept'][1][0]]['pts'], Fraction(3, 2))
+        # Sound and subtitles from the first picture seen.
+        self.assertEqual(self.SOUND[plan['kept'][1][0]]['pts'], Fraction(7, 4))
         self.assertEqual(plan['kept'][2], [0])
 
     def test_recompression_copies_from_the_next_keyframe(self):

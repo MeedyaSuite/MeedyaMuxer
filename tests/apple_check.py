@@ -31,7 +31,8 @@ def decode(path, rate=None):
     """Decode a file with AVFoundation. Returns (pictures as (time, md5, brightness md5), sound placed by time)."""
     with tempfile.TemporaryDirectory() as folder:
         prefix = Path(folder, 'dump')
-        result = subprocess.run((str(tool()), str(path), str(prefix)), capture_output=True, text=True)
+        # Apple's reader can stall (E17 h), which must fail a test rather than hang it.
+        result = subprocess.run((str(tool()), str(path), str(prefix)), capture_output=True, text=True, timeout=120)
         if result.returncode:
             raise RuntimeError(f'AVFoundation could not decode {Path(path).name}: {result.stderr.strip()}')
         frames_file, sound_file = Path(f'{prefix}.frames'), Path(f'{prefix}.pcm')

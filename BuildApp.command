@@ -131,7 +131,7 @@ if [[ "$release_build" == false ]]; then
     cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
-cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,audio_export.py,plain_copy.py,recording_details.py,exact_starts.py,mp4_edits.py,lossless.py,matroska_details.py,matroska_keep.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
+cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,audio_export.py,plain_copy.py,recording_details.py,exact_starts.py,mp4_edits.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
     "$bundle/Contents/Resources/"
 # The in-app guide is the repository's user guide.
 cp "$sources/../docs/USER_GUIDE.md" "$bundle/Contents/Resources/"
@@ -187,6 +187,11 @@ PLIST
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$sources/AppleAudioCopy.swift" -o "$bundle/Contents/MacOS/AppleAudioCopy"
+/usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
+    -target "$(/usr/bin/uname -m)-apple-macos13.0" \
+    -module-cache-path "$scratch/cache" \
+    "$sources/apple_decode_check.swift" -o "$bundle/Contents/MacOS/AppleDecodeCheck"
+"${sign[@]}" --force "$bundle/Contents/MacOS/AppleDecodeCheck"
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleAudioCopy"
 "${sign[@]}" "$bundle/Contents/MacOS/TrashOriginal"
 if [[ "$release_build" == false ]]; then

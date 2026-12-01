@@ -489,6 +489,12 @@ Built 1 December 2026, not reviewed, version unchanged. The join check reports w
 
 Built 1 December 2026, not reviewed, version unchanged. Everything from cutting to the check of the appended MKV is one function that works in its own new folder. A re-compressed start whose cut fails starts at its keyframe; a later failure in a join with such a start deletes the first attempt and joins again without it. Nothing uses a re-compressed start yet, so users see no change. Tested by setting the method and injecting failures.
 
+### Exact starts: hidden lead-ins in MP4 and MOV (#65, packages P08 and P09, D-065)
+
+[Design](plans/exact-starts.md) 4.5, 4.12 and "As built (P08)"
+
+Built 1 December 2026, not reviewed, version unchanged. A section of an MP4 or MOV join, one clip alone included, starts on the chosen frame where its H.264 or HEVC video has no B-frames: the pictures from the keyframe before are copied and hidden, and its sound is cut at the chosen picture. FFmpeg and, in the built app, Apple's decoder check the pictures where such sections start; a join that fails is made again from the keyframes. Video with B-frames starts at the keyframe because Apple's reader stalled on some such joins, HEVC as well as H.264 (#147). Measured on generated 320x180 clips (H.264 and HEVC, MP4 and MOV, lead-ins in one or all sections, rotated and mirrored copies, chapters and subtitles; HEVC with an open group of pictures and B-frames chosen by the test, FFmpeg readings only): the shown pictures are the chosen source pictures, and sound is within 0.03 ms (0.34 ms from Matroska sources). Also open: #148, #149. Not done: playback, QuickTime Player, VLC, IINA, real recordings, large files, review.
+
 ### Sound that ends just before the pictures (#142, D-064)
 
 Built 1 December 2026, not reviewed, version unchanged. A section whose sound runs out less than one picture before its pictures ends its last picture that much early, instead of refusing the join. Measured on generated clips (AC-3 at 29.97, E-AC-3 at 23.976, DTS at 59.94 pictures a second, three whole clips): pictures at the planned times and sound within 2 samples in AVFoundation (not measured for DTS) and within 1 ms in FFmpeg by timestamps and as one run. Whole PCM clips still stop at export (#118). Not done: playback, real recordings, review.

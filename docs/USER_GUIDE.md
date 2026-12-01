@@ -89,10 +89,19 @@ The Run Log shows what was joined and the result of the checks. **Add Output to 
 
 Choose **Time** or **Frame**. A blank box means the very start or the very end. Times can be seconds, minutes and seconds, or hours, minutes and seconds, to the millisecond. Frames count from 1 and the end frame is included.
 
-- A **start** moves back to the nearest keyframe. The Run Log says how many frames early the section then starts.
+- A **start** on a keyframe is copied as it is. In **MP4** and **MOV**, a start between keyframes is exact for some video: see **Starting on a frame between keyframes** below. Otherwise the start moves back to the nearest keyframe, and the app says how many frames early the section then starts.
 - An **end** is exact where the video allows. Where the video stores pictures out of order, it moves a few frames later.
 
 The trim player and the Run Log show what will really be kept. A section cannot be cut through a subtitle that is on screen. Some clips cannot be trimmed at all, and the Run Log explains why.
+
+### Starting on a frame between keyframes
+
+In an **MP4** or **MOV** join, including a single trimmed clip, the app can start a section exactly on the frame you chose. It copies the section from the keyframe before, and tells players to skip the pictures before your frame (a hidden lead-in). Nothing is re-encoded.
+
+- This is done for H.264 and HEVC video **without B-frames** (pictures stored out of the order they are shown). Much camera and film video has B-frames. Such a section starts at the keyframe before, because Apple's video reader was seen to stall on some hidden starts in it.
+- A section also starts at the keyframe when the join converts sound or adds a silent track to that clip, when the clip's sound cannot be lined up (such as ALAC, FLAC, Opus or Dolby TrueHD), and for Dolby Vision video. **MKV** joins start at the keyframe.
+- The app checks the pictures where each such section starts, with FFmpeg and with Apple's own video reader. If the join with hidden pictures fails or fails a check, the app makes it again with those sections starting at their keyframes, and says so.
+- Players that ignore this kind of instruction show the hidden pictures. Apple's players, and FFmpeg-based players such as IINA, were exact in tests of how they read the file; none was watched playing. VLC may show a frame or two of the hidden part where the section starts. Seeking in an FFmpeg-based player to the very end of the section before may jump to the next section.
 
 ### Using a file more than once
 
@@ -115,7 +124,7 @@ AAC and most other compressed sound needs a short start-up stretch before the fi
 - With two sound tracks that do not end together, such as AAC beside Dolby Digital, the pictures follow the track that ends first. A longer AAC track is lined up with edit lists (notes in the file that say which part of the sound to play), and the Run Log says so. Apple players, and players that follow the file's timing, keep that track in step, though FFmpeg-based players can lose about the first fiftieth of a second of it after a join. A player that plays sound as one continuous run could let it drift later, by up to the figure the Run Log gives. A longer track of any other kind stops the join.
 - Cut sections of MP3 or Dolby sound sampled below 48,000 times a second can run too far past their pictures. The join then stops and suggests **MKV**.
 - Before an MP4 or MOV join is saved, the app checks the finished file. If a check fails, nothing is saved and the app suggests **MKV**.
-- A single clip on its own, with no join, is saved with its AAC sound lined up with its pictures. Other sound stays where the export put it, and the file is saved only if that is within half a picture.
+- A single clip on its own, with no join and no hidden pictures, is saved with its AAC sound lined up with its pictures. Other sound stays where the export put it, and the file is saved only if that is within half a picture.
 - Subtitles and chapters in an MP4 or MOV join are moved with their pictures, in both chapter lists the file holds, and checked. One that would fall wholly where nothing is shown is left out.
 - In an MKV join, and when cutting one clip on its own, other sound with a start-up stretch, such as MP3 or Opus, may start a few milliseconds late at a cut. The Run Log says so.
 

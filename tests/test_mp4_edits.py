@@ -669,7 +669,15 @@ class MediaTests(unittest.TestCase):
 
 class RetimeTests(unittest.TestCase):
     # Two sections of 4 s whose pictures start at 0.05 s and 4.10 s before the edits.
-    SECTIONS = [(Fraction('0.05'), Fraction(0), Fraction(4)), (Fraction('4.10'), Fraction(4), Fraction(4))]
+    SECTIONS = [(Fraction('0.05'), Fraction(0), Fraction(4), Fraction(0)),
+                (Fraction('4.10'), Fraction(4), Fraction(4), Fraction(0))]
+
+    def test_times_in_hidden_pictures_go_to_their_own_section(self):
+        # Half a second is hidden before the second section, whose pictures start at 4.55 s before the edits.
+        moved = mp4_edits.visible_map([self.SECTIONS[0], (Fraction('4.55'), Fraction('4.06'), Fraction(3),
+                                                          Fraction('0.5'))])
+        for old, new in (('4.03', '3.98'), ('4.05', '4.06'), ('4.07', '4.06'), ('4.55', '4.06'), ('5.55', '5.06')):
+            self.assertEqual(moved(Fraction(old)), Fraction(new), old)
 
     def test_times_follow_their_section_and_hidden_ones_go_to_the_next(self):
         moved = mp4_edits.visible_map(self.SECTIONS)

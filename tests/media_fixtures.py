@@ -39,8 +39,9 @@ BURSTS = "(0.3+0.1*mod(floor((t+0.243)/0.25),6))*sin(2*PI*4000*t)*lt(mod(t+0.243
 
 
 def make_clip(path, kind=H264, number=0, seconds=4, sound=True, codec='aac', sound_seconds=None, bursts=False,
-              b_frames=3, picture_rate=None):
+              b_frames=3, picture_rate=None, open_gop=False):
     """A closed-GOP clip with B-frames, a keyframe every second and mono sound. path decides the container.
+    open_gop lets pictures stored after a keyframe be shown before it and depend on the group before.
 
     picture_rate replaces the kind's own. codec names an entry of SOUND (noise substitution is off for FFmpeg's AAC, since it makes a decoder's output
     depend on what it decoded before). sound_seconds makes the sound stop before the pictures do.
@@ -57,10 +58,11 @@ def make_clip(path, kind=H264, number=0, seconds=4, sound=True, codec='aac', sou
     command += ['-vf', 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p']
     if kind == H264:
         command += ['-c:v', 'libx264', '-bf', b_frames, '-g', gop, '-keyint_min', gop, '-sc_threshold', '0',
-                    '-flags', '+cgop']
+                    *(('-x264-params', 'open-gop=1') if open_gop else ('-flags', '+cgop'))]
     else:
         command += ['-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params',
-                    f'log-level=none:keyint={gop}:min-keyint={gop}:scenecut=0:bframes={b_frames}:open-gop=0']
+                    f'log-level=none:keyint={gop}:min-keyint={gop}:scenecut=0:bframes={b_frames}:'
+                    f'open-gop={int(open_gop)}']
     if sound:
         command += [*SOUND[codec], '-ac', '1']
     # Without the writing program's own tag, a MOV clip has no recording detail that MKV would lose.
