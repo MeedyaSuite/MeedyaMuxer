@@ -843,3 +843,7 @@ D-051, D-052 and D-066, run-plan item A1 ([#38](https://github.com/MeedyaSuite/M
 ## Exact starts
 
 Design: [plans/exact-starts.md](plans/exact-starts.md) (D-038, D-040, #65). Nine build steps.
+
+## Faults in cuts and joins (run-plan packages P14 to P18)
+
+P14, TrueHD cuts ([#42](https://github.com/MeedyaSuite/MacRemuxHelper/issues/42)). Built 1 December 2026 on the branch, not reviewed, version unchanged. A section cut from a TrueHD clip now starts its sound at the first major sync packet at or after the cut (`from_major_sync`, used by `section_sound`), because FFmpeg drops the packets before it and the packet check then refused the cut. The sound begins up to 16 packets (13 ms at 48 kHz) after the first picture, as silence, with its own times kept. Tested on generated 48 kHz TrueHD clips in MKV (`tests/test_truehd_cuts.py`): three trimmed clips join into MKV, the sound decodes to the source's own samples and is within 1 ms of its pictures. Not tested: real TrueHD recordings, Atmos, other sample rates, TrueHD in MP4.

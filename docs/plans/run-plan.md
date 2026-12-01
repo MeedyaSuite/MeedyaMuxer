@@ -388,6 +388,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R5.
 - **After:** R2.
 - **Ships alone:** yes.
+- **State (1 December 2026):** built, not reviewed (R5). FFprobe marks TrueHD major sync packets as keyframes, so no signature read was needed. Reproduced first: a cut at 1.001 s failed with "Preparing the clip changed the packets in track 2". Now `from_major_sync` starts the sound at the first marked packet. Tests: `tests/test_truehd_cuts.py`.
 
 **P15: MP4 and MOV chapters in Joining**
 - **Issues:** #43.

@@ -8003,23 +8003,37 @@ def join_priming(codec):
 # The sound packets of one track in a section. primed maps the tracks that need packets from before a cut to how
 # many (a plain set means one packet). aac names the tracks that MP4 and MOV line up: they keep every packet that
 # starts before the section's last picture ends, so that their sound reaches that end.
-def section_sound(track, index, starts, ends, primed, aac, quicktime, first_section):
+def section_sound(track, index, starts, ends, primed, aac, quicktime, first_section, synced=()):
     if quicktime and index in aac and ends is not None:
         kept = [i for i, packet in enumerate(track)
                 if (starts is None or packet['pts'] >= starts) and packet['pts'] < ends]
     else:
         kept = sound_between(track, starts, ends)
+    if index in synced and starts is not None:
+        kept = from_major_sync(track, kept)
     if index in primed:
         needed = primed[index] if isinstance(primed, dict) else 1
         keep_priming_packet(kept, priming_count(needed, quicktime, first_section))
     return kept
 
 
+# TrueHD can only start at a major sync packet, which FFprobe marks as a keyframe and which comes about every 16
+# packets (13 ms at 48 kHz). FFmpeg drops the packets before the first one, so a cut keeps nothing earlier than it.
+# The section's sound then starts up to 16 packets after its first picture, as silence; packets keep their own
+# times, so it stays in step (run plan section 2 point 4). Nothing is decoded or invented. A cut that finds no major
+# sync packet at all keeps nothing, and the section is refused as having no sound.
+def from_major_sync(track, kept):
+    for position, number in enumerate(kept):
+        if track[number]['key']:
+            return kept[position:]
+    return []
+
+
 # Choose whole packets for a copy-only section. Cuts move outwards to video keyframes,
 # so the section always contains the requested range. section_sound explains primed, aac, quicktime and
 # first_section.
 def plan_clip_trim(packets, video_index, start, end, subtitles=(), primed=(), aac=(), quicktime=False,
-                   first_section=False):
+                   first_section=False, synced=()):
     video = packets[video_index]
     keys = [i for i, packet in enumerate(video) if packet['key']]
     if not keys:
@@ -8063,7 +8077,7 @@ def plan_clip_trim(packets, video_index, start, end, subtitles=(), primed=(), aa
         starts = None if begin is None else from_time
         ends = until if stop < len(video) else None
         kept[index] = (subtitles_between(track, starts, ends, origin) if index in subtitles
-                       else section_sound(track, index, starts, ends, primed, aac, quicktime, first_section))
+                       else section_sound(track, index, starts, ends, primed, aac, quicktime, first_section, synced))
     return kept, from_time - origin, until - origin
 
 
@@ -8097,11 +8111,11 @@ def shown_key_time(video, choice):
 # section's times begin), until, shown_from (the first picture a viewer sees) and lead_in (how much is hidden).
 # 'recompress' and key_pts are the file's own picture times, to be encoded again, and the keyframe after them.
 def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed=(), aac=(), quicktime=False,
-                     first_section=False):
+                     first_section=False, synced=()):
     method = choice['method']
     if method not in (exact_starts.LEAD_IN, exact_starts.RECOMPRESS):
         kept, from_time, until = plan_clip_trim(packets, video_index, start, end, subtitles, primed, aac, quicktime,
-                                                first_section)
+                                                first_section, synced)
         return {'kept': kept, 'from_time': from_time, 'until': until, 'shown_from': from_time, 'lead_in': Fraction(0),
                 'recompress': [], 'key_pts': None}
     video = packets[video_index]
@@ -8110,11 +8124,11 @@ def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed
     chosen = shown[choice['wanted']]
     ends = None
     if method == exact_starts.LEAD_IN:
-        kept, from_time, until = plan_clip_trim(packets, video_index, start, end)
+        kept, from_time, until = plan_clip_trim(packets, video_index, start, end, synced=synced)
         recompress, key_pts = [], None
     else:
         key_pts = shown[choice['next_key']]
-        kept, _, until = plan_clip_trim(packets, video_index, key_pts - origin, end)
+        kept, _, until = plan_clip_trim(packets, video_index, key_pts - origin, end, synced=synced)
         recompress = [pts for pts in shown[choice['wanted']:choice['next_key']] if pts < key_pts]
         if not recompress:
             raise ValueError('There are no pictures to re-compress at this start.')
@@ -8133,7 +8147,7 @@ def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed
             kept[index] = subtitles_between(track, chosen, ends, origin)
         else:
             # Sound begins at the chosen picture, even where hidden pictures are kept before it (4.12).
-            kept[index] = section_sound(track, index, chosen, ends, primed, aac, quicktime, first_section)
+            kept[index] = section_sound(track, index, chosen, ends, primed, aac, quicktime, first_section, synced)
     return {'kept': kept, 'from_time': from_time, 'until': until, 'shown_from': chosen - origin,
             'lead_in': chosen - origin - from_time if method == exact_starts.LEAD_IN else Fraction(0),
             'recompress': recompress, 'key_pts': key_pts}
@@ -8239,16 +8253,17 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         covered = math.ceil(Fraction(skips[index], sound_frame_length(source, track))) if skips[index] else 0
         primed[index] = max(covered, join_priming(codecs[index]) if several else 0)
     subtitles = {track['index'] for track in tracks if track['codec_type'] == 'subtitle'}
+    synced = {index for index, codec in codecs.items() if codec in ('truehd', 'mlp')}
     if lead or recompress:
         if choice is None or choice['method'] != method:
             raise ValueError(f'{source.name}: it is not known where the exact start falls.')
         planned = plan_exact_start(packets, video_index, start, end, subtitles, choice, primed, led, quicktime,
-                                   first_section)
+                                   first_section, synced)
         kept, from_time, until = planned['kept'], planned['from_time'], planned['until']
         shown_from = planned['shown_from']
     else:
         kept, from_time, until = plan_clip_trim(packets, video_index, start, end, subtitles, primed, led, quicktime,
-                                                first_section)
+                                                first_section, synced)
         shown_from = from_time
     origin = min(p['pts'] for p in packets[video_index])
     hidden = sum(packets[video_index][i]['pts'] < origin + shown_from for i in kept[video_index])
