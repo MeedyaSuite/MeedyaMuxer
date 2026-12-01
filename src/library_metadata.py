@@ -596,6 +596,23 @@ def write_mp4_covers(path, pictures, details):
         file.truncate()
 
 
+# Every cover picture of an MP4 or MOV file, in order.
+def file_pictures(path):
+    with Path(path).open('rb') as file:
+        return mp4_pictures(inspect_mp4(file)[3])
+
+
+# A packaged file must hold the chosen front picture and every other picture, each with its kept name.
+def verify_cover_pictures(source, output, cover):
+    before, names = file_pictures(source), mp4_cover_details(source)
+    expected = [cover, *before[1:]] if cover is not None else before
+    if file_pictures(output) != expected:
+        raise ValueError('Apple tag or cover readback failed.')
+    unchanged = 1 if expected[:1] != before[:1] else 0
+    if any(names[unchanged:]) and mp4_cover_details(output)[unchanged:] != names[unchanged:]:
+        raise ValueError('The cover picture names could not be kept.')
+
+
 # Every cover picture in an iTunes-style metadata box, in order. The first is the front cover.
 def mp4_pictures(meta):
     return [entry[8:] for kind, value in atoms(dict(meta).get(b'ilst', b'')) if kind == b'covr'
@@ -617,6 +634,63 @@ def mp4_cover_details(path):
                    for entry, picture in zip(record, pictures))):
         return []
     return record
+
+
+def with_front_cover(items, cover):
+    """An iTunes-style list in which `cover` is the front picture and every other picture stays.
+
+    The kept names follow their pictures. The new front picture keeps only the file name, given the
+    right ending and type, because any title or description was about the picture it replaced.
+    """
+    pictures, record = [], []
+    for kind, value in items:
+        if kind == b'covr':
+            pictures += [(name, entry) for name, entry in atoms(value) if name == b'data']
+        elif _is_cover_record(kind, value):
+            record = json.loads(dict(atoms(value)).get(b'data', b'')[8:].decode('utf-8'))
+    if pictures and pictures[0][1][8:] == cover:
+        return items
+    code = _cover_type(cover)
+    contents = [entry[8:] for _, entry in pictures]
+    known = {entry['sha256']: entry for entry in record
+             if isinstance(entry, dict) and 'sha256' in entry} if isinstance(record, list) else {}
+    entries = [dict(known.get(hashlib.sha256(picture).hexdigest(), {})) for picture in contents] or [{}]
+    front = {}
+    if filename := entries[0].get('filename'):
+        endings = {13: ('.jpg', '.jpeg'), 14: ('.png',), 27: ('.bmp',)}[code]
+        front['filename'] = (filename if Path(filename).suffix.lower() in endings
+                             else str(Path(filename).with_suffix(endings[0])))
+        front['mimetype'] = {13: 'image/jpeg', 14: 'image/png', 27: 'image/bmp'}[code]
+    entries[0] = front
+    contents[:1] = [cover]
+    result = [(kind, value) for kind, value in items if kind != b'covr' and not _is_cover_record(kind, value)]
+    result.append((b'covr', data(cover, code) + encode_boxes(pictures[1:])))
+    if any(set(entry) - {'sha256'} for entry in entries):
+        for picture, entry in zip(contents, entries):
+            entry.pop('sha256', None)
+            entry['sha256'] = hashlib.sha256(picture).hexdigest()
+        result.append((b'----', freeform(COVER_DETAILS_LABEL, json.dumps(entries, ensure_ascii=False))))
+    return result
+
+
+def _is_cover_record(kind, value):
+    return kind == b'----' and dict(atoms(value)).get(b'name', b'')[4:] == COVER_DETAILS_LABEL.encode()
+
+
+def movie_with_front_cover(movie, cover):
+    """The movie index as it should read once `cover` has replaced its front picture."""
+    def in_meta(meta):
+        prefix, children = _meta_parts(meta)
+        parts = dict(children)
+        items = list(atoms(parts.get(b'ilst', b'')))
+        if b'keys' in parts or not any(kind == b'covr' for kind, _ in items):
+            return meta
+        listed = encode_boxes(with_front_cover(items, cover))
+        return prefix + encode_boxes((kind, listed if kind == b'ilst' else value) for kind, value in children)
+
+    return [(kind, encode_boxes((child, in_meta(payload) if child == b'meta' else payload)
+                                for child, payload in atoms(value)) if kind == b'udta' else value)
+            for kind, value in movie]
 
 
 # The names under which MP4 and MOV keep a whole-file title. The last is Apple's own keyed name.
@@ -875,12 +949,10 @@ def write_mp4(path, record, resolution, cover=None, *, edited_fields=()):
             # cnID is a four-byte field, so remove a stale cnID when it cannot represent this match.
             changes[b'cnID'] = data(struct.pack('>I', number), 21) if 0 < number <= 0xffffffff else None
         if cover is not None:
-            if cover.startswith(b'\xff\xd8'):
-                changes[b'covr'] = data(cover, 13)
-            elif cover.startswith(b'\x89PNG\r\n\x1a\n'):
-                changes[b'covr'] = data(cover, 14)
-            else:
+            if not cover.startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')):
                 raise ValueError('Cover must be a JPEG or PNG.')
+            # Only the front picture is replaced. The others, and the kept names, stay.
+            current = with_front_cover(current, cover)
         if record['type'] == 'episode':
             for field, key in [('season', b'tvsn'), ('episode', b'tves')]:
                 changes[key] = data(struct.pack('>I', int(record[field])), 21)
@@ -1930,9 +2002,9 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
     art = dict(artwork or {})
     chosen_cover = art.get('poster.jpg') or art.get('poster.png')
     if not matroska and 'poster.jpg' not in art and 'poster.png' not in art:
-        poster = read_apple_tags(source).get(b'covr')
-        if poster:
-            art['poster.jpg' if poster.startswith(b'\xff\xd8') else 'poster.png'] = poster
+        pictures = file_pictures(source)
+        if pictures and pictures[0].startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')):
+            art['poster.jpg' if pictures[0].startswith(b'\xff\xd8') else 'poster.png'] = pictures[0]
     cover = art.get('poster.jpg') or art.get('poster.png')
     art = artwork_aliases(art)
     for name in art:
@@ -1975,6 +2047,12 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
         after = probe(target)
         if verify_track_properties:
             verify_track_properties(target)
+        # MKV tagging leaves attached pictures alone, so each must still be there with the same name.
+        if matroska:
+            attached = lambda movie: [stream.get('tags') for stream in movie['streams']
+                                      if stream.get('disposition', {}).get('attached_pic')]
+            if attached(before) != attached(after):
+                raise ValueError('An attached cover picture changed during packaging.')
         # Compare track metadata after accounting for the fields the user chose to edit.
         def media(p, verify_titles=False):
             tracks = []
@@ -2022,9 +2100,10 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
                                                                  for track in linked_tracks)):
                 raise ValueError('The audio fallback links or alternate groups changed during packaging.')
             tags = read_apple_tags(target)
-            if (tags.get(b'hdvd') != video_quality_code(record, resolution) or (cover and tags[b'covr'] != cover)
+            if (tags.get(b'hdvd') != video_quality_code(record, resolution)
                     or ('title' in edited_fields and tags.get(b'\xa9nam') != record['title'])):
                 raise ValueError('Apple tag or cover readback failed.')
+            verify_cover_pictures(source, target, chosen_cover)
         if media_only:
             output.mkdir()
             target.rename(output / target.name)

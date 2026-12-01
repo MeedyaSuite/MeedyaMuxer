@@ -939,12 +939,12 @@ def covers_held_as_attachments(source, output):
 
 
 # Put a recording's device, place, camera and date details back, and never drop one without agreement.
-def keep_recording_details(source, output, report, also_lost=(), title=None):
+def keep_recording_details(source, output, report, also_lost=(), title=None, cover=None):
     if not recording_details.checked(source) and not also_lost:
         return
     try:
         recording_details.restore(source, output, title)
-        lost = recording_details.lost(source, output, title)
+        lost = recording_details.lost(source, output, title, cover)
         # Matroska holds MP4 and MOV cover pictures as attachments, which count only once they are compared.
         if kept := covers_held_as_attachments(source, output):
             lost = [name for name in lost if name not in kept]
@@ -7204,6 +7204,12 @@ def run_native_job(job, batch=False):
                         except (OSError, ValueError) as error:
                             progress(f'Could not download {role} artwork. {error}')
                 output = stage / 'package'
+                poster = artwork.get('poster.jpg') or artwork.get('poster.png')
+                if poster and quicktime:
+                    pictures = library.file_pictures(target)
+                    if pictures and pictures[0] != poster:
+                        progress(f'The supplied poster replaces the front cover picture. '
+                                 f'{len(pictures) - 1} other cover picture(s) are kept.')
                 progress('Writing and verifying the library package…')
                 stage_name = 'Writing and verifying the library package'
                 statistics(stage_name)
@@ -7215,7 +7221,8 @@ def run_native_job(job, batch=False):
                                 update_progress=fraction)
                 packaged = output / destination.name
                 if packaged.is_file():
-                    keep_recording_details(source, packaged, progress, title=new_title(source, record))
+                    keep_recording_details(source, packaged, progress, title=new_title(source, record),
+                                           cover=poster)
                 publish = (lambda media: trash_original_and_publish(media, source, revision)) if overwrite else None
                 stage_name = 'Publishing the verified library package'
                 statistics(stage_name)

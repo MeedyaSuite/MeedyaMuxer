@@ -221,7 +221,7 @@ def _track_details(boxes):
     return {key: hashlib.sha256(value).hexdigest() for key, value in _keyed(boxes[b'meta']).items()}
 
 
-def inventory(path, title=None):
+def inventory(path, title=None, cover=None):
     """Every recording detail in a QuickTime file, as {(place, key): value digest}.
 
     A place is 'movie', 'timed' for a timed data track, or the position of a track.
@@ -229,6 +229,8 @@ def inventory(path, title=None):
     movie = _movie(path)
     if title is not None:
         movie = library.retitled_movie(movie, title)
+    if cover is not None:
+        movie = library.movie_with_front_cover(movie, cover)
     found = {}
     top = dict(movie)
     digest = lambda value: hashlib.sha256(value).hexdigest()
@@ -314,16 +316,20 @@ def all_names(source):
 TITLE_KEYS = {'title', 'titl', '©nam', 'com.apple.quicktime.title'}
 
 
-def lost(source, output, title=None):
+def lost(source, output, title=None, cover=None):
     """Names of source details the output does not hold.
 
     `title` is a new title deliberately given to the output, so the earlier one is not counted as lost.
+    `cover` is a picture deliberately put in place of the front cover of an MP4 or MOV output. Every
+    other picture and its kept name must still be there.
     """
     if not applies(source):
         # Other files record details as text tags, such as a recorder's name and date.
         return _tag_losses(source, output)
-    wanted = inventory(source, title)
-    if Path(output).suffix.lower() in EXACT_OUTPUTS:
+    exact = Path(output).suffix.lower() in EXACT_OUTPUTS
+    # Other outputs keep the source's own pictures, so a new front picture changes nothing there.
+    wanted = inventory(source, title, cover if exact else None)
+    if exact:
         held = inventory(output)
         original, written = _tracks(_movie(source)), _tracks(_movie(output))
         copies = {origin: position for position, origin in enumerate(match_tracks(original, written))

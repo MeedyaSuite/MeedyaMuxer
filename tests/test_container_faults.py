@@ -265,7 +265,7 @@ class CoverPackageTests(GeneratedFileTests):
 
     # The steps the queue takes for a library package.
     def package(self, source, extension, artwork=None):
-        work = self.folder / f'{source.stem}-{extension[1:]}'
+        work = source.parent / f'{source.stem}-{extension[1:]}'
         work.mkdir()
         target = work / (source.stem + extension)
         worker.remux(source, target, lambda _: None, sort_tracks=True)
@@ -277,7 +277,8 @@ class CoverPackageTests(GeneratedFileTests):
         worker.library.package(target, folder, record, worker.probe, artwork, matroska_tools=tools,
                                faststart=None if tools else worker.tool('qt-faststart'))
         packaged = folder / target.name
-        worker.keep_recording_details(source, packaged, lambda _: None, title=worker.new_title(source, record))
+        worker.keep_recording_details(source, packaged, lambda _: None, title=worker.new_title(source, record),
+                                      cover=artwork.get('poster.jpg') or artwork.get('poster.png'))
         return packaged
 
     def covers(self, path):
@@ -322,6 +323,43 @@ class CoverPackageTests(GeneratedFileTests):
                     self.assertEqual(self.covers(packaged),
                                      (pictures, ['cover.jpg', 'small_cover.png'][:count]))
                     self.check_record_stays_out_of_tags(packaged)
+
+    @unittest.skipUnless(shutil.which('qt-faststart'), 'qt-faststart is not installed')
+    def test_a_supplied_poster_replaces_only_the_front_picture(self):
+        source, pictures = self.source(2)
+        movie = source.with_suffix('.mkv')
+        for kind, name in (('jpg', 'cover.jpg'), ('png', 'cover.png')):
+            poster = self.make(f'new.{kind}', '-f', 'lavfi', '-i', 'smptebars=s=100x150', '-frames:v', '1').read_bytes()
+            for origin in (source, movie):
+                for extension in ('.mp4', '.mov'):
+                    with self.subTest(kind=kind, origin=origin.suffix, extension=extension):
+                        work = self.folder / f'{kind}-{origin.suffix[1:]}-{extension[1:]}'
+                        work.mkdir()
+                        copy = work / origin.name
+                        shutil.copy(origin, copy)
+                        packaged = self.package(copy, extension, {f'poster.{kind}': poster})
+                        self.assertEqual(self.covers(packaged),
+                                         ([poster, pictures[1]], [name, 'small_cover.png']))
+                        record = worker.library.mp4_cover_details(packaged)
+                        # The old front picture's title went with it.
+                        self.assertEqual([sorted(entry) for entry in record], [['filename', 'mimetype']] * 2)
+                        self.check_record_stays_out_of_tags(packaged)
+
+    def test_losing_another_picture_or_its_name_is_still_caught(self):
+        source, pictures = self.source(2)
+        poster = self.make('new.jpg', '-f', 'lavfi', '-i', 'smptebars=s=100x150', '-frames:v', '1').read_bytes()
+        details = worker.library.mp4_cover_details(source)
+        for name, written, kept in (('dropped', [poster], details[:1]),
+                                    ('renamed', [poster, pictures[1]], [details[0], {'filename': 'other.png'}])):
+            with self.subTest(name=name):
+                # A plain copy leaves the movie index at the end, where the pictures can be rewritten.
+                output = self.make(f'{name}.mp4', '-i', source, '-map', '0:v:0', '-map', '0:a', '-c', 'copy')
+                worker.library.write_mp4_covers(output, written, kept)
+                with self.assertRaisesRegex(ValueError, 'cover'):
+                    worker.library.verify_cover_pictures(source, output, poster)
+                lost = worker.recording_details.lost(source, output, cover=poster)
+                self.assertIn('cover picture names', lost)
+                self.assertEqual('cover pictures' in lost, name == 'dropped')
 
     def test_custom_tags_are_compared_one_by_one_and_named_in_words(self):
         source, _ = self.source(2)
