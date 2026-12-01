@@ -325,10 +325,11 @@ class CoverPackageTests(GeneratedFileTests):
                     self.check_record_stays_out_of_tags(packaged)
 
     @unittest.skipUnless(shutil.which('qt-faststart'), 'qt-faststart is not installed')
-    def test_a_supplied_poster_replaces_only_the_front_picture(self):
+    def test_a_supplied_poster_goes_in_front_and_every_earlier_picture_stays(self):
         source, pictures = self.source(2)
         movie = source.with_suffix('.mkv')
-        for kind, name in (('jpg', 'cover.jpg'), ('png', 'cover.png')):
+        names = ['cover.jpg', 'small_cover.png']
+        for kind, name in (('jpg', 'cover-2.jpg'), ('png', 'cover.png')):
             poster = self.make(f'new.{kind}', '-f', 'lavfi', '-i', 'smptebars=s=100x150', '-frames:v', '1').read_bytes()
             for origin in (source, movie):
                 for extension in ('.mp4', '.mov'):
@@ -338,19 +339,57 @@ class CoverPackageTests(GeneratedFileTests):
                         copy = work / origin.name
                         shutil.copy(origin, copy)
                         packaged = self.package(copy, extension, {f'poster.{kind}': poster})
-                        self.assertEqual(self.covers(packaged),
-                                         ([poster, pictures[1]], [name, 'small_cover.png']))
+                        self.assertEqual(self.covers(packaged), ([poster, *pictures], [name, *names]))
                         record = worker.library.mp4_cover_details(packaged)
-                        # The old front picture's title went with it.
-                        self.assertEqual([sorted(entry) for entry in record], [['filename', 'mimetype']] * 2)
+                        # The old front picture keeps its title. The new one has none.
+                        self.assertEqual([entry.get('title') for entry in record], [None, 'Front cover', None])
                         self.check_record_stays_out_of_tags(packaged)
+                        # The kept picture also reaches a later MKV copy, with its name and title.
+                        later = work / 'later.mkv'
+                        worker.remux(packaged, later, lambda _: None)
+                        self.assertEqual(self.covers(later), ([poster, *pictures], [name, *names]))
+                        titles = [worker.user_tags(s).get('title') for s in worker.probe(later)['streams']
+                                  if s['disposition'].get('attached_pic')]
+                        self.assertEqual(titles, [None, 'Front cover', None])
 
-    def test_losing_another_picture_or_its_name_is_still_caught(self):
+    @unittest.skipUnless(all(map(shutil.which, ('mkvmerge', 'mkvextract', 'mkvpropedit'))),
+                         'MKVToolNix is not installed')
+    def test_an_mkv_package_leaves_the_pictures_as_they_were(self):
+        source, pictures = self.source(2)
+        movie = source.with_suffix('.mkv')
+        poster = self.make('new.jpg', '-f', 'lavfi', '-i', 'smptebars=s=100x150', '-frames:v', '1').read_bytes()
+        for origin in (source, movie):
+            with self.subTest(origin=origin.suffix):
+                work = self.folder / f'mkv-{origin.suffix[1:]}'
+                work.mkdir()
+                copy = work / origin.name
+                shutil.copy(origin, copy)
+                packaged = self.package(copy, '.mkv', {'poster.jpg': poster})
+                self.assertEqual(self.covers(packaged), (pictures, ['cover.jpg', 'small_cover.png']))
+                self.assertEqual((packaged.parent / 'poster.jpg').read_bytes(), poster)
+
+    def test_a_poster_held_further_back_moves_to_the_front_once(self):
+        source, pictures = self.source(2)
+        items = list(worker.library.atoms(dict(worker.library.inspect_mp4(io.BytesIO(source.read_bytes()))[3])[b'ilst']))
+        changed = worker.library.with_front_cover(items, pictures[1])
+        held = dict(worker.library.atoms(b''.join(worker.library.box(*item) for item in changed)))
+        self.assertEqual([value[8:] for _, value in worker.library.atoms(held[b'covr'])], pictures[::-1])
+        output = self.make('moved.mp4', '-i', source, '-map', '0:v:0', '-map', '0:a', '-c', 'copy')
+        details = worker.library.mp4_cover_details(source)
+        worker.library.write_mp4_covers(output, pictures[::-1], details[::-1])
+        worker.library.verify_cover_pictures(source, output, pictures[1])
+        self.assertNotIn('cover pictures', worker.recording_details.lost(source, output, cover=pictures[1]))
+
+    def test_losing_an_earlier_picture_or_its_name_is_still_caught(self):
         source, pictures = self.source(2)
         poster = self.make('new.jpg', '-f', 'lavfi', '-i', 'smptebars=s=100x150', '-frames:v', '1').read_bytes()
         details = worker.library.mp4_cover_details(source)
-        for name, written, kept in (('dropped', [poster], details[:1]),
-                                    ('renamed', [poster, pictures[1]], [details[0], {'filename': 'other.png'}])):
+        front = {'filename': 'cover-2.jpg', 'mimetype': 'image/jpeg'}
+        for name, written, kept in (
+                ('replaced', [poster, pictures[1]], [front, details[1]]),
+                ('dropped', [poster, pictures[0]], [front, details[0]]),
+                ('renamed', [poster, *pictures], [front, details[0], {'filename': 'other.png'}]),
+                ('undescribed', [poster, *pictures], [front, {'filename': 'cover.jpg'}, details[1]])):
             with self.subTest(name=name):
                 # A plain copy leaves the movie index at the end, where the pictures can be rewritten.
                 output = self.make(f'{name}.mp4', '-i', source, '-map', '0:v:0', '-map', '0:a', '-c', 'copy')
@@ -359,7 +398,7 @@ class CoverPackageTests(GeneratedFileTests):
                     worker.library.verify_cover_pictures(source, output, poster)
                 lost = worker.recording_details.lost(source, output, cover=poster)
                 self.assertIn('cover picture names', lost)
-                self.assertEqual('cover pictures' in lost, name == 'dropped')
+                self.assertEqual('cover pictures' in lost, name in ('replaced', 'dropped'))
 
     def test_custom_tags_are_compared_one_by_one_and_named_in_words(self):
         source, _ = self.source(2)

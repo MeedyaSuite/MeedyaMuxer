@@ -649,12 +649,14 @@ def file_pictures(path):
 # A packaged file must hold the chosen front picture and every other picture, each with its kept name.
 def verify_cover_pictures(source, output, cover):
     before, names = file_pictures(source), mp4_cover_details(source)
-    expected = [cover, *before[1:]] if cover is not None else before
-    if file_pictures(output) != expected:
+    order = list(range(len(before))) if cover is None else front_cover_order(before, cover)
+    if file_pictures(output) != [cover if place is None else before[place] for place in order]:
         raise ValueError('Apple tag or cover readback failed.')
-    unchanged = 1 if expected[:1] != before[:1] else 0
-    if any(names[unchanged:]) and mp4_cover_details(output)[unchanged:] != names[unchanged:]:
-        raise ValueError('The cover picture names could not be kept.')
+    if any(names):
+        written = mp4_cover_details(output)
+        if len(written) != len(order) or any(
+                place is not None and entry != names[place] for place, entry in zip(order, written)):
+            raise ValueError('The cover picture names could not be kept.')
 
 
 # Every cover picture in an iTunes-style metadata box, in order. The first is the front cover.
@@ -680,11 +682,26 @@ def mp4_cover_details(path):
     return record
 
 
-def with_front_cover(items, cover):
-    """An iTunes-style list in which `cover` is the front picture and every other picture stays.
+def front_cover_order(pictures, cover):
+    """The earlier pictures, by position, in the order they follow a new front picture.
 
-    The kept names follow their pictures. The new front picture keeps only the file name, given the
-    right ending and type, because any title or description was about the picture it replaced.
+    None stands for the new picture. A picture already held further back moves to the front instead of
+    being held twice. The earlier front picture is never removed.
+    """
+    order = list(range(len(pictures)))
+    if pictures and pictures[0] == cover:
+        return order
+    if cover in pictures:
+        found = pictures.index(cover)
+        return [found, *order[:found], *order[found + 1:]]
+    return [None, *order]
+
+
+def with_front_cover(items, cover):
+    """An iTunes-style list in which `cover` is the front picture and every earlier picture stays.
+
+    The kept names and descriptions follow their pictures. A new picture takes a file name no other
+    picture has, and no title or description.
     """
     pictures, record = [], []
     for kind, value in items:
@@ -692,23 +709,33 @@ def with_front_cover(items, cover):
             pictures += [(name, entry) for name, entry in atoms(value) if name == b'data']
         elif _is_cover_record(kind, value):
             record = json.loads(dict(atoms(value)).get(b'data', b'')[8:].decode('utf-8'))
-    if pictures and pictures[0][1][8:] == cover:
+    contents = [entry[8:] for _, entry in pictures]
+    if contents and contents[0] == cover:
         return items
     code = _cover_type(cover)
-    contents = [entry[8:] for _, entry in pictures]
-    known = {entry['sha256']: entry for entry in record
-             if isinstance(entry, dict) and 'sha256' in entry} if isinstance(record, list) else {}
-    entries = [dict(known.get(hashlib.sha256(picture).hexdigest(), {})) for picture in contents] or [{}]
+    record = [entry for entry in record if isinstance(entry, dict)] if isinstance(record, list) else []
+    known = {entry['sha256']: entry for entry in record if 'sha256' in entry}
+    entries = []
+    for position, picture in enumerate(contents):
+        digest = hashlib.sha256(picture).hexdigest()
+        # Two copies of one picture may be named differently, so the same place is looked at first.
+        same = position < len(record) and record[position].get('sha256') == digest
+        entries.append(dict(record[position] if same else known.get(digest, {})))
+    order = front_cover_order(contents, cover)
     front = {}
-    if filename := entries[0].get('filename'):
-        endings = {13: ('.jpg', '.jpeg'), 14: ('.png',), 27: ('.bmp',)}[code]
-        front['filename'] = (filename if Path(filename).suffix.lower() in endings
-                             else str(Path(filename).with_suffix(endings[0])))
-        front['mimetype'] = {13: 'image/jpeg', 14: 'image/png', 27: 'image/bmp'}[code]
-    entries[0] = front
-    contents[:1] = [cover]
+    if order[0] is None and any(entry.get('filename') for entry in entries):
+        ending = {13: '.jpg', 14: '.png', 27: '.bmp'}[code]
+        used = {str(entry.get('filename', '')).casefold() for entry in entries}
+        number, filename = 1, f'cover{ending}'
+        while filename in used:
+            number += 1
+            filename = f'cover-{number}{ending}'
+        front = {'filename': filename, 'mimetype': {13: 'image/jpeg', 14: 'image/png', 27: 'image/bmp'}[code]}
+    listed = [data(cover, code) if place is None else box(*pictures[place]) for place in order]
+    entries = [front if place is None else entries[place] for place in order]
+    contents = [cover if place is None else contents[place] for place in order]
     result = [(kind, value) for kind, value in items if kind != b'covr' and not _is_cover_record(kind, value)]
-    result.append((b'covr', data(cover, code) + encode_boxes(pictures[1:])))
+    result.append((b'covr', b''.join(listed)))
     if any(set(entry) - {'sha256'} for entry in entries):
         for picture, entry in zip(contents, entries):
             entry.pop('sha256', None)

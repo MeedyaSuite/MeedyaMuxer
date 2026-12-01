@@ -7231,8 +7231,9 @@ def run_native_job(job, batch=False):
                 if poster and quicktime:
                     pictures = library.file_pictures(target)
                     if pictures and pictures[0] != poster:
-                        progress(f'The supplied poster replaces the front cover picture. '
-                                 f'{len(pictures) - 1} other cover picture(s) are kept.')
+                        earlier = len(pictures) - (poster in pictures)
+                        progress(f'The supplied poster becomes the front cover picture. '
+                                 f'{earlier} other cover picture(s) are kept after it.')
                 progress('Writing and verifying the library package…')
                 stage_name = 'Writing and verifying the library package'
                 statistics(stage_name)

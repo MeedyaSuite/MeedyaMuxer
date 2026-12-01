@@ -542,8 +542,8 @@ def lost(source, output, title=None, cover=None, packaged=None):
     """Names of source details the output does not hold.
 
     `title` is a new title deliberately given to the output, so the earlier one is not counted as lost.
-    `cover` is a picture deliberately put in place of the front cover of an MP4 or MOV output. Every
-    other picture and its kept name must still be there. `packaged` is the (record, resolution) a library
+    `cover` is a picture deliberately put in front of the covers of an MP4 or MOV output. Every
+    earlier picture and its kept name must still be there. `packaged` is the (record, resolution) a library
     package wrote, so that the tags it set from the record are expected in their new form.
     """
     if not applies(source):
