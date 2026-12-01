@@ -21,9 +21,15 @@ MediaInfo release has it (D-066).
 
 A track is reported as DETECTED, NOT_FOUND or NOT_CHECKED. NOT_FOUND means every planned part was read and held
 no blocks. It is not proof that a track is not Auro-3D, and no real Auro-3D material has been tried.
+
+A part counts as read only when FFmpeg reported no error, gave lossless samples, and gave as much sound as the file
+holds there. Otherwise the track is NOT_CHECKED, unless blocks were found.
 """
 import binascii
+import json
 import logging
+from pathlib import Path
+import re
 import struct
 import subprocess
 import threading
@@ -47,7 +53,18 @@ LATER_PARTS = (0.25, 0.5, 0.75)
 # Limits. A track that reaches one of them without a result is NOT_CHECKED.
 TRACK_SECONDS = 30
 PART_BYTES = 48 * 1024 * 1024
+# The most lines kept of what FFmpeg says about one part. TrueHD, with the shortest frames, needs about 12,000.
+LOG_LINES = 100_000
 CHECKSUMS_PER_CHANNEL = 4000
+# How many seconds a part may lack of the sound its packets cover, and of the length the track states.
+SHORT_BY = 0.1
+STATED_SHORT_BY = 1.0
+# A DTS-HD MA decoder that is not yet in step after a seek may give this much of the lossy core first, in seconds.
+LOSSY_AT_START = 0.5
+# FFmpeg says this at error level of healthy TrueHD in MKV after a seek.
+HARMLESS_ERRORS = ('File is broken, keyframes not correctly marked!',)
+_ERROR = re.compile(r'^(?:\[[^\]]*\] )*\[(?:error|fatal|panic)\] (.*)')
+_FRAME = re.compile(r'ashowinfo[^\]]*\] \[info\] n:.*? fmt:(\w+) .*?rate:(\d+) nb_samples:(\d+)')
 
 _LOW_BIT = bytes(value & 1 for value in range(256))
 _SYNC = b'\x01' * SYNC_SAMPLES
@@ -182,72 +199,206 @@ def _wave_format(stream):
             layout = struct.unpack_from('<HI', body, 2)
 
 
-def read_part(ffmpeg, path, index, start, deadline):
-    """Decode one part of a track to 24-bit samples in memory. Returns (samples, channels).
+def _decode_problem(log):
+    """What FFmpeg's log says went wrong with a decode, or None.
 
-    The samples are empty when the track has nothing there. FFmpeg is always ended before this returns,
-    including when the job is stopped.
+    The log holds each message with its level, and a line from the ashowinfo filter for each decoded frame.
     """
-    # -t bounds FFmpeg's own work if this process is ended without a chance to end it.
-    command = [ffmpeg, '-v', 'error', '-nostdin', *(('-ss', str(start)) if start else ()), '-i', str(path),
-               '-map', f'0:{index}', '-t', str(PART_SECONDS), '-c:a', 'pcm_s24le', '-f', 'wav', 'pipe:1']
+    lossless = False
+    lossy = 0
+    for line in log:
+        if frame := _FRAME.search(line):
+            if not frame[1].startswith(('flt', 'dbl')):
+                lossless = True
+            elif lossless:
+                return 'part of it was decoded as lossy sound'
+            else:
+                lossy += int(frame[3]) / int(frame[2])
+        elif (error := _ERROR.match(line)) and error[1].strip() not in HARMLESS_ERRORS:
+            LOG.info('FFmpeg: %s', line.strip())
+            return 'FFmpeg reported errors while decoding it'
+    if lossy and (not lossless or lossy > LOSSY_AT_START):
+        return 'it was decoded as lossy sound'
+    return None
+
+
+def read_part(ffmpeg, path, index, start, deadline):
+    """Decode one part of a track to 24-bit samples in memory. Returns (samples, channels, rate, problem).
+
+    The samples are empty when nothing was decoded there. problem says why what was decoded cannot be relied on, or
+    is None. FFmpeg is always ended before this returns, including when the job is stopped.
+    """
+    # -t bounds FFmpeg's own work if this process is ended without a chance to end it. It asks for twice the part,
+    # because it counts by timestamps, which in a trimmed file can leave a healthy part short. Only the part is kept.
+    command = [ffmpeg, '-hide_banner', '-nostats', '-v', 'level+info', '-nostdin',
+               '-err_detect', 'crccheck+bitstream+buffer', *(('-ss', str(start)) if start else ()), '-i', str(path),
+               '-map', f'0:{index}', '-t', str(2 * PART_SECONDS), '-af', 'ashowinfo', '-c:a', 'pcm_s24le', '-f', 'wav',
+               'pipe:1']
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise Incomplete('the time limit was reached')
-    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL)
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     expired = threading.Event()
 
     def expire():
         expired.set()
         process.kill()
 
+    log = []
+
+    def listen():
+        for line in process.stderr:
+            line = line.decode(errors='replace')
+            # Only these lines matter, and a damaged file can print very many others.
+            if len(log) < LOG_LINES and ('ashowinfo' in line or _ERROR.match(line)):
+                log.append(line)
+
     timer = threading.Timer(remaining, expire)
     timer.daemon = True
+    listener = threading.Thread(target=listen, daemon=True)
     try:
         timer.start()
-        samples, channels = b'', 0
+        listener.start()
+        samples, channels, rate = b'', 0, 0
         try:
             channels, rate = _wave_format(process.stdout)
             wanted = PART_SECONDS * rate * channels * 3
             if not channels or not rate or wanted > PART_BYTES:
                 raise Incomplete('the sound has too many channels or too high a sample rate')
             samples = process.stdout.read(wanted)
+            # Let FFmpeg finish, so that everything it has to report is heard.
+            while process.stdout.read(1 << 16):
+                pass
         except EOFError:
             pass
-        complete = channels and len(samples) == wanted
-        if not complete:
-            process.wait()
+        process.wait()
+        listener.join()
         if expired.is_set():
             raise Incomplete('the time limit was reached')
-        if not complete and process.returncode:
-            raise Incomplete('FFmpeg could not decode it')
-        return samples, channels
+        problem = _decode_problem(log)
+        if process.returncode or not channels:
+            problem = 'FFmpeg could not decode it'
+        return samples, channels, rate, problem
     finally:
         timer.cancel()
         if process.poll() is None:
             process.kill()
-        process.stdout.close()
         process.wait()
+        if listener.ident:
+            listener.join()
+        process.stdout.close()
+        process.stderr.close()
 
 
-def check_track(ffmpeg, path, index, duration=None, deadline=None):
+def _ask(ffprobe, path, index, deadline, *options):
+    """FFprobe's answer about one track. Any error it reports leaves the part unexplained."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise Incomplete('the time limit was reached')
+    try:
+        result = subprocess.run((ffprobe, '-v', 'error', '-select_streams', str(index), *options, '-of', 'json',
+                                 str(path)), stdin=subprocess.DEVNULL, capture_output=True, timeout=remaining)
+    except subprocess.TimeoutExpired:
+        raise Incomplete('the time limit was reached') from None
+    errors = [line for line in result.stderr.decode(errors='replace').splitlines()
+              if line.strip() and not line.strip().endswith(HARMLESS_ERRORS)]
+    try:
+        if result.returncode or errors:
+            raise ValueError
+        return json.loads(result.stdout)
+    except ValueError:
+        raise Incomplete('less sound was decoded than expected, and the file could not be read to see why') from None
+
+
+def _seconds(value):
+    """A time FFprobe gives, as seconds or as hours:minutes:seconds, or None."""
+    try:
+        total = 0.0
+        for part in str(value).split(':'):
+            total = total * 60 + float(part)
+        return total
+    except ValueError:
+        return None
+
+
+def short_part_problem(ffprobe, path, index, start, decoded, deadline):
+    """Why a part that gave only decoded seconds of sound is not explained by the file, or None.
+
+    A track may start late or end early. What explains a short part is that the track's packets there cover no more
+    than was decoded, and that the track does not say it lasts longer than they do.
+    """
+    facts = _ask(ffprobe, path, index, deadline, '-show_entries',
+                 'format=format_name,start_time:stream=start_time,duration:stream_tags=DURATION')
+    origin = _seconds(facts.get('format', {}).get('start_time')) or 0
+    stream = (facts.get('streams') or [{}])[0]
+    low = origin + start
+    high = low + PART_SECONDS
+
+    def packets(interval):
+        found = _ask(ffprobe, path, index, deadline, '-read_intervals', interval, '-show_entries',
+                     'packet=pts_time,duration_time').get('packets', [])
+        return sorted((at, _seconds(packet.get('duration_time')) or 0) for packet in found
+                      if (at := _seconds(packet.get('pts_time'))) is not None)
+
+    found = packets(f'{max(0, low - 1):f}%{high + 1:f}')
+    covered, reached = 0.0, low
+    for number, (at, length) in enumerate(found):
+        if not length:
+            # Not every packet states its length. It lasts until the next one, within reason.
+            nearby = found[number + 1][0] - at if number + 1 < len(found) else at - found[number - 1][0]
+            length = min(max(nearby, 0), 0.5) if len(found) > 1 else 0
+        begin, end = max(at, reached), min(at + length, high)
+        if end > begin:
+            covered += end - begin
+            reached = end
+    if covered - decoded > SHORT_BY:
+        return 'less sound was decoded than the file holds there'
+    # MP4, MOV, FLAC and WAV state how long a track lasts. MKV may state a DURATION for it, which some writers give as
+    # the length and others as the end, so it is taken as the earliest the track can end. What FFprobe gives as an
+    # MKV track's own duration can be the whole file's. Other files' lengths are estimates and are not used.
+    kinds = set(str(facts.get('format', {}).get('format_name', '')).split(','))
+    ends = None
+    if kinds & {'mov', 'flac', 'wav'}:
+        length = _seconds(stream.get('duration'))
+        if length is not None:
+            begin = _seconds(stream.get('start_time'))
+            ends = (origin if begin is None else begin) + length
+    elif 'matroska' in kinds:
+        stated = _seconds(next((value for key, value in stream.get('tags', {}).items() if key == 'DURATION'), None))
+        if stated is not None:
+            ends = origin + max(0, stated - max(origin, 0))
+    if ends is not None:
+        first = packets('%+#1')
+        begins = first[0][0] if first else low
+        if min(ends, high) - max(reached, begins, low) > STATED_SHORT_BY:
+            return 'the track says it lasts longer than the sound that could be read'
+    return None
+
+
+def check_track(ffmpeg, path, index, duration=None, deadline=None, ffprobe=None):
     """Examine one lossless audio track. index counts the file's tracks as FFmpeg does.
 
     Returns (state, reason), where reason says why a track is NOT_CHECKED and is otherwise None. The track must be
-    lossless: decoding has to give the stored samples exactly.
+    lossless: decoding has to give the stored samples exactly. ffprobe, by default the one beside ffmpeg, is used
+    only to explain a part that gave less sound than asked for.
     """
+    ffprobe = ffprobe or str(Path(ffmpeg).with_name('ffprobe'))
     limit = time.monotonic() + TRACK_SECONDS
     deadline = limit if deadline is None else min(limit, deadline)
     problem, sound = None, False
     for start in part_starts(duration):
         try:
-            samples, channels = read_part(ffmpeg, path, index, start, deadline)
-            if not samples:
-                continue
-            if samples_have_blocks(samples, channels, deadline):
+            samples, channels, rate, trouble = read_part(ffmpeg, path, index, start, deadline)
+            # Blocks that pass their checksums count, whatever else went wrong.
+            if samples and samples_have_blocks(samples, channels, deadline):
                 return DETECTED, None
             sound = sound or samples.count(0) != len(samples)
+            if not trouble:
+                decoded = len(samples) / (3 * channels * rate)
+                if decoded < PART_SECONDS - SHORT_BY:
+                    trouble = short_part_problem(ffprobe, path, index, start, decoded, deadline)
+            if trouble:
+                raise Incomplete(trouble)
         except (Incomplete, OSError) as error:
             LOG.info('Auro-3D check of track %s from %s s: %s.', index + 1, start, error)
             problem = str(error)

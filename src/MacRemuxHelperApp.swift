@@ -58,8 +58,15 @@ private struct SubtitleSettings: View {
 private struct AudioSettings: View {
     static let encoderKey = "preferredAACEncoder"
     static let vbrKey = "fdkAACVBRMode"
+    static let protectUncheckedKey = "protectUncheckedAuroTracks"
     @AppStorage(Self.encoderKey) private var encoder = "libfdk_aac"
     @AppStorage(Self.vbrKey) private var vbrMode = 3
+    @AppStorage(Self.protectUncheckedKey) private var protectUnchecked = true
+
+    /// On unless the user switched it off.
+    static var protectsUnchecked: Bool {
+        UserDefaults.standard.object(forKey: protectUncheckedKey) as? Bool ?? true
+    }
 
     var body: some View {
         Form {
@@ -78,6 +85,14 @@ private struct AudioSettings: View {
             Text("Applies when FDK AAC is used. Higher modes generally use more data.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            Toggle("Protect tracks that can't be checked", isOn: $protectUnchecked)
+            Text("Auro-3D is extra height sound hidden inside some lossless tracks. When on, a lossless track that "
+                 + "could not be checked for it is only copied untouched or turned into 24-bit uncompressed sound. "
+                 + "When off, it is converted as usual, and any such sound in it can be lost. Applies to work "
+                 + "started after you change it, including jobs already in the queue.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
         .frame(width: 420)
@@ -157,6 +172,11 @@ private struct RemuxJob: Encodable {
     let catalog_artwork: Bool
     /// Stores one operation record per eligible video stream.
     let hdr_streams: [HDRStreamJob]
+    /// What the list showed about the file's tracks when the job was made, which the job must not treat as less
+    /// protected than shown: tracks detected as Auro-3D, tracks not checked, and a file that could not be examined.
+    let auro_detected: [Int]
+    let auro_unchecked: [Int]
+    let auro_unexamined: Bool
 }
 
 /// Identifies the video stream and the exact HDR operations planned for it.
@@ -452,6 +472,9 @@ private struct JoinCheck: Decodable {
     let notices: [String]?
     let information: [String]?
     let starts: [Start]?
+    /// For each clip, the tracks the comparison detected as Auro-3D and those it could not check.
+    let auroDetected: [[Int]]?
+    let auroUnchecked: [[Int]]?
 }
 
 /// One radio button per audio choice, with an action button that names the selected one.
@@ -2115,7 +2138,9 @@ final class Workflow: ObservableObject {
                                overwrite: replacesOriginal, trash_source_after_export: trashesSource,
                                accept_metadata_loss: info.detailLoss?[selected.format] ?? [],
                                lookup: selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
-                               hdr_streams: hdr)
+                               hdr_streams: hdr, auro_detected: auroDetected(source).sorted(),
+                               auro_unchecked: auroNotChecked(source).sorted(),
+                               auro_unexamined: auroUnchecked.contains(source))
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 return nil
             }
@@ -2304,7 +2329,6 @@ final class Workflow: ObservableObject {
     /// Examine the sound of these files for Auro-3D, one at a time, unless already done or waiting.
     fileprivate func detectAuro(_ files: [URL]) {
         for file in files where auroDetection[file] == nil && auroExamining != file && !auroPending.contains(file) {
-            auroUnchecked.remove(file)
             auroPending.append(file)
         }
         examineNextForAuro()
@@ -2312,9 +2336,10 @@ final class Workflow: ObservableObject {
 
     /// Examine these files again, after a check that gave no result.
     fileprivate func detectAuroAgain(_ file: URL) {
-        guard auroExamining != file else { return }
-        auroDetection[file] = nil
-        detectAuro([file])
+        guard auroExamining != file, !auroPending.contains(file) else { return }
+        // What is known stays until the new result arrives, so that a job started meanwhile is no less careful.
+        auroPending.append(file)
+        examineNextForAuro()
     }
 
     private func examineNextForAuro() {
@@ -2325,7 +2350,7 @@ final class Workflow: ObservableObject {
             // Started here, so that a worker which can be asked to end is always running.
             try worker.run()
         } catch {
-            auroUnchecked.insert(file)
+            if auroDetection[file] == nil { auroUnchecked.insert(file) }
             return examineNextForAuro()
         }
         try? pipe.fileHandleForWriting.close()
@@ -2337,7 +2362,14 @@ final class Workflow: ObservableObject {
             guard auroWorker === worker else { return }
             auroWorker = nil
             auroExamining = nil
-            if let states { auroDetection[file] = states } else { auroUnchecked.insert(file) }
+            if var states {
+                // A track once detected stays detected.
+                for track in auroDetected(file) { states[track] = "detected" }
+                auroDetection[file] = states
+                auroUnchecked.remove(file)
+            } else if auroDetection[file] == nil {
+                auroUnchecked.insert(file)
+            }
             examineNextForAuro()
         }
     }
@@ -2373,20 +2405,22 @@ final class Workflow: ObservableObject {
     }
 
     /// What is still unknown about a file's sound, or nil when every track that could carry Auro-3D was examined.
-    fileprivate func auroCheckNote(_ file: URL, protected: Set<Int> = []) -> String? {
+    /// protects is the setting for tracks that cannot be checked; protected lists tracks protected anyway.
+    fileprivate func auroCheckNote(_ file: URL, protects: Bool, protected: Set<Int> = []) -> String? {
         if auroExamining == file { return "Examining the sound for Auro-3D…" }
         if auroPending.contains(file) { return "Auro-3D not checked yet" }
-        if auroUnchecked.contains(file) { return "Auro-3D not checked" }
+        let effect = protects ? " (protected)" : " (not protected)"
+        if auroUnchecked.contains(file) { return "Auro-3D not checked" + effect }
         let tracks = auroNotChecked(file).subtracting(protected).sorted()
         return tracks.isEmpty ? nil
-            : "Auro-3D not checked: " + tracks.map { "track \($0 + 1)" }.joined(separator: ", ")
+            : "Auro-3D not checked: " + tracks.map { "track \($0 + 1)" }.joined(separator: ", ") + effect
     }
 
     /// The line under a Remuxing file about Auro-3D, or nil when there is nothing to say.
-    fileprivate func remuxAuroNote(_ source: URL) -> String? {
+    fileprivate func remuxAuroNote(_ source: URL, protects: Bool) -> String? {
         let detected = auroDetected(source).sorted().map { "track \($0 + 1)" }
         let parts = [detected.isEmpty ? nil : "Auro-3D detected: " + detected.joined(separator: ", "),
-                     auroCheckNote(source)].compactMap { $0 }
+                     auroCheckNote(source, protects: protects)].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -2406,9 +2440,9 @@ final class Workflow: ObservableObject {
     }
 
     /// The line under a clip about tracks whose sound has not been examined.
-    fileprivate func auroCheckNote(_ clip: JoinClip) -> String? {
+    fileprivate func auroCheckNote(_ clip: JoinClip, protects: Bool) -> String? {
         let (_, named, chosen) = auroProtected(clip)
-        return auroCheckNote(clip.url, protected: named.union(chosen))
+        return auroCheckNote(clip.url, protects: protects, protected: named.union(chosen))
     }
 
     /// Check that every chosen track is still the track that was chosen, since a file can change after it is
@@ -2495,7 +2529,9 @@ final class Workflow: ObservableObject {
         }
         var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
                                       "auro": clips.map { (joinAuro[$0.id] ?? [:]).keys.sorted() },
-                                      "auroDetected": clips.map { auroDetected($0.url).sorted() }]
+                                      "auroDetected": clips.map { auroDetected($0.url).sorted() },
+                                      "auroUnchecked": clips.map { auroNotChecked($0.url).sorted() },
+                                      "auroUnexamined": clips.map { auroUnchecked.contains($0.url) }]
         clearStop()
         prepareNotifications()
         running = true
@@ -2528,6 +2564,7 @@ final class Workflow: ObservableObject {
                 check = next
             }
             if check.askSpeakers == true {
+                rememberAuro(check, in: &options)
                 guard let speakers = chooseSpeakers() else { return stopJoin(cancelled) }
                 options["speakers"] = speakers
                 guard let next = await compareClips(script, options, name: output.lastPathComponent) else {
@@ -2535,6 +2572,7 @@ final class Workflow: ObservableObject {
                 }
                 check = next
             }
+            rememberAuro(check, in: &options)
             joinInformation = check.information ?? []
             for line in joinInformation { transcript.append(line + "\n") }
             for start in check.starts ?? [] where clips.indices.contains(start.clip) && !start.message.isEmpty {
@@ -2588,6 +2626,15 @@ final class Workflow: ObservableObject {
         let checked = await run(script, arguments: ["--join-check", json], name: name, stoppable: true,
                                 joinCheck: { check = $0 }) { _ in }
         return checked ? check : nil
+    }
+
+    /// Add what a comparison found to what later comparisons and the join are given, so that none of them treats a
+    /// track as less protected.
+    private func rememberAuro(_ check: JoinCheck, in options: inout [String: Any]) {
+        for (key, found) in [("auroDetected", check.auroDetected), ("auroUnchecked", check.auroUnchecked)] {
+            guard let found, let shown = options[key] as? [[Int]], shown.count == found.count else { continue }
+            options[key] = zip(shown, found).map { Set($0).union($1).sorted() }
+        }
     }
 
     /// Show which track of each clip makes up each output track, and let the user change it.
@@ -2782,6 +2829,7 @@ final class Workflow: ObservableObject {
         environment["MEEDYA_TITLE_DEFAULTS"] = TrackTitleDefaults.selected
         environment["MEEDYA_CEA_DEFAULTS"] = SubtitleDefaults.captionFormats.map(String.init).joined(separator: ",")
         environment["MEEDYA_APP_VERSION"] = appVersion
+        environment["MEEDYA_PROTECT_UNCHECKED_AURO"] = AudioSettings.protectsUnchecked ? "1" : "0"
         worker.environment = environment
         worker.currentDirectoryURL = script.deletingLastPathComponent()
         worker.standardInput = settingsPipe
@@ -2810,6 +2858,15 @@ final class Workflow: ObservableObject {
                 workerSettings["imdbDirectory"] = UserDefaults.standard.string(forKey: "imdbDatasetDirectory") ?? ""
             }
             workerSettings["metadataEdits"] = metadataEdits
+            // The Advanced workflow is opened on a bare file path. Give it what the list showed about that file.
+            if arguments.count == 1, !arguments[0].hasPrefix("--") {
+                let file = URL(fileURLWithPath: arguments[0])
+                if let source = sources.first(where: { $0.path == file.path }) {
+                    workerSettings["auroShown"] = jsonString([
+                        "detected": auroDetected(source).sorted(), "unchecked": auroNotChecked(source).sorted(),
+                        "unexamined": auroUnchecked.contains(source)])
+                }
+            }
             let settings = try JSONEncoder().encode(workerSettings)
             if stoppable {
                 lastRunStopped = stopRequested
@@ -3564,6 +3621,8 @@ private struct DestinationHeightKey: PreferenceKey {
 struct MacRemuxHelperApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var workflow = Workflow.shared
+    // Read here so that the Auro-3D lines follow the setting as soon as it changes.
+    @AppStorage(AudioSettings.protectUncheckedKey) private var protectUnchecked = true
 
     init() {
         AppIdentity.migratePreferences()
@@ -3676,13 +3735,14 @@ struct MacRemuxHelperApp: App {
                                             .lineLimit(1)
                                             .truncationMode(.tail)
                                             .help(workflow.queueSummary(for: source))
-                                        if let note = workflow.remuxAuroNote(source) {
+                                        if let note = workflow.remuxAuroNote(source, protects: protectUnchecked) {
                                             Text(note)
                                                 .font(.caption)
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
-                                                .help(note + ". A track with Auro-3D is copied untouched, and no "
-                                                      + "lossy copy is made from it.")
+                                                .help(note + ". A protected track is copied untouched, and no "
+                                                      + "lossy copy is made from it. See Settings, under Audio, "
+                                                      + "for tracks that cannot be checked.")
                                         }
                                         if let note = workflow.hdrApplicability(for: source) {
                                             Text(note)
@@ -3875,7 +3935,7 @@ struct MacRemuxHelperApp: App {
                     let unchecked = workflow.auroUnchecked.contains(entry.url)
                         || workflow.auroNotChecked(entry.url).contains(track.index)
                     let suffix = detected ? " (detected)" : track.named ? " (recognised from its name)"
-                        : unchecked ? " (not checked)" : ""
+                        : !unchecked ? "" : protectUnchecked ? " (not checked, protected)" : " (not checked)"
                     Toggle(track.label + suffix, isOn: Binding(
                         get: { detected || track.named || workflow.joinAuro[entry.id]?[track.index] != nil },
                         set: { workflow.setAuro($0, track: track, clip: entry.id) }))
@@ -3935,11 +3995,14 @@ struct MacRemuxHelperApp: App {
                                     .help("These tracks are copied untouched, or converted only to same-rate "
                                           + "24-bit PCM from a lossless source")
                             }
-                            if let note = workflow.auroCheckNote(entry) {
+                            if let note = workflow.auroCheckNote(entry, protects: protectUnchecked) {
                                 Text(note).font(.caption).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
-                                    .help("A track that has not been examined is protected only if its name says "
-                                          + "Auro-3D or you choose it by right-clicking the clip")
+                                    .help(protectUnchecked
+                                          ? "A track that cannot be checked is copied untouched or turned into "
+                                            + "24-bit PCM only. To change this, see Settings, under Audio"
+                                          : "A track that cannot be checked is protected only if its name says "
+                                            + "Auro-3D or you choose it by right-clicking the clip")
                             }
                             if let note = workflow.joinStartNotes[entry.id] {
                                 Text(note).font(.caption).foregroundStyle(.secondary)

@@ -251,11 +251,13 @@ class DecodedTrackTests(unittest.TestCase):
         return path
 
     def test_conversion_to_16_bits_or_a_lossy_format_loses_the_blocks(self):
-        for name, sound in (('short.mkv', ('-c:a', 'flac', '-sample_fmt', 's16')),
-                            ('lossy.mkv', ('-c:a', 'ac3', '-b:a', '640k'))):
+        # The app examines neither. The detector itself refuses to call lossy sound clear.
+        for name, sound, expected in (
+                ('short.mkv', ('-c:a', 'flac', '-sample_fmt', 's16'), (detect.NOT_FOUND, None)),
+                ('lossy.mkv', ('-c:a', 'ac3', '-b:a', '640k'), (detect.NOT_CHECKED, 'it was decoded as lossy sound'))):
             with self.subTest(name):
                 path = self.make(name, self.carried, *sound)
-                self.assertEqual(self.check(path), (detect.NOT_FOUND, None))
+                self.assertEqual(self.check(path), expected)
                 self.assertFalse(worker.may_carry_auro(worker.probe(path)['streams'][0]))
 
     def test_silence_a_damaged_file_and_no_time_are_not_checked(self):
@@ -276,6 +278,146 @@ class DecodedTrackTests(unittest.TestCase):
                                 capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(result.stdout), [{'index': 0, 'state': 'detected'}])
         self.assertEqual(sorted(self.folder.iterdir()), before)
+
+
+def frame(fmt, samples=512):
+    return (f'[Parsed_ashowinfo_0 @ 0x1] [info] n:0 pts:0 pts_time:0 fmt:{fmt} channels:6 chlayout:5.1 rate:48000 '
+            f'nb_samples:{samples} checksum:0\n')
+
+
+class DecodeLogTests(unittest.TestCase):
+    """Reading FFmpeg's log. DTS-HD MA cannot be made here, so its fallback is shown with invented log lines."""
+
+    def test_an_error_leaves_the_part_unchecked_whatever_was_decoded(self):
+        for line in ('[truehd @ 0x1] [error] Substream 1 parity check failed.\n',
+                     '[aist#0:1/alac @ 0x1] [dec:alac @ 0x2] [error] Error submitting packet to decoder: x\n',
+                     '[in#0/matroska,webm @ 0x1] [error] File ended prematurely\n', '[fatal] stopped\n'):
+            with self.subTest(line):
+                self.assertIn('errors', detect._decode_problem([frame('s32'), line]))
+
+    def test_the_message_ffmpeg_gives_of_healthy_truehd_is_ignored(self):
+        line = '[in#0/matroska,webm @ 0x1] [error] File is broken, keyframes not correctly marked!\n'
+        self.assertIsNone(detect._decode_problem([line, frame('s32')]))
+
+    def test_lossy_sound_in_place_of_lossless_is_not_accepted(self):
+        for fmt in ('s16', 's16p', 's32', 's32p'):
+            self.assertIsNone(detect._decode_problem([frame(fmt)]))
+        # The lossy core throughout, the core part way through, and more than a moment of it at the start.
+        for log in ([frame('fltp')] * 3, [frame('s32p'), frame('fltp'), frame('s32p')],
+                    [frame('fltp')] * 60 + [frame('s32p')]):
+            self.assertIn('lossy', detect._decode_problem(log))
+        # A decoder getting into step after a seek.
+        self.assertIsNone(detect._decode_problem([frame('fltp')] * 3 + [frame('s32p')]))
+
+
+@unittest.skipUnless(media.FFMPEG, 'FFmpeg is needed')
+class DamagedAndShortTrackTests(unittest.TestCase):
+    """A track that cannot be read properly is not checked, and a healthy one is not reported as damaged."""
+
+    LOSSLESS = {'truehd': ('-c:a', 'truehd', '-strict', '-2'), 'flac': ('-c:a', 'flac', '-sample_fmt', 's32'),
+                'alac': ('-c:a', 'alac', '-sample_fmt', 's32p'), 'pcm': ('-c:a', 'pcm_s24le')}
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+
+    def make(self, name, kind, seconds=72, sound=None, late=None):
+        """A file whose picture lasts the whole time and whose sound lasts as long as asked."""
+        path = self.folder / name
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
+                  f'color=s=64x36:r=25:d={seconds}', *(('-itsoffset', late) if late else ()), '-f', 'lavfi', '-i',
+                  f'anoisesrc=r=48000:d={sound or seconds}:a=0.1,aformat=cl=5.1', '-map', '0', '-map', '1',
+                  '-c:v', 'mpeg4', *self.LOSSLESS[kind], path)
+        return path
+
+    def check(self, path, index=1):
+        movie = worker.probe(path)
+        return detect.check_track(media.FFMPEG, path, index, float(movie['format'].get('duration') or 0))
+
+    def test_healthy_files_are_checked(self):
+        for name, kind in (('a.mkv', 'truehd'), ('b.mkv', 'flac'), ('c.mp4', 'alac'), ('d.mov', 'alac'),
+                           ('e.mkv', 'pcm'), ('f.mov', 'pcm'), ('g.mp4', 'flac')):
+            with self.subTest(name):
+                self.assertEqual(self.check(self.make(name, kind, 72.34)), (detect.NOT_FOUND, None))
+
+    def test_tracks_that_start_late_or_end_early_are_checked(self):
+        for name, kind, extra in (('early.mkv', 'flac', {'sound': 22.2}), ('early.mp4', 'alac', {'sound': 22.2}),
+                                  ('early-t.mkv', 'truehd', {'sound': 22.2}),
+                                  ('late.mkv', 'flac', {'sound': 30.7, 'late': 7.3}),
+                                  ('late.mov', 'alac', {'sound': 30.7, 'late': 7.3}),
+                                  ('tiny.mkv', 'flac', {'sound': 0.8})):
+            with self.subTest(name):
+                self.assertEqual(self.check(self.make(name, kind, **extra)), (detect.NOT_FOUND, None))
+
+    def test_a_trimmed_copy_is_checked(self):
+        for name, kind in (('whole.mkv', 'truehd'), ('whole.mp4', 'alac'), ('whole-f.mkv', 'flac')):
+            source = self.make(name, kind)
+            cut = source.with_name('cut-' + name)
+            media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-ss', 7.77, '-i', source, '-t', 33.3, '-map', 0,
+                      '-c', 'copy', cut)
+            with self.subTest(name):
+                self.assertEqual(self.check(cut), (detect.NOT_FOUND, None))
+
+    def damaged(self, source, name, change):
+        data = bytearray(source.read_bytes())
+        data = change(data) or data
+        path = self.folder / name
+        path.write_bytes(data)
+        return path
+
+    def test_damaged_and_cut_off_files_are_not_checked(self):
+        def often(data):
+            noise = random.Random(1)
+            for place in range(65536, len(data) - 65536, 4096):
+                data[place:place + 32] = noise.randbytes(32)
+
+        def hole(data):
+            middle = len(data) // 2
+            data[middle:middle + 200000] = bytes(200000)
+
+        def cut(data):
+            return data[:len(data) * 55 // 100]
+
+        for name, kind in (('h.mkv', 'truehd'), ('i.mkv', 'flac'), ('j.mp4', 'alac'), ('k.mkv', 'pcm')):
+            source = self.make(name, kind)
+            for label, change in (('often', often), ('hole', hole), ('cut', cut)):
+                with self.subTest(name=name, damage=label):
+                    # A cut MP4 may have lost its index, so the length is given here and not read from the file.
+                    damaged = self.damaged(source, f'{label}-{name}', change)
+                    state, reason = detect.check_track(media.FFMPEG, damaged, 1, 72)
+                    self.assertEqual(state, detect.NOT_CHECKED, reason)
+
+    def test_sound_missing_without_a_message_is_noticed(self):
+        # FFmpeg reports nothing here: the part is made short after the decode, as a silent failure would.
+        path = self.make('l.mkv', 'flac')
+        real = detect.read_part
+
+        def shortened(*arguments):
+            samples, channels, rate, problem = real(*arguments)
+            return samples[:len(samples) // 2], channels, rate, problem
+
+        with patch.object(detect, 'read_part', shortened):
+            self.assertEqual(self.check(path),
+                             (detect.NOT_CHECKED, 'less sound was decoded than the file holds there'))
+        with patch.object(detect, 'read_part', lambda *a: (b'', 6, 48000, None)):
+            self.assertEqual(self.check(path)[0], detect.NOT_CHECKED)
+
+    def test_the_lossy_core_of_dts_is_not_lossless_sound(self):
+        path = self.folder / 'core.dts'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
+                  'anoisesrc=r=48000:d=8:a=0.1,aformat=cl=5.1', '-c:a', 'dca', '-strict', '-2', path)
+        self.assertEqual(self.check(path, 0), (detect.NOT_CHECKED, 'it was decoded as lossy sound'))
+
+    def test_blocks_found_in_a_damaged_file_still_count(self):
+        raw = self.folder / 'carried.raw'
+        raw.write_bytes(auro.s32([auro.carrier(48000 * 20, 40), auro.dithered(48000 * 20, 41, 20)]))
+        source = self.folder / 'carried.mkv'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 's32le', '-ar', 48000, '-ac', 2, '-i', raw,
+                  '-c:a', 'flac', source)
+        path = self.damaged(source, 'carried-cut.mkv', lambda data: data[:len(data) * 6 // 10])
+        self.assertEqual(self.check(path, 0), (detect.DETECTED, None))
 
 
 class StopTests(unittest.TestCase):
@@ -346,6 +488,95 @@ class ProtectionTests(unittest.TestCase):
         self.assertEqual(list(selected), [1])
         self.assertTrue(any('track 1. It has Auro-3D' in line for line in said))
 
+    def test_an_unchecked_track_is_protected_unless_the_setting_is_off(self):
+        source = audio(2, 'flac', auro='unchecked')
+        exact = {'depth': 24, 'rate': 48000, 'channels': 6}
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('MEEDYA_PROTECT_UNCHECKED_AURO', None)
+            self.assertIsNone(worker.auro_copy_blocker(source, 'alac', exact))
+            why = worker.auro_copy_blocker(source, 'aac', exact)
+            for words in ('Track 3 could not be checked', 'Keep the original track', worker.AURO_SETTING):
+                self.assertIn(words, why)
+            pcm = {'codec_name': 'pcm_s24le', 'channels': 6, 'sample_rate': '48000'}
+            self.assertIsNone(worker.auro_blocker(Path('a.mkv'), source, pcm))
+            for change in ({'codec_name': 'pcm_s16le'}, {'codec_name': 'ac3'}, {'channels': 2}):
+                why = worker.auro_blocker(Path('a.mkv'), source, dict(pcm, **change))
+                for words in ('a.mkv: track 3 could not be checked', 'Convert to PCM', worker.AURO_SETTING):
+                    self.assertIn(words, why)
+            said = []
+            self.assertEqual(list(worker.queued_aac_companions({'streams': [dict(source)]}, {'5.1'}, True,
+                                                                said.append)), [])
+            self.assertIn(worker.AURO_SETTING, said[0])
+        with patch.dict(os.environ, {'MEEDYA_PROTECT_UNCHECKED_AURO': '0'}):
+            self.assertEqual(list(worker.queued_aac_companions({'streams': [dict(source)]}, {'5.1'}, True,
+                                                                lambda line: None)), [0 + source['index']])
+            self.assertIsNone(worker.auro_blocker(Path('a.mkv'), source, {'codec_name': 'ac3'}))
+            self.assertFalse(worker.holds_auro(source))
+            # Detected, named and chosen tracks do not depend on the setting.
+            self.assertTrue(worker.holds_auro(audio(0, 'flac', auro=True)))
+
+    def examined(self, state, shown=(), **tracks):
+        movie = {'streams': [audio(1, 'flac')], 'format': {}}
+        worker.note_shown_auro(Path('x.mkv'), *shown)
+        self.addCleanup(worker._auro_shown.clear)
+        with patch.object(worker, 'examine_auro_tracks',
+                          return_value={1: (state, 'the time limit was reached' if state == detect.NOT_CHECKED
+                                            else None)}):
+            lines = worker.detect_auro('Clip 1', Path('x.mkv'), movie, movie['streams'], lambda line: None)
+        return movie['streams'][0].get('auro'), lines
+
+    def test_the_more_protective_of_the_list_and_the_job_counts(self):
+        self.assertEqual(self.examined(detect.NOT_FOUND), (None, []))
+        self.assertIs(self.examined(detect.NOT_FOUND, ([1],))[0], True)
+        self.assertIs(self.examined(detect.NOT_CHECKED, ([1],))[0], True)
+        for shown in (([], [1]), ([], [], True)):
+            mark, lines = self.examined(detect.NOT_FOUND, shown)
+            self.assertEqual(mark, 'unchecked')
+            self.assertIn('track 2 was not checked', lines[0])
+            self.assertIs(self.examined(detect.DETECTED, shown)[0], True)
+
+    def test_a_track_not_checked_once_stays_so_for_the_run(self):
+        movie = {'streams': [audio(0, 'flac')], 'format': {}}
+        with tempfile.NamedTemporaryFile() as file, patch.dict(worker._auro_results, clear=True), \
+                patch.object(worker, 'tool', return_value='ffmpeg'), patch.object(
+                    detect, 'check_track', side_effect=[(detect.NOT_CHECKED, 'x'), (detect.NOT_FOUND, None)]):
+            for _ in range(2):
+                self.assertEqual(worker.examine_auro_tracks(Path(file.name), movie, movie['streams'])[0][0],
+                                 detect.NOT_CHECKED)
+
+    def test_a_join_keeps_what_the_list_showed(self):
+        movies = [{'streams': [audio(1, 'flac'), audio(2, 'flac'), audio(3, 'flac', bits_per_raw_sample='16')]},
+                  {'streams': [audio(1, 'flac')]}]
+        worker.mark_found_auro({'auroDetected': [[1], []], 'auroUnchecked': [[1, 2, 3], []],
+                                'auroUnexamined': [False, True]}, movies)
+        self.assertEqual([t.get('auro') for movie in movies for t in movie['streams']],
+                         [True, 'unchecked', None, 'unchecked'])
+        self.assertEqual(worker.auro_marked(movies, True), [[1], []])
+        self.assertEqual(worker.auro_marked(movies, 'unchecked'), [[2], [1]])
+
+    def test_a_new_name_keeps_the_marker(self):
+        named = audio(0, 'flac', tags={'language': 'eng', 'title': 'Auro 11.1'})
+        self.assertTrue(worker.auto_track_title(named, named, None).endswith(' · Auro-3D'))
+        self.assertTrue(worker.auto_track_title(named, named, 'alac').endswith(' · Auro-3D'))
+        renamed = dict(named, tags={'language': 'eng', 'title': worker.auto_track_title(named, named, None)})
+        self.assertEqual(worker.auto_track_title(renamed, renamed, None).count('Auro'), 1)
+        # A lossy copy, which only a 16-bit track allows, does not carry the sound.
+        shallow = dict(named, bits_per_raw_sample='16')
+        self.assertNotIn('Auro', worker.auto_track_title(shallow, dict(shallow, codec_name='aac'), 'aac'))
+        self.assertNotIn('Auro', worker.auto_track_title(audio(0, 'flac'), audio(0, 'flac'), None))
+
+    def test_pairing_keeps_the_marker_without_protecting_other_clips_sound(self):
+        video = {'index': 0, 'codec_type': 'video', 'codec_name': 'h264', 'disposition': {}}
+        movies = [{'streams': [video, audio(1, 'ac3', tags={'language': 'eng', 'title': 'Main'})]},
+                  {'streams': [video, audio(1, 'flac', tags={'language': 'eng', 'title': 'Auro-3D 9.1'})]}]
+        for source, movie in zip((Path('a.mkv'), Path('b.mkv')), movies):
+            worker.mark_auro_tracks(source, movie, [])
+        rows = [{'type': 'audio', 'template': (0, 1), 'cells': [1, 1]}]
+        first, second = (worker.planned_clip(movies, rows, number)['streams'][1] for number in (0, 1))
+        self.assertEqual([first['tags']['title'], second['tags']['title']], ['Main · Auro-3D'] * 2)
+        self.assertEqual([worker.auro_protection(first), worker.auro_protection(second)], [None, 'auro'])
+        self.assertEqual((second['auro_number'], second['index']), (2, 1))
+
     def test_what_the_app_found_stays_protected(self):
         movies = [{'streams': [audio(1, 'flac'), audio(2, 'flac')]}, {'streams': [audio(1, 'flac')]}]
         worker.mark_found_auro({'auroDetected': [[2, 9], []]}, movies)
@@ -362,7 +593,8 @@ class ProtectionTests(unittest.TestCase):
             lines = worker.detect_auro('Clip 1', Path('x.mkv'), movie, movie['streams'], said.append)
         self.assertEqual(len(lines), 1)
         self.assertIn('track 2 was not checked for Auro-3D (the time limit was reached)', lines[0])
-        self.assertFalse(movie['streams'][0].get('auro'))
+        self.assertEqual(movie['streams'][0].get('auro'), 'unchecked')
+        self.assertFalse(movie['streams'][1].get('auro'))
 
 
 @unittest.skipUnless(media.has_encoder('libx264') and shutil.which('mkvmerge'),
@@ -383,6 +615,13 @@ class DetectedTrackJobTests(unittest.TestCase):
         cls.alac = cls.make('replace.mkv', carried, '-c:a:0', 'alac', '-c:a:1', 'flac', extra=('-map', '1'))
         cls.dolby = cls.make('dolby.mkv', ('-f', 'lavfi', '-i', 'sine=sample_rate=48000:duration=3'),
                              '-ac', 2, '-c:a', 'ac3', '-b:a', '192k')
+        raw = cls.folder / 'plain.raw'
+        raw.write_bytes(auro.s32([auro.noise(frames, 32, 1 << 20), auro.dithered(frames, 33, 20)]))
+        ordinary = ('-f', 's32le', '-ar', 48000, '-ac', 2, '-i', raw)
+        cls.plain = cls.make('plain.mkv', ordinary, '-c:a', 'flac', '-metadata:s:a:0', 'title=Main')
+        cls.named = cls.make('named.mkv', ordinary, '-c:a', 'flac', '-metadata:s:a:0', 'title=Auro-3D 9.1')
+        cls.ordinary_alac = cls.make('ordinary-alac.mkv', ordinary, '-c:a:0', 'alac', '-c:a:1', 'flac',
+                                     extra=('-map', '1'))
 
     @classmethod
     def make(cls, name, source, *sound, extra=()):
@@ -425,6 +664,80 @@ class DetectedTrackJobTests(unittest.TestCase):
         with self.quiet(), patch('sys.stdout', new_callable=io.StringIO):
             worker.run_join_job(job)
         self.assertEqual(detect.check_track(media.FFMPEG, output, 1, 6), (detect.DETECTED, None))
+
+    def unchecked_job(self, name, protect, **extra):
+        output = self.folder / name
+        job = {'sources': [str(self.plain), str(self.dolby)], 'destination': str(output), 'trims': [{}, {}],
+               'convertAudioTo': 1, **extra}
+        setting = {'MEEDYA_PROTECT_UNCHECKED_AURO': '1' if protect else '0'}
+        with self.quiet(), patch.dict(os.environ, setting), patch('sys.stdout', new_callable=io.StringIO), \
+                patch.object(worker, 'report_failure') as failed:
+            try:
+                worker.run_join_job(job)
+            except SystemExit:
+                return output, str(failed.call_args.args[1])
+        return output, None
+
+    def test_a_join_protects_a_track_the_list_showed_as_not_checked(self):
+        # The job's own check reads the track and finds nothing. What the list showed still counts.
+        output, why = self.unchecked_job('unchecked.mkv', True, auroUnchecked=[[1], []])
+        for words in ('plain.mkv: track 2 could not be checked', worker.AURO_SETTING, 'Convert to PCM'):
+            self.assertIn(words, why)
+        self.assertFalse(output.exists())
+        output, why = self.unchecked_job('allowed.mkv', False, auroUnchecked=[[1], []])
+        self.assertIsNone(why)
+        self.assertTrue(output.exists())
+
+    def test_the_join_check_offers_only_lossless_conversion_for_an_unchecked_track(self):
+        job = {'sources': [str(self.plain), str(self.dolby)]}
+        not_checked = {1: (detect.NOT_CHECKED, 'the time limit was reached')}
+        for protect, expected in (('1', [worker.LOSSLESS_AUDIO]), ('0', None)):
+            with self.subTest(protect), self.quiet(), patch.dict(os.environ,
+                                                                 {'MEEDYA_PROTECT_UNCHECKED_AURO': protect}), \
+                    patch.object(worker, 'examine_auro_tracks', return_value=not_checked), \
+                    patch('sys.stdout', new_callable=io.StringIO) as printed:
+                worker.run_join_check(job)
+                line = next(line for line in printed.getvalue().splitlines() if line.startswith('MEEDYA_JOIN_CHECK='))
+                result = json.loads(line.split('=', 1)[1])
+                offered = [option['reference'] for option in result['options']]
+                self.assertEqual(result['auroUnchecked'], [[1], []])
+                self.assertTrue(any(worker.AURO_SETTING in text for text in result['information']))
+                if expected:
+                    self.assertEqual(offered, expected)
+                else:
+                    self.assertIn(1, offered)
+
+    def test_pairing_by_hand_writes_the_marker_into_the_joined_file(self):
+        layout = [{'type': 'audio', 'template': [0, 1], 'cells': [1, 1]}]
+        output = self.folder / 'paired.mkv'
+        job = {'sources': [str(self.plain), str(self.named)], 'destination': str(output), 'trims': [{}, {}],
+               'layout': layout, 'convertAudioTo': worker.LOSSLESS_AUDIO}
+        with self.quiet(), patch('sys.stdout', new_callable=io.StringIO):
+            worker.run_join_job(job)
+        self.assertEqual(worker.probe(output)['streams'][1]['tags']['title'], 'Main · Auro-3D')
+
+    def test_a_queued_job_skips_copies_from_a_track_the_list_showed_as_not_checked(self):
+        for protect, expected in (('1', ['h264', 'flac']), ('0', ['h264', 'flac', 'aac'])):
+            output = self.folder / f'queued-{protect}.mkv'
+            job = {'source': str(self.plain), 'destination': str(output), 'subtitles': False, 'aac': True,
+                   'audio_changes': True, 'titles': [], 'auro_unchecked': [1]}
+            with self.subTest(protect), self.quiet(), patch.dict(os.environ,
+                                                                 {'MEEDYA_PROTECT_UNCHECKED_AURO': protect}), \
+                    patch('sys.stdout', new_callable=io.StringIO) as printed, \
+                    patch.object(worker, 'check_dependencies', return_value=True):
+                self.addCleanup(worker._auro_shown.clear)
+                worker.run_native_job(job, batch=True)
+                self.assertEqual([t['codec_name'] for t in worker.probe(output)['streams']], expected)
+                self.assertIs('Skipping AAC for track 2' in printed.getvalue(), protect == '1')
+
+    def test_a_remux_does_not_replace_an_unchecked_alac_track(self):
+        worker.note_shown_auro(self.ordinary_alac, [], [1])
+        self.addCleanup(worker._auro_shown.clear)
+        output = self.folder / 'kept.mp4'
+        why = 'Track 2 could not be checked.*cannot be replaced.*Choose not.*turn off'
+        with patch.dict(os.environ, {'MEEDYA_PROTECT_UNCHECKED_AURO': '1'}), self.assertRaisesRegex(ValueError, why):
+            worker.remux(self.ordinary_alac, output, lambda line: None, alac_replacements={1: 2})
+        self.assertFalse(output.exists())
 
     def refused(self, source, name, **options):
         output = self.folder / name
