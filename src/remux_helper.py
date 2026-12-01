@@ -41,6 +41,7 @@ import auro_detect
 import caption_tracks
 import embedded_captions
 import flac_removal
+import inventory
 import exact_sections
 import exact_starts
 import lead_in_checks
@@ -164,6 +165,14 @@ def run(*args):
     result = subprocess.run(args, capture_output=True, text=True)
     if result.returncode:
         raise command_failure(args[0], result.returncode, result.stderr)
+    return result.stdout
+
+
+# The same, with the output as bytes.
+def run_bytes(*args):
+    result = subprocess.run(args, capture_output=True)
+    if result.returncode:
+        raise command_failure(args[0], result.returncode, result.stderr.decode(errors='replace'))
     return result.stdout
 
 
@@ -1023,8 +1032,11 @@ def keep_recording_details(source, output, report, also_lost=(), title=None, cov
 
 
 # Go on without some details only when the user has agreed to lose each of them.
-def agree_to_losses(lost, report, advice):
-    unapproved = [name for name in lost if name not in detail_approval['accepted']]
+def agree_to_losses(lost, report, advice, inventory=False):
+    # A join's inventory notices are approved as a class by the job's approval, because the join check cannot name
+    # them before the join has been made (#176).
+    everything = inventory and detail_approval.get('inventory')
+    unapproved = [name for name in lost if name not in detail_approval['accepted'] and not everything]
     if unapproved and not (detail_approval['confirm'] and detail_approval['confirm'](unapproved)):
         raise RuntimeError(f'This output would not keep: {", ".join(unapproved)}. Nothing was saved. {advice}')
     if lost:
@@ -1416,6 +1428,28 @@ def track_times(path, generate=False):
     return {index: tuple(entry) for index, entry in times.items()}
 
 
+INVENTORY_ADVICE = 'Choose another format that can hold them, or agree to go on without them.'
+
+
+# The SEI messages and parameter sets of one video track, read with FFmpeg.
+def video_units(path, stream):
+    return inventory.unit_digests(run_bytes, run, tool('ffmpeg'), path, stream['index'], stream['codec_name'])
+
+
+# What the written file no longer holds of the source's tracks, in words (metadata-and-formats E.1 step 1, #70,
+# #96). `pairs` are (source stream, written stream) for the tracks that were copied, not converted. The caller puts
+# the answer through `agree_to_losses`, so that nothing is lost without the user agreeing (D-032).
+def inventory_check(source, output, pairs, before, after, names=False, skip_units=()):
+    numbered = [(old, new, old['index'] + 1) for old, new in pairs]
+    lost = inventory.losses(numbered, before, after, user_tags if names else None)
+    for old, new, number in numbered:
+        if (old.get('codec_type') == 'video' and old.get('codec_name') in inventory.UNIT_TYPES
+                and old['index'] not in skip_units):
+            lost += [f'video track {number}: {item}' for item in
+                     inventory.unit_losses(video_units(source, old), video_units(output, new))]
+    return lost
+
+
 # Copy a file without the full workflow into MKV, MP4, MOV or WebM, and prove each track unchanged.
 def copy_plain(source, destination, report, update_progress=None):
     source, destination = Path(source).resolve(), Path(destination)
@@ -1484,6 +1518,10 @@ def copy_plain(source, destination, report, update_progress=None):
         digests = {new['index']: original[old['index']] for old, new in zip(tracks, kept)} if origin != source else original
         plain_copy.verify(working, written, extension, digests, track_digests(partial, plain_copy.media_tracks(written)),
                           track_times(origin, generate=True), track_times(partial))
+        # A raw source is read through the timed file made above, which is what the copy came from.
+        agree_to_losses(inventory_check(origin, partial, list(zip(kept, plain_copy.media_tracks(written))),
+                                        working, written, names=True),
+                        report, INVENTORY_ADVICE, inventory=True)
         if matroska:
             verify_matroska_details(source, partial, matroska_plan, (), report)
         if extension in QUICKTIME_EXTENSIONS:
@@ -2489,6 +2527,15 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         if len(expected['streams']) == len(actual['streams']):
             verify_video_signals(source, partial, before, actual, planned, expected)
         tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks)
+        # The inventory check (E.1 step 1): what else the new file no longer holds, named, never passed. Converted
+        # tracks are left out. So are the SEI messages and parameter sets of video that this export rewrites itself
+        # (an HDR conversion, or setup data added for a join and removed again). A join places its sound afterwards
+        # (sound_placed_later), so the sound is compared at the end of the join instead.
+        copied = [(original, written) for (original, codec, _), written in zip(planned, tracks)
+                  if codec is None and original['codec_type'] in ({'video'} if sound_placed_later else {'video', 'audio'})]
+        rewritten = {original['index'] for original, _ in copied} if remove_added_setup else set(hdr_conversions)
+        agree_to_losses(inventory_check(source, partial, copied, before, actual, skip_units=rewritten), report,
+                        INVENTORY_ADVICE, inventory=True)
         if chapter_gaps:
             report(f'{extension[1:].upper()} cannot hold a gap between chapters, so {len(chapter_gaps)} chapter(s) '
                    'now end where the next one starts: '

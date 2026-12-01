@@ -1,0 +1,176 @@
+# Check the inventory check for remux and plain copy (run plan P24: #96 F22, #70, #3).
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""Plain unit tests of `src/inventory.py`, then real FFmpeg and MKVToolNix on small generated files in a temporary
+folder: a remux that would lose a container-only chroma location, a plain copy that would lose the SEI messages of
+the video, and a file with two programmes. Each case that must be refused is also shown to pass with the loss
+agreed. Nothing is played."""
+import io
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+import inventory
+import remux_helper as worker
+
+FFMPEG = worker.shutil.which('ffmpeg')
+READY = bool(FFMPEG and worker.shutil.which('ffprobe') and worker.shutil.which('mkvmerge')
+             and worker.shutil.which('mkvpropedit'))
+
+
+def run(*arguments):
+    return subprocess.run([str(a) for a in arguments], check=True, capture_output=True).stdout
+
+
+def encoders(*names):
+    listing = run(FFMPEG, '-hide_banner', '-encoders').decode() if FFMPEG else ''
+    return all(f' {name} ' in listing for name in names)
+
+
+class InventoryRules(unittest.TestCase):
+    def test_field_order_compares_families_not_letters(self):
+        self.assertIsNone(inventory.field_order_loss({'field_order': 'tb'}, {'field_order': 'tt'}))
+        self.assertIsNone(inventory.field_order_loss({'field_order': 'progressive'}, {'field_order': 'unknown'}))
+        self.assertIsNone(inventory.field_order_loss({'field_order': 'unknown'}, {'field_order': 'progressive'}))
+        self.assertIn('top first', inventory.field_order_loss({'field_order': 'tt'}, {'field_order': 'progressive'}))
+        self.assertIn('bottom first', inventory.field_order_loss({'field_order': 'bb'}, {'field_order': 'tt'}))
+        self.assertIn('unknown', inventory.field_order_loss({'field_order': 'tt'}, {}))
+
+    def test_chroma_location_only_counts_when_the_source_gave_one(self):
+        self.assertIsNone(inventory.chroma_location_loss({}, {'chroma_location': 'left'}))
+        self.assertIsNone(inventory.chroma_location_loss({'chroma_location': 'unspecified'}, {}))
+        self.assertIn('topleft became left', inventory.chroma_location_loss({'chroma_location': 'topleft'},
+                                                                           {'chroma_location': 'left'}))
+
+    def test_a_start_delay_within_a_millisecond_is_the_same(self):
+        sound = {'sample_rate': '44100', 'initial_padding': 256}
+        self.assertIsNone(inventory.delay_loss(sound, dict(sound, initial_padding=265)))
+        self.assertIsNone(inventory.delay_loss({'sample_rate': '44100'}, {'initial_padding': 5}))
+        self.assertIn('1024 samples became 0', inventory.delay_loss(dict(sound, initial_padding=1024), {}))
+        self.assertIn('became 2112', inventory.delay_loss(dict(sound, initial_padding=1024),
+                                                         {'initial_padding': 2112}))
+
+    def test_names_ignore_an_unset_language_and_accept_a_handler_name_for_a_title(self):
+        tags = lambda item: item.get('tags', {})
+        self.assertEqual(inventory.name_losses({'tags': {'language': 'und'}}, {'tags': {}}, tags), [])
+        self.assertEqual(inventory.name_losses({'tags': {'title': 'Commentary'}},
+                                               {'tags': {'handler_name': 'Commentary'}}, tags), [])
+        self.assertEqual(inventory.name_losses({'tags': {'language': 'fra', 'title': 'Doublage'}}, {'tags': {}}, tags),
+                         ['language (fra)', 'title (Doublage)'])
+
+    def test_several_programmes_are_named_but_one_is_not(self):
+        self.assertEqual(inventory.file_losses({'format': {'nb_programs': 1}}, {}), [])
+        self.assertEqual(inventory.file_losses({'format': {'nb_programs': 2}}, {}),
+                         ['2 programmes, which are mixed into one file'])
+
+    def test_units_report_lost_messages_and_lost_sets_but_not_extra_sets(self):
+        empty = 'MD5=d41d8cd98f00b204e9800998ecf8427e'
+        self.assertEqual(inventory.unit_losses((empty, {'a'}), (empty, {'a', 'b'})), [])
+        self.assertEqual(len(inventory.unit_losses(('MD5=1', {'a'}), (empty, {'a'}))), 1)
+        self.assertEqual(inventory.unit_losses(('MD5=1', {'a', 'b'}), ('MD5=1', {'a'})),
+                         ['1 parameter set(s) inside the video'])
+        # A source with no messages has none to lose.
+        self.assertEqual(inventory.unit_losses((empty, set()), ('MD5=2', set())), [])
+
+    def test_units_are_split_at_start_codes(self):
+        data = b'\x00\x00\x00\x01\x67abc\x00\x00\x01\x68de'
+        self.assertEqual(inventory.split_units(data), [b'\x67abc', b'\x68de'])
+
+
+@unittest.skipUnless(READY and encoders('libx264', 'ac3'), 'FFmpeg with x264 and AC-3, and MKVToolNix, are needed')
+class InventoryOnFiles(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        base = [FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=25:d=2',
+                '-f', 'lavfi', '-i', 'sine=d=2']
+        # An H.264 stream with its own SEI message (x264 writes one), as a transport stream and as an MKV.
+        cls.ts = cls.folder / 'sei.ts'
+        run(*base, '-vf', 'setfield=tff,format=yuv420p', '-c:v', 'libx264', '-flags', '+ildct+ilme',
+            '-x264opts', 'tff=1', '-c:a', 'ac3', '-f', 'mpegts', cls.ts)
+        cls.mkv = cls.folder / 'rich.mkv'
+        run(*base, '-vf', 'setfield=tff,format=yuv420p', '-c:v', 'libx264', '-flags', '+ildct+ilme',
+            '-x264opts', 'tff=1', '-c:a', 'ac3', '-metadata:s:a:0', 'language=eng', '-fflags', '+bitexact', cls.mkv)
+        # A container-only chroma location (top left): the stream itself says nothing about it.
+        plain = cls.folder / 'plain.mp4'
+        run(*base, '-vf', 'format=yuv420p', '-c:v', 'libx264', '-c:a', 'aac', plain)
+        cls.sited = cls.folder / 'sited.mkv'
+        run('mkvmerge', '-o', cls.sited, plain)
+        run('mkvpropedit', cls.sited, '--edit', 'track:v1', '--set', 'chroma-siting-horizontal=1',
+            '--set', 'chroma-siting-vertical=1')
+        cls.multi = cls.folder / 'multi.ts'
+        run(FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=25:d=2',
+            '-f', 'lavfi', '-i', 'sine=d=2', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=25:d=2', '-f', 'lavfi',
+            '-i', 'sine=f=660:d=2', '-map', '0:v', '-map', '1:a', '-map', '2:v', '-map', '3:a', '-c:v', 'libx264',
+            '-c:a', 'ac3', '-program', 'title=One:st=0:st=1', '-program', 'title=Two:st=2:st=3', '-f', 'mpegts',
+            cls.multi)
+
+    def setUp(self):
+        worker.detail_approval.update(accepted=set(), confirm=None)
+
+    def remux(self, source, extension, accepted=()):
+        output = self.folder / f'out-{source.stem}-{len(list(self.folder.iterdir()))}.{extension}'
+        worker.detail_approval.update(accepted=set(accepted), confirm=None)
+        worker.remux(source, output, lambda _: None)
+        return output
+
+    def copy(self, source, extension, accepted=()):
+        output = self.folder / f'copy-{source.stem}-{len(list(self.folder.iterdir()))}.{extension}'
+        worker.detail_approval.update(accepted=set(accepted), confirm=None)
+        worker.copy_plain(source, output, lambda _: None)
+        return output
+
+    def test_a_container_only_chroma_location_is_named_in_mp4_and_mov_but_not_in_mkv(self):
+        self.remux(self.sited, 'mkv')
+        for extension in ('mp4', 'mov'):
+            with self.subTest(extension=extension):
+                with self.assertRaisesRegex(RuntimeError, r'video track 1: chroma location \(topleft became left\)'):
+                    self.remux(self.sited, extension)
+                self.remux(self.sited, extension, accepted=['video track 1: chroma location (topleft became left)'])
+
+    def test_a_richly_marked_file_remuxes_to_every_output_without_a_false_notice(self):
+        # Interlaced, tagged, with AC-3: its field order is read as tt and tb in different containers, and its
+        # AC-3 start delay as 256 and 265 samples (0.2 ms), none of which is a loss.
+        for extension in ('mkv', 'mp4', 'mov'):
+            with self.subTest(extension=extension):
+                self.assertTrue(self.remux(self.mkv, extension).exists())
+
+    def test_a_plain_copy_of_h264_keeps_its_messages_and_sets_to_every_output(self):
+        for extension in ('mkv', 'mp4', 'mov'):
+            with self.subTest(extension=extension):
+                output = self.copy(self.ts, extension)
+                source = worker.video_units(self.ts, {'index': 0, 'codec_name': 'h264'})
+                written = worker.video_units(output, {'index': 0, 'codec_name': 'h264'})
+                self.assertNotEqual(source[0], 'MD5=d41d8cd98f00b204e9800998ecf8427e')
+                self.assertEqual(inventory.unit_losses(source, written), [])
+
+    def test_a_plain_copy_that_drops_the_sei_messages_is_refused_unless_agreed(self):
+        # The copy's own check hashes video without SEI and setup data, so it passed this (F22).
+        original = worker.plain_copy.command
+
+        def without_messages(*arguments):
+            command = original(*arguments)
+            at = command.index('-f')
+            return command[:at] + ['-bsf:v', 'filter_units=remove_types=6'] + command[at:]
+
+        with patch.object(worker.plain_copy, 'command', without_messages):
+            with self.assertRaisesRegex(RuntimeError, r'video track 1: the SEI messages inside the video'):
+                self.copy(self.ts, 'mp4')
+            self.assertTrue(self.copy(self.ts, 'mp4', accepted=[
+                'video track 1: the SEI messages inside the video (such as captions, HDR details and markers)']
+            ).exists())
+
+    def test_a_plain_copy_of_two_programmes_names_the_loss(self):
+        with self.assertRaisesRegex(RuntimeError, '2 programmes, which are mixed into one file'):
+            self.copy(self.multi, 'mkv')
+        self.assertTrue(self.copy(self.multi, 'mkv', accepted=['2 programmes, which are mixed into one file']).exists())
+
+
+if __name__ == '__main__':
+    unittest.main()
