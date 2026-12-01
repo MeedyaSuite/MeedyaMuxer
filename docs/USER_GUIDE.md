@@ -247,7 +247,7 @@ The joined file carries the first clip's date. If that clip has no date, none is
 
 ### Space and time
 
-A join needs free space of several times the size of the chosen sections while it works. The app reads and checks the source files, so large files take a while even when the result is short. Any drive format can be used. A FAT32 drive cannot hold a file larger than 4 GB.
+A join needs free space of several times the size of the chosen sections while it works. The app reads and checks the source files, so large files take a while even when the result is short. Any drive format can be used. On exFAT and FAT32 a force-quit or a power cut at the very moment of saving can leave an empty file under the new name; delete it and save again, and an existing file is never replaced. A FAT32 drive cannot hold a file larger than 4 GB.
 
 ## Trim player
 

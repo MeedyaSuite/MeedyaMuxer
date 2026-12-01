@@ -511,13 +511,13 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
   - keep keyboard shortcuts working after typing a time (move focus back on submit);
   - read free space on a timer or when the folder changes, not on every redraw;
   - with packets that have no duration, use the frame duration so that the player and the join agree;
-  - on drives without hard links, reserve the name with a hidden temporary file in the same folder, so that a kill leaves no empty file under the real name.
+  - on drives without hard links, rename the file in without replacing where the drive allows it, so that a kill leaves no empty file under the real name. On exFAT and FAT32 that is not possible: the placeholder-then-replace last resort stays (D-086). A hidden reservation file beside the target was the other design; it is only an option, noted in #175.
 - **Accept:** the build passes; Swift fixtures for the scan ending and the shortcut focus; a Python test simulating a kill between reserving the name and moving the file in.
 - **Risk:** low to moderate.
 - **Review:** yes, R5.
 - **After:** P09.
 - **Ships alone:** yes.
-- **State (1 December 2026):** built, not reviewed (R5). Scan ending was already done (d3a7752, #114). Free space: `FreeSpaceLabel`, read off the window, every 30 s. Focus: Return in a text field gives focus back (`handle` in `TrimPlayer.swift`). Durations: `fill_missing_durations` uses the middle step, as the player does. Saving: `_rename_without_replacing` (macOS RENAME_EXCL) before the old claim-then-replace, which stays as a last resort. `./BuildApp.command` succeeded; the player was not run, so the focus change and the label are not shown to work; no Swift fixtures were written (the project has none for these views). Tests: `tests/test_publish_file.py`.
+- **State (1 December 2026):** built, not reviewed (R5). Scan ending was already done (d3a7752, #114). Free space: `FreeSpaceLabel`, read off the window, every 30 s. Focus: Return in a text field gives focus back (`handle` in `TrimPlayer.swift`). Durations: `fill_missing_durations` uses the middle step, as the player does. Saving: `_rename_without_replacing` (macOS RENAME_EXCL) before the old claim-then-replace, which stays as a last resort. On exFAT and FAT32 neither hard links nor RENAME_EXCL work (ENOTSUP), so there saving still uses the placeholder-then-replace last resort, and a force-quit or power cut between the two steps can leave an empty file under the name (Stop cannot); an existing file is never replaced (D-086, corrected after the review, #175). `./BuildApp.command` succeeded; the player was not run, so the focus change and the label are not shown to work; no Swift fixtures were written (the project has none for these views). Tests: `tests/test_publish_file.py`.
 
 **P23: regression tests and colour range** (Haiku or Sonnet)
 - **Issues:** #17, #32, #36, #46.
