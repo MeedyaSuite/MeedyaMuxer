@@ -378,8 +378,14 @@ def dovi_box(record):
     return box(dovi_box_type(record), record)
 
 
-# Build a native record from existing FFprobe Dolby Vision fields.
+# FFprobe prints the metadata compression as a word.
+COMPRESSION_CODES = {'none': 0, 'limited': 1, 'extended': 2}
+
+
+# Build a native record from existing FFprobe Dolby Vision fields. The compression may be a word or a number.
 def record_from_side_data(item):
+    given = item.get('dv_md_compression', 0)
+    item = dict(item, dv_md_compression=COMPRESSION_CODES.get(given, 0) if isinstance(given, str) else given)
     return dovi_record(
         item['dv_profile'], item['dv_level'], item.get('dv_bl_signal_compatibility_id', 0),
         rpu=bool(item.get('rpu_present_flag')), el=bool(item.get('el_present_flag')),

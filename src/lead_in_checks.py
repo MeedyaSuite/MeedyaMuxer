@@ -16,12 +16,14 @@ import os
 from pathlib import Path
 import subprocess
 
+import exact_starts
+
 # Pictures compared each side of a start with FFmpeg.
 SEAM_PICTURES = 3
 # How long before the wanted pictures FFmpeg seeks, in seconds.
 SEEK_EARLY = 1
 # Pictures compared from each hidden start with Apple's decoder.
-APPLE_PICTURES = 60
+APPLE_PICTURES = exact_starts.APPLE_PICTURES
 # How long one run of Apple's decoder may take. A run that has stalled has not finished by then (E17 h).
 APPLE_LIMIT = 60
 # A long re-compressed run takes Apple's decoder longer, so each of its pictures adds to the limit (#170 point 6).
