@@ -885,6 +885,7 @@ private enum SavedChoices {
     static let outputFolder = "outputFolder"
     static let useSourceFolder = "useSourceFolder"
     static let joinFormat = "joinFormat"
+    static let joinFolder = "joinFolder"
     static let joinUnit = "joinUnit"
 
     static var store: UserDefaults { .standard }
@@ -979,6 +980,11 @@ final class Workflow: ObservableObject {
     }
     @Published fileprivate var joinAuro: Set<UUID> = []
     @Published fileprivate var joinedFile: URL?
+    // Where joined files are saved. Nil means beside the first clip.
+    @Published fileprivate var joinFolder = UserDefaults.standard.string(forKey: SavedChoices.joinFolder)
+        .flatMap { SavedChoices.folderExists($0) ? URL(fileURLWithPath: $0, isDirectory: true) : nil } {
+        didSet { SavedChoices.store.set(joinFolder?.path, forKey: SavedChoices.joinFolder) }
+    }
     @Published fileprivate var joining = false {
         didSet { if !joining { showPendingFileSoon() } }
     }
@@ -2159,6 +2165,32 @@ final class Workflow: ObservableObject {
         enqueue([joinedFile])
     }
 
+    /// The folder the save dialog opens in.
+    var joinSaveFolder: URL? {
+        if let folder = joinFolder, SavedChoices.folderExists(folder.path) { return folder }
+        return joinSources.first?.deletingLastPathComponent()
+    }
+
+    /// Free space where the joined file would be saved. The join needs its working room there too.
+    var joinFreeSpace: String? {
+        guard let folder = joinSaveFolder,
+              let bytes = (try? FileManager.default.attributesOfFileSystem(forPath: folder.path))?[.systemFreeSize]
+                as? NSNumber else { return nil }
+        return ByteCountFormatter.string(fromByteCount: bytes.int64Value, countStyle: .file) + " free"
+    }
+
+    func chooseJoinFolder() {
+        guard !joining else { return }
+        let picker = NSOpenPanel()
+        picker.title = "Choose where to save joined files"
+        picker.canChooseDirectories = true
+        picker.canChooseFiles = false
+        picker.canCreateDirectories = true
+        picker.directoryURL = joinSaveFolder
+        guard picker.runModal() == .OK, let folder = picker.url else { return }
+        joinFolder = folder
+    }
+
     /// Choose a destination and run the verified joining worker.
     func joinClips() {
         guard !running, !inspecting, !joinList.isEmpty, joinOrderProblem == nil,
@@ -2168,8 +2200,16 @@ final class Workflow: ObservableObject {
         panel.title = "Save Joined \(format.uppercased())"
         panel.allowedContentTypes = [UTType(filenameExtension: format) ?? .data]
         panel.nameFieldStringValue = "Joined Clips.\(format)"
-        panel.directoryURL = joinSources.first?.deletingLastPathComponent()
+        panel.directoryURL = joinSaveFolder
+        // Open the full dialog, where other folders and drives can be chosen.
+        UserDefaults.standard.set(true, forKey: "NSNavPanelExpandedStateForSaveMode")
+        UserDefaults.standard.set(true, forKey: "NSNavPanelExpandedStateForSaveMode2")
+        panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let output = panel.url else { return }
+        // Remember a folder chosen in the dialog too.
+        if output.deletingLastPathComponent().standardizedFileURL != joinSaveFolder?.standardizedFileURL {
+            joinFolder = output.deletingLastPathComponent()
+        }
         let clips = joinList
         let sources = clips.map(\.url)
         let trims = clips.map { clip -> [String: String] in
@@ -3654,6 +3694,23 @@ struct MacRemuxHelperApp: App {
                 primaryWorkflowButton(Button("Join Clips…", action: workflow.joinClips))
                     .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty || workflow.joinOrderProblem != nil)
             }
+            HStack {
+                Text("Save to").font(.caption).foregroundStyle(.secondary)
+                Text(workflow.joinSaveFolder?.path ?? "The first clip's folder")
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(workflow.joinSaveFolder?.path ?? "")
+                if let free = workflow.joinFreeSpace {
+                    Text("· " + free).font(.caption).foregroundStyle(.secondary).fixedSize()
+                }
+                Spacer()
+                Button("Choose Folder…", action: workflow.chooseJoinFolder)
+                if workflow.joinFolder != nil {
+                    Button("Beside First Clip") { workflow.joinFolder = nil }
+                }
+            }
+            .disabled(workflow.joining)
             if let problem = workflow.joinOrderProblem {
                 Text(problem).font(.caption).foregroundStyle(.red)
             }

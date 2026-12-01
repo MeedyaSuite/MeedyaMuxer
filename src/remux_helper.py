@@ -9085,8 +9085,10 @@ def run_join_job(job):
                     pcm_bytes(dict(track, codec_name='pcm_s24le'), Fraction(movie['format'].get('duration') or 0))
                     for movie in movies for track in movie['streams'] if track['codec_type'] == 'audio')
             if shutil.disk_usage(scratch).free < needed:
+                free = shutil.disk_usage(scratch).free
                 raise RuntimeError(f'Not enough free space beside the destination. About {needed // 1_000_000_000 + 1} '
-                                   'GB is needed while the join is staged and checked.')
+                                   f'GB is needed while the join is staged and checked, and {free // 1_000_000_000} GB '
+                                   'is free. Choose another folder or drive under Save to, then join again.')
             staged = list(sources)
             stage_name = 'Cutting the chosen sections'
             tables = {}
