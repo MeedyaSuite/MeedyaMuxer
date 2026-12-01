@@ -5,7 +5,8 @@
 
 Sound is never cut at a join. Each sound track plays as one run, with one edit that skips the first section's
 start-up samples, and each section's pictures are placed where their own sound plays in that run. The picture
-before a join is held until then. The video's decode times are rebuilt so that every video edit has the same
+before a join is held until then, or ends early by less than its own length when the sound runs out first
+(D-063). The video's decode times are rebuilt so that every video edit has the same
 decode delay, which FFmpeg-based players need (E17 a). A sound track that runs longer than the pictures' layout
 allows gets one edit per section instead, if it is AAC (4.10.5's planner). A section may also hide lead-in
 pictures (D-040). Subtitle and chapter tracks get no edits: their sample times, and the chapter list some
@@ -396,13 +397,36 @@ def sound_positions(sections, number):
     return result
 
 
+def _sound_steps(sections, positions, k):
+    """For each sound track, how far on from section k's first picture its own sound reaches the next section's."""
+    return [(track[k + 1][1] - track[k][1]) / sections[k]['sound'][number]['rate']
+            for number, track in enumerate(positions)]
+
+
+def shown_for(sections):
+    """How long each section's pictures must be shown, from the section facts alone: until the shortest sound track
+    reaches the next section's sound, at most HOLD_LIMIT longer than the section; the last section its own length.
+    Raises ValueError when that would leave a section's last picture unshown.
+    """
+    positions = [sound_positions(sections, number) for number in range(len(sections[0]['sound']))]
+    lengths = []
+    for k, section in enumerate(sections[:-1]):
+        steps = _sound_steps(sections, positions, k)
+        length = min(min(steps), section['length'] + HOLD_LIMIT) if steps else section['length']
+        if length < section['length'] - max(section.get('last', Fraction(0)), IN_STEP):
+            raise ValueError(f'Section {k + 1} would lose its last picture')
+        lengths.append(length)
+    return lengths + [sections[-1]['length']]
+
+
 def section_starts(sections, scale):
     """Where each section's pictures start, placed where their own sound plays (4.12).
 
-    sections holds, in order, {name, length, sound}: the seconds each lasts from its first shown picture and, for
-    each sound track, {rate, packets, frame, lead, cut}. scale is the video's clock. Returns (starts, total):
-    each section's start and the length of the video, in ticks. Raises LayoutError when a sound track would have
-    a gap between two sections.
+    sections holds, in order, {name, length, last, sound}: the seconds each lasts from its first shown picture,
+    the seconds its last picture is shown and, for each sound track, {rate, packets, frame, lead, cut}. scale is
+    the video's clock. Returns (starts, total): each section's start and the length of the video, in ticks. A
+    section whose sound runs out less than one picture before its pictures do ends its last picture that much
+    early (D-063). Raises LayoutError when a sound track would have a longer gap between two sections.
     """
     tracks = len(sections[0]['sound'])
     if any(len(section['sound']) != tracks for section in sections):
@@ -412,21 +436,31 @@ def section_starts(sections, scale):
     exact = [Fraction(0)]
     for k, section in enumerate(sections[:-1]):
         length = section['length']
-        # How far on, from this section's first picture, each track's own sound reaches the next section's.
-        steps = [(positions[number][k + 1][1] - positions[number][k][1]) / section['sound'][number]['rate']
-                 for number in range(tracks)]
-        if steps and min(steps) < length - tick:
-            short = length - min(steps)
+        steps = _sound_steps(sections, positions, k)
+        short = length - min(steps) if steps else 0
+        if short > tick:
             number = steps.index(min(steps))
-            sound = section['sound'][number]
+            sound, later = section['sound'][number], sections[k + 1]['sound'][number]['lead']
             ends = Fraction(sound['packets'] * sound['frame'], sound['rate']) + sound['lead']
-            if sections[k + 1]['sound'][number]['lead'] > 0 and ends >= length - tick:
+            if later > 0 and ends >= length - tick:
                 raise LayoutError(f'the sound of {_clip_name(k + 2, sections[k + 1])} starts {_whole_ms(short)} ms '
                                   'after its pictures do')
-            raise LayoutError(f'the sound of {_clip_name(k + 1, section)} stops {_whole_ms(short)} ms before its '
-                              'pictures do')
-        step = max(length, min(min(steps), length + HOLD_LIMIT)) if steps else length
-        exact.append(exact[-1] + step)
+            # The last picture can end early only while some of its time is left, so that it is still shown.
+            last = section.get('last', Fraction(0))
+            if short > last - IN_STEP:
+                reason = f'the sound of {_clip_name(k + 1, section)} stops {_whole_ms(short)} ms before its pictures do'
+                if later > 0:
+                    # Part of the shortfall is the next section's own late start.
+                    reason = (f'the sound of {_clip_name(k + 1, section)} stops {_whole_ms(length - ends)} ms before '
+                              f'its pictures do and that of {_clip_name(k + 2, sections[k + 1])} starts '
+                              f'{_whole_ms(later)} ms after its own')
+                if last and later > 0:
+                    reason += (f', {_whole_ms(short)} ms in all, longer than the last picture before the join is '
+                               f'shown ({_whole_ms(last)} ms)')
+                elif last:
+                    reason += f', longer than its last picture is shown ({_whole_ms(last)} ms)'
+                raise LayoutError(reason)
+        exact.append(exact[-1] + (min(min(steps), length + HOLD_LIMIT) if steps else length))
     # Each start is rounded once, from the exact total, so that rounding cannot add up.
     starts = [round(time * scale) for time in exact]
     return starts, starts[-1] + round(sections[-1]['length'] * scale)
@@ -466,9 +500,13 @@ def sound_layout(sections, number, starts, total, scale):
     if codec != 'aac':
         k = next(index for index, value in enumerate(off) if abs(value) > IN_STEP)
         words, side = ('runs', 'past') if off[k] > 0 else ('stops', 'before')
-        raise LayoutError(f'the {sound_label(codec)} sound of {_clip_name(k, sections[k - 1])} {words} '
-                          f'{_whole_ms(abs(off[k]))} ms {side} its pictures, which this app cannot yet line up in '
-                          'MP4 or MOV')
+        before = sections[k - 1]
+        # The pictures may have ended early because another track's sound stops first.
+        early = off[k] > 0 and Fraction(starts[k] - starts[k - 1], scale) < before['length'] - IN_STEP
+        cause = ' (which end early because another of its sound tracks stops first)' if early else ''
+        raise LayoutError(f'the {sound_label(codec)} sound of {_clip_name(k, before)} {words} '
+                          f'{_whole_ms(abs(off[k]))} ms {side} its pictures{cause}, which this app cannot yet line '
+                          'up in MP4 or MOV')
     try:
         edits, rounding, _ = place_sound([dict(part, name=section.get('name'))
                                           for part, section in zip(parts, sections)], starts, total, scale, rate)
@@ -483,7 +521,7 @@ def sound_layout(sections, number, starts, total, scale):
 def plan_join_edits(movie, sections):
     """Plan the sound-led layout of a joined file (4.12). movie is the list of boxes in moov.
 
-    sections holds, in order, {name, pictures, lead_in, length, sound}: the number of video pictures, how many
+    sections holds, in order, {name, pictures, lead_in, length, last, sound}: the number of video pictures, how many
     at the start stay hidden, the seconds the section lasts from its first shown picture, and for each sound
     track in movie order {codec, rate, packets, frame, lead, cut}. frame is the samples one packet holds (1 for
     PCM, where packets counts samples), lead is the seconds from the first shown picture to the section's first
@@ -514,6 +552,7 @@ def plan_join_edits(movie, sections):
     if sum(section['pictures'] for section in sections) != len(times):
         raise ValueError('The file does not hold the expected number of video pictures')
     starts, total = section_starts(sections, scale)
+    # A section's hold is negative where its last picture ends early.
     durations = [later - earlier for earlier, later in zip(starts, starts[1:] + [total])]
     shown, firsts, first = [], [], 0
     for section, duration in zip(sections, durations):
@@ -903,6 +942,8 @@ def _check_shown(movie, sections, stored, presented, stream):
         if not times or abs(min(times) - start) > Fraction(1, 1000):
             late = f'{float((min(times) - start) * 1000):.1f} ms from' if times else 'nowhere near'
             raise ValueError(f'FFmpeg-based players would show section {number} {late} its planned time')
+        if number < len(sections) and max(times) >= _written_starts(movie, sections)[number]:
+            raise ValueError(f'The last picture of section {number} would not be shown before the next section')
         first += section['pictures']
 
 
@@ -910,7 +951,7 @@ def _check_sound(movie, sections):
     """Check 4: from the written tables alone, every section's sound plays where its pictures start.
 
     The pictures' starts are read from the written video tables, which must show each section for at least its own
-    length and at most HOLD_LIMIT longer.
+    length and at most HOLD_LIMIT longer, or, where its sound runs out first, for exactly the time shown_for gives.
     """
     scale = _timed(dict(movie)[b'mvhd'])[0]
     _, video, video_scale = _video(movie)
@@ -918,11 +959,17 @@ def _check_sound(movie, sections):
     # A source's times are not whole ticks of the written clock.
     near = Fraction(1, scale) + Fraction(1, video_scale)
     clock = sum((Fraction(duration, scale) for duration, _ in _edits(video)), Fraction(0))
-    for number, (section, start, end) in enumerate(zip(sections, starts, starts[1:] + [clock]), 1):
+    if any(len(section['sound']) != len(sections[0]['sound']) for section in sections):
+        raise ValueError('The written file does not hold the expected sound tracks')
+    for number, (section, wanted, start, end) in enumerate(
+            zip(sections, shown_for(sections), starts, starts[1:] + [clock]), 1):
+        # A section that ends early does so by exactly its sound's shortfall; any other is shown at least for its
+        # own length and, before a join, held at most HOLD_LIMIT longer.
         hold = end - start - section['length']
         longest = HOLD_LIMIT if number < len(sections) else 0
-        if not -near <= hold <= longest + near:
-            raise ValueError(f'Section {number} is not shown for its own length')
+        if (abs(end - start - wanted) > near if wanted < section['length'] - near
+                else not -near <= hold <= longest + near):
+            raise ValueError(f'Section {number} is not shown for the time its sound requires')
     sounds = [entry for entry in _tracks(movie) if entry[1] == b'soun']
     if any(len(section['sound']) != len(sounds) for section in sections):
         raise ValueError('The written file does not hold the expected sound tracks')

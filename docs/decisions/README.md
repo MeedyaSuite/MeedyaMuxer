@@ -105,3 +105,4 @@ machine-detectable:
 | [D-060](060-mp4-and-mov-joins-hold-the-earlier-picture.md) | 2026-12-01 | MP4 and MOV joins hold the earlier picture instead of cutting sound | in force |
 | [D-061](061-mkv-remux-picks-the-best-default-audio.md) | 2026-12-01 | An MKV to MKV remux may mark the best audio track as default | in force |
 | [D-062](062-queue-keeps-reordering-and-renaming-in-mkv.md) | 2026-12-01 | Queued MKV jobs keep reordering tracks, and renaming when switched on | in force |
+| [D-063](063-mp4-and-mov-joins-end-a-picture-early-for-short-sound.md) | 2026-12-01 | MP4 and MOV joins end the last picture early when a section's sound runs out first | in force |

@@ -8963,8 +8963,11 @@ def section_facts(movie, held):
                       'lead': track.get('source_lead', found['first'] - times[0])})
     # lead_in counts the pictures kept before the section's first shown one; its length and its sound's lead then
     # count from that picture.
-    return {'pictures': len(times), 'picture': picture, 'lead_in': movie.get('lead_in', 0),
-            'length': movie.get('source_length') or times[-1] - times[0] + picture, 'sound': sound}
+    lead_in = movie.get('lead_in', 0)
+    length = movie.get('source_length') or times[-1] - times[0] + picture
+    # How long the last picture is shown, counted as the length is from the first shown picture.
+    return {'pictures': len(times), 'picture': picture, 'lead_in': lead_in, 'length': length,
+            'last': length - (times[-1] - times[lead_in]), 'sound': sound}
 
 
 # Note an untrimmed MP4 or MOV clip's own times, before anything copies it into MKV.
@@ -9065,7 +9068,7 @@ def join_layout_sections(path, facts, sources):
     if any(len(section['sound']) != len(tracks) for section in facts):
         raise ValueError('The file does not hold the expected sound tracks')
     sections = [{'name': source.name, 'pictures': section['pictures'], 'lead_in': section.get('lead_in', 0),
-                 'length': section['length'], 'sound': []} for source, section in zip(sources, facts)]
+                 'length': section['length'], 'last': section['last'], 'sound': []} for source, section in zip(sources, facts)]
     for number, track in enumerate(tracks):
         codec = track.get('codec_name')
         for clip, (source, section) in enumerate(zip(sources, facts), 1):
@@ -9094,7 +9097,7 @@ def join_layout_sections(path, facts, sources):
 
 
 # Refuse before the export a join whose sound cannot be placed: a codec the layout cannot line up, or sound that
-# stops before its pictures do.
+# stops a picture or more before its pictures do.
 def check_join_sound(joined, facts, sources):
     try:
         # A millisecond is the coarsest clock the export gives its pictures.
@@ -9137,13 +9140,19 @@ def lay_out_join(exported, facts, sources):
         LOG.warning('The join layout could not be written and checked.', exc_info=True)
         raise sound_out_of_step(f'the new file could not be written and checked ({failed_check(error)})') from error
     progress(f'Sound and pictures are lined up and checked at the start of each of {len(sections)} section(s).')
-    # A hold shorter than a tick of the file's clock is rounding.
+    # A hold, or an early end, shorter than a tick of the file's clock is rounding.
+    tick = Fraction(1, plan['scale'])
+    early = [(number, -hold) for number, hold in enumerate(plan['holds'], 1) if hold < -tick]
+    for number, short in early:
+        progress(f'The last picture of clip {number} ({sources[number - 1].name}) ends {math.ceil(short * 1000)} ms '
+                 'early, because its sound stops that much before its pictures do. No picture is dropped, and sound '
+                 'and pictures stay in step.')
     longest = max((hold for hold in plan['holds']), default=Fraction(0))
-    if longest > Fraction(1, plan['scale']):
+    if longest > tick:
         progress('At each join the last picture of the section before stays on screen for up to '
                  f'{math.ceil(longest * 1000)} ms while its sound ends and the next section\'s sound starts. Sound '
                  'and pictures stay in step.')
-    else:
+    elif not early:
         progress('No picture is held at any join. Sound and pictures stay in step.')
     tracks = [track for track in probe(output)['streams'] if track['codec_type'] == 'audio']
     for number, overrun in plan['aligned']:

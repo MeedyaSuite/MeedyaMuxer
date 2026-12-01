@@ -29,7 +29,8 @@ def has_encoder(name):
 # AAC from FFmpeg declares 1024 samples of start-up sound; Apple's encoder declares 2112.
 SOUND = {'aac': ('-c:a', 'aac', '-b:a', '128k', '-aac_pns', '0'), 'aac_at': ('-c:a', 'aac_at', '-b:a', '128k'),
          'ac3': ('-c:a', 'ac3', '-b:a', '192k'), 'eac3': ('-c:a', 'eac3', '-b:a', '192k'),
-         'mp3': ('-c:a', 'libmp3lame', '-b:a', '128k'), 'pcm': ('-c:a', 'pcm_s16le'), 'alac': ('-c:a', 'alac')}
+         'mp3': ('-c:a', 'libmp3lame', '-b:a', '128k'), 'pcm': ('-c:a', 'pcm_s16le'), 'alac': ('-c:a', 'alac'),
+         'dts': ('-c:a', 'dca', '-strict', '-2', '-b:a', '768k')}
 
 
 # A 1 ms burst of 4 kHz every 250 ms, from 7 ms, whose level counts the bursts from 0 to 5, so that its place can
@@ -38,13 +39,14 @@ BURSTS = "(0.3+0.1*mod(floor((t+0.243)/0.25),6))*sin(2*PI*4000*t)*lt(mod(t+0.243
 
 
 def make_clip(path, kind=H264, number=0, seconds=4, sound=True, codec='aac', sound_seconds=None, bursts=False,
-              b_frames=3):
+              b_frames=3, picture_rate=None):
     """A closed-GOP clip with B-frames, a keyframe every second and mono sound. path decides the container.
 
-    codec names an entry of SOUND (noise substitution is off for FFmpeg's AAC, since it makes a decoder's output
+    picture_rate replaces the kind's own. codec names an entry of SOUND (noise substitution is off for FFmpeg's AAC, since it makes a decoder's output
     depend on what it decoded before). sound_seconds makes the sound stop before the pictures do.
     """
     rate, sound_rate = KINDS[kind]
+    rate = picture_rate or rate
     gop = round(rate)
     command = [FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
                f'testsrc2=s={WIDTH}x{HEIGHT}:r={rate}:d={seconds},hue=h={number * 67 % 360}']

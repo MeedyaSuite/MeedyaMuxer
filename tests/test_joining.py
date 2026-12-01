@@ -12,6 +12,7 @@ from collections import Counter
 from fractions import Fraction
 import io
 import json
+import math
 from pathlib import Path
 import shutil
 import struct
@@ -1034,7 +1035,7 @@ class GeneratedJoinTests(unittest.TestCase):
             with self.subTest(extension=extension), patch.object(worker, 'remux') as export:
                 reason = self.refused(clips, f'short{extension}')
                 self.assertRegex(reason, r'because the sound of clip 2 \(short-sound\.mp4\) stops 1[56]\d ms before '
-                                         r'its pictures do\.')
+                                         r'its pictures do, longer than its last picture is shown \(33 ms\)\.')
                 export.assert_not_called()
         self.assertEqual(list(self.folder.glob('.meedya-join-*')), [])
 
@@ -1467,6 +1468,31 @@ class SoundPositionTests(unittest.TestCase):
                     tracks = ('by time', 'one run') if codec == 'mp3' else ('Apple', 'by time', 'one run')
                     worst = self.check(clips, references, output, planned, media.KINDS[kind][1], trim,
                                        rounded=container == '.mkv', tracks=tracks)
+                    self.assertEqual(set(worst), set(tracks))
+
+    def test_sound_ending_before_the_last_picture_does_ends_that_picture_early(self):
+        """D-063: four seconds of sound beside 4.004 s of pictures, as at 29.97, 23.976 and 59.94 a second."""
+        cases = ((Fraction(30000, 1001), 'ac3', ('.mp4', '.mov')), (Fraction(24000, 1001), 'eac3', ('.mp4',)),
+                 (Fraction(60000, 1001), 'dts', ('.mp4',)))
+        for rate, codec, outputs in cases:
+            clips = [media.make_clip(self.folder / f'short-{codec}-{n}.mp4', media.H264, n, codec=codec,
+                                     bursts=True, picture_rate=rate) for n in range(3)]
+            count = len(media.picture_times(clips[0]))
+            for output_type in outputs:
+                with self.subTest(rate=rate, sound=codec, output=output_type):
+                    output, planned, text = self.join(clips, f'short-{codec}-end{output_type}', False)
+                    # Four seconds of sound end this long before the pictures do.
+                    short = count / rate - 4
+                    self.assertEqual(short, Fraction(4, 1000))
+                    for number in (1, 2):
+                        self.assertIn(f'The last picture of clip {number} (short-{codec}-{number - 1}.mp4) '
+                                      f'ends {math.ceil(short * 1000)} ms early', text)
+                    self.assertNotIn('stays on screen', text)
+                    for hold in planned['holds']:
+                        self.assertAlmostEqual(float(hold), -float(short), delta=2 / planned['scale'])
+                    tracks = ('Apple', 'by time', 'one run') if codec != 'dts' else ('by time', 'one run')
+                    worst = self.check(clips, clips, output, planned, 48000, False, tracks=tracks,
+                                       sections=[(0, count)] * 3)
                     self.assertEqual(set(worst), set(tracks))
 
     def test_a_join_made_by_ffmpeg_is_in_step_too(self):

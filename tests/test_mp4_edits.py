@@ -173,6 +173,52 @@ class SectionStartTests(unittest.TestCase):
                                     r'the sound of clip 2 \(b.mp4\) starts 29 ms after its pictures do'):
             mp4_edits.section_starts([section(part(), name='a.mp4'), section(part(lead=1920))], SCALE)
 
+    def short(self, packets, last=Fraction(1001, 30000), **options):
+        """AC-3 sections of 120 pictures at 29.97 a second, which last 4.004 s."""
+        return dict(section(part(packets, 0, codec='ac3', frame=1536), length=Fraction(120 * 1001, 30000)),
+                    last=last, **options)
+
+    def test_sound_a_few_milliseconds_short_ends_the_last_picture_early(self):
+        # D-063: 125 AC-3 frames last 4 s. Each section's pictures last exactly that, so nothing drifts.
+        sections = [self.short(125) for _ in range(4)]
+        starts, total = mp4_edits.section_starts(sections, 30000)
+        self.assertEqual((starts, total), ([0, 120000, 240000, 360000], 480120))
+        self.assertEqual(mp4_edits.shown_for(sections), [4, 4, 4, Fraction(120 * 1001, 30000)])
+        self.assertTrue(mp4_edits.sound_layout(sections, 0, starts, total, 30000)['runs'])
+        # The coarse clock of the check before the export agrees.
+        self.assertEqual(mp4_edits.section_starts(sections, 1000)[0], [0, 4000, 8000, 12000])
+
+    def test_a_picture_or_more_short_is_still_refused(self):
+        # 124 frames end 36 ms early, and the picture lasts 33 ms.
+        sections = [self.short(124, name='a.mp4'), self.short(125, name='b.mp4')]
+        with self.assertRaisesRegex(mp4_edits.LayoutError, r'the sound of clip 1 \(a.mp4\) stops 36 ms before its '
+                                    r'pictures do, longer than its last picture is shown \(33 ms\)'):
+            mp4_edits.section_starts(sections, 30000)
+        with self.assertRaisesRegex(ValueError, 'Section 1 would lose its last picture'):
+            mp4_edits.shown_for(sections)
+        # A shortfall of exactly the last picture would drop it.
+        with self.assertRaises(mp4_edits.LayoutError):
+            mp4_edits.section_starts([self.short(125, last=Fraction(4, 1000)), self.short(125)], 30000)
+
+    def test_a_shortfall_with_two_causes_names_both(self):
+        first = self.short(124, name='a.mp4')
+        later = self.short(125, name='b.mp4')
+        later['sound'][0]['lead'] = Fraction(10, 1000)
+        with self.assertRaisesRegex(mp4_edits.LayoutError, r'the sound of clip 1 \(a.mp4\) stops 36 ms before its '
+                                    r'pictures do and that of clip 2 \(b.mp4\) starts 10 ms after its own, 46 ms in '
+                                    r'all'):
+            mp4_edits.section_starts([first, later], 30000)
+
+    def test_a_longer_track_beside_a_short_one_is_refused_with_the_real_cause(self):
+        sections = [self.short(125, name=f'{n}.mp4') for n in range(2)]
+        for item in sections:
+            item['sound'].append(part(126, 0, codec='eac3', frame=1536))
+        starts, total = mp4_edits.section_starts(sections, 30000)
+        with self.assertRaisesRegex(mp4_edits.LayoutError, r'the E-AC-3 sound of clip 1 \(0.mp4\) runs 32 ms past '
+                                    r'its pictures \(which end early because another of its sound tracks stops '
+                                    r'first\)'):
+            mp4_edits.sound_layout(sections, 1, starts, total, 30000)
+
     def test_pictures_follow_the_shorter_of_two_tracks(self):
         ac3 = part(125, 0, codec='ac3', frame=1536)
         aac = part(189)
@@ -266,8 +312,28 @@ class RunningSoundCheckTests(unittest.TestCase):
         # Pictures moved without the sound: section 2 shown 200 ticks early.
         self.check('out of step', video=[(64312, 0), (64512, 64512), (64000, 129024)])
         # Section 2 shown before section 1 has ended, then section 1 held longer than allowed.
-        self.check('not shown for its own length', video=[(63000, 0), (66024, 64512), (64000, 129024)])
-        self.check('not shown for its own length', video=[(64000, 0), (2000, 0), (63024, 64512), (64000, 129024)])
+        self.check('not shown for the time its sound requires', video=[(63000, 0), (66024, 64512), (64000, 129024)])
+        self.check('not shown for the time its sound requires',
+                   video=[(64000, 0), (2000, 0), (63024, 64512), (64000, 129024)])
+
+
+class ShortenedSectionCheckTests(unittest.TestCase):
+    """Check 4 expects a section whose sound runs out first to be shown for exactly that long (D-063)."""
+
+    def test_only_the_exact_shortened_time_passes(self):
+        # 125 AC-3 packets last 4 s; the pictures last 4.025 s, the last of them for 65 ms.
+        parts = [part(125, 0, codec='ac3', frame=1536) for _ in range(2)]
+        sections = [dict(section(item, length=Fraction(161, 40)), last=Fraction(65, 1000)) for item in parts]
+        starts, total = mp4_edits.section_starts(sections, SCALE)
+        self.assertEqual(starts, [0, 64000])
+        sound = mp4_edits.sound_layout(sections, 0, starts, total, SCALE)['edits']
+        pictures = [(99, 640), (1, 640), (99, 640), (1, 1040)]
+        mp4_edits._check_sound(movie_of(parts, [(total, 0)], sound, [(250, 1536)], pictures), sections)
+        # Kept for its full length, section 1 would put the sound of section 2 early.
+        for first in (64400, 64200, 63800):
+            with self.subTest(first=first), self.assertRaisesRegex(ValueError, 'not shown for the time its sound'):
+                movie = movie_of(parts, [(first, 0), (64400, 64000)], sound, [(250, 1536)], pictures)
+                mp4_edits._check_sound(movie, sections)
 
 
 class AlignedSoundCheckTests(unittest.TestCase):

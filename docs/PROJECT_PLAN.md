@@ -477,6 +477,10 @@ Built 1 December 2026, not reviewed, version unchanged (D-055). An AC-3 join int
 
 Built 1 December 2026, not reviewed, version unchanged. Replaces the aligned sound edits, the plain-export fallback and the AC-3 drift rule described in the two sections above and below. Sound is not cut at joins; each section's pictures start where its own sound plays and the picture before is held (at most 0.1 s); video decode times are rebuilt to one decode delay; MP3, E-AC-3, DTS and PCM are accepted; a failed check publishes nothing. Measured on generated clips: pictures and sound within 0.35 ms in AVFoundation, FFmpeg by timestamps and FFmpeg as one run, except a longer second AAC track (notice J). Differences from the design and limits: exact-starts 4.12, "As built". Not done: playback, QuickTime Player, VLC, IINA, real recordings, review.
 
+### Sound that ends just before the pictures (#142, D-063)
+
+Built 1 December 2026, not reviewed, version unchanged. A section whose sound runs out less than one picture before its pictures ends its last picture that much early, instead of refusing the join. Measured on generated clips (AC-3 at 29.97, E-AC-3 at 23.976, DTS at 59.94 pictures a second, three whole clips): pictures at the planned times and sound within 2 samples in AVFoundation (not measured for DTS) and within 1 ms in FFmpeg by timestamps and as one run. Whole PCM clips still stop at export (#118). Not done: playback, real recordings, review.
+
 ### One edit per section in MP4 and MOV joins (#45, step 2a-ii)
 
 [Late start #45](https://github.com/MeedyaSuite/MacRemuxHelper/issues/45) · [Design](plans/exact-starts.md) 4.10.5 · Decision D-053 · open: [#111](https://github.com/MeedyaSuite/MacRemuxHelper/issues/111), [#112](https://github.com/MeedyaSuite/MacRemuxHelper/issues/112), [#113](https://github.com/MeedyaSuite/MacRemuxHelper/issues/113)
