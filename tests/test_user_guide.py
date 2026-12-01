@@ -25,6 +25,11 @@ class UserGuideTests(unittest.TestCase):
             self.assertFalse(line.startswith(('|', '```', '>', '    ', '  - ', '####')), line)
             self.assertNotRegex(line, r'\]\(')
 
+    def test_joining_explains_starts_and_sound(self):
+        joining = GUIDE.split('\n## Joining\n', 1)[1].split('\n## ', 1)[0]
+        for heading in ('Starting a section on any frame', 'Sound at join points'):
+            self.assertIn(f'\n### {heading}\n', joining)
+
     def test_build_copies_the_guide(self):
         self.assertIn('docs/USER_GUIDE.md', (ROOT / 'BuildApp.command').read_text(encoding='utf-8'))
 

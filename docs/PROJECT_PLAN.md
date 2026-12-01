@@ -493,7 +493,7 @@ Built 1 December 2026, not reviewed, version unchanged. Everything from cutting 
 
 [Design](plans/exact-starts.md) 4.5, 4.12 and "As built (P08)"
 
-Built 1 December 2026, not reviewed, version unchanged. A section of an MP4 or MOV join, one clip alone included, starts on the chosen frame where its H.264 or HEVC video has no B-frames: the pictures from the keyframe before are copied and hidden, and its sound is cut at the chosen picture. FFmpeg and, in the built app, Apple's decoder check the pictures where such sections start; a join that fails is made again from the keyframes. Video with B-frames starts at the keyframe because Apple's reader stalled on some such joins, HEVC as well as H.264 (#147). Measured on generated 320x180 clips (H.264 and HEVC, MP4 and MOV, lead-ins in one or all sections, rotated and mirrored copies, chapters and subtitles; HEVC with an open group of pictures and B-frames chosen by the test, FFmpeg readings only): the shown pictures are the chosen source pictures, and sound is within 0.03 ms (0.34 ms from Matroska sources). Also open: #148, #149. Not done: playback, QuickTime Player, VLC, IINA, real recordings, large files, review.
+Built 1 December 2026, not reviewed, version unchanged. The trim player shows how each start will begin by its own copy of the rules, and the Joining tab shows the join check's note under each clip. A section of an MP4 or MOV join, one clip alone included, starts on the chosen frame where its H.264 or HEVC video has no B-frames: the pictures from the keyframe before are copied and hidden, and its sound is cut at the chosen picture. FFmpeg and, in the built app, Apple's decoder check the pictures where such sections start; a join that fails is made again from the keyframes. Video with B-frames starts at the keyframe because Apple's reader stalled on some such joins, HEVC as well as H.264 (#147). Measured on generated 320x180 clips (H.264 and HEVC, MP4 and MOV, lead-ins in one or all sections, rotated and mirrored copies, chapters and subtitles; HEVC with an open group of pictures and B-frames chosen by the test, FFmpeg readings only): the shown pictures are the chosen source pictures, and sound is within 0.03 ms (0.34 ms from Matroska sources). Also open: #148, #149. Not done: playback, QuickTime Player, VLC, IINA, real recordings, large files, review.
 
 ### Sound that ends just before the pictures (#142, D-064)
 
@@ -760,7 +760,7 @@ Distinguish removing Dolby Vision from removing HDR10+ in per-track options, bat
 
 ## In-app guide (v0.19.0)
 
-`docs/USER_GUIDE.md` is copied into the app and shown in its own window: Help menu (⌘?) and a question-mark button that opens the topic for the current tab, with search ([#66](https://github.com/MeedyaSuite/MacRemuxHelper/issues/66), D-039). Tests check that each tab has a topic and that the guide uses only formatting the window can show. The window was checked by an offscreen render. Open: use in the running app, independent review, and updating the guide when exact starts land.
+`docs/USER_GUIDE.md` is copied into the app and shown in its own window: Help menu (⌘?) and a question-mark button that opens the topic for the current tab, with search ([#66](https://github.com/MeedyaSuite/MacRemuxHelper/issues/66), D-039). Tests check that each tab has a topic and that the guide uses only formatting the window can show. The window was checked by an offscreen render. Open: use in the running app, and independent review.
 
 ## Review fixes (v0.19.1)
 

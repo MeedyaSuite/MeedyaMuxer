@@ -252,6 +252,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Ships alone:** with P09, which supplies the texts.
 
 **P09: trim player, join check and guide for exact starts**
+- **State (1 December 2026):** built, not reviewed (R3). The player's rules and the worker's are compared by a test, on the method table and on generated clips; the player was rendered offscreen and not clicked. The notes under the clip rows appear when a join compares the clips, and were not rendered. No per-section choice of method (P11c).
 - **Issues:** #65, #66.
 - **Files:** `src/TrimPlayer.swift`, `src/MacRemuxHelperApp.swift`, `docs/USER_GUIDE.md` (new topic "Starting a section on any frame", and "Sound at join points" under Joining), `tests/test_user_guide.py`.
 - **Do:** exact-starts 4.6, and the notice texts of section 2.

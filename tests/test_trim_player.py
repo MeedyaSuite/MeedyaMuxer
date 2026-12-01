@@ -5,16 +5,26 @@
 
 Skipped without swiftc, FFmpeg and ffprobe. The sound in the clips is silence.
 """
+from fractions import Fraction
+import json
 import os
 from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import exact_starts as rules
+import media_fixtures as media
+import remux_helper as worker
+from test_exact_starts import EXACT_START_CASES, PACKETS
+
 FFMPEG = shutil.which('ffmpeg')
 
 
@@ -61,6 +71,78 @@ class TrimPlayerProcessTests(unittest.TestCase):
         for pid in left:
             os.kill(int(pid), signal.SIGKILL)
         self.assertEqual((left, lines['QUIT'].split()), ([], []))
+
+
+@unittest.skipUnless(FFMPEG and shutil.which('ffprobe') and shutil.which('swiftc'),
+                     'swiftc, ffmpeg and ffprobe are needed')
+class TrimPlayerStartTests(unittest.TestCase):
+    """The trim player says how a section will start by its own copy of the worker's rules."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name).resolve()
+        cls.program = cls.folder / 'start-method-check'
+        subprocess.run(['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
+                        str(ROOT / 'src/TrimPlayer.swift'), str(ROOT / 'tests/start_method_check.swift'),
+                        '-o', str(cls.program)], check=True, capture_output=True, timeout=300)
+
+    def player(self, mode, cases):
+        listed = self.folder / f'{mode}.json'
+        listed.write_text(json.dumps(cases), encoding='utf-8')
+        result = subprocess.run([str(self.program), mode, str(listed)], capture_output=True, text=True, timeout=180)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return [tuple(line.split('\t', 1)) for line in result.stdout.splitlines()]
+
+    def worker_says(self, choice):
+        if choice is None or choice['method'] == 'copy':
+            return 'copy', ''
+        method = f'lead-in {choice["frames"]}' if choice['method'] == 'lead-in' else choice['method']
+        return method, choice['message']
+
+    def test_every_row_the_player_can_see_matches_the_worker(self):
+        # Track pairing and the tools present are the worker's to know. No row's outcome as built depends on them
+        # in a way the player shows, so those rows are left to the worker.
+        seen = [row for row in EXACT_START_CASES if not {'reordered', 'encoder', 'appender'} & set(row[3])]
+        # And two starts beyond the table: sound the join cannot line up, and a frame after the last keyframe.
+        extra = [('hevc', 'yuv420p', '.mp4', {}, 17, 'alac'), ('hevc', 'yuv420p', '.mkv', {}, 37, None),
+                 ('h264', 'yuv420p', '.mp4', {}, 21, None)]
+        cases = [(*row[:4], 17, None) for row in seen] + extra
+        rows, wanted = [], []
+        for codec, pixels, extension, flags, frame, sound in cases:
+            rows.append({'codec': codec, 'pixels': pixels, 'output': extension[1:], 'frame': frame,
+                         'bFrames': 'has_b_frames' in flags, 'fieldOrder': flags.get('field_order'),
+                         'dolby': 'dolby' in flags, 'sound': sound})
+            video = {'codec_name': codec, 'pix_fmt': pixels,
+                     **{key: value for key, value in flags.items() if key != 'dolby'}}
+            obstacle = f'its {sound.upper()} sound cannot be lined up around hidden pictures' if sound else None
+            wanted.append(self.worker_says(rules.as_built(rules.choose_start_method(
+                video, extension, PACKETS, Fraction(frame - 1, 25), None, dolby=flags.get('dolby'),
+                obstacle=obstacle))))
+        for row, found, expected in zip(rows, self.player('table', rows), wanted, strict=True):
+            with self.subTest(**row):
+                self.assertEqual(found, expected)
+
+    @unittest.skipUnless(media.has_encoder('libx264') and media.has_encoder('libx265'), 'needs x264 and x265')
+    def test_generated_clips_are_read_the_same_way_by_both(self):
+        clips = [media.make_clip(self.folder / 'hevc-plain.mp4', media.HEVC, 0, b_frames=0),
+                 media.make_clip(self.folder / 'hevc-reordered.mp4', media.HEVC, 1),
+                 media.make_clip(self.folder / 'h264-plain.mov', media.H264, 2, b_frames=0),
+                 media.make_clip(self.folder / 'h264-reordered.mkv', media.H264, 3),
+                 media.make_clip(self.folder / 'flac-sound.mkv', media.H264, 4, b_frames=0, codec='alac')]
+        cases, wanted = [], []
+        for clip in clips:
+            movie = worker.join_probe(clip)
+            for extension in ('.mp4', '.mkv'):
+                cases.append([str(clip), '1.459', extension[1:]])
+                choice = worker.join_start_choices([clip], [movie], [(Fraction('1.459'), None)], extension, False)[0]
+                wanted.append(self.worker_says(choice))
+        found = self.player('clips', cases)
+        for case, got, expected in zip(cases, found, wanted, strict=True):
+            with self.subTest(clip=Path(case[0]).name, output=case[2]):
+                self.assertEqual(got, expected)
+        self.assertEqual({method.split()[0] for method, _ in found}, {'lead-in', 'keyframe'})
 
 
 if __name__ == '__main__':

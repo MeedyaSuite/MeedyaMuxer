@@ -370,8 +370,19 @@ private struct JoinCheck: Decodable {
     let options: [Option]
     let pairing: Pairing?
     let askSpeakers: Bool?
+    /// What one clip's chosen start will do. The join reads the whole video and has the last word.
+    struct Start: Decodable {
+        let clip: Int
+        let frame: Int?
+        let method: String?
+        let frames: Int?
+        let extraBytes: Int64?
+        let message: String
+    }
+
     let notices: [String]?
     let information: [String]?
+    let starts: [Start]?
 }
 
 /// One radio button per audio choice, with an action button that names the selected one.
@@ -968,14 +979,23 @@ final class Workflow: ObservableObject {
         }
     }
     @Published fileprivate var joinFormat = SavedChoices.choice(SavedChoices.joinFormat, from: ["mkv", "mp4", "mov"]) {
-        didSet { SavedChoices.store.set(joinFormat, forKey: SavedChoices.joinFormat) }
+        didSet {
+            SavedChoices.store.set(joinFormat, forKey: SavedChoices.joinFormat)
+            joinStartNotes = [:]
+        }
     }
-    @Published fileprivate var joinList: [JoinClip] = []
+    // What the last comparison said about where each clip's chosen start falls.
+    @Published fileprivate var joinStartNotes: [UUID: String] = [:]
+    @Published fileprivate var joinList: [JoinClip] = [] {
+        didSet { joinStartNotes = [:] }
+    }
     fileprivate var joinSources: [URL] { joinList.map(\.url) }
     @Published fileprivate var joinSelection: UUID?
     // The clip open in the trim player.
     @Published fileprivate var trimming: TrimTarget?
-    @Published fileprivate var joinRanges: [UUID: JoinRange] = [:]
+    @Published fileprivate var joinRanges: [UUID: JoinRange] = [:] {
+        didSet { if joinRanges != oldValue { joinStartNotes = [:] } }
+    }
     @Published fileprivate var joinUnit = SavedChoices.choice(SavedChoices.joinUnit, from: ["time", "frames"]) {
         didSet { SavedChoices.store.set(joinUnit, forKey: SavedChoices.joinUnit) }
     }
@@ -2260,6 +2280,10 @@ final class Workflow: ObservableObject {
             }
             joinInformation = check.information ?? []
             for line in joinInformation { transcript.append(line + "\n") }
+            for start in check.starts ?? [] where clips.indices.contains(start.clip) && !start.message.isEmpty {
+                joinStartNotes[clips[start.clip].id] = start.message
+                transcript.append("\(clips[start.clip].url.lastPathComponent): \(start.message)\n")
+            }
             if !check.ready && check.options.isEmpty {
                 transcript.append("These clips cannot be joined:\n" + check.differences.joined(separator: "\n") + "\n")
                 return stopJoin("These clips cannot be joined. See the Run Log.")
@@ -3612,6 +3636,10 @@ struct MacRemuxHelperApp: App {
                             Text(clip.deletingLastPathComponent().path)
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 .truncationMode(.middle)
+                            if let note = workflow.joinStartNotes[entry.id] {
+                                Text(note).font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         Spacer()
                         Button {
@@ -3650,6 +3678,7 @@ struct MacRemuxHelperApp: App {
             .sheet(item: $workflow.trimming) { target in
                 TrimPlayerView(
                     clips: workflow.joinList, selected: target.id, unit: workflow.joinUnit,
+                    destinationExtension: workflow.joinFormat,
                     values: { clip in
                         let range = workflow.joinRanges[clip] ?? JoinRange()
                         return (range.start, range.end)
@@ -3698,7 +3727,9 @@ struct MacRemuxHelperApp: App {
             Text("Blank uses the very start and very end of a clip. "
                  + (workflow.joinUnit == "frames" ? "Frames count from 1, and the end frame is included. "
                                                   : "Enter seconds, mm:ss or hh:mm:ss, to the millisecond. ")
-                 + "Video is never re-encoded: a start moves back to a keyframe, and an end is exact where the video allows. "
+                 + "Video is never re-encoded. In MP4 and MOV most starts between keyframes are exact, with the "
+                 + "pictures before them hidden; otherwise a start moves back to a keyframe. An end is exact where the "
+                 + "video allows. "
                  + "Drag clips to change their order.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {

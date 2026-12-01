@@ -70,6 +70,72 @@ final class HelperGroup: @unchecked Sendable {
     deinit { end() }
 }
 
+/// What the choice of how a section starts depends on, as far as the player can read it.
+struct VideoFacts {
+    var codec = ""
+    var pixelFormat = ""
+    var fieldOrder: String?
+    /// FFmpeg says the video has B-frames.
+    var hasBFrames = false
+    var dolbyVision = false
+    /// The first sound a join cannot line up around hidden pictures, by the name the app gives it.
+    var unlinedSound: String?
+
+    /// Sound whose packets an MP4 or MOV join can place (src/remux_helper.py, can_line_up).
+    static func unlined(_ codec: String) -> String? {
+        if ["aac", "mp3", "mp2", "ac3", "eac3", "dts"].contains(codec) || codec.hasPrefix("pcm_") { return nil }
+        return ["truehd": "TrueHD", "opus": "Opus"][codec] ?? codec.uppercased().replacingOccurrences(of: "_", with: " ")
+    }
+}
+
+extension VideoFacts {
+    /// Read from FFprobe's description of a clip's streams.
+    init(streams json: String) {
+        self.init()
+        struct Described: Decodable {
+            struct Stream: Decodable {
+                struct Side: Decodable { let side_data_type: String? }
+                let codec_type: String?
+                let codec_name: String?
+                let pix_fmt: String?
+                let field_order: String?
+                let has_b_frames: Int?
+                let disposition: [String: Int]?
+                let side_data_list: [Side]?
+            }
+            let streams: [Stream]
+        }
+        guard let found = try? JSONDecoder().decode(Described.self, from: Data(json.utf8)) else { return }
+        if let video = found.streams.first(where: {
+            $0.codec_type == "video" && $0.disposition?["attached_pic"] != 1
+        }) {
+            codec = video.codec_name ?? ""
+            pixelFormat = video.pix_fmt ?? ""
+            fieldOrder = video.field_order
+            hasBFrames = (video.has_b_frames ?? 0) > 0
+            dolbyVision = video.side_data_list?.contains { $0.side_data_type == "DOVI configuration record" } ?? false
+        }
+        unlinedSound = found.streams.filter { $0.codec_type == "audio" }
+            .compactMap { VideoFacts.unlined($0.codec_name ?? "") }.first
+    }
+}
+
+/// How a section from a chosen start will begin. Frame numbers in the messages count from 1.
+enum StartMethod: Equatable {
+    /// On the chosen picture, which is a keyframe.
+    case copy
+    /// On the chosen picture, with this many pictures before it kept and hidden.
+    case leadIn(Int, String)
+    /// Earlier, at the keyframe before, and why.
+    case keyframe(String)
+
+    /// Whether pictures before the chosen one are kept in the file and hidden.
+    var hidesPictures: Bool {
+        if case .leadIn = self { return true }
+        return false
+    }
+}
+
 /// Every picture of a clip's video, in the order shown, and the cuts a join would really make.
 struct ClipTimeline {
     struct Picture {
@@ -88,6 +154,7 @@ struct ClipTimeline {
     private let storedOrder: [Picture]
     /// What FFmpeg counts seek positions from.
     let fileStart: Double
+    var video = VideoFacts()
 
     var origin: Double { pictures.first?.time ?? 0 }
     var count: Int { pictures.count }
@@ -150,6 +217,84 @@ struct ClipTimeline {
         return length
     }
 
+    /// Whether a picture is stored before one that is shown earlier, or FFmpeg says the video has B-frames.
+    var reordersPictures: Bool {
+        video.hasBFrames || zip(storedOrder, storedOrder.dropFirst()).contains { $1.time < $0.time }
+    }
+
+    /// How a section starting at a time will begin: a copy of the rules in src/exact_starts.py, for showing before
+    /// the join. The join reads more of the file than this and has the last word.
+    func startMethod(start: Double?, destinationExtension: String) -> StartMethod {
+        guard let start, start > 0, !pictures.isEmpty else { return .copy }
+        let at = origin + start + 0.001
+        let wanted = pictures.lastIndex { $0.time <= at } ?? 0
+        if pictures[wanted].key { return .copy }
+        let first = pictures.lastIndex { $0.key && $0.time <= at } ?? pictures.firstIndex { $0.key } ?? 0
+        let early = wanted - first
+        if early <= 0 { return .copy }
+        let frame = wanted + 1
+        let starts = "it starts \(early) frame(s) early, at keyframe \(first + 1)."
+        let quickTime = ["mp4", "mov"].contains(destinationExtension.lowercased())
+        let known = ["h264", "hevc"].contains(video.codec)
+        let heldBack = known && reordersPictures
+        let advice = known && !video.dolbyVision && !heldBack && video.unlinedSound == nil
+            ? " Choose MP4 or MOV for an exact start." : ""
+        let notKeyframe = "Frame \(frame) is not a keyframe."
+        let otherCodec = "\(notKeyframe) Exact starts are available for H.264 and HEVC video, so this section starts "
+            + "\(early) frame(s) early, at keyframe \(first + 1)."
+        if video.dolbyVision {
+            return .keyframe("\(notKeyframe) Exact starts for Dolby Vision video wait for a fix to how Dolby Vision "
+                             + "clips are joined (#74), so \(starts)")
+        }
+        if quickTime {
+            if heldBack {
+                let kind = video.codec == "h264" ? "H.264" : "HEVC"
+                return .keyframe("\(notKeyframe) Exact starts for \(kind) video with B-frames in MP4 or MOV are not yet "
+                                 + "confirmed to play smoothly in Apple's players, so this section starts "
+                                 + "\(early) frame(s) early, at keyframe \(first + 1).")
+            }
+            guard known else { return .keyframe(otherCodec) }
+            if let sound = video.unlinedSound {
+                return .keyframe("\(notKeyframe) An exact start is not available because its \(sound) sound cannot "
+                                 + "be lined up around hidden pictures, so \(starts)")
+            }
+            return .leadIn(early, "\(notKeyframe) The join keeps the \(early) frame(s) before it hidden, so this "
+                           + "section starts exactly at frame \(frame). Nothing is re-encoded. That was exact in "
+                           + "Apple's players and in tests with FFmpeg, which players such as IINA are built on. VLC "
+                           + "may show a frame or two of the hidden part where the section starts.")
+        }
+        let plain = "Frame \(frame) is not a keyframe, so this section starts \(early) frame(s) early, at keyframe "
+            + "\(first + 1). Exact starts in MKV are not available yet.\(advice)"
+        if video.codec == "hevc" {
+            let reason: String?
+            if !["yuv420p", "yuv420p10le"].contains(video.pixelFormat) {
+                if video.pixelFormat.contains("422") || video.pixelFormat.contains("444") {
+                    reason = "uses 4:2:2 or 4:4:4 colour"
+                } else if video.pixelFormat.replacingOccurrences(of: "yuv420p", with: "").contains("12") {
+                    reason = "is 12-bit"
+                } else {
+                    reason = "uses the picture format \(video.pixelFormat.isEmpty ? "that cannot be identified" : video.pixelFormat)"
+                }
+            } else if let order = video.fieldOrder, !["progressive", "unknown"].contains(order) {
+                reason = "is interlaced"
+            } else if nextKeyframe(after: wanted) == nil {
+                reason = "ends before its next keyframe"
+            } else {
+                reason = nil
+            }
+            if let reason {
+                return .keyframe("Frame \(frame) is not a keyframe, and this video \(reason), so it cannot be started "
+                                 + "exactly in MKV yet: \(starts)\(advice)")
+            }
+            return .keyframe(plain)
+        }
+        if video.codec == "h264" {
+            return .keyframe("\(notKeyframe) An exact H.264 start in MKV would need a kind of H.264 that common "
+                             + "players decode wrongly, so \(starts)\(advice)")
+        }
+        return .keyframe(otherCodec)
+    }
+
     /// The first keyframe after a frame, if there is one.
     func nextKeyframe(after frame: Int) -> Int? {
         (frame + 1..<max(count, frame + 1)).first { pictures[$0].key }
@@ -182,13 +327,19 @@ struct ClipTimeline {
             stored.append((time, fields["duration_time"].flatMap { Double($0) } ?? 0, fields["flags"]?.contains("K") ?? false))
         }
         guard !stored.isEmpty else { throw TrimError("This clip has no video pictures to show.") }
+        let streams = try output(ffprobe, ["-v", "error", "-show_entries",
+                                           "stream=codec_type,codec_name,pix_fmt,field_order,has_b_frames:"
+                                           + "stream_disposition=attached_pic:stream_side_data=side_data_type",
+                                           "-of", "json", source.path], in: helpers)
         // Some containers record no durations. The usual spacing stands in.
         let times = stored.map(\.0).sorted()
         let steps = zip(times.dropFirst(), times).map { $0 - $1 }.sorted()
         let usual = steps.isEmpty ? 0.04 : steps[steps.count / 2]
-        return ClipTimeline(stored: stored.map { ($0.0, $0.1 > 0 ? $0.1 : usual, $0.2) },
-                            fileStart: Double(start.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0,
-                            hidden: hidden)
+        var timeline = ClipTimeline(stored: stored.map { ($0.0, $0.1 > 0 ? $0.1 : usual, $0.2) },
+                                    fileStart: Double(start.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0,
+                                    hidden: hidden)
+        timeline.video = VideoFacts(streams: streams)
+        return timeline
     }
 
     private static func output(_ tool: URL, _ arguments: [String], in helpers: HelperGroup) throws -> String {
@@ -562,6 +713,8 @@ struct TrimPlayerView: View {
     @State var selected: UUID
     /// "time" or "frames", matching the Joining tab.
     let unit: String
+    /// The kind of file the join will write: "mkv", "mp4" or "mov".
+    let destinationExtension: String
     let values: (UUID) -> (start: String, end: String)
     let apply: (UUID, String?, String?) -> Void
     let done: () -> Void
@@ -685,20 +838,30 @@ struct TrimPlayerView: View {
     /// What the join will really keep, as frames and times, with a way to make an inexact start exact.
     @ViewBuilder
     private func cutSummary(_ timeline: ClipTimeline, start: Double?, end: Double?) -> some View {
-        let from = timeline.cutStart(start), to = timeline.cutEnd(end, start: start)
+        let method = timeline.startMethod(start: start, destinationExtension: destinationExtension)
+        // The same allowance as startMethod's, for the difference between a typed time and a picture's own.
+        let wanted = start.map { timeline.frame(atOrBefore: $0 + 0.0005) } ?? 0
+        // A section that hides the pictures before its start is seen from the chosen picture.
+        let hides = method.hidesPictures
+        let from = hides ? timeline.time(of: wanted) : timeline.cutStart(start)
+        let to = timeline.cutEnd(end, start: start)
         let first = timeline.frame(atOrBefore: from), last = timeline.frame(atOrBefore: to - 0.001)
-        let wanted = start.map { timeline.frame(atOrBefore: $0) } ?? 0
         let wantedLast = end.map { timeline.frame(atOrBefore: $0 - 0.001) } ?? timeline.count - 1
         Text("The join will keep frames \(first + 1) to \(last + 1) (\(ClipTimeline.label(from)) to "
              + "\(ClipTimeline.label(to))).")
             .monospacedDigit()
+        if case .leadIn(_, let message) = method {
+            Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
         if first == wanted && last == wantedLast {
-            Text("Exactly the frames you chose, without re-encoding.").font(.caption).foregroundStyle(.secondary)
+            if !hides {
+                Text("Exactly the frames you chose, without re-encoding.").font(.caption).foregroundStyle(.secondary)
+            }
         } else {
-            if first != wanted {
+            if first != wanted, case .keyframe(let message) = method {
                 HStack {
-                    Text("A section can only start on a keyframe, so it starts \(wanted - first) frame(s) early.")
-                        .font(.caption).foregroundStyle(.orange)
+                    Text(message).font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let next = timeline.nextKeyframe(after: wanted) {
                         Button("Start at Frame \(next + 1) Instead") {
                             apply(selected, unit == "frames" ? String(next + 1)

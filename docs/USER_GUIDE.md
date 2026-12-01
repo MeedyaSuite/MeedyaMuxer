@@ -89,19 +89,29 @@ The Run Log shows what was joined and the result of the checks. **Add Output to 
 
 Choose **Time** or **Frame**. A blank box means the very start or the very end. Times can be seconds, minutes and seconds, or hours, minutes and seconds, to the millisecond. Frames count from 1 and the end frame is included.
 
-- A **start** on a keyframe is copied as it is. In **MP4** and **MOV**, a start between keyframes is exact for some video: see **Starting on a frame between keyframes** below. Otherwise the start moves back to the nearest keyframe, and the app says how many frames early the section then starts.
+- A **start** on a keyframe is copied as it is. In **MP4** and **MOV**, a start between keyframes is exact for some video: see **Starting a section on any frame** below. Otherwise the start moves back to the nearest keyframe, and the app says how many frames early the section then starts.
 - An **end** is exact where the video allows. Where the video stores pictures out of order, it moves a few frames later.
 
 The trim player and the Run Log show what will really be kept. A section cannot be cut through a subtitle that is on screen. Some clips cannot be trimmed at all, and the Run Log explains why.
 
-### Starting on a frame between keyframes
+### Starting a section on any frame
 
-In an **MP4** or **MOV** join, including a single trimmed clip, the app can start a section exactly on the frame you chose. It copies the section from the keyframe before, and tells players to skip the pictures before your frame (a hidden lead-in). Nothing is re-encoded.
+A copied section normally has to begin on a keyframe, a picture stored complete. A start on a keyframe is copied as it is. For a start between keyframes, what happens depends on the output and the video.
+
+In an **MP4** or **MOV** join, including a single trimmed clip, the app can start exactly on the frame you chose. It copies the section from the keyframe before, and tells players to skip the pictures before your frame (a hidden lead-in). Nothing is re-encoded, and the file holds those few extra pictures.
 
 - This is done for H.264 and HEVC video **without B-frames** (pictures stored out of the order they are shown). Much camera and film video has B-frames. Such a section starts at the keyframe before, because Apple's video reader was seen to stall on some hidden starts in it.
-- A section also starts at the keyframe when the join converts sound or adds a silent track to that clip, when the clip's sound cannot be lined up (such as ALAC, FLAC, Opus or Dolby TrueHD), and for Dolby Vision video. **MKV** joins start at the keyframe.
-- The app checks the pictures where each such section starts, with FFmpeg and with Apple's own video reader. If the join with hidden pictures fails or fails a check, the app makes it again with those sections starting at their keyframes, and says so.
-- Players that ignore this kind of instruction show the hidden pictures. Apple's players, and FFmpeg-based players such as IINA, were exact in tests of how they read the file; none was watched playing. VLC may show a frame or two of the hidden part where the section starts. Seeking in an FFmpeg-based player to the very end of the section before may jump to the next section.
+- A section also starts at the keyframe when the join converts sound or adds a silent track to that clip, when the clip's sound cannot be lined up (such as ALAC, FLAC, Opus or Dolby TrueHD), and for Dolby Vision video. Other video formats start at the keyframe too.
+
+An **MKV** join starts at the keyframe before. An MKV cannot hide pictures this way. For H.264, the other way to start exactly would need a kind of H.264 that common players decode wrongly. For HEVC it is planned but not available yet. Where MP4 or MOV would start the section exactly, the app says so.
+
+**Where you see what will happen.** The trim player says it under the picture, and offers the next keyframe where your start cannot be exact. When you click **Join Clips…**, a note under each clip with a start says what the join expects to do. The join reads more of the file than these previews and has the last word: the Run Log says how each section starts.
+
+**Checks.** The app checks the pictures where each exact start falls, with FFmpeg and with Apple's own video reader. If a join with hidden pictures fails or fails a check, the app makes it again with those sections starting at their keyframes, and says so. These checks look at a short stretch and cannot rule out every fault in a player.
+
+**Players.** Apple's video reader and FFmpeg, which players such as IINA are built on, gave exactly the chosen pictures in tests; no player was watched. VLC may show a frame or two of the hidden part where the section starts. Players and televisions that ignore this instruction show the hidden pictures. Seeking in an FFmpeg-based player to the very end of the section before may jump to the next section. If a file must play on a television, start on keyframes.
+
+**Space.** A join with hidden pictures needs room for one more copy of the output while it works.
 
 ### Using a file more than once
 
@@ -160,7 +170,7 @@ Open it with the scissors beside a clip, or select a clip and press **Command-T*
 - **O**: set the end here
 - **Escape**: close
 
-Under the picture the player says which frames will be kept. If your start is not a keyframe, it offers to start at the next one instead. The arrows at the top move between clips.
+Under the picture the player says which frames will be kept, for the output chosen on the Joining tab, and how the section will start: see **Starting a section on any frame** under Joining. Where your start cannot be exact, it offers to start at the next keyframe instead. The arrows at the top move between clips.
 
 The preview shows HDR video without converting its colours, so it can look dull. This does not affect the saved file.
 

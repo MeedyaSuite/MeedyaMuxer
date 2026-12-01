@@ -855,7 +855,8 @@ Lead-ins are on for MP4 and MOV (D-065). Where the build differs from the design
 6. **No lead-in** where the join converts sound, adds a silent track to the clip, or the clip has sound the layout cannot place (notice L, new; #149), or where HEVC carries Dolby Vision units in its first ten seconds (notice F).
 7. **A single trimmed section** with a lead-in is placed by the layout writer, with any sound it can place, not only AAC.
 8. **Chapters:** the chapter under way at the chosen picture is written from the section's keyframe, and the layout moves every time in the hidden stretch to the section's start.
-9. **Notice texts:** "Choose MP4 or MOV for an exact start" is added to MKV notices only where MP4 or MOV would start that section exactly. MKV HEVC starts say that exact starts in MKV are not available yet.
+9. **The trim player (4.6, P09)** has no `recompress` case, since joins make none: its `StartMethod` is copy, lead-in or keyframe. It cannot see track pairing, or Dolby Vision that only the video data shows; the join check and the join report those.
+10. **Notice texts:** "Choose MP4 or MOV for an exact start" is added to MKV notices only where MP4 or MOV would start that section exactly. MKV HEVC starts say that exact starts in MKV are not available yet.
 
 ---
 
