@@ -538,11 +538,11 @@ def plain_export_lags(path, sections):
 
     Returns, for each sound track, the seconds for each section, read from the file's own tables with the sound
     counted as one run. sections holds {pictures, lead_in, sound}, and for each sound track {packets, lead,
-    frame, rate}: frame is the samples in one AAC packet, or None for other sound.
+    frame, rate}: frame is the samples in one packet of AAC or AC-3, or None for other sound.
 
-    Only AAC can be counted. A join of several sections of other sound is refused here: its stored sample
-    durations stretch over the gaps at the join points, which AVFoundation and one-run players do not wait for,
-    so adding them up reports a join as in step when it is not.
+    Only sound whose packets are known to hold a set number of samples can be counted. A join of several sections
+    of other sound is refused here: stored sample durations stretch over the gaps at the join points, which
+    AVFoundation and one-run players do not wait for, so adding them up reports a join as in step when it is not.
     """
     with open(path, 'rb') as file:
         _, _, movie = library.mp4_movie_index(file)
@@ -569,7 +569,7 @@ def plain_export_lags(path, sections):
         parts = [section['sound'][number] for section in sections]
         if len(parts) > 1:
             if any(not part.get('frame') for part in parts):
-                raise ValueError('Only the drift of AAC sound can be measured')
+                raise ValueError('Only the drift of AAC and AC-3 sound can be measured')
             if sum(count for count, _ in _runs(_table(boxes)[b'stts'])) != sum(part['packets'] for part in parts):
                 raise ValueError('The file does not hold the expected number of sound packets')
         before, lags = Fraction(0), []
@@ -581,9 +581,14 @@ def plain_export_lags(path, sections):
     return result
 
 
-def plain_export_drift(path, sections):
-    """The farthest, in seconds, that any section's sound is from its pictures in a file without join edits."""
-    return max((abs(lag) for track in plain_export_lags(path, sections) for lag in track), default=Fraction(0))
+def farthest_played(lags, early):
+    """The farthest, in seconds, that any section's sound may play from its pictures.
+
+    lags is what plain_export_lags returns. early holds, for each sound track, how much earlier than those
+    figures some players play it. Both readings count, and the farther one decides.
+    """
+    return max((abs(lag - shift) for track, ahead in zip(lags, early) for lag in track
+                for shift in (Fraction(0), ahead)), default=Fraction(0))
 
 
 def typical_sample(path, number):

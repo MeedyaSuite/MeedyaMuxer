@@ -28,7 +28,7 @@ def has_encoder(name):
 
 # AAC from FFmpeg declares 1024 samples of start-up sound; Apple's encoder declares 2112.
 SOUND = {'aac': ('-c:a', 'aac', '-b:a', '128k', '-aac_pns', '0'), 'aac_at': ('-c:a', 'aac_at', '-b:a', '128k'),
-         'ac3': ('-c:a', 'ac3', '-b:a', '192k')}
+         'ac3': ('-c:a', 'ac3', '-b:a', '192k'), 'eac3': ('-c:a', 'eac3', '-b:a', '192k')}
 
 
 def make_clip(path, kind=H264, number=0, seconds=4, sound=True, codec='aac', sound_seconds=None):

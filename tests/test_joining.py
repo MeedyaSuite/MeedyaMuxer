@@ -930,25 +930,43 @@ class GeneratedJoinTests(unittest.TestCase):
     def ac3_clips(self):
         return [media.make_clip(self.folder / f'ac3-{n}.mp4', media.H264, n, codec='ac3') for n in range(4)]
 
-    def test_ac3_is_not_edited_and_a_join_that_cannot_be_measured_is_refused(self):
+    def test_ac3_is_not_edited_and_is_published_only_within_half_a_picture(self):
         clips = self.ac3_clips()
         with patch.object(worker.mp4_edits, 'write_join_edits') as writes:
-            for name, chosen, trims in (('ac3-whole.mp4', clips, None),
-                                        ('ac3-trim.mp4', clips[:3], [{'start': '1', 'end': '3'}] * 3)):
-                reason = self.refused(chosen, name, trims)
-                self.assertIn('because only AAC sound can be lined up, and this file has AC-3 sound. It failed: only '
-                              'the drift of AAC sound can be measured.', reason)
+            for extension in ('.mp4', '.mov'):
+                output, text = self.join(clips, f'ac3-whole{extension}')
+                self.assertRegex(text, r'Sound at each join point is within [12] ms\. Apple players play AC-3 sound '
+                                       r'about 5 ms early, in the source clips too\.')
+            # Three trimmed sections run 48 ms out by the end.
+            reason = self.refused(clips[:3], 'ac3-trim.mp4', [{'start': '1', 'end': '3'}] * 3)
+            self.assertIn('up to 55 ms out of step', reason)
+            self.assertIn('because only AAC sound can be lined up, and this file has AC-3 sound. That counts the '
+                          '5 ms by which Apple players play AC-3 sound early.', reason)
+            # 12.7 ms by the file's own tables, which is under half a picture, but 18 ms as Apple plays it.
+            reason = self.refused(clips[:3], 'ac3-edge.mp4', [{'start': '0', 'end': '2.5'}] * 3)
+            self.assertIn('up to 20 ms out of step', reason)
             # One section has no join point, so nothing has to be added up.
             output, text = self.join(clips[:1], 'ac3-one.mp4')
-            self.assertRegex(text, r'Sound at each join point is within \d+ ms\.|up to \d+ ms out of step')
+            self.assertRegex(text, r'Sound at each join point is within \d+ ms\.')
+            self.assertNotIn('Apple players play', text)
             self.assertEqual(media.picture_hashes(output), media.picture_hashes(clips[0]))
             writes.assert_not_called()
 
-    # Test 8 of the design wants whole AC-3 clips published. Its rule for measuring them gives wrong results for
-    # trimmed AC-3 (it adds up stored durations), so no rule is built for them yet.
-    @unittest.expectedFailure
-    def test_whole_ac3_clips_publish_the_plain_export(self):
-        self.join(self.ac3_clips(), 'ac3-wanted.mp4')
+    def test_other_sound_across_a_join_point_is_still_refused(self):
+        clips = [media.make_clip(self.folder / f'eac3-{n}.mp4', media.H264, n, codec='eac3') for n in range(2)]
+        reason = self.refused(clips, 'eac3.mp4')
+        self.assertIn('because only AAC sound can be lined up, and this file has E-AC-3 sound. It failed: only the '
+                      'drift of AAC and AC-3 sound can be measured.', reason)
+
+    def test_ac3_packets_must_each_hold_one_frame(self):
+        clip = self.ac3_clips()[0]
+        track = worker.probe(clip)['streams'][1]
+        self.assertEqual(worker.ac3_frame_length(clip, track), 1536)
+        for told in ('stream|nb_read_packets=2\nframe|nb_samples=1536\n',
+                     'frame|nb_samples=1536\nframe|nb_samples=256\nstream|nb_read_packets=2\n', ''):
+            with self.subTest(told=told), patch.object(worker, 'run', return_value=told), \
+                    self.assertRaisesRegex(ValueError, 'do not each hold 1536 samples'):
+                worker.ac3_frame_length(clip, track)
 
     def test_messages_in_the_videos_own_packets_are_kept(self):
         clips = []
@@ -1150,6 +1168,72 @@ class SoundPositionTests(unittest.TestCase):
             lags = media.sound_lags(source, samples, rate, starts, sections)
             worst.append(max(abs(lag) * rate / 1000 for row in lags for _, lag, _ in row))
         return worst[0], worst[1], rate
+
+    def test_published_ac3_joins_are_within_half_a_picture_in_apple_and_ffmpeg(self):
+        """Measured on what each decodes, for whole and trimmed joins; the rest must be refused (#121)."""
+        for kind in (media.H264, media.HEVC):
+            clips = self.clips('.mp4', kind, 'ac3')
+            for name, end, chosen, published in (('whole', None, clips, True), ('shorter', '2.5', clips[:2], True),
+                                                 ('trimmed', '3', clips[:3], False)):
+                if kind == media.HEVC and name == 'shorter':
+                    continue
+                with self.subTest(kind=kind, name=name):
+                    trims = name != 'whole' and [{'start': '0' if name == 'shorter' else '1', 'end': end}] * len(chosen)
+                    self.check_ac3(kind, chosen, trims, published, f'ac3-{kind}-{name}.mp4')
+
+    def check_ac3(self, kind, clips, trims, published, name):
+        rate = media.KINDS[kind][1]
+        seen = {}
+        real = worker.keep_plain_export
+
+        def keep(exported, facts, reason):
+            copy = self.folder / f'plain-{name}'
+            shutil.copyfile(exported, copy)
+            seen.update(facts=facts, plain=copy, farthest=worker.plain_join_measure(exported, facts)[1])
+            return real(exported, facts, reason)
+
+        job = {'sources': list(map(str, clips)), 'destination': str(self.folder / name)}
+        if trims:
+            job['trims'] = trims
+        with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
+                patch.object(worker, 'close_run_log'), patch.object(worker, 'keep_plain_export', keep), \
+                patch('sys.stdout', new_callable=io.StringIO):
+            try:
+                worker.run_join_job(job)
+                made = True
+            except SystemExit:
+                made = False
+        self.assertEqual(made, published)
+        self.assertEqual(Path(job['destination']).exists(), published)
+        pictures, apple = apple_check.decode(seen['plain'], rate)
+        pictures = pictures[len(pictures) - sum(section['pictures'] for section in seen['facts']):]
+        starts, source, total = [], [], 0
+        for number, (clip, section) in enumerate(zip(clips, seen['facts'])):
+            table = worker.read_clip_packets(clip)
+            shown = sorted(packet['pts'] for packet in table[0])
+            first = 0
+            if trims:
+                _, begin, _ = worker.plan_clip_trim(table, 0, Fraction(trims[number]['start']),
+                                                    Fraction(trims[number]['end']), quicktime=True,
+                                                    first_section=not number)
+                first = shown.index(begin + shown[0])
+            starts.append(pictures[total][0])
+            total += section['pictures']
+            source.append((media.timed_sound(clip, rate), round(shown[first] * rate)))
+        # Within the search window of the matcher, which a refused join may leave.
+        places = (0.03, 0.5, 1.0) if published else (0.5,)
+        worst = {}
+        for label, samples in (('Apple', apple), ('FFmpeg', media.timed_sound(seen['plain'], rate))):
+            checked = starts if published or label == 'FFmpeg' else starts[:3]
+            rows = media.sound_lags(source, samples, rate, checked, places)
+            worst[label] = max(abs(lag) for row in rows for _, lag, _ in row)
+        limit = float(min(section['picture'] for section in seen['facts']) * 500)
+        if published:
+            for label, measured in worst.items():
+                self.assertLessEqual(measured, float(seen['farthest'] * 1000) + 0.05, f'{label}: {worst}')
+                self.assertLessEqual(measured, limit, f'{label}: {worst}')
+        else:
+            self.assertGreater(worst['Apple'], limit, str(worst))
 
     def cases(self):
         for kind in (media.H264, media.HEVC):

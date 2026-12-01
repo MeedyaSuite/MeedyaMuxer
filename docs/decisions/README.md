@@ -96,4 +96,5 @@ machine-detectable:
 | [D-051](051-detect-auro-3d-automatically.md) | 2026-12-01 | Auro-3D is detected automatically, with a manual override | in force |
 | [D-052](052-auro-3d-is-marked-per-track.md) | 2026-12-01 | Auro-3D is shown and overridden per audio track | in force |
 | [D-053](053-sound-at-join-points-in-mp4-and-mov.md) | 2026-12-01 | Sound at join points in MP4 and MOV | superseded by D-054 |
-| [D-054](054-aligned-sound-edits-in-mp4-and-mov-joins.md) | 2026-12-01 | Aligned sound edits in MP4 and MOV joins | in force |
+| [D-054](054-aligned-sound-edits-in-mp4-and-mov-joins.md) | 2026-12-01 | Aligned sound edits in MP4 and MOV joins | superseded by D-055 |
+| [D-055](055-ac3-drift-at-join-points.md) | 2026-12-01 | Sound at join points in MP4 and MOV, AC-3 measured | in force |

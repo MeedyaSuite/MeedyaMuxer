@@ -651,7 +651,9 @@ What this does (E16 f): Apple places every section's sound to within 0.05 ms, FF
 
 Publish the plain export with notice H when the drift is at most half the shortest picture duration, and stop with notice I otherwise; both name the reason. When the drift is 2 ms or less, log it instead of showing notice H ("Sound at each join point is within N ms."). Section sizes: for AAC, `packets × frame` as above; for other sound, the sum of the section's sample durations in the plain export's own `stts` (MKV rounds each time to the millisecond, but the sums telescope, so a section's total is right to about 1 ms). Validated on AAC and AC-3 (E16 e).
 
-**Wrong as written for sound other than AAC (found while building P04b, #121).** The stored durations stretch over the gap at each join point, so their sum reports trimmed AC-3 sections as in step (0 ms) where AVFoundation and one-run decoding put them 24 and 48 ms early. E16 e had counted AC-3 as packets × 1536. As built, drift is measured only for AAC, and a join of two or more sections with other sound is refused.
+**Wrong as written for sound other than AAC (found while building P04b, #121).** The stored durations stretch over the gap at each join point, so their sum reports trimmed AC-3 sections as in step (0 ms) where AVFoundation and one-run decoding put them 24 and 48 ms early. E16 e had counted AC-3 as packets × 1536. As first built, drift was measured only for AAC, and a join of two or more sections with other sound was refused.
+
+**AC-3 since measured (D-055, #121).** A section's size is `packets × 1536`, after decoding the track and finding exactly 1536 samples in every packet. The sound is saved only when `max(|d_k|, |d_k − 256 / rate|) + 1 ms` is at most half a picture, because AVFoundation plays AC-3 256 samples earlier than the tables say (measured at 32, 44.1 and 48 kHz). Other sound is still refused.
 
 **What the user is told.**
 

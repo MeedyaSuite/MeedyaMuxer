@@ -459,6 +459,10 @@ Built 1 December 2026, not reviewed, version unchanged (D-054, exact-starts 4.10
 
 Measured on generated clips (H.264 30 fps + 48 kHz, HEVC 23.976 fps + 44.1 kHz; FFmpeg and Apple AAC; four whole clips and three sections cut at 1 to 3 s), at five places in each section: from MP4 sources into MP4 and MOV, AVFoundation within 0 to 2 samples and FFmpeg by timestamps within 1 sample, all pictures identical, except whole HEVC with Apple AAC at up to 3 samples. From FFmpeg-written MKV sources into MP4, within 0.48 ms of the source's own millisecond times. MKV outputs within 1.6 ms by timestamps. A clip whose sound stops 0.2 s early is refused by name. Open: sound other than AAC with two or more sections is refused (#121, #115); #122, #123; text and chapter re-timing (P05). Not done: playback, QuickTime Player, VLC, IINA, real recordings, review.
 
+### AC-3 sound at join points (#121)
+
+Built 1 December 2026, not reviewed, version unchanged (D-055). An AC-3 join into MP4 or MOV is measured as packets of 1536 samples, and saved only when the drift is within half a picture both as FFmpeg and as AVFoundation (256 samples earlier) play it, with 1 ms to spare. Measured on generated clips (H.264 and HEVC; 32, 44.1 and 48 kHz; mono and 5.1; MP4 and MKV sources; MP4 and MOV outputs; whole and trimmed): every saved file decoded within half a picture in AVFoundation and in FFmpeg following timestamps, within the figure the app worked out; trimmed joins running 18 to 53 ms out in AVFoundation were refused. FFmpeg decoding to raw sound, which drops an opening empty edit, reads one saved join 25 ms early throughout, the same in its first section. E-AC-3 and other formats stay refused (#115). Not done: playback, real recordings, review.
+
 ### One edit per section in MP4 and MOV joins (#45, step 2a-ii)
 
 [Late start #45](https://github.com/MeedyaSuite/MacRemuxHelper/issues/45) · [Design](plans/exact-starts.md) 4.10.5 · Decision D-053 · open: [#111](https://github.com/MeedyaSuite/MacRemuxHelper/issues/111), [#112](https://github.com/MeedyaSuite/MacRemuxHelper/issues/112), [#113](https://github.com/MeedyaSuite/MacRemuxHelper/issues/113)

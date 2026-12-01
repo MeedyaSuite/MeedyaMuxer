@@ -8822,6 +8822,33 @@ def sound_frame_length(path, track):
     raise ValueError(f'its {sound_name(track)} sound cannot be lined up')
 
 
+# One AC-3 sync frame, which is one packet, always holds this many samples.
+AC3_FRAME = 1536
+# Apple's frameworks play AC-3 this many samples earlier than FFmpeg does, in a source file as in a join
+# (measured at 32, 44.1 and 48 kHz). The figure read from a join's tables then agreed with what was measured to
+# within this margin.
+AC3_APPLE_EARLY = 256
+AC3_MARGIN = Fraction(1, 1000)
+
+
+# How many samples one packet of an AC-3 track holds. Raise unless every packet decodes to exactly that.
+def ac3_frame_length(path, track):
+    # With skip_manual the decoder shows whole frames, rather than cutting the start-up samples off the first.
+    text = run(tool('ffprobe'), '-v', 'error', '-flags2', '+skip_manual', '-select_streams', str(track['index']),
+               '-count_packets',
+               '-show_entries', 'stream=nb_read_packets:frame=nb_samples', '-of', 'compact', str(path))
+    samples, packets = [], None
+    for line in text.splitlines():
+        section, _, rest = line.partition('|')
+        if section == 'frame':
+            samples.append(packet_fields(rest).get('nb_samples'))
+        elif section == 'stream':
+            packets = packet_fields(rest).get('nb_read_packets')
+    if not samples or str(len(samples)) != packets or set(samples) != {str(AC3_FRAME)}:
+        raise ValueError(f'its AC-3 sound packets do not each hold {AC3_FRAME} samples')
+    return AC3_FRAME
+
+
 def sound_name(track):
     codec = str(track.get('codec_name'))
     return {'ac3': 'AC-3', 'eac3': 'E-AC-3', 'truehd': 'TrueHD', 'opus': 'Opus'}.get(
@@ -8849,16 +8876,34 @@ def join_edit_sections(exported, facts, sources):
 
 # How far out of step, in seconds, the sound of the plain export is, read from that file's own tables.
 def plain_join_drift(exported, facts):
+    return plain_join_measure(exported, facts)[0]
+
+
+# Returns that drift; the farthest any section's sound is expected to play from its pictures; and how much earlier
+# Apple's frameworks play this file's sound than the tables say. The last two matter only across the join points of
+# AC-3 sound, and are otherwise the drift and nothing.
+def plain_join_measure(exported, facts):
     tracks = [track for track in probe(exported)['streams'] if track['codec_type'] == 'audio']
     if any(len(section['sound']) != len(tracks) for section in facts):
         raise ValueError('the file does not hold the expected sound tracks')
     sections = [dict(section, sound=[dict(sound) for sound in section['sound']]) for section in facts]
+    early, margin = [], Fraction(0)
     for number, track in enumerate(tracks):
-        # AAC counts as one run of whole frames. Nothing else can be measured across a join point yet.
-        frame = sound_frame_length(exported, track) if track.get('codec_name') == 'aac' else None
+        # AAC and AC-3 count as one run of whole packets. Nothing else can be measured across a join point, and a
+        # single section has no join point to count across.
+        counted = {'aac': sound_frame_length, 'ac3': ac3_frame_length}.get(track.get('codec_name'))
+        joined = len(facts) > 1
+        frame = counted(exported, track) if counted and joined else None
         for section in sections:
             section['sound'][number]['frame'] = frame
-    return mp4_edits.plain_export_drift(exported, sections)
+        ahead = track.get('codec_name') == 'ac3' and joined
+        early.append(Fraction(AC3_APPLE_EARLY, sections[0]['sound'][number]['rate']) if ahead else Fraction(0))
+        if ahead:
+            margin = AC3_MARGIN
+    lags = mp4_edits.plain_export_lags(exported, sections)
+    drift = max((abs(lag) for track in lags for lag in track), default=Fraction(0))
+    farthest = max(drift, mp4_edits.farthest_played(lags, early) + margin)
+    return drift, farthest, max(early, default=Fraction(0))
 
 
 # Keep the plain export, without edits, only when its sound stays within half a picture.
@@ -8866,23 +8911,28 @@ def keep_plain_export(exported, facts, reason):
     container = exported.suffix[1:].upper()
     refusal = 'Choose MKV, which keeps it in step. Nothing was saved.'
     try:
-        drift = plain_join_drift(exported, facts)
+        drift, farthest, early = plain_join_measure(exported, facts)
     except (ValueError, RuntimeError, OSError, KeyError, IndexError, StopIteration, struct.error,
             subprocess.CalledProcessError) as error:
         LOG.warning('The sound position of the plain export could not be measured.', exc_info=True)
         measured = str(error).rstrip('.')
         raise ValueError(f'Joining into MP4 or MOV could not check that the sound stays in step. A check was needed '
                          f'because {reason}. It failed: {measured[:1].lower() + measured[1:]}. {refusal}') from error
-    late = max(math.ceil(drift * 1000), 1)
-    if drift > min(section['picture'] for section in facts) / 2:
+    late = max(math.ceil(farthest * 1000), 1)
+    apple = (f' That counts the {round(early * 1000)} ms by which Apple players play AC-3 sound early.'
+             if early else '')
+    if farthest > min(section['picture'] for section in facts) / 2:
         raise ValueError(f'Joining into MP4 or MOV would leave the sound up to {late} ms out of step by the end, '
-                         f'because {reason}. {refusal}')
+                         f'because {reason}.{apple} {refusal}')
     if drift <= Fraction(2, 1000):
-        LOG.info('The plain export is kept (%s): measured drift %.3f ms.', reason, float(drift * 1000))
-        progress(f'Sound at each join point is within {late} ms.')
+        LOG.info('The plain export is kept (%s): measured drift %.3f ms, farthest %.3f ms.', reason,
+                 float(drift * 1000), float(farthest * 1000))
+        also = (f' Apple players play AC-3 sound about {round(early * 1000)} ms early, in the source clips too.'
+                if early else '')
+        progress(f'Sound at each join point is within {max(math.ceil(drift * 1000), 1)} ms.{also}')
     else:
         progress(f'The sound could not be lined up exactly at each join in this {container} ({reason}). It may be '
-                 f'up to {late} ms out of step by the end, which is less than half a frame.')
+                 f'up to {late} ms out of step by the end, which is less than half a frame.{apple}')
     return exported
 
 
