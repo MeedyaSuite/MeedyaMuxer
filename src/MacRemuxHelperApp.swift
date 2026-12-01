@@ -1075,6 +1075,35 @@ private enum CatalogNeed {
 }
 
 /// Coordinates the native queues, file selection, worker processes and results on the main actor.
+/// Free space where the joined file would be saved (the join needs its working room there too). It is read away from
+/// the window, when the folder changes and then every half minute, so a slow or disconnected network folder cannot
+/// stall a redraw (#68).
+private struct FreeSpaceLabel: View {
+    let folder: URL?
+    @State private var text: String?
+
+    var body: some View {
+        Group {
+            if let text { Text("· " + text).font(.caption).foregroundStyle(.secondary).fixedSize() }
+        }
+        .task(id: folder) {
+            text = nil
+            while !Task.isCancelled {
+                let path = folder?.path
+                text = await Task.detached(priority: .utility) { Self.read(path) }.value
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+            }
+        }
+    }
+
+    private nonisolated static func read(_ path: String?) -> String? {
+        guard let path,
+              let bytes = (try? FileManager.default.attributesOfFileSystem(forPath: path))?[.systemFreeSize]
+                as? NSNumber else { return nil }
+        return ByteCountFormatter.string(fromByteCount: bytes.int64Value, countStyle: .file) + " free"
+    }
+}
+
 @MainActor
 final class Workflow: ObservableObject {
     static let shared = Workflow()
@@ -2520,14 +2549,6 @@ final class Workflow: ObservableObject {
     var joinSaveFolder: URL? {
         if let folder = joinFolder, SavedChoices.folderExists(folder.path) { return folder }
         return joinSources.first?.deletingLastPathComponent()
-    }
-
-    /// Free space where the joined file would be saved. The join needs its working room there too.
-    var joinFreeSpace: String? {
-        guard let folder = joinSaveFolder,
-              let bytes = (try? FileManager.default.attributesOfFileSystem(forPath: folder.path))?[.systemFreeSize]
-                as? NSNumber else { return nil }
-        return ByteCountFormatter.string(fromByteCount: bytes.int64Value, countStyle: .file) + " free"
     }
 
     func chooseJoinFolder() {
@@ -4167,9 +4188,7 @@ struct MacRemuxHelperApp: App {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(workflow.joinSaveFolder?.path ?? "")
-                if let free = workflow.joinFreeSpace {
-                    Text("· " + free).font(.caption).foregroundStyle(.secondary).fixedSize()
-                }
+                FreeSpaceLabel(folder: workflow.joinSaveFolder)
                 Spacer()
                 Button("Choose Folder…", action: workflow.chooseJoinFolder)
                 if workflow.joinFolder != nil {

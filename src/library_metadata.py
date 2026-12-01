@@ -2175,13 +2175,40 @@ def publish_file(staged, destination):
     except OSError as error:
         if error.errno not in NO_HARD_LINKS:
             raise
-    # Claim the name first: this fails if anything is there. Then move the finished file over the claim.
+    # No hard links here. Move the file in so that the name is never claimed empty first: macOS can rename without
+    # replacing anything (RENAME_EXCL), so a kill leaves either the finished file or nothing at the name (#68).
+    if _rename_without_replacing(staged, destination):
+        return
+    # Last resort, for a drive that cannot do even that: claim the name, then move the finished file over the claim.
+    # A kill in between can leave an empty file at the name, which the drive gives no way to avoid.
     os.close(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
     try:
         os.replace(staged, destination)
     except BaseException:
         os.unlink(destination)
         raise
+
+
+RENAME_EXCL = 0x00000004
+
+
+# Rename a file to a name that must not exist yet, in one step. True when done; False when this drive or system
+# cannot do it (then the caller claims the name another way). Raises FileExistsError when the name is taken.
+def _rename_without_replacing(staged, destination):
+    try:
+        import ctypes
+        function = ctypes.CDLL(None, use_errno=True).renamex_np
+    except (OSError, AttributeError):
+        return False
+    function.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    if function(os.fsencode(staged), os.fsencode(destination), RENAME_EXCL) == 0:
+        return True
+    code = ctypes.get_errno()
+    if code == errno.EEXIST:
+        raise FileExistsError(code, os.strerror(code), str(destination))
+    if code in NO_HARD_LINKS | {errno.EINVAL}:
+        return False
+    raise OSError(code, os.strerror(code), str(destination))
 
 
 # Keep a second copy of a file that stays where it is, on any kind of drive.

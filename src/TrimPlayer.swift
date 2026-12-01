@@ -860,6 +860,13 @@ struct TrimPlayerView: View {
     }
 
     private func handle(_ event: NSEvent) -> Bool {
+        // After a time is typed and sent with Return, focus goes back to the window so that the player's own keys work
+        // again at once (#68). The field still receives the Return that applies the time.
+        if let window = host.window, event.window === window, NSApp.modalWindow == nil,
+           window.firstResponder is NSTextView, event.keyCode == 36 || event.keyCode == 76 {
+            DispatchQueue.main.async { window.makeFirstResponder(nil) }
+            return false
+        }
         // Keys meant for another window, an alert or a text field are left alone.
         guard let window = host.window, event.window === window, NSApp.modalWindow == nil,
               !(window.firstResponder is NSTextView) else { return false }

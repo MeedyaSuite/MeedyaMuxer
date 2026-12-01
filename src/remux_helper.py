@@ -8340,7 +8340,23 @@ def read_clip_packets(path):
             'size': int(packet.get('size', 0))})
 
     scan_join_packets(path, record)
+    fill_missing_durations(packets, [track['index'] for track in probe(path)['streams'] if is_motion_video(track)])
     return packets
+
+
+# Some containers record no duration for a picture. The trim player then uses the usual spacing between pictures
+# (the middle step of the sorted times), so the join does the same and both agree on where a cut falls (P22, #68).
+def fill_missing_durations(packets, video_indices):
+    for index in video_indices:
+        table = packets.get(index) or []
+        if not any(packet['duration'] <= 0 for packet in table):
+            continue
+        times = sorted(packet['pts'] for packet in table)
+        steps = sorted(later - earlier for earlier, later in zip(times, times[1:]))
+        usual = steps[len(steps) // 2] if steps else Fraction(4, 100)
+        for packet in table:
+            if packet['duration'] <= 0:
+                packet['duration'] = usual
 
 
 # Confirm a staged clip holds exactly the chosen source packets with unchanged relative timing.
