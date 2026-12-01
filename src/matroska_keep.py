@@ -434,7 +434,37 @@ def _same_setup(original, copy):
             and normalized_hevc_configuration(old) == normalized_hevc_configuration(new))
 
 
-def _track_losses(before, after, tracks, left_out, additions):
+def _unpacked(source, written, before, after, tracks):
+    """Source tracks whose stored compression the copy dropped with every frame still the same.
+
+    Returns {source position: the steps that undo the compression} and the names of tracks whose frames differ.
+    """
+    originals, copies = mkv.tracks(before), mkv.tracks(after)
+    if len(copies) != len(tracks):
+        return {}, set()
+    found = {}
+    for copy, plan in zip(copies, tracks):
+        if plan.kind != 'copy' or mkv.get(copy, 'ContentEncodings') is not None:
+            continue
+        if steps := mkv.compression(originals[plan.source]):
+            found[plan.source] = steps, mkv.get(originals[plan.source], 'TrackNumber'), mkv.get(copy, 'TrackNumber')
+    if not found:
+        return {}, set()
+    try:
+        old = mkv.frame_digests(source, {number: steps for steps, number, _ in found.values()})
+        new = mkv.frame_digests(written, {number: [] for _, _, number in found.values()})
+        kept = {}
+        for position, (steps, first, second) in found.items():
+            if old[first] == new[second]:
+                # Setup data stored compressed is compared unpacked too.
+                setup = mkv.get(originals[position], 'CodecPrivate')
+                kept[position] = steps, None if setup is None else mkv.uncompressed(setup, steps, mkv.SETUP)
+    except ValueError:
+        return {}, set()
+    return kept, {f'the packet data of track {position + 1}' for position in found if position not in kept}
+
+
+def _track_losses(before, after, tracks, left_out, additions, unpacked):
     originals, copies = mkv.tracks(before), mkv.tracks(after)
     names = set()
     if len(copies) != len(tracks):
@@ -454,6 +484,10 @@ def _track_losses(before, after, tracks, left_out, additions):
             if value is not None:
                 expected.append((identity, value))
 
+        if plan.kind == 'copy' and plan.source in unpacked:
+            # Compression removed with the same frames loses nothing.
+            replace('ContentEncodings', None)
+            replace('CodecPrivate', unpacked[plan.source][1])
         for disposition, value in plan.flags.items():
             if disposition in FLAGS:
                 replace(FLAGS[disposition][0], int(value))
@@ -614,7 +648,9 @@ def differences(source, written, tracks=None, *, left_out=(), renamed=None, info
     names = _info_losses(before, after, set(info_changes))
     old_blocks = mkv.blocks(source) if check_blocks else {}
     additions = {number for number, held in old_blocks.items() if any(item[0] == 'addition' for item in held)}
-    names |= _track_losses(before, after, tracks, set(left_out), additions)
+    unpacked, different = _unpacked(source, written, before, after, tracks) if check_blocks else ({}, set())
+    names |= different
+    names |= _track_losses(before, after, tracks, set(left_out), additions, unpacked)
     names |= _chapter_losses(before, after, renamed)
     names |= _tag_losses(before, after, tracks, renamed, managed)
     names |= _attachment_losses(before, after)
@@ -654,6 +690,9 @@ def expected_losses(source):
     for position, track in enumerate(mkv.tracks(document), 1):
         present = {name for name, _ in _flat(track)} | {
             path[-1] for path in _paths(_flat(track))}
+        # A copy stores such compression unpacked, which loses nothing. The finished file's frames are compared.
+        if mkv.compression(track):
+            present.discard('ContentEncodings')
         names.update(f'{WORDS[element]} of track {position}' for element in UNWRITABLE_TRACK if element in present)
         if mkv.get(track, 'CodecID') == 'V_VP9' and mkv.get(track, 'CodecPrivate'):
             names.add(f'{WORDS["CodecPrivate"]} of track {position}')

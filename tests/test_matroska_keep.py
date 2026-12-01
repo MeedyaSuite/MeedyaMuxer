@@ -2,6 +2,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """Tests with small generated files. Each is skipped when the media tools it needs are missing."""
+import bz2
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,8 +20,7 @@ import matroska_keep
 import remux_helper as worker
 
 # What the generated file holds that neither FFmpeg nor MKVToolNix's header editor can write into a copy.
-UNWRITABLE = ['header compression of track 5', 'the codec setup data of track 2', 'the file family identifier',
-              'the menu chapter translation']
+UNWRITABLE = ['the codec setup data of track 2', 'the file family identifier', 'the menu chapter translation']
 
 
 def packets(path):
@@ -86,7 +86,7 @@ class MatroskaKeepTests(unittest.TestCase):
 
     def test_nothing_is_saved_without_agreement(self):
         worker.detail_approval.update(accepted=set(), confirm=None)
-        with self.assertRaisesRegex(RuntimeError, 'would not keep: header compression of track 5'):
+        with self.assertRaisesRegex(RuntimeError, 'would not keep: the codec setup data of track 2'):
             self.remux()
         self.assertFalse((self.folder / 'out.mkv').exists())
 
@@ -190,7 +190,7 @@ class MatroskaKeepTests(unittest.TestCase):
 
     def test_reordered_and_left_out_tracks_keep_their_tags(self):
         output = self.remux(exclude_subtitles=True)
-        self.assertEqual(self.asked, UNWRITABLE[1:])
+        self.assertEqual(self.asked, UNWRITABLE)
         document = matroska_details.read(output)
         aimed = [value for _, _, targets, _ in matroska_keep._tag_entries(document)
                  for kind, value in targets if kind == 'TagTrackUID']
@@ -264,6 +264,134 @@ class MatroskaKeepTests(unittest.TestCase):
         with patch.object(worker.library, 'write_matroska', damaged), \
                 self.assertRaisesRegex(ValueError, 'would not keep: the COMMENT tag about a track'):
             self.package()
+
+
+@unittest.skipIf(fixtures.MISSING or not fixtures.has_encoder('dvdsub'), 'FFmpeg or MKVToolNix is missing')
+class StoredCompressionTests(unittest.TestCase):
+    """Compression stored in the source and dropped by a copy loses nothing, if every frame stays the same."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.source = fixtures.disc_subtitle_matroska(Path(folder.name) / 'disc.mkv')
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        saved = dict(worker.detail_approval)
+        self.addCleanup(worker.detail_approval.update, saved)
+        # Nothing may be asked about or left out.
+        worker.detail_approval.update(accepted=set(), confirm=None)
+
+    def test_the_fixture_stores_compressed_tracks(self):
+        tracks = matroska_details.tracks(matroska_details.read(self.source))
+        self.assertEqual([matroska_details.get(track, 'CodecID') for track in tracks[2:]],
+                         ['S_HDMV/PGS', 'S_VOBSUB'])
+        for track in tracks[1:]:
+            self.assertTrue(matroska_details.compression(track))
+
+    @staticmethod
+    def lacing(path):
+        found = []
+        with patch.object(matroska_details, '_frames',
+                          lambda block, read=matroska_details._frames: found.append(block[3]) or read(block)):
+            matroska_details.frame_digests(path, {2: matroska_details.compression(
+                matroska_details.tracks(matroska_details.read(path))[1])})
+        return found
+
+    def test_the_sound_is_laced(self):
+        self.assertTrue(any(flags & 0x06 for flags in self.lacing(self.source)))
+
+    def test_nothing_is_asked_before_or_after_a_copy(self):
+        self.assertEqual(matroska_keep.expected_losses(self.source), [])
+        for name, copy in (('remux', worker.remux), ('plain', None)):
+            output = self.folder / f'{name}.mkv'
+            if copy:
+                copy(self.source, output, lambda _: None)
+            else:
+                source = self.folder / 'disc.mk3d'
+                shutil.copyfile(self.source, source)
+                worker.copy_plain(source, output, lambda _: None)
+            for track in matroska_details.tracks(matroska_details.read(output)):
+                self.assertIsNone(matroska_details.get(track, 'ContentEncodings'))
+            self.assertEqual(matroska_keep.differences(self.source, output), [])
+            self.assertEqual(packets(output), packets(self.source))
+
+    def test_without_the_frame_check_the_compression_still_counts(self):
+        output = self.folder / 'out.mkv'
+        worker.remux(self.source, output, lambda _: None)
+        self.assertIn('header compression of track 3',
+                      matroska_keep.differences(self.source, output, check_blocks=False))
+
+    def damage(self, path):
+        """Change one byte of the first PGS picture in an uncompressed copy."""
+        data = bytearray(path.read_bytes())
+        at = data.find(bytes((0, 0x80 | 60, 1, 0, 0)) * 4)
+        self.assertGreater(at, 0)
+        data[at + 2] = 2
+        path.write_bytes(data)
+
+    def test_a_changed_frame_is_named(self):
+        output = self.folder / 'out.mkv'
+        worker.remux(self.source, output, lambda _: None)
+        self.damage(output)
+        lost = matroska_keep.differences(self.source, output)
+        self.assertIn('the packet data of track 3', lost)
+        self.assertIn('header compression of track 3', lost)
+        self.assertNotIn('header compression of track 4', lost)
+
+    def test_a_changed_frame_stops_the_job(self):
+        restore = matroska_keep.restore
+
+        def damaged(source, written, *arguments, **options):
+            restore(source, written, *arguments, **options)
+            self.damage(Path(written))
+
+        output = self.folder / 'out.mkv'
+        with patch.object(matroska_keep, 'restore', damaged), self.assertRaises(RuntimeError):
+            worker.remux(self.source, output, lambda _: None)
+        self.assertFalse(output.exists())
+
+
+class MatroskaPackingTests(unittest.TestCase):
+    def test_every_kind_of_lacing_is_taken_apart(self):
+        frames = [b'a' * 300, b'b' * 10, b'c' * 500, b'd' * 7]
+        head = b'\x81\x00\x00'
+        joined = b''.join(frames)
+        xiph = head + b'\x82\x03' + b'\xff\x2d' + b'\x0a' + b'\xff\xf5' + joined
+        # 300 as a two byte number, then the differences -290 and 490.
+        ebml = (head + b'\x86\x03' + (0x4000 | 300).to_bytes(2, 'big')
+                + (0x4000 | -290 + 8191).to_bytes(2, 'big') + (0x4000 | 490 + 8191).to_bytes(2, 'big') + joined)
+        for block in (xiph, ebml):
+            self.assertEqual(matroska_details._frames(block), (1, frames))
+        self.assertEqual(matroska_details._frames(head + b'\x84\x01' + b'xxyy'), (1, [b'xx', b'yy']))
+        self.assertEqual(matroska_details._frames(head + b'\x80' + b'xxyy'), (1, [b'xxyy']))
+        with self.assertRaises(ValueError):
+            matroska_details._frames(head + b'\x84\x01' + b'xxy')
+
+    @staticmethod
+    def track(*parts, **compression):
+        element = lambda name, value: (matroska_details.IDS[name], value)
+        packing = [element(name, value) for name, value in compression.items()]
+        encoding = [element('ContentCompression', packing), *(element(*part) for part in parts)]
+        return [element('ContentEncodings', [element('ContentEncoding', encoding)])]
+
+    def test_each_method_is_undone_and_anything_else_still_counts(self):
+        data = b'subtitle ' * 40
+        for track, stored in ((self.track(), zlib.compress(data)),
+                              (self.track(ContentCompAlgo=1), bz2.compress(data)),
+                              (self.track(ContentCompAlgo=3, ContentCompSettings=data[:5]), data[5:])):
+            steps = matroska_details.compression(track)
+            self.assertEqual(matroska_details.uncompressed(stored, steps, matroska_details.FRAMES), data)
+        for damaged in (zlib.compress(data)[:-3], zlib.compress(data) + b'more', b'not compressed'):
+            with self.assertRaises(ValueError):
+                matroska_details.uncompressed(damaged, matroska_details.compression(self.track()), 1)
+        # Another method, encryption, a scope this reader cannot undo, or no compression at all.
+        for track in (self.track(ContentCompAlgo=2), self.track(('ContentEncodingType', 1)),
+                      self.track(('ContentEncodingScope', 4)), self.track(('ContentEncryption', [])), []):
+            self.assertIsNone(matroska_details.compression(track))
 
 
 @unittest.skipIf(fixtures.MISSING, 'FFmpeg or MKVToolNix is missing')

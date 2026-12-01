@@ -8,6 +8,7 @@ FFprobe reports only part of a Matroska file, and MKVToolNix does not report eve
 verification reads the file itself. Elements are returned as (identity, value) pairs. A master element's value
 is a list of such pairs. Number, text and float values are converted; everything else stays as bytes.
 """
+import bz2
 from collections import Counter
 import hashlib
 import struct
@@ -64,7 +65,7 @@ B6 ChapterAtom m|73C4 ChapterUID u|5654 ChapterStringUID s|91 ChapterTimeStart u
 447B TagLanguageBCP47 s|4484 TagDefault u|44B4 TagDefaultBogus u|4487 TagString s|4485 TagBinary b
 61A7 AttachedFile m|467E FileDescription s|466E FileName s|4660 FileMediaType s|465C FileData b
 46AE FileUID u|4675 FileReferral b|4661 FileUsedStartTime u|4662 FileUsedEndTime u
-A0 BlockGroup m|A1 Block b|75A1 BlockAdditions m|A6 BlockMore m|EE BlockAddID u|A5 BlockAdditional b
+A0 BlockGroup m|A1 Block b|A3 SimpleBlock b|75A1 BlockAdditions m|A6 BlockMore m|EE BlockAddID u|A5 BlockAdditional b
 9B BlockDuration u|FA ReferencePriority u|FB ReferenceBlock i|A4 CodecState b|75A2 DiscardPadding i
 8E Slices b
 """
@@ -287,6 +288,138 @@ def set_date(path, nanoseconds):
             file.seek(data + size)
     if not found:
         raise RuntimeError('The file date could not be written back.')
+
+
+# Stored compression that can be undone exactly: zlib, bzlib and removed headers.
+ZLIB, BZLIB, HEADER_REMOVAL = 0, 1, 3
+# What stored compression applies to: every frame, and the codec setup data.
+FRAMES, SETUP = 1, 2
+
+
+def compression(track):
+    """The steps that undo a track's stored compression, as (applies to, method, settings), in order.
+
+    None when the track stores none, or when anything in its content encodings is not such compression
+    (encryption, another method, or an element this reader does not know).
+    """
+    def only(element, *names):
+        return all(name_of(identity) in names for identity, _ in element)
+
+    holder = get(track, 'ContentEncodings')
+    if not holder or not only(holder, 'ContentEncoding'):
+        return None
+    steps = []
+    for encoding in children(holder, 'ContentEncoding'):
+        packing = get(encoding, 'ContentCompression')
+        if (packing is None or get(encoding, 'ContentEncodingType', 0)
+                or not only(encoding, 'ContentEncodingOrder', 'ContentEncodingScope', 'ContentEncodingType',
+                            'ContentCompression')
+                or not only(packing, 'ContentCompAlgo', 'ContentCompSettings')):
+            return None
+        method, scope = get(packing, 'ContentCompAlgo', ZLIB), get(encoding, 'ContentEncodingScope', FRAMES)
+        if method not in (ZLIB, BZLIB, HEADER_REMOVAL) or not 0 < scope <= (FRAMES | SETUP):
+            return None
+        steps.append((get(encoding, 'ContentEncodingOrder', 0), scope, method,
+                      get(packing, 'ContentCompSettings', b'')))
+    # The encoding applied last is undone first.
+    return [step[1:] for step in sorted(steps, reverse=True)]
+
+
+def uncompressed(data, steps, applies_to):
+    """The data with its stored compression undone. Raises ValueError for data that does not unpack whole."""
+    for scope, method, settings in steps:
+        if not scope & applies_to:
+            continue
+        if method == HEADER_REMOVAL:
+            data = settings + data
+            continue
+        unpacker = zlib.decompressobj() if method == ZLIB else bz2.BZ2Decompressor()
+        try:
+            data = unpacker.decompress(data)
+        except (zlib.error, OSError):
+            raise ValueError('Compressed Matroska data is damaged.') from None
+        if not unpacker.eof or unpacker.unused_data:
+            raise ValueError('Compressed Matroska data is damaged.')
+    return data
+
+
+def _frames(block):
+    """The track number of a block and the frames laced into it."""
+    try:
+        number, width = _number(block, 0, False)
+        flags, at = block[width + 2], width + 3
+        lacing = flags & 0x06
+        if not lacing:
+            return number, [block[at:]]
+        count, at = block[at] + 1, at + 1
+        sizes = []
+        if lacing == 0x02:  # Xiph
+            for _ in range(count - 1):
+                size = 0
+                while block[at] == 255:
+                    size, at = size + 255, at + 1
+                size, at = size + block[at], at + 1
+                sizes.append(size)
+        elif lacing == 0x06:  # EBML: the first size, then each difference from the one before
+            for position in range(count - 1):
+                length = 9 - block[at].bit_length()
+                value = int.from_bytes(block[at:at + length], 'big') ^ (1 << (7 * length))
+                at += length
+                sizes.append(value if not position else sizes[-1] + value - ((1 << (7 * length - 1)) - 1))
+        else:  # Fixed size
+            if (len(block) - at) % count:
+                raise ValueError('Invalid Matroska lacing.')
+            sizes = [(len(block) - at) // count] * (count - 1)
+        found = []
+        for size in sizes:
+            if size < 0 or at + size > len(block):
+                raise ValueError('Invalid Matroska lacing.')
+            found.append(block[at:at + size])
+            at += size
+        return number, [*found, block[at:]]
+    except IndexError:
+        raise ValueError('Truncated Matroska block.') from None
+
+
+def frame_digests(path, wanted):
+    """For each wanted track number, the count and a SHA-256 of its frames in order, uncompressed.
+
+    wanted is {track number: the steps that undo its stored compression}.
+    """
+    found = {number: [0, hashlib.sha256()] for number in wanted}
+
+    def take(begin, width):
+        file.seek(begin)
+        head = file.read(min(8, width))
+        if _number(head, 0, False)[0] not in wanted:
+            return
+        file.seek(begin)
+        number, frames = _frames(file.read(width))
+        for frame in frames:
+            data = uncompressed(frame, wanted[number], FRAMES)
+            found[number][0] += 1
+            found[number][1].update(len(data).to_bytes(8, 'big') + data)
+
+    with open(path, 'rb') as file:
+        length = file.seek(0, 2)
+        start, end = _segment(file, length)
+        file.seek(start)
+        while header := _next(file, end, length):
+            identity, size, data = header
+            if identity == CLUSTER:
+                continue
+            if size is None:
+                raise ValueError('A Matroska element has no size.')
+            if identity == IDS['SimpleBlock']:
+                take(data, size)
+            elif identity == IDS['BlockGroup']:
+                while child := _header(file, data + size):
+                    kind, width, begin = child
+                    if kind == IDS['Block']:
+                        take(begin, width)
+                    file.seek(begin + width)
+            file.seek(data + size)
+    return {number: (count, digest.hexdigest()) for number, (count, digest) in found.items()}
 
 
 def get(element, name, default=None):

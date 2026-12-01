@@ -206,12 +206,15 @@ A remux of an MKV into an MKV keeps what the file holds: every chapter set (with
 
 Before saving, the app compares the new file with the original, element by element. Anything it could not keep is named, and nothing is saved unless you agree. A queued job asks before it starts about what it already knows it cannot keep:
 
-- header compression, a way some tracks are stored more compactly (the pictures, sound and text themselves are unchanged)
+- encrypted tracks, and tracks packed in a rare way (LZO) that the app cannot check
 - the file family identifier and the menu chapter translation, used by some disc menus
 - menu track translations on sound or subtitles, combined 3D views, linked attachments and a few other rarely used track settings
 - the codec setup data of some VP9 video
+- the cache and decoding hints that some older files give to players
 - unusual descriptions of extra picture data (Dolby Vision's are kept)
 - a time precision other than the usual thousandth of a second
+
+Some tracks are stored compressed inside the MKV, disc subtitles (PGS and VobSub) among them. The new file stores them uncompressed, so it can be a little larger. The app compares every picture, sound and subtitle packet of those tracks, and counts nothing as lost when they are the same.
 
 A video track with a menu track translation is refused. If something it did not expect would be lost, a queued job stops and names it. **Advanced…** asks you instead. A track you leave out takes its own tags with it. A track you replace or add takes a copy of the tags of the track it was made from. MKV joins are not covered by this.
 

@@ -141,6 +141,49 @@ def raw_tracks(folder, alpha=True):
     return [*parts, audio, second, text]
 
 
+def pgs_stream(path):
+    """A small PGS subtitle stream: two pictures, each shown and then cleared."""
+    def number(value, width=2):
+        return value.to_bytes(width, 'big')
+
+    def segment(time, kind, data=b''):
+        return b'PG' + number(int(time * 90000), 4) + bytes(4) + bytes((kind,)) + number(len(data)) + data
+
+    found = bytearray()
+    window = bytes((1, 0)) + number(16) + number(16) + number(64) + number(16)
+    for count, (start, end) in enumerate(((0.2, 1.0), (1.4, 2.4))):
+        # Sixteen lines of one colour, which compresses well.
+        lines = bytes((0, 0x80 | 60, 1, 0, 0)) * 16
+        shown = number(128) + number(96) + bytes((0x10,)) + number(count * 2) + bytes((0x80, 0, 0, 1))
+        shown += number(0) + bytes(2) + number(16) + number(16)
+        picture = number(0) + bytes((0, 0xC0)) + number(len(lines) + 4, 3) + number(60) + number(16) + lines
+        found += segment(start, 0x16, shown) + segment(start, 0x17, window)
+        found += segment(start, 0x14, bytes((0, 0, 1, 235, 128, 128, 255))) + segment(start, 0x15, picture)
+        found += segment(start, 0x80)
+        cleared = number(128) + number(96) + bytes((0x10,)) + number(count * 2 + 1) + bytes((0, 0, 0, 0))
+        found += segment(end, 0x16, cleared) + segment(end, 0x17, window) + segment(end, 0x80)
+    path.write_bytes(found)
+    return path
+
+
+def disc_subtitle_matroska(path):
+    """A picture, sound, PGS and VobSub as mkvmerge stores them: both subtitles compressed.
+
+    The sound is compressed too, and laced, to exercise both.
+    """
+    folder = path.parent / f'{path.stem}-parts'
+    folder.mkdir()
+    video, sound = folder / 'video.mkv', folder / 'sound.ac3'
+    run(TOOLS['ffmpeg'], '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=128x96:r=25:d=3', '-c:v',
+        'libx264', '-pix_fmt', 'yuv420p', video)
+    run(TOOLS['ffmpeg'], '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=r=48000:d=2.9905', '-c:a', 'ac3', sound)
+    pgs = pgs_stream(folder / 'words.sup')
+    vobsub = folder / 'vobsub.mkv'
+    run(TOOLS['ffmpeg'], '-v', 'error', '-y', '-i', pgs, '-c:s', 'dvdsub', vobsub)
+    run(TOOLS['mkvmerge'], '--quiet', '-o', path, video, '--compression', '0:zlib', sound, pgs, vobsub)
+    return path
+
+
 def rich_matroska(path, alpha=True):
     """One file with editions, linked chapters, tags, attachments, segment links and many track properties."""
     folder = path.parent / f'{path.stem}-parts'
