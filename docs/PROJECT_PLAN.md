@@ -710,6 +710,10 @@ D-046. Plain copies write a transport stream's channel name and provider into MK
 
 #73. MP4 and MOV outputs made from MKV or other non-QuickTime files now name HEVC `hvc1`. Checked with generated 10-bit clips: Apple frameworks decode the output and pictures match the source. `main` and earlier releases wrote `hev1`. A QuickTime source keeps its own name, so a source that is already `hev1` stays unplayable in Apple software.
 
+## Faults found between containers (steps 2 and 3)
+
+[plans/metadata-and-formats.md](plans/metadata-and-formats.md) E.1 steps 2 and 3. On the branch, not reviewed, version not changed: #85, #80, #79, #78, #91, #75, #76, #84, #90 (commits `93cca7d` to `99014d5`). Checked with small generated files and `tests/test_container_faults.py`; 240 tests passed on this Mac. Not opened in the app, no real camera or disc files, and Apple playback not checked (cover pictures and titles were read back with AVFoundation). Found and not fixed: #97, #98, #99, and #17 (colour range, MKV to MP4).
+
 ## Exact starts
 
 Design: [plans/exact-starts.md](plans/exact-starts.md) (D-038, D-040, #65). Nine build steps.
