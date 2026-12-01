@@ -1597,7 +1597,9 @@ def track_links(path):
         tracks.append((identity, handler, head[3] & 1, group, links))
     # Compare by position, since a copy may number its tracks differently.
     position = {identity: number for number, (identity, *_) in enumerate(tracks)}
-    return [(handler, enabled, bool(group),
+    # A group with a single member decides nothing, and copies may drop it.
+    shared = {group for *_, group, _ in tracks if group and sum(t[3] == group for t in tracks) > 1}
+    return [(handler, enabled, group in shared,
              sorted((kind, sorted(position.get(target, -1) for target in targets)) for kind, targets in links))
             for _, handler, enabled, group, links in tracks]
 

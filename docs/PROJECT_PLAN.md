@@ -489,6 +489,12 @@ Built 30 November 2026. Every offered output of 49 generated input files passed 
 
 Built 30 November 2026. On generated MPEG-2, H.264 and HEVC (open GOP) clips, a delayed MKV and a DVD excerpt, every checked frame matched a full decode and predicted cuts matched the join’s planner. The space check now follows the chosen sections. Not done: use by a person, tone mapping, review.
 
+### Review fixes (v0.16.0 build 54)
+
+[#63](https://github.com/MeedyaSuite/MacRemuxHelper/issues/63) · [#64](https://github.com/MeedyaSuite/MacRemuxHelper/issues/64) · 1 December 2026
+
+Opus review of builds 48–52: Joining to MKV dropped whole-file details unasked; text details of other inputs were never checked; numeric details blocked MP4 and MOV remuxes; track details could move between tracks; the player showed wrong pictures for files with hidden lead-ins and took keys meant for other windows. Fixed, with one regression found and fixed while verifying (M4A from recordings failed on an uncopied timed track). A second keyed metadata box garbles tag reading, so a copy now keeps exactly one. Next: independent review of these fixes, then the owner's trial.
+
 ## Publish locally built GitHub releases
 
 Use a separate local archive build to preserve the FDK-enabled developer build. Version 0.5.0 marks the Joining workflow. Build with `./BuildApp.command --release`, verify the extracted signature and version, exercise the worker and AAC availability check, then publish the matching version from the approved pushed commit. The archive uses external FFmpeg and excludes the local FDK-enabled binary. See the [release instructions](../README.md#build-and-publish-a-github-release).

@@ -3624,7 +3624,7 @@ struct MacRemuxHelperApp: App {
                     if let clip = workflow.joinSelection { workflow.trimming = TrimTarget(id: clip) }
                 }
                 .keyboardShortcut("t")
-                .disabled(workflow.joinSelection == nil)
+                .disabled(workflow.joinSelection == nil || workflow.joining)
                 .help("Play the selected clip and set its start and end (Command-T)")
                 Button("Use Again") {
                     if let clip = workflow.joinSelection { workflow.repeatJoinClip(clip) }

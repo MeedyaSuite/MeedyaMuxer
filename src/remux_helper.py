@@ -818,13 +818,14 @@ def apple_audio_copy():
     return str(helper)
 
 
+UNREADABLE_DETAILS = 'recording details that could not be read'
 # Recording details the user agreed may be left behind, and how to ask in the interactive workflow.
 detail_approval = {'accepted': set(), 'confirm': None}
 
 
 # Put a recording's device, place, camera and date details back, and never drop one without agreement.
 def keep_recording_details(source, output, report):
-    if not recording_details.applies(source):
+    if not recording_details.checked(source):
         return
     recording_details.use_ffprobe(tool('ffprobe'))
     try:
@@ -832,7 +833,7 @@ def keep_recording_details(source, output, report):
         lost = recording_details.lost(source, output)
     except (KeyError, IndexError, struct.error, ValueError) as error:
         LOG.warning('Recording details could not be read.', exc_info=True)
-        lost = ['recording details that could not be read']
+        lost = [UNREADABLE_DETAILS]
         report(f'Recording details could not be checked: {error}')
     unapproved = [name for name in lost if name not in detail_approval['accepted']]
     if unapproved and not (detail_approval['confirm'] and detail_approval['confirm'](unapproved)):
@@ -6521,7 +6522,7 @@ def embedded_caption_capability(path, movie):
 
 # For each offered format, the recording details it would not keep.
 def predicted_detail_loss(path, errors):
-    if path is None or not recording_details.applies(path):
+    if path is None or not recording_details.checked(path):
         return {}
     recording_details.use_ffprobe(tool('ffprobe'))
     result = {}
@@ -6532,7 +6533,7 @@ def predicted_detail_loss(path, errors):
                 lost = recording_details.expected_loss(path, extension, extension in audio_export.AUDIO_OUTPUTS)
             except (OSError, KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError):
                 LOG.warning('Recording details could not be read.', exc_info=True)
-                continue
+                lost = [UNREADABLE_DETAILS]
             if lost:
                 result[container] = lost
     return result
@@ -8928,30 +8929,45 @@ def join_chapter_notices(job, sources, trees):
 
 
 # What a joined file would not keep from its clips' recording details.
-def join_detail_notices(job, sources):
+def join_detail_losses(job, sources):
+    """Return the notices to show, and the names of everything they ask the user to give up."""
     extension = Path(job.get('destination') or '').suffix.lower()
     if not extension:
-        return []
+        return [], set()
     recording_details.use_ffprobe(tool('ffprobe'))
-    notices = []
-    first = None
+    notices, names, listed = [], set(), set()
     for position, source in enumerate(sources):
-        if not recording_details.applies(source):
+        if not recording_details.checked(source) or source in listed:
             continue
-        name = extension[1:].upper()
-        if extension not in recording_details.EXACT_OUTPUTS:
-            if lost := recording_details.expected_loss(source, extension):
-                notices.append(f'{source.name}: {name} will not keep {", ".join(lost)}.')
-            elif position:
-                notices.append(f'{source.name}: its own recording details may not be kept in a joined file.')
-        elif position:
-            mine = recording_details.inventory(source)
-            theirs = recording_details.inventory(sources[0]) if recording_details.applies(sources[0]) else {}
-            if different := sorted({recording_details.NAMES.get(key, key) for (place, key), value in mine.items()
-                                    if key != recording_details.CREATED and theirs.get((place, key)) != value}):
+        listed.add(source)
+        try:
+            if extension not in recording_details.EXACT_OUTPUTS:
+                # Joining writes a new file of this type, which receives none of a clip's details.
+                if lost := recording_details.all_names(source):
+                    notices.append(f'{source.name}: the joined {extension[1:].upper()} will not keep '
+                                   f'{", ".join(lost)}.')
+                    names.update(lost)
+                continue
+            mine = recording_details.all_names(source)
+            if position == 0:
+                continue
+            first = (recording_details.inventory(sources[0])
+                     if recording_details.applies(sources[0]) else {})
+            held = {(key, value) for (_, key), value in first.items()}
+            own = recording_details.inventory(source) if recording_details.applies(source) else {}
+            different = (sorted({recording_details.NAMES.get(key, key) for (place, key), value in own.items()
+                                 if place != 'timed' and key != recording_details.CREATED
+                                 and (key, value) not in held})
+                         if own else mine)
+            if different:
                 notices.append(f'{source.name}: the joined file keeps the first clip\'s details, not this clip\'s '
                                f'{", ".join(different)}.')
-    return notices
+                names.update(different)
+        except (OSError, KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError):
+            LOG.warning('Recording details could not be read.', exc_info=True)
+            notices.append(f'{source.name}: its recording details could not be read and may not be kept.')
+            names.add(UNREADABLE_DETAILS)
+    return notices, names
 
 
 # Roughly how large one clip's chosen section is. Cuts widen to keyframes, so allow some seconds more.
@@ -8985,7 +9001,7 @@ def run_join_check(job):
         movies = read_join_inputs(sources)
         trees = check_joinable_chapters(sources)
         mark_auro_clips(job, movies)
-        notices = join_chapter_notices(job, sources, trees) + join_detail_notices(job, sources)
+        notices = join_chapter_notices(job, sources, trees) + join_detail_losses(job, sources)[0]
         durations = []
         for movie, (start, end) in zip(movies, trims):
             length = Fraction(movie['format'].get('duration') or 0)
@@ -9030,10 +9046,11 @@ def run_join_job(job):
         job_control.watch(destination)
         check_clip_order(sources)
         revisions = [file_revision(source) for source in sources]
-        details = join_detail_notices(job, sources)
+        details, given_up = join_detail_losses(job, sources)
         if details and not job.get('acceptDetailLoss'):
             raise ValueError('Some recording details would not be kept. Approve that or choose MOV or MP4. '
                              + ' '.join(details))
+        detail_approval.update(accepted=given_up if job.get('acceptDetailLoss') else set(), confirm=None)
         trims = join_job_trims(job, len(sources))
         movies = read_join_inputs(sources)
         trees = check_joinable_chapters(sources)

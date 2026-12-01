@@ -2,7 +2,7 @@
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
 // Usage:
-//   AppleAudioCopy copy <source> <destination> audio   copies the audio tracks and the timed data that describes them
+//   AppleAudioCopy copy <source> <destination> audio   copies the audio tracks and the timed data not tied to the picture
 //   AppleAudioCopy copy <source> <destination> all     copies every track
 //   AppleAudioCopy decode <file>                       checks that every audio track decodes from start to end
 // A destination ending in .mov is written as QuickTime. Any other name holds MPEG-4 data.
@@ -57,15 +57,19 @@ struct AppleAudioCopy {
         return AVURLAsset(url: url)
     }
 
-    /// Audio tracks, plus any timed data that refers to one of them.
+    /// Audio tracks, plus timed data that describes them or the recording as a whole.
     private static func chosen(_ tracks: [AVAssetTrack], everything: Bool) async throws -> [AVAssetTrack] {
         if everything { return tracks }
         let audio = tracks.filter { $0.mediaType == .audio }
-        let audioIDs = Set(audio.map(\.trackID))
+        let pictureIDs = Set(tracks.filter { $0.mediaType == .video }.map(\.trackID))
         var result = audio
         for track in tracks where track.mediaType == .metadata {
-            let described = try await track.loadAssociatedTracks(ofType: .metadataReferent)
-            if described.contains(where: { audioIDs.contains($0.trackID) }) { result.append(track) }
+            var aboutPicture = false
+            for kind in try await track.load(.availableTrackAssociationTypes) {
+                let targets = try await track.loadAssociatedTracks(ofType: kind)
+                if targets.contains(where: { pictureIDs.contains($0.trackID) }) { aboutPicture = true }
+            }
+            if !aboutPicture { result.append(track) }
         }
         return result
     }

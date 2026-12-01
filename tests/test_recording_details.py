@@ -66,6 +66,18 @@ class DetailTests(unittest.TestCase):
     def test_restores_details_with_the_index_before_the_media(self):
         self.check(True)
 
+    def test_tracks_are_matched_by_content_not_order(self):
+        def track(language, count):
+            table = box(b'stsd', bytes(12) + b'mp4a') + box(b'stsz', bytes(8) + struct.pack('>I', count))
+            media = box(b'mdhd', bytes(20) + struct.pack('>H', language) + bytes(2)) + box(b'hdlr', bytes(8) + b'soun')
+            return (b'soun', {b'mdia': media + box(b'minf', box(b'stbl', table))})
+
+        english, french = track(0, 100), track(1, 100)
+        packed = lambda text: sum((ord(c) - 0x60) << shift for c, shift in zip(text, (10, 5, 0)))
+        copies = [track(packed('fra'), 100), track(packed('eng'), 100)]
+        self.assertEqual(details.match_tracks([english, french], copies), [1, 0])
+        self.assertEqual(details.match_tracks([english, french], [track(packed('deu'), 100)]), [None])
+
     def test_timed_data_is_named(self):
         self.assertEqual(details._timed_name('com.apple.quicktime.cinematic-audio'), 'Audio Mix data')
         self.assertEqual(details._timed_name('com.apple.quicktime.new-thing'),

@@ -30,6 +30,8 @@ struct ClipTimeline {
         let time: Double
         let duration: Double
         let key: Bool
+        /// The file marks this picture as not to be shown, such as a lead-in left by an earlier cut.
+        var hidden = false
         /// Position in the stored (decoding) order.
         let stored: Int
     }
@@ -46,12 +48,17 @@ struct ClipTimeline {
     var length: Double { (pictures.map { $0.time + $0.duration }.max() ?? 0) - origin }
 
     /// stored: (time, duration, key) in stored order.
-    init(stored: [(Double, Double, Bool)], fileStart: Double) {
-        let numbered = stored.enumerated().map { Picture(time: $1.0, duration: $1.1, key: $1.2, stored: $0) }
+    init(stored: [(Double, Double, Bool)], fileStart: Double, hidden: Set<Int> = []) {
+        let numbered = stored.enumerated().map {
+            Picture(time: $1.0, duration: $1.1, key: $1.2, hidden: hidden.contains($0), stored: $0)
+        }
         storedOrder = numbered
         pictures = numbered.sorted { $0.time < $1.time }
         self.fileStart = fileStart
     }
+
+    /// The first picture at or after a frame that can be shown.
+    func visible(from frame: Int) -> Int? { (frame..<count).first { !pictures[$0].hidden } }
 
     /// Seconds from the first picture to the start of a frame.
     func time(of frame: Int) -> Double { pictures[frame].time - origin }
@@ -107,6 +114,7 @@ struct ClipTimeline {
         let table = try output(ffprobe, ["-v", "error", "-select_streams", "V:0", "-show_entries",
                                          "packet=pts_time,dts_time,duration_time,flags", "-of", "compact=p=0", source.path])
         var stored: [(Double, Double, Bool)] = []
+        var hidden: Set<Int> = []
         for line in table.split(separator: "\n") {
             var fields: [Substring: Substring] = [:]
             for piece in line.split(separator: "|") {
@@ -114,6 +122,7 @@ struct ClipTimeline {
                 if pair.count == 2 { fields[pair[0]] = pair[1] }
             }
             guard let time = fields["pts_time"].flatMap({ Double($0) }) ?? fields["dts_time"].flatMap({ Double($0) }) else { continue }
+            if fields["flags"]?.contains("D") ?? false { hidden.insert(stored.count) }
             stored.append((time, fields["duration_time"].flatMap { Double($0) } ?? 0, fields["flags"]?.contains("K") ?? false))
         }
         guard !stored.isEmpty else { throw TrimError("This clip has no video pictures to show.") }
@@ -122,7 +131,8 @@ struct ClipTimeline {
         let steps = zip(times.dropFirst(), times).map { $0 - $1 }.sorted()
         let usual = steps.isEmpty ? 0.04 : steps[steps.count / 2]
         return ClipTimeline(stored: stored.map { ($0.0, $0.1 > 0 ? $0.1 : usual, $0.2) },
-                            fileStart: Double(start.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0)
+                            fileStart: Double(start.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0,
+                            hidden: hidden)
     }
 
     private static func output(_ tool: URL, _ arguments: [String]) throws -> String {
@@ -160,7 +170,9 @@ enum PictureDecoder {
         arguments += ["-i", source.path, "-map", "0:V:0", "-fps_mode", "passthrough"]
         if let count { arguments += ["-frames:v", String(count)] }
         // Square pixels and a preview width keep decoding quick.
-        let select = counted && frame > 0 ? "select='gte(n,\(frame))'," : ""
+        // Counted among the pictures the decoder gives out: some files hide pictures the packet table lists.
+        let skip = counted ? timeline.pictures[..<frame].filter { !$0.hidden }.count : 0
+        let select = skip > 0 ? "select='gte(n,\(skip))'," : ""
         arguments += ["-vf", select + "scale='trunc(iw*max(sar,1))':ih,scale='min(960,iw)':-2", "-c:v", "mjpeg", "-q:v", "4",
                       "-f", "image2pipe", "pipe:1"]
         return arguments
@@ -272,13 +284,13 @@ private final class Playback: @unchecked Sendable {
     }
 
     /// The next waiting picture, and whether the video has finished.
-    func take(_ count: Int) -> (Data?, Bool) {
+    func take(_ count: Int) -> (Data?, Int, Bool) {
         lock.lock(); defer { lock.unlock() }
         let number = min(count, pictures.count)
-        guard number > 0 else { return (nil, ended) }
+        guard number > 0 else { return (nil, 0, ended) }
         let last = pictures[number - 1]
         pictures.removeFirst(number)
-        return (last, false)
+        return (last, number, false)
     }
 
     var hasPictures: Bool { lock.lock(); defer { lock.unlock() }; return !pictures.isEmpty }
@@ -363,7 +375,8 @@ final class TrimModel: ObservableObject {
         guard !decoding, let timeline, let source else { return }
         decoding = true
         let target = wanted, current = generation
-        let first = max(target - 24, 0)
+        // Pictures the file hides cannot be decoded, so start at the first that can.
+        let first = timeline.visible(from: max(target - 24, 0)) ?? max(target - 24, 0)
         let number = min(timeline.count - first, 56)
         Task {
             let images = await Task.detached(priority: .userInitiated) {
@@ -374,12 +387,23 @@ final class TrimModel: ObservableObject {
             for (offset, data) in images.enumerated() { cache[first + offset] = data }
             decoding = false
             if let data = cache[wanted] { picture = NSImage(data: data) }
+            if timeline.pictures[wanted].hidden {
+                picture = nil
+                problem = "This file hides this picture. It plays from a later one."
+                if wanted != target { decodeAround() }
+                return
+            }
             if images.isEmpty { problem = "This part of the clip could not be shown." } else { problem = "" }
             if wanted != target && cache[wanted] == nil { decodeAround() }
         }
     }
 
-    func togglePlay() { playing ? stop() : play() }
+    func togglePlay() {
+        guard playing else { return play() }
+        stop()
+        // Show exactly the frame the counter names.
+        show(frame)
+    }
 
     private func play() {
         guard let timeline, let source else { return }
@@ -405,13 +429,17 @@ final class TrimModel: ObservableObject {
         let elapsed = Date().timeIntervalSince(playTime!)
         let due = timeline.frame(atOrBefore: timeline.time(of: playStart) + elapsed) - playStart + 1
         guard due > shown else { return }
-        let (data, finished) = playback.take(due - shown)
+        // The counter follows the pictures actually taken, so it never runs ahead of what is on screen.
+        let (data, taken, finished) = playback.take(due - shown)
         if let data {
-            shown = due
-            frame = min(playStart + due - 1, timeline.count - 1)
+            shown += taken
+            frame = min(playStart + shown - 1, timeline.count - 1)
             picture = NSImage(data: data)
         }
-        if finished || frame >= timeline.count - 1 { stop() }
+        if finished || frame >= timeline.count - 1 {
+            stop()
+            show(frame)
+        }
     }
 
     func stop() {
@@ -429,6 +457,26 @@ final class TrimModel: ObservableObject {
     }
 }
 
+/// The window the player is shown in.
+final class HostWindow { weak var window: NSWindow? }
+
+private struct WindowReader: NSViewRepresentable {
+    let host: HostWindow
+
+    private final class Reader: NSView {
+        var host: HostWindow?
+        override func viewDidMoveToWindow() { host?.window = window }
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = Reader()
+        view.host = host
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
 /// The window sheet in which one clip is played and trimmed.
 struct TrimPlayerView: View {
     let clips: [JoinClip]
@@ -441,6 +489,7 @@ struct TrimPlayerView: View {
 
     @StateObject private var model = TrimModel()
     @State private var monitor: Any?
+    @State private var host = HostWindow()
 
     private var position: Int { clips.firstIndex { $0.id == selected } ?? 0 }
     private var clip: URL { clips[position].url }
@@ -485,6 +534,9 @@ struct TrimPlayerView: View {
     }
 
     private func handle(_ event: NSEvent) -> Bool {
+        // Keys meant for another window, an alert or a text field are left alone.
+        guard let window = host.window, event.window === window, NSApp.modalWindow == nil,
+              !(window.firstResponder is NSTextView) else { return false }
         let shift = event.modifierFlags.contains(.shift)
         let option = event.modifierFlags.contains(.option)
         if event.modifierFlags.contains(.command) || event.modifierFlags.contains(.control) { return false }
@@ -537,6 +589,7 @@ struct TrimPlayerView: View {
         }
         .padding(16)
         .frame(minWidth: 720, idealWidth: 900, minHeight: 600, idealHeight: 720)
+        .background(WindowReader(host: host))
         .onAppear {
             model.load(clip)
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
