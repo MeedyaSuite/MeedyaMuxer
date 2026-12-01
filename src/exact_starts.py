@@ -25,10 +25,8 @@ def _unsupported(wanted, first_key):
             f'section starts {wanted - first_key} frame(s) early, at keyframe {first_key + 1}.')
 
 
-def _reason_against_recompression(video, dolby, next_time, end_time):
+def _reason_against_recompression(video, next_time, end_time):
     pixels = video.get('pix_fmt') or ''
-    if dolby and dolby.get('el_present_flag'):
-        return 'has a Dolby Vision enhancement layer'
     if pixels not in RECOMPRESS_PIXEL_FORMATS:
         if '422' in pixels or '444' in pixels:
             return 'uses 4:2:2 or 4:4:4 colour'
@@ -42,11 +40,13 @@ def _reason_against_recompression(video, dolby, next_time, end_time):
     return None
 
 
-def choose_start_method(video, extension, packets, start, end, dolby=None, encoder=True, appender=True):
+def choose_start_method(video, extension, packets, start, end, dolby=None, encoder=True, appender=True,
+                        reordered=False):
     """How the section from start to end (seconds from the clip's first picture) can begin.
 
     packets is the video track's table in stored order; dolby is its Dolby Vision configuration, if any;
-    encoder and appender say whether FFmpeg's x265 encoder and MKVToolNix are there.
+    encoder and appender say whether FFmpeg's x265 encoder and MKVToolNix are there; reordered says that
+    pairing tracks changes their order, which only FFmpeg's joining handles.
     Returns {method, message, wanted, first_key, next_key, frames}.
     """
     shown = sorted(packets, key=lambda packet: packet['pts'])
@@ -69,13 +69,23 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
         return result
 
     codec = video.get('codec_name')
+    records = dolby or any(item.get('side_data_type') == 'DOVI configuration record'
+                           for item in video.get('side_data_list', []))
+    # Until Dolby Vision clips join correctly (#74), their sections start on a keyframe.
+    if records:
+        return fallback(f'Frame {wanted + 1} is not a keyframe. Exact starts for Dolby Vision video wait for a fix '
+                        f'to how Dolby Vision clips are joined (#74), so {_early(wanted, first_key)}')
+    if extension == '.mkv' and reordered:
+        return fallback(f'Frame {wanted + 1} is not a keyframe. These clips\' tracks have to be paired in a '
+                        'different order, and that kind of MKV join cannot carry an exact start, so '
+                        f'{_early(wanted, first_key)} Choose MP4 or MOV for an exact start.')
     if extension in QUICKTIME and codec in {'h264', 'hevc'}:
         result.update(method=LEAD_IN, frames=wanted - first_key)
         return result
     if extension == '.mkv' and codec == 'hevc':
         next_time = None if next_key is None else shown[next_key]['pts']
         end_time = None if end is None else origin + end
-        if reason := _reason_against_recompression(video, dolby, next_time, end_time):
+        if reason := _reason_against_recompression(video, next_time, end_time):
             return fallback(f'Frame {wanted + 1} is not a keyframe, and this video {reason}, so it cannot be started '
                             f'exactly in MKV yet: {_early(wanted, first_key)} Choose MP4 or MOV for an exact start.')
         if not encoder or not appender:

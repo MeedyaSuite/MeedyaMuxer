@@ -40,6 +40,9 @@ class MethodTests(unittest.TestCase):
         choice = choose(HEVC, '.mkv', 17)
         self.assertEqual((choice['method'], choice['frames']), ('recompress', 4))
 
+    def test_pairing_order_does_not_stop_a_lead_in(self):
+        self.assertEqual(choose(HEVC, '.mp4', 17, reordered=True)['method'], 'lead-in')
+
     def test_everything_else_starts_early_and_says_why(self):
         cases = (
             (choose(H264, '.mkv', 17), 'players decode wrongly'),
@@ -47,7 +50,10 @@ class MethodTests(unittest.TestCase):
             (choose(dict(HEVC, pix_fmt='yuv420p12le'), '.mkv', 17), 'is 12-bit'),
             (choose(dict(HEVC, pix_fmt='yuv444p'), '.mkv', 17), '4:4:4'),
             (choose(dict(HEVC, field_order='tt'), '.mkv', 17), 'is interlaced'),
-            (choose(HEVC, '.mkv', 17, dolby={'el_present_flag': 1}), 'enhancement layer'),
+            (choose(HEVC, '.mkv', 17, dolby={'dv_profile': 8}), '(#74)'),
+            (choose(HEVC, '.mp4', 17, dolby={'dv_profile': 8}), '(#74)'),
+            (choose(dict(HEVC, side_data_list=[{'side_data_type': 'DOVI configuration record'}]), '.mov', 17), '(#74)'),
+            (choose(HEVC, '.mkv', 17, reordered=True), 'paired in a different order'),
             (choose(HEVC, '.mkv', 37), 'ends before its next keyframe'),
             (choose(HEVC, '.mkv', 17, end=Fraction(18, 25)), 'ends before its next keyframe'),
             (choose(HEVC, '.mkv', 17, encoder=False), 'x265'),
