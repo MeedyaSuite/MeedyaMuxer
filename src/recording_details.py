@@ -451,13 +451,13 @@ def has_keyed_tags(source):
         return False
 
 
-def text_tags(path):
-    """Tags another kind of file reports, lower-cased: {name: {values}}."""
+def text_tags(path, file_level=False):
+    """Tags another kind of file reports, lower-cased: {name: {values}}. file_level leaves out stream and program tags."""
     result = subprocess.run((_ffprobe(), '-v', 'error', '-show_entries', 'format_tags:stream_tags:program_tags', '-of', 'json',
                              str(path)), capture_output=True, text=True, check=True)
     data = json.loads(result.stdout)
     tags = {}
-    for group in [data.get('format', {})] + data.get('streams', []) + data.get('programs', []):
+    for group in [data.get('format', {})] + ([] if file_level else data.get('streams', []) + data.get('programs', [])):
         for key, value in group.get('tags', {}).items():
             tags.setdefault(key.lower(), set()).add(value)
     return tags
@@ -483,9 +483,13 @@ def _tag_losses(source, output):
 
 
 def lost_text_tags(source, output):
-    """Text tags of a file of another kind that an output does not hold, with their values: {name: [values]}."""
-    original = text_tags(source)
-    return {key: sorted(original[key]) for key in _tag_losses(source, output)}
+    """File-level text tags of a file of another kind that an output does not hold: {name: [values]}.
+
+    Stream tags (such as track titles) are not file details and are never written back as file tags.
+    """
+    original = text_tags(source, file_level=True)
+    return {key: sorted(original[key]) for key in _tag_losses(source, output)
+            if key in original and key not in STANDARD_TAGS}
 
 
 def all_names(source):
@@ -507,6 +511,11 @@ FFMPEG_NAMES = {
     '©url': 'url', 'stik': 'media_type', 'hdvd': 'hd_video', 'cpil': 'compilation', 'pgap': 'gapless_playback',
     'pcst': 'podcast', 'rtng': 'rating', 'trkn': 'track', 'disk': 'disc',
 }
+
+# Names FFmpeg's MP4 writer already maps to standard tags. Writing one again under a free-form name of the same word
+# (in any capitals) would be read as a second, replacing value (#173 point 1).
+STANDARD_TAGS = set(FFMPEG_NAMES.values()) | {'track', 'disc', 'year', 'encoded_by', 'compilation', 'gapless_playback',
+                                              'media_type', 'hd_video', 'episode_id', 'encoder', 'creation_time'}
 # Other file types where a missing detail can be written as a tag of its own.
 TAGGED_OUTPUTS = {'.mkv'}
 
