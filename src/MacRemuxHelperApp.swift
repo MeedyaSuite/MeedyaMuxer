@@ -1074,7 +1074,6 @@ private enum CatalogNeed {
     }
 }
 
-/// Coordinates the native queues, file selection, worker processes and results on the main actor.
 /// Free space where the joined file would be saved (the join needs its working room there too). It is read away from
 /// the window, when the folder changes and then every half minute, so a slow or disconnected network folder cannot
 /// stall a redraw (#68).
@@ -1105,6 +1104,7 @@ private struct FreeSpaceLabel: View {
 }
 
 @MainActor
+/// Coordinates the native queues, file selection, worker processes and results on the main actor.
 final class Workflow: ObservableObject {
     static let shared = Workflow()
 
