@@ -4448,10 +4448,18 @@ def put_back_regional_languages(path, extension, planned, regional, report):
     if extension in QUICKTIME_EXTENSIONS:
         updates = {}
         for position, code in wanted.items():
-            _, legacy = editor_language(code)
+            try:
+                _, legacy = editor_language(code)
+            except ValueError as error:
+                # A code the app cannot map must not stop a copy that used to work: it is logged and left out.
+                LOG.warning('The regional language "%s" was left out: %s', code, error)
+                report(f'The language "{code}" is not one this app can write, so it was left as FFmpeg wrote it.')
+                continue
             written = user_tags(streams[position]).get('language')
             updates[int(streams[position]['id'], 0)] = {
                 'language': (code, written if written and len(written) == 3 and written != 'und' else legacy)}
+        if not updates:
+            return
         library.write_mp4_track_properties(path, updates)
         found = library.mp4_track_properties(path)
         for track_id, change in updates.items():

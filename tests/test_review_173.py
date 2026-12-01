@@ -102,6 +102,16 @@ class Finding173Tests(unittest.TestCase):
                 [text] = [t for t in movie['streams'] if t['codec_type'] == 'subtitle']
                 self.assertEqual([w for _, _, w in worker.text_track_cues(output, text['index'])], ['hello', 'second'])
 
+    def test_unmappable_regional_code_does_not_stop_a_remux(self):
+        mkv = self.folder / 'odd.mkv'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', self.base, '-map', '0', '-c', 'copy', mkv)
+        with patch.object(worker, 'editor_language', side_effect=ValueError('Use a recognised language code.')):
+            copy = self.folder / 'copy.mp4'
+            media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', mkv, '-map', '0', '-c', 'copy', copy)
+            worker.put_back_regional_languages(copy, '.mp4', [({'index': 1}, None, None)], {1: 'zz-ZZ'},
+                                               lambda _: None)
+        self.assertTrue(copy.is_file())
+
 
 if __name__ == '__main__':
     unittest.main()
