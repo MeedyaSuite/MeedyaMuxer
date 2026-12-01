@@ -8,6 +8,7 @@ FFmpeg with x264 and x265 and MKVToolNix.
 import io
 from pathlib import Path
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -15,7 +16,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import library_metadata as library
 import media_fixtures as media
+import mp4_edits
 import remux_helper as worker
 from test_exact_sections import make, pictures, run, sections_joined
 
@@ -151,6 +154,42 @@ class LeadingPictureTests(unittest.TestCase):
                     self.assertEqual(sorted(got), sorted(wanted))
                     if codec == 'h264':
                         self.assertEqual(got, wanted)
+
+
+@unittest.skipUnless(media.has_encoder('libx264'), 'needs FFmpeg with x264')
+class PcmStretchTests(unittest.TestCase):
+    """#167: PCM sound that plays several stretches with gaps. Neither MKV nor MP4 and MOV take it, and the messages
+    must not send the user from one to the other.
+    """
+
+    def test_no_message_points_to_the_other_container(self):
+        with tempfile.TemporaryDirectory() as held:
+            source = Path(held) / 'stretched.mov'
+            media.make_clip(source, media.H264, 0, codec='pcm', b_frames=0)
+            data = source.read_bytes()
+            at = data.rfind(b'moov') - 4
+            self.assertEqual(at + struct.unpack_from('>I', data, at)[0], len(data))
+
+            def rebuilt(payload):
+                result = b''
+                for kind, body in library.atoms(payload):
+                    if kind == b'trak' and b'soun' in body:
+                        edits = mp4_edits._edit_box([(1000, 0), (1000, 96000), (1000, 144000)])
+                        body = b''.join(library.box(name, part) + (edits if name == b'tkhd' else b'')
+                                        for name, part in library.atoms(body) if name != b'edts')
+                    result += library.box(kind, body)
+                return result
+
+            source.write_bytes(data[:at] + library.box(b'moov', rebuilt(data[at + 8:])))
+            self.assertEqual([track['stretches'] for track in mp4_edits.uneven_tracks(source)], [3])
+            for extension, words in (('.mov', 'cannot yet copy into MP4, MOV or MKV'),
+                                     ('.mkv', 'into MP4 or MOV either')):
+                with self.subTest(extension), self.assertRaises((RuntimeError, ValueError)) as caught:
+                    with patch('sys.stdout', new_callable=io.StringIO):
+                        worker.remux(source, Path(held) / f'out{extension}', lambda _: None)
+                self.assertIn(words, str(caught.exception))
+                self.assertNotIn('Choose MKV output', str(caught.exception))
+                self.assertNotIn('Choose MP4 or MOV', str(caught.exception))
 
 
 if __name__ == '__main__':

@@ -819,6 +819,11 @@ def require_continuous_pcm(path, stream):
     try:
         verify_contiguous_audio(path, stream)
     except ValueError as error:
+        if any(track['track'] == stream['index'] and track['kind'] == 'sound' for track in uneven_edits(path)):
+            # Neither MKV nor MP4 and MOV can take it: say that, rather than send the user in a circle (#167).
+            raise ValueError(f'Track {stream["index"] + 1} plays its PCM sound in several separate stretches (an '
+                             'edit list), which this app cannot yet copy into MP4, MOV or MKV. Nothing was saved.'
+                             ) from error
         raise ValueError(f'Track {stream["index"] + 1} PCM audio has a gap or overlap that MP4 and MOV '
                          'cannot keep. Choose MKV output.') from error
 
@@ -1156,7 +1161,7 @@ def hidden_cause(tracks):
     return HIDDEN_CAUSE if any(track['kind'] == 'video' for track in tracks) else UNEVEN_CAUSE
 
 
-def refuse_matroska_for_hidden(name, tracks, extension):
+def refuse_matroska_for_hidden(name, tracks, extension, pcm_stuck=False):
     label = 'WebM' if extension == '.webm' else 'MKV'
     # A file whose video is stored in fragments, or plays at another speed, cannot go to MP4 or MOV either.
     stuck = any(track['unknown'] or track['speed_change'] and track['kind'] == 'video' for track in tracks)
@@ -1168,6 +1173,9 @@ def refuse_matroska_for_hidden(name, tracks, extension):
                'it does now.')
     if stuck:
         why = f'{label} cannot hold that in a way players follow, and this app cannot yet remux such a file.'
+    elif pcm_stuck:
+        why = (f'{label} cannot hold that in a way players follow, and this app cannot yet copy PCM sound that plays '
+               'in separate stretches, with gaps, into MP4 or MOV either.')
     raise RuntimeError(f'{name} {hidden_summary(tracks)} {hidden_cause(tracks)}. {why} Nothing was saved.')
 
 
@@ -1521,7 +1529,15 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         written_uneven = [track for track in uneven if kinds.get(track['track']) == 'audio'
                           or kinds.get(track['track']) == 'subtitle' and not exclude_subtitles]
         if hiding or written_uneven:
-            refuse_matroska_for_hidden(source.name, hiding + written_uneven, extension)
+            pcm = [stream for stream in before['streams'] if str(stream.get('codec_name', '')).startswith('pcm_')
+                   and any(track['track'] == stream['index'] and track['kind'] == 'sound' for track in written_uneven)]
+            gapped = False
+            for stream in pcm:
+                try:
+                    verify_contiguous_audio(source, stream)
+                except ValueError:
+                    gapped = True
+            refuse_matroska_for_hidden(source.name, hiding + written_uneven, extension, gapped)
     plain_chapters = None
     if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv') and (tools := matroska_chapter_tools()):
         tree = read_matroska_chapters(source, tools[0])
