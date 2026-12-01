@@ -90,3 +90,5 @@ machine-detectable:
 | [D-045](045-transport-and-program-stream-inputs.md) | 2026-12-01 | TS, M2TS, MPEG and similar inputs are supported | in force |
 | [D-046](046-write-lost-details-back.md) | 2026-12-01 | A detail lost in a copy is written back wherever the format can hold it | in force |
 | [D-047](047-exact-starts-automatic-in-mkv.md) | 2026-12-01 | MKV joins choose the cut method automatically for each cut | in force |
+| [D-048](048-scope-of-the-fix-and-join-run.md) | 2026-12-01 | This run covers every known fault, exact joins and the new format work | in force |
+| [D-049](049-picture-shape-changes-in-mkv-and-mp4.md) | 2026-12-01 | Picture shape changes: longest-running shape in MKV by default, kept in the stream for MP4 and MOV | in force |
