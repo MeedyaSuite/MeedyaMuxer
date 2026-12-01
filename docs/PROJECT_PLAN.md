@@ -471,6 +471,12 @@ Built 1 December 2026, not reviewed, version unchanged (D-056). A cut section's 
 
 Built 1 December 2026, not reviewed, version unchanged (D-055). An AC-3 join into MP4 or MOV is measured as packets of 1536 samples, and saved only when the drift is within half a picture both as FFmpeg and as AVFoundation (256 samples earlier) play it, with 1 ms to spare. Measured on generated clips (H.264 and HEVC; 32, 44.1 and 48 kHz; mono and 5.1; MP4 and MKV sources; MP4 and MOV outputs; whole and trimmed): every saved file decoded within half a picture in AVFoundation and in FFmpeg following timestamps, within the figure the app worked out; trimmed joins running 18 to 53 ms out in AVFoundation were refused. FFmpeg decoding to raw sound, which drops an opening empty edit, reads one saved join 25 ms early throughout, the same in its first section. E-AC-3 and other formats stay refused (#115). Not done: playback, real recordings, review.
 
+### The sound-led layout for MP4 and MOV joins (#45, #129, package P04c)
+
+[Design](plans/exact-starts.md) 4.12 · Decision D-060 (supersedes D-055)
+
+Built 1 December 2026, not reviewed, version unchanged. Replaces the aligned sound edits, the plain-export fallback and the AC-3 drift rule described in the two sections above and below. Sound is not cut at joins; each section's pictures start where its own sound plays and the picture before is held (at most 0.1 s); video decode times are rebuilt to one decode delay; MP3, E-AC-3, DTS and PCM are accepted; a failed check publishes nothing. Measured on generated clips: pictures and sound within 0.35 ms in AVFoundation, FFmpeg by timestamps and FFmpeg as one run, except a longer second AAC track (notice J). Differences from the design and limits: exact-starts 4.12, "As built". Not done: playback, QuickTime Player, VLC, IINA, real recordings, review.
+
 ### One edit per section in MP4 and MOV joins (#45, step 2a-ii)
 
 [Late start #45](https://github.com/MeedyaSuite/MacRemuxHelper/issues/45) · [Design](plans/exact-starts.md) 4.10.5 · Decision D-053 · open: [#111](https://github.com/MeedyaSuite/MacRemuxHelper/issues/111), [#112](https://github.com/MeedyaSuite/MacRemuxHelper/issues/112), [#113](https://github.com/MeedyaSuite/MacRemuxHelper/issues/113)

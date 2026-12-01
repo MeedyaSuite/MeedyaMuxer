@@ -181,7 +181,7 @@ Each package gives these fields:
 - **Ships alone:** together with P03, P04 and P04b.
 
 **P04c: the sound-led layout for MP4 and MOV joins, and the R2 fixes** (Sonnet at medium effort builds; Opus reviews in R2b)
-- **State (1 December 2026):** designed (exact-starts 4.12, E17, corrections 19 to 28); not built.
+- **State (1 December 2026):** built in four commits, not reviewed (R2b); decision D-060. Acceptance tests 1 to 7 pass on generated clips (test 7 with the test's own lead-in cut, since P08 has not wired lead-ins). Not built: check 5 and the lead-in keyframe retry. Differences: exact-starts 4.12, "As built". New issues: #135 to #140. The owner's check (#136): `build/owner-checks/h264-bframes-lead-ins.mp4` and `.mov` in the work worktree.
 - **Issues:** #45 (R2 finding 1), #129 (MP3), #121 (AC-3 rule), #108, #92 F18 (for joins), #65 (the decode-delay rule that lead-ins need). File new issues in the same sitting for: (a) measuring ALAC, FLAC, Opus, Vorbis and TrueHD at join points in MP4 and MOV; (b) the QuickTime Player check of H.264 B-frame lead-ins (section 3), labelled as waiting on the owner; (c) per-section edits for sound other than AAC that runs longer than the pictures' layout (stops with notice I meanwhile).
 - **Files:** `src/mp4_edits.py` (new: `section_starts`, `decode_delay_tables`, the sound-led writer, checks 1 to 5; keep `apply_edits`, `new_index`, the text re-timing and the aligned planner); `src/remux_helper.py` (`line_up_join_sound` calls the new layout for MP4 and MOV joins of two or more sections; `keep_plain_export`, `plain_join_measure` and the AC-3 drift rule go; `section_facts` gains samples per packet for every accepted codec; `remux`'s start-offset check skips sound tracks of such joins; `verify_join_packets` accepts lost skip and padding marks on sound tracks when the output is MP4 or MOV; `plan_clip_trim` keeps three packets before a cut for MP3 and applies the MP4/MOV end rule to every sound codec; notices H withdrawn, I reworded, J narrowed, K added; `stage_for_append` unchanged, every codec with a start skip); `src/exact_starts.py` (notice K and the H.264 B-frame row, which `choose_start_method` applies only once P08 turns lead-ins on); `src/MacRemuxHelperApp.swift` only if notice texts live there; `tests/test_mp4_edits.py`, `tests/test_joining.py`, `tests/media_fixtures.py` (MP3, E-AC-3, PCM-in-MOV and AAC + AC-3 variants); `docs/USER_GUIDE.md` ("Sound at join points" rewritten; the AC-3 rule and every claim that only Apple's players stay in step removed; MP3 in MP4 not played by Apple's players).
 - **Do, in this order** (each step leaves the tests passing):
@@ -757,7 +757,7 @@ The findings and their triage go in the run's scan report, and anything left bec
 
 Updated after review R2 (1 December 2026). Built so far: P01 to P05 (and fixes), not all reviewed. Next, in order:
 
-1. **P04c** (Sonnet, medium): the sound-led layout and R2's fixes (Block B). Its step 1 alone fixes the late pictures in FFmpeg-based players, so commit it first.
+1. **P04c** is built (not reviewed).
 2. **R2b** (Opus, high): review of P04c.
 3. Then Block C from P06, with P08 changed as noted there.
 

@@ -97,8 +97,9 @@ machine-detectable:
 | [D-052](052-auro-3d-is-marked-per-track.md) | 2026-12-01 | Auro-3D is shown and overridden per audio track | in force |
 | [D-053](053-sound-at-join-points-in-mp4-and-mov.md) | 2026-12-01 | Sound at join points in MP4 and MOV | superseded by D-054 |
 | [D-054](054-aligned-sound-edits-in-mp4-and-mov-joins.md) | 2026-12-01 | Aligned sound edits in MP4 and MOV joins | superseded by D-055 |
-| [D-055](055-ac3-drift-at-join-points.md) | 2026-12-01 | Sound at join points in MP4 and MOV, AC-3 measured | in force |
+| [D-055](055-ac3-drift-at-join-points.md) | 2026-12-01 | Sound at join points in MP4 and MOV, AC-3 measured | superseded by D-060 |
 | [D-056](056-chapter-gaps-in-mp4-and-mov.md) | 2026-12-01 | MP4 and MOV chapter gaps are closed and reported | in force |
 | [D-057](057-closing-chapter-gaps-is-logged-not-asked.md) | 2026-12-01 | Closing chapter gaps for MP4 and MOV is logged, not asked | in force |
 | [D-058](058-mkv-remux-keeps-editions-and-advanced-features.md) | 2026-12-01 | An MKV to MKV remux keeps editions and all other advanced features | in force |
 | [D-059](059-include-mkvtoolnix-prefer-installed.md) | 2026-12-01 | MKVToolNix is included in the app; a newer installed copy is preferred | in force |
+| [D-060](060-mp4-and-mov-joins-hold-the-earlier-picture.md) | 2026-12-01 | MP4 and MOV joins hold the earlier picture instead of cutting sound | in force |
