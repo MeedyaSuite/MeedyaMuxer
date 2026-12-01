@@ -108,3 +108,4 @@ machine-detectable:
 | [D-063](063-multi-file-muxing-after-the-release.md) | 2026-12-01 | Multi-file muxing comes after the release; changing sound speed needs approval | in force |
 | [D-064](064-mp4-and-mov-joins-end-a-picture-early-for-short-sound.md) | 2026-12-01 | MP4 and MOV joins end the last picture early when a section's sound runs out first | in force |
 | [D-065](065-lead-ins-switched-on-for-video-without-b-frames.md) | 2026-12-01 | MP4 and MOV joins hide lead-in pictures for video without B-frames | in force |
+| [D-066](066-copy-the-auro-3d-detector-until-mediainfo-releases-its-own.md) | 2026-12-01 | Copy the Auro-3D detection code now; use MediaInfo's once released | in force |
