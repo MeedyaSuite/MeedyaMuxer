@@ -480,6 +480,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R5.
 - **After:** DS1 (b) and (c), P12.
 - **Ships alone:** yes.
+- **State (1 December 2026):** diagnosed; NOT built, waiting on the owner (question in section 3). Dolby Vision half done by D-077 and D-078.
 - **Design (DS1 b, written 1 December 2026 by the builder after measuring):**
   - **Measured (FFmpeg 9.0.2, generated 320x180 HEVC, open group, 3 B-frames, a keyframe each second):** clip A (100 pictures) then clip B from its keyframe at picture 51, start method "keyframe", MKV and MP4. All 150 pictures are there and unchanged, but B's keyframe is shown after A's picture 98 and before 99, two places early. Cause: B's keyframe is a clean random access picture (CRA) with no end-of-sequence unit before it, so a decoder numbers it by the pictures before it in the file (its order number is lower than A's last two), and shows it first.
   - **The cure named earlier does not work here.** An end-of-sequence unit before the keyframe (what D-071 does for re-compressed starts) was inserted into the joined stream and decoded: FFmpeg then shows the keyframe in the right place, but A's last two pictures (still waiting to be shown) are thrown away, 148 pictures instead of 150. This is what the H.265 standard asks of a decoder (pictures not yet shown are dropped at such a keyframe). It is harmless in D-071 only because those runs have no reordering at their end.
@@ -496,6 +497,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R5.
 - **After:** DS1 (c), R2.
 - **Ships alone:** yes.
+- **State (1 December 2026):** built in part, not reviewed (R5), D-082: the two-view refusal; the rest measured and designed below, not built.
 - **Design (DS1 c, written 1 December 2026 by the builder after measuring):**
   - **Measured (generated Matroska clips made with MKVToolNix, joined by the worker; `tests/test_spatial_joins.py`):** side-by-side stereo is kept in an MKV join and in an MP4 join (the layout box is written and read back), and a MOV join is refused ("lost its MP4 stereo layout box"). A spherical (equirectangular, yaw 20) join is kept in MKV and refused in MP4 and MOV with "Use MKV to retain them". So nothing is lost silently for these; the refusals come after the whole intermediate join has run (slow, safe).
   - **Found and fixed:** a join of clips with two views in one track (Apple spatial video, MV-HEVC) went through FFmpeg, which copies the first view only. Joins now refuse such a clip at the start, saying so (`has_second_view`; Dolby Vision's `dvh1` and `dva1` sample names are not a second view). Tested with described clips only.
@@ -515,6 +517,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R5.
 - **After:** P09.
 - **Ships alone:** yes.
+- **State (1 December 2026):** built, not reviewed (R5). Scan ending was already done (d3a7752, #114). Free space: `FreeSpaceLabel`, read off the window, every 30 s. Focus: Return in a text field gives focus back (`handle` in `TrimPlayer.swift`). Durations: `fill_missing_durations` uses the middle step, as the player does. Saving: `_rename_without_replacing` (macOS RENAME_EXCL) before the old claim-then-replace, which stays as a last resort. `./BuildApp.command` succeeded; the player was not run, so the focus change and the label are not shown to work; no Swift fixtures were written (the project has none for these views). Tests: `tests/test_publish_file.py`.
 
 **P23: regression tests and colour range** (Haiku or Sonnet)
 - **Issues:** #17, #32, #36, #46.
@@ -527,6 +530,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** light, in R5.
 - **After:** R2.
 - **Ships alone:** yes.
+- **State (1 December 2026):** built, not reviewed (R5), D-083. Tests: `tests/test_regressions_p23.py`, run against 2eef008 (where the issues were found): #17 (remux and join), #32 and #46 fail there and pass now. #36 did not fail at 2eef008 with a generated pair (12 s then 3 s, sound converted), so it guards only. #17: an unspecified range equals limited in MP4 and MOV; full range stays a change.
 
 **R5: Opus review of P14 to P23**, in two sittings if large.
 

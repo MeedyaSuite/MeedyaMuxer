@@ -124,3 +124,5 @@ machine-detectable:
 | [D-079](079-mp4-text-subtitles-are-joined-as-plain-text.md) | 2026-12-01 | MP4 text subtitles are joined as plain text, and the styling that is lost is named | in force |
 | [D-080](080-lost-details-written-back-after-a-copy.md) | 2026-12-01 | Details a copy loses are written back after it, where the format can hold them | in force |
 | [D-081](081-apple-spatial-audio-copies-keep-languages-and-chapters.md) | 2026-12-01 | Apple spatial audio copies keep languages and chapters, and are checked | in force |
+| [D-082](082-joins-refuse-what-they-would-lose-without-saying.md) | 2026-12-01 | Joins refuse clips placed differently or holding two views, instead of losing it silently | in force |
+| [D-083](083-unspecified-colour-range-equals-limited-in-mp4-and-mov.md) | 2026-12-01 | An unspecified colour range equals limited range in MP4 and MOV | in force |

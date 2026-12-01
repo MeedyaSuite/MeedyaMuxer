@@ -127,6 +127,10 @@ Some jobs always keep the original, and say so.
 
 The Run Log shows what was joined and the result of the checks. **Add Output to Remuxing** passes the new file on for further work. **Show in Finder** reveals it.
 
+### Clips a join cannot carry yet
+
+Clips that are turned the same way but placed differently in the frame cannot be joined, because the joined file holds one placement. A clip with two views of the picture, one for each eye (Apple spatial video), cannot be joined yet, because only one view would be copied. In both cases the app names the clip, gives the reason and saves nothing. To keep such a clip as it is in another container, remux it to MP4 or MOV. Side-by-side 3D video joins into MKV and MP4, and a 360-degree clip joins into MKV only; the app says so when it refuses another output. Details that tell when or where a clip began, such as its recording date and place, are kept from the first clip as the file states them, and the Run Log says when the first clip is joined from a later start, so they may not match the start you chose.
+
 ### Files that hide pictures in a join
 
 A clip whose edit list hides some of its stored pictures cannot be joined yet, whole or trimmed, into any output: what players skip would come back. Such a clip may come from an exact start made by this app, or from a trim in QuickTime Player, Photos or another app. The same applies to a clip whose sound or subtitles play several separate stretches or at another speed, such as some MP4 and MOV files this app has joined. The app names the clip, gives the reason and saves nothing. Join the original clips instead. To keep such a file as it is in another container, remux it to MP4 or MOV (see **Files that hide pictures** under Remuxing).
