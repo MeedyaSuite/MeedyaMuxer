@@ -35,7 +35,12 @@ class ParsingTests(unittest.TestCase):
         light = bytes([39 << 1, 1, 144, 1, 7, 0x80])
         dolby = bytes([62 << 1, 1, 0])
         self.assertEqual(lossless.carried_data([timing]), set())
-        self.assertEqual(lossless.carried_data([light, dolby]), {'message type 144', 'Dolby Vision data'})
+        self.assertEqual(lossless.carried_data([light, dolby]),
+                         {'HDR light levels (message type 144)', 'Dolby Vision data'})
+        self.assertEqual(lossless.lasting_data([timing, light]), {'HDR light levels (message type 144)'})
+        # A second layer, such as the other eye of spatial video, and a unit of no known kind are lost too.
+        self.assertEqual(lossless.carried_data([bytes([1 << 1, 9, 0]), bytes([48 << 1, 1, 0])]),
+                         {'a second video layer', 'data of an unknown kind (unit type 48)'})
 
 
 @unittest.skipUnless(X265 and FFPROBE, 'FFmpeg with x265 is not installed')
@@ -57,7 +62,8 @@ class RunTests(unittest.TestCase):
         plan = worker.plan_exact_start(packets, 0, start, None, set(), choice)
         work = Path(folder, f'work-{source.name}')
         work.mkdir()
-        run = lossless.encode_lossless_run(FFMPEG, FFPROBE, worker.probe, source, video, plan, work, Fraction(1, 25))
+        run = lossless.encode_lossless_run(FFMPEG, FFPROBE, worker.probe, source, video, plan, work, Fraction(1, 25),
+                                           Fraction((frame_number - 1) // 25) + min(p['pts'] for p in packets[0]))
         return plan, run
 
     def frames(self, path):
