@@ -1,6 +1,6 @@
 # Exact starts in Joining: design
 
-Status, 1 December 2026: design for #65 (D-038, D-040, D-047). Corrected after an independent check (five serious faults measured at `2223594`; see "Corrections" below); the owner answered the open question (D-047). Not built beyond step 1. Experiment scripts it mentions were temporary.
+Status, 1 December 2026: design for #65 (D-038, D-040, D-047). Corrected after an independent check (five serious faults measured at `2223594`; see "Corrections" below); the owner answered the open question (D-047). Step 2a (#45) redesigned after a re-check disproved its first fix (section 4.10, evidence E14). Built so far, none of it used by joins yet: the rules and cut plan of step 1 (`2581491`, `01296fc`), the edit-list writer of step 2 (`4d56419`, which 4.10 changes) and the lossless run of step 4 (`da7e7a8`). The order of all remaining work is in [run-plan.md](run-plan.md). Experiment scripts it mentions were temporary.
 
 Issue #65 · decisions D-002 (in part), D-036, D-038, D-040, D-042, D-043, D-044, D-046, D-047 · written 1 December 2026 for a builder on a cheaper model.
 
@@ -14,6 +14,18 @@ Issue #65 · decisions D-002 (in part), D-036, D-038, D-040, D-042, D-043, D-044
 
 Smaller points are applied where they belong.
 
+**Corrections after the re-check of step 2a (1 December 2026).** The candidate fix for #45 was disproved as written (comment on #45), and the redesign was measured again for this document (E14):
+
+6. Step 2a is redesigned in section 4.10. It covers the extra sound packet kept before an AAC cut, setup data for HEVC parts that MKVToolNix appends (4.3.5 now applies to every such join, not only those with a re-compressed start), the priming and end-padding check that never fired and the rule it needs at each join point, and the sound drifting later at each join in MP4 and MOV, which edit lists now correct without re-encoding.
+7. The edit-list writer of step 2 placed sound edits by the video clock. That is wrong whenever a section's sound has priming or padding, which is every AAC join, so 4.5.2 point 5 is replaced by 4.10.5.
+8. The guard on the FFmpeg joining path (4.3.6) is no longer an assertion: `reordered` is worked out before the cuts with `align_join_tracks` on the original probes, and the guard raises `ExactJoinFailed`, which fallback level 2 catches.
+9. `original_movies` is a deep copy (4.4, level 1). Fallback level 2 also covers the setup-data stage (4.4, level 2).
+10. Step 2a's wording about fallback was wrong. A join that fails while exporting to MP4 or MOV stops: level 3 covers only the edit-list step after the export (section 5).
+
+**Change after the owner's D-050 (1 December 2026).**
+
+11. A hidden lead-in is no longer the fixed method for MP4 and MOV. Lossless re-compression in one `hvc1` sample description, with the run's setup data in-band, was exact in every decoder tested, VLC 3 included (E15). Section 4.11 chooses between the methods for each cut, adds a setting and a per-section override, says what each choice means for players, and extends the fallback chain. Section 3 point 1 is replaced, and section 2 gains the re-compression row for MP4 and MOV.
+
 **Step 1 changes in meaning in two places only**, both additions:
 
 - `choose_start_method` gains two conditions that lead to a keyframe start: Dolby Vision (notice F), and track pairing that reorders tracks (notice G; MKV only).
@@ -21,7 +33,7 @@ Smaller points are applied where they belong.
 
 **The feature.** A trimmed section in Joining starts on exactly the frame the user chose. Nothing loses quality, and nothing except the pictures before the next keyframe is ever re-encoded.
 
-**The result in one paragraph.** Every cut that starts on a keyframe is copied, as it is today. When the output is **MP4 or MOV**, a start that is not on a keyframe uses a **hidden lead-in**. The section is still copied from the keyframe before the chosen frame, and edit lists on the video and sound tracks tell players to skip the pictures before the chosen frame. When the output is **MKV** and the video is **HEVC**, the app uses **lossless re-compression**: the pictures from the chosen frame up to the next keyframe are encoded again with x265 in lossless mode, and their HDR10+, Dolby Vision and other per-picture data is copied over byte for byte. Every other case starts at the keyframe before the chosen frame, as today, and the user is told why and what to choose instead. If any check fails while the job runs, that clip falls back to the keyframe start, is checked again, and the user is told. A wrong file is never published.
+**The result in one paragraph** (as first designed; since D-050 and E15, MP4 and MOV choose between lossless re-compression and a hidden lead-in for each cut, preferring re-compression for HEVC where it can be used; see 4.11). Every cut that starts on a keyframe is copied, as it is today. When the output is **MP4 or MOV**, a start that is not on a keyframe uses a **hidden lead-in**. The section is still copied from the keyframe before the chosen frame, and edit lists on the video and sound tracks tell players to skip the pictures before the chosen frame. When the output is **MKV** and the video is **HEVC**, the app uses **lossless re-compression**: the pictures from the chosen frame up to the next keyframe are encoded again with x265 in lossless mode, and their HDR10+, Dolby Vision and other per-picture data is copied over byte for byte. Every other case starts at the keyframe before the chosen frame, as today, and the user is told why and what to choose instead. If any check fails while the job runs, that clip falls back to the keyframe start, is checked again, and the user is told. A wrong file is never published.
 
 Everything below was measured on this Mac on 1 December 2026: Apple M5 Max, macOS 27.2, FFmpeg 9.0.2 (with libx265), x265 4.3, MKVToolNix 103.0, GPAC 26.07, VLC 3.0.24, IINA's libmpv and Apple's AVFoundation. The scripts are in the scratch folder `exact/` beside this file. The commands that matter are copied into section 9, because the scratch folder can be cleared.
 
@@ -45,6 +57,8 @@ The checks compare decoded pictures against the source's own pictures, by MD5 or
 | E10 | **H.264 lossless** run in MKV (needs the High 4:4:4 Predictive profile) | FFmpeg software decodes the re-compressed pictures **wrongly**, and so do IINA software and VLC software. **Rejected.** |
 | E11 | Tool behaviour that the design depends on | x265 lossless with `keyint=1` switches to the Main Intra profile (a range-extensions profile); IDR + P frames with a large `keyint` stay on Main or Main 10. x265 refuses a level in lossless mode and signals level 8.5. libx265 lossless at 2792×2160 runs at about 12 / 5 / 2.7 pictures a second with `ultrafast` / `veryfast` / `medium`, at 23% / 20% / 18% of the raw picture size. FFmpeg's libx265 carries the colour signalling over from the decoded pictures by itself. MKVToolNix 103 has three behaviours that matter, described in 4.3. The FFmpeg concat demuxer scrambles B-frame timestamps from MKV parts. |
 | E13 | Checks for the corrections (1 December, after the independent check) | (a) With edit lists, FFmpeg lists 401 video packets for 300 stored ones (151 marked discarded). The packets it does **not** discard, counted with repeats, equal exactly the 250 planned visible pictures, and no hidden picture is left undiscarded (on `syn/leadin.mp4`). (b) #45 reproduced with the worker on two generated H.264 + AAC MP4 clips: "Track 2 start offset changed from 0.021000 to 0.000000". Cause: MKVToolNix, when it reads an MP4 AAC track, turns the 1024 priming samples (first packet at −21 ms, marked to be skipped) into an audible packet at 0 and starts the video 21 ms late. FFmpeg's MKV copy keeps the priming as a packet at −21 ms with "skip 1024 samples", and MKVToolNix appending two such FFmpeg-made MKVs gives both tracks a start of 0. (c) Keyframes without in-band setup data can be counted without reading packet data: `-bsf:v 'noise=drop=not(key)'` against `'noise=drop=not(key),filter_units=pass_types=33'` in `-f framehash` (an FFmpeg-made MP4 of x265 output: 6 keyframes, 0 with SPS). |
+| E14 | **Joins with AAC sound or HEVC from MP4 and MOV (#45, re-check and redesign, 1 December 2026).** The app's own `run_join_job` (code at `2d8c902`), driven on generated clips: H.264 30 fps + AAC 48 kHz (1024 priming, 512 end padding) and HEVC 23.976 fps + AAC 44.1 kHz (1024 priming, 752 end padding), 4 s each, closed GOP with B-frames, MP4 and MOV; four whole clips, and three trimmed sections. Pictures compared by decoded hashes; sound placed by matching decoded samples against each source. Apple: AVAssetReader (`tools/appledump.swift`, 9.8). | (a) FFprobe 9.0.2 prints priming and end padding as `side_datum/skip_samples:skip_samples` and `side_datum/skip_samples:discard_padding`. `scan_join_packets` reads `skip_samples` and `discard_padding`, which never appear, so the check compares 0 with 0. Read correctly, every join of two AAC clips fails it. (b) Joined MKV (MKVToolNix): each later clip's priming packet is kept **without** its skip mark, and the clip's pictures start 21 ms (23 ms at 44.1 kHz) after the previous ones end. End padding is kept. Sound in step within 2 ms in every section, decoded either as one run or by timestamps. (c) Trimmed sections without an extra packet lose 21 ms of real sound, and export to MP4 fails ("start offset changed from 0.024 to 0.003"). Keeping the one packet before the first kept sound packet gives sync within 0.7 ms and MP4 and MOV exports pass (H.264 and HEVC). (d) HEVC with setup data only in `hvcC`: MKVToolNix writes setup data into keyframes, the packet check fails, and the FFmpeg path's MKV then fails the export. Staging each part with `hevc_mp4toannexb` first makes the join verify. (e) Joined `hvc1` MP4 and MOV with VPS, SPS and PPS in all 16 keyframes: AVFoundation decodes every picture identical to its own decode of the sources. With those units removed at export: also identical. (f) MP4 and MOV (four whole clips): sound later by 0.3, 11.3, 23.3, 34.3 ms (48 kHz) and 0.2, 17.5, 34.8, 51.0 ms (44.1 kHz), the same in FFmpeg and AVFoundation. Cause: MP4 holds sound as one run, so each clip's end padding is played. The exported sound sample table also carries MKV's millisecond rounding (1008 and 1056 instead of 1024), and its first edit starts at 1008, not 1024 (F18, #92). (g) **Fix, without re-encoding:** sound sample durations rewritten to the true 1024, then one edit per section on video and sound (4.10.5). AVFoundation: sections start at exactly 4.000, 8.000 and 12.000 s; sound lag **0 samples** at 48 kHz and 1–2 samples at 44.1 kHz (rounding), MP4 and MOV. An empty sound edit of 10 ms inside the file plays exact silence and later sections stay in step. Movie timescale set to the video's (16000, including 23.976 fps): accepted by AVFoundation. FFmpeg: pictures in order; sound no longer plays the priming, but still plays each section's padded last packet whole, so it drifts about 10.7 ms later per join (measured −10, +1, +11 ms against FFmpeg's own picture times, which run about one picture late per join as in E6). Without edits every player has the larger drift of (f). |
+| E15 | **Lossless re-compression in MP4 and MOV, revisited after the owner's D-050** (1 December 2026). The section was built as in 4.3.4: source `hevc-1.mp4` (320×240, 23.976 fps, B-frames), chosen frame 10, next keyframe 24. 14 pictures were re-compressed by libx265 (lossless, IDR then P, Main profile, `repeat-headers=1`, so x265's own VPS, SPS and PPS travel inside the run). The tail from the keyframe was given the source's setup data in-band (`hevc_mp4toannexb`). The parts were appended with MKVToolNix after a whole clip (`hevc-2.mp4`, its setup data in-band), and the result copied into MP4 and MOV as **`hvc1` with one sample description** (the source's `hvcC`). Tests are only on this small 8-bit synthetic clip. | **Every decoder tested shows exactly the source pictures:** FFmpeg software (182/182 identical), FFmpeg with VideoToolbox forced (`-hwaccel_output_format videotoolbox_vld`, 182/182), and AVFoundation (182/182, MP4 and MOV). AVFoundation's exact seeks inside the run, onto the keyframe after it and later are all correct. **VLC 3.0.24 software decoding:** every picture in order, with no decoder restart. That fixes the fault that ruled out MP4 re-compression in E1 and E5, where each change of sample description restarted VLC's decoder. MOV showed one repeated picture at the join. **VLC hardware decoding:** the same small jitter it shows on the untouched sources. With the `hvcC` completeness marks cleared (the app's existing `hevc_setup_without_completeness`): still identical in AVFoundation and VideoToolbox. The **same file labelled `hev1`: AVFoundation "Cannot Decode"**, so E3's failure was the `hev1` label, not the in-band change. Also measured: x265's lossless SPS differed from the source's only in level (8.5), picture buffering and the aspect-ratio VUI. Lossless all-intra (the Main Intra profile of E11) and IDR + P runs both decode identically with VideoToolbox forced, so E2's chroma fault was not caused by the profile; E2 itself was not re-investigated, because this layout needs no renumbering. x265 has no option to choose parameter-set IDs. Not tested: 10-bit and HDR in this layout (E8 tested them with separate descriptions), 4K speed, QuickTime Player's window, TVs, and H.264. H.264 stays ruled out for re-compression by E10, whatever the container. |
 | E12 | Correction to an earlier record | "VLC 3.0.24 shows all 28 hidden lead-in pictures" (PROJECT_PLAN, exact-starts section) did not reproduce. VLC renumbers its picture files when its decoder restarts, which spoils a plain capture. With a capture that survives the renumbering, the results are those in E6. |
 
 **Not tested** (the design covers these by checking at run time, by falling back to a keyframe start, or both):
@@ -67,14 +81,15 @@ The worker decides, in `choose_start_method` (4.1). The player shows the same an
 | any | No start set, or the chosen frame is a keyframe | **Copy** (today) | D-040 |
 | any | Dolby Vision (the source has a Dolby Vision configuration record, or NAL type 62 or 63 in its first group of pictures) | **Keyframe start**, with notice F, **until #74 is fixed** (Dolby Vision joins into MOV are refused, and clips with real RPU data fail the joined-MKV check). When #74 is closed, remove this row: the rows below then apply, and E8 shows that the metadata copy works. | #74 |
 | MKV | Track pairing reorders tracks (`reordered` in `run_join_job`), so the join would use FFmpeg's joining, which scrambles B-frame MKV parts | **Keyframe start**, with notice G | 4.3.6 |
-| MP4, MOV | H.264 or HEVC, any profile, bit depth or HDR (not Dolby Vision, see above); chosen frame not a keyframe | **Hidden lead-in**. The section is copied from the keyframe before the chosen frame, as today. Video and sound get edit lists; subtitles and chapters are re-timed. | E6, E7, E9. It is the only method that is right in Apple, FFmpeg and mpv and close to right in VLC. Re-compression loses whole runs in VLC (E1, E5). Packets are never changed, so D-044 is met. |
+| MP4, MOV | **HEVC** that meets the MKV re-compression conditions in the MKV row below (8 or 10-bit 4:2:0, progressive, single-layer, the section reaches the next keyframe, tools present, not Dolby Vision until #74); chosen frame not a keyframe; the run is within the limits of 4.11 | **Lossless re-compression**, in one `hvc1` sample description with the run's setup data in-band (4.11). This is the Automatic choice; the setting or the section's own choice can make it a lead-in instead. | E15: exact in AVFoundation, FFmpeg (software and VideoToolbox) and VLC 3 software. A lead-in is exact only in Apple's players (E6). D-038, D-050. |
+| MP4, MOV | H.264; or HEVC that cannot be re-compressed or exceeds the limits; any profile, bit depth or HDR (not Dolby Vision, see above); chosen frame not a keyframe | **Hidden lead-in**. The section is copied from the keyframe before the chosen frame, as today. Video and sound get edit lists; subtitles and chapters are re-timed. | E6, E7, E9. Exact in Apple's players; about one picture out in FFmpeg-based players and VLC. H.264 cannot be re-compressed in a way common decoders show correctly (E10). Packets are never changed, so D-044 is met. |
 | MP4, MOV | Any other codec | **Keyframe start**, with notice A | Not tested |
 | MKV | HEVC, 8 or 10-bit 4:2:0, progressive, single-layer (SDR, HDR10, HLG, HDR10+; Dolby Vision 5 or 8.x once #74 is fixed); chosen frame not a keyframe; the section reaches the next keyframe | **Lossless re-compression** of the pictures from the chosen frame up to, but not including, the next keyframe | E4, E8, E9. An MKV cannot hold a hidden lead-in. |
 | MKV | HEVC with a Dolby Vision enhancement layer (NAL type 63 anywhere in the group of pictures), 12-bit, 4:2:2, 4:4:4 or interlaced; or the section ends before the next keyframe | **Keyframe start**, with notice B | Untested, or would break the enhancement layer (4.3.3) |
 | MKV | H.264 | **Keyframe start**, with notice C | E10 |
 | MKV | Any other codec | **Keyframe start**, with notice A | Not tested |
 | any | Tools missing: FFmpeg without the `libx265` encoder, or MKVToolNix missing (MKV re-compression only) | **Keyframe start**, with notice D | — |
-| any | A check fails while the job runs (section 5) | That clip is rebuilt with a **keyframe start** and checked again, with notice E | Owner: never publish a wrong file |
+| any | A check fails while the job runs (section 5) | That clip falls back to the next method in its chain and is checked again, with notice E. **MP4 and MOV:** re-compression, then hidden lead-in, then keyframe start. **MKV:** re-compression, then keyframe start. | Owner: never publish a wrong file |
 
 **Notices.** These go to the trim player, the join check and the run log, in plain words.
 
@@ -85,6 +100,9 @@ The worker decides, in `choose_start_method` (4.1). The player shows the same an
 - **E:** "Clip 2 (name): the exact start could not be checked (reason), so it starts M frame(s) early, at keyframe K. The rest of the join was checked as usual."
 - **F:** "Frame N is not a keyframe. Exact starts for Dolby Vision video wait for a fix to how Dolby Vision clips are joined (#74), so this section starts M frame(s) early, at keyframe K."
 - **G:** "Frame N is not a keyframe. These clips' tracks have to be paired in a different order, and that kind of MKV join cannot carry an exact start. This section starts M frame(s) early. Choose MP4 or MOV for an exact start."
+- **H** (added by 4.10): "The sound could not be lined up exactly at each join in this MP4 (reason). It may be up to N ms out of step by the end, which is less than half a frame."
+- **I** (added by 4.10): "Joining into MP4 or MOV would leave the sound up to N ms out of step by the end, because (reason). Choose MKV, which keeps it in step. Nothing was saved."
+- **J** (added by 4.10; join check, information only): "Apple players keep the sound exactly in step at every join point. Some other players, for example IINA, mpv or Plex, may let it run up to about N ms late by the end of this join. Choose MKV if you mainly use those." N is the number of join points times one sound frame (about 21 ms for AAC), rounded up. It is shown only for MP4 and MOV joins of two or more sections whose sound has priming or end padding.
 
 **What the user is shown.**
 
@@ -109,7 +127,11 @@ The worker decides, in `choose_start_method` (4.1). The player shows the same an
 ## 3. Settled from the owner's principles (no question needed)
 
 0. **MKV exact starts are automatic for each cut, with no setting and no question per join** (owner, D-047).
-1. **MP4 and MOV use hidden lead-ins, not re-compression.** D-038 asks for the method best supported by common players. A lead-in is never more than a picture or two out in any player tested. Re-compression loses whole runs in VLC (E1, E5, E6). A lead-in also needs no encoder, leaves every packet untouched, and is already being supported across the suite (D-042).
+1. **Replaced after D-050 and E15.** The earlier rule was "MP4 and MOV use hidden lead-ins, not re-compression". The owner (D-050): a hidden lead-in is not necessarily the choice for MP4 and MOV, because not every player supports it; the app should support several methods and choose by the circumstances of each cut.
+
+   E15 shows a second exact method for MP4 and MOV: lossless re-compression with the run's setup data inside the video, in one `hvc1` sample description. It was exact in every decoder tested, including VLC 3, which had lost whole runs in the earlier layout.
+
+   The choice for each cut is now made by section 4.11, with a setting and a per-section override. A lead-in remains the only exact method for H.264, and the fallback for HEVC cuts that cannot be re-compressed. It is still supported across the suite (D-042).
 2. **H.264 in MKV starts at the keyframe and suggests MP4 or MOV** (E10: common players decode it wrongly, and D-038 rules that out).
 3. **When something fails at run time, the app falls back to the keyframe start and says so** (owner instruction for this task).
 4. **In an MKV join that has a re-compressed start, every keyframe carries its setup data (VPS, SPS, PPS) inside the video** when the source does not already. This is a packaging change: picture data is untouched, nothing is lost (D-044 holds), and it is reported in the log. Without it, MKVToolNix writes the lossless run's setup data into later keyframes and corrupts them (4.3.5).
@@ -263,7 +285,7 @@ All timestamps are in milliseconds, which is MKV's default precision.
 
 MKVToolNix behaves like this (tested twice). When a later keyframe in an appended part has no in-band VPS, SPS or PPS, it **inserts the last ones it saw**. After a lossless run those are x265's, and the next keyframe decodes as garbage. It also does this for every keyframe of a later plain clip once in-band setup data has been seen.
 
-This replaces the earlier rule, which checked only each clip's first keyframe and added the filter inside the cutting command, where `verify_staged_packets` would then fail. It applies only to joins with at least one re-compressed start.
+This replaces the earlier rule, which checked only each clip's first keyframe and added the filter inside the cutting command, where `verify_staged_packets` would then fail. **Since the re-check (E14 d) it applies to every HEVC part that MKVToolNix appends**, with or without a re-compressed start: MKVToolNix also writes setup data into the keyframes of plain HEVC parts from MP4 and MOV, and the packet check then fails. It is built in step 2a (4.10.4); step 5 only adds use 1 below for the tail of a re-compressed section.
 
 **Detection, for each staged part.** A staged part is a section file, the `tail.mkv` of 4.3.4, or an untrimmed source. Run `setup_coverage(path, video_index)`, which uses three stream-copy passes that read no picture data into Python (E13c):
 
@@ -315,7 +337,18 @@ When sections that start with a lossless run are appended, MKVToolNix shifts the
 4. Otherwise run the append **once** more with `video_sync = [-value for each section]`. Apply the values measured in the uncorrected pass all at once: measuring again after a partial correction gives wrong values (tested). Then call `verify_join_output`.
 5. If that fails, **do not** use today's FFmpeg path for a join that has any re-compressed start. FFmpeg's concat demuxer scrambles B-frame timestamps from MKV parts (E11). Raise `ExactJoinFailed(reason)` instead, which the whole-join fallback in 4.4 catches.
 
-**Guard on the FFmpeg path.** In `run_join_job`, the `reordered` case (track pairing reorders tracks) goes straight to `append_join_clips(..., None, ...)`, FFmpeg's concat. Joins with a re-compressed start never reach it, because `choose_start_method` gives notice G for them (`reordered=True`). Compute `reordered` before the cuts, from the layout, so that it can be passed in. Add an assertion just before the FFmpeg branch: `assert not any(method == 'recompress' for method in used_methods)`. Its message must name this design, so that a future change cannot route such a join to FFmpeg unnoticed.
+**Guard on the FFmpeg path (corrected after the re-check).** In `run_join_job`, the `reordered` case goes straight to `append_join_clips(..., None, ...)`, FFmpeg's concat. Joins with a re-compressed start must never reach it, so:
+
+1. **Forecast `reordered` before the cuts**, the same way `run_join_job` works it out after them. `reordered` is true when `align_join_tracks` has to put a clip's tracks in another order. When the job has no `layout`:
+   - take `baseline = [join_track_signature(t) for t in original_movies[0]['streams']]`;
+   - call `align_join_tracks(source, copy.deepcopy(movie), baseline)` for every clip, on the original probes;
+   - set `reordered` if any result's track indices are not in ascending order.
+
+   If `align_join_tracks` raises `ValueError`, the forecast is "not reordered": the same call raises again after the cuts, and the job fails there as today. When the job has a `layout`, `arrange_join_clip` writes the paired order into the staged files, so the forecast is false. Pass the forecast to `choose_start_method(..., reordered=...)`, which gives notice G.
+2. **Guard, as code, not an assertion** (Python drops assertions under `-O`). Add `class ExactJoinFailed(RuntimeError)` and `def refuse_ffmpeg_join(used_methods)`. When any method is `'recompress'`, it raises `ExactJoinFailed('A section that starts with re-compressed pictures cannot be joined by FFmpeg (docs/plans/exact-starts.md 4.3.6).')`.
+   - Call it immediately before **both** calls of `append_join_clips(staged, output, None, movies)`. One call is the `reordered` (or no MKVToolNix) branch. The other is the retry after the MKVToolNix result fails verification.
+   - Recompute `reordered` after alignment as today. If the forecast was false but the recomputed value is true, the guard still stops the FFmpeg path, and fallback level 2 (4.4) rebuilds the join with keyframe starts.
+3. Tests: a join whose clips have the same tracks in a different order, with a start that would otherwise be re-compressed, gives notice G. A monkeypatched forecast that misses the reorder ends in attempt 2 with notice E, never in FFmpeg's concat.
 
 #### 4.3.7 `verify_exact_section(...)`: what each check compares
 
@@ -353,7 +386,7 @@ except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as err
                                           tables.get(...), method='keyframe')   # today's path
 ```
 
-`original_movies` is a copy of `movies` taken before the loop: `trim_join_clip` replaces `movies[i]`, and a fallback needs the untouched probe. A lead-in clip's MKV staging *is* today's keyframe cut, so it cannot fail here in a new way. Its failures happen in level 3.
+`original_movies = copy.deepcopy(movies)`, taken after `mark_auro_clips` and before the loop. It must be a **deep** copy. `trim_join_clip` replaces `movies[i]`, and other steps change the track dictionaries in place: `mark_auro_tracks` sets flags on them, and `align_join_tracks` reorders the lists. A fallback needs the untouched probe. A lead-in clip's MKV staging *is* today's keyframe cut, so it cannot fail here in a new way. Its failures happen in level 3.
 
 **Level 2: the whole join, after the final append (MKV, and the MKV stage of MP4 or MOV).** Restructure `run_join_job` so that everything from "Cutting the chosen sections" up to and including the final `verify_join_output` is one function:
 
@@ -361,17 +394,23 @@ except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as err
 def build_join(sources, movies, trims, methods, attempt_folder, job) -> (output, verified, staged, movies, templates)
 ```
 
-It does the cutting, track pairing (`read_layout`, `arrange_join_clip`), audio conversion (`plan_lossless_audio`/`compare_join_clip`, `convert_join_audio`), alignment, setup data (4.3.5), append (4.3.6) and verification, all inside `attempt_folder`. `run_join_job` calls it with `scratch / 'attempt-1'` and the chosen methods. On `ExactJoinFailed`, or on any `ValueError` or `RuntimeError` from the append or verification stages, when at least one method is `'recompress'`, it does this:
+It does the cutting, track pairing (`read_layout`, `arrange_join_clip`), audio conversion (`plan_lossless_audio`/`compare_join_clip`, `convert_join_audio`), alignment, staging and setup data (4.10.4, 4.3.5), append (4.3.6) and verification, all inside `attempt_folder`. `run_join_job` calls it with `scratch / 'attempt-1'` and the chosen methods. Level 2 applies when at least one method is `'recompress'` and one of these happens: `ExactJoinFailed`, or any `ValueError` or `RuntimeError` from the **staging and setup-data**, append or verification stages. It then does this:
 
 - deletes `attempt-1` (space);
 - sets every `'recompress'` method to `'keyframe'` and adds notice E to each of those clips;
 - calls `build_join` again with `scratch / 'attempt-2'`, using the original probes (`original_movies`), the same trims, the same layout and the same audio choices.
 
-Track pairing and audio conversion therefore run again from the start, on the new staged files. Nothing from attempt 1 is reused. **The setup-data step (4.3.5) is not carried over**: attempt 2 has no re-compressed start, so 4.3.5 does not run, and untrimmed clips go back to being used directly, as today. Lead-in clips keep `'lead-in'`, because their MKV staging is the keyframe cut in both attempts. If attempt 2 fails, the error is raised as today: the join fails and nothing is published.
+Track pairing and audio conversion therefore run again from the start, on the new staged files. Nothing from attempt 1 is reused. **The staging and setup-data step (4.10.4) runs again in attempt 2** on its own new files, because since the re-check it applies to every HEVC part that MKVToolNix appends, not only to joins with a re-compressed start. If it fails in attempt 2, the join takes today's FFmpeg path (allowed, because attempt 2 has no re-compressed start), as it does when the MKVToolNix result fails verification. Lead-in clips keep `'lead-in'`, because their MKV staging is the keyframe cut in both attempts. If attempt 2 fails, the error is raised as today: the join fails and nothing is published.
 
 The "Combining chapter sets", chapter-language, regional-language, export and recording-detail stages stay after `build_join`, unchanged, and work on whichever attempt succeeded.
 
-**Level 3: MP4 or MOV after export (lead-in).** If `hide_lead_ins` or `verify_hidden_lead_ins` fails (4.5.4), delete its new file and publish the already-verified export, which has keyframe starts. Add notice E for each lead-in clip.
+**Level 3: MP4 or MOV after export (edit lists, with or without lead-ins).** Since 4.10.5 every MP4 or MOV join gets edit lists. If writing or checking them fails (4.5.4, 4.10.5):
+
+- delete the new file and fall back to the already-verified export, which has keyframe starts and no edits;
+- publish it only when the sound drift that export would have, worked out from the section facts (4.10.5), is at most half a picture's duration in every sound track. Then add notice E for each lead-in clip, plus notice H;
+- otherwise stop the join, publish nothing, and show notice I.
+
+A failure **during** the export itself (`remux`) is not covered by level 3: the join stops as today.
 
 The space check (4.7) must allow for attempt 2 coexisting with the already exported or staged files of the stages after it. It does, because attempt 1 is deleted first and attempt 2 is never larger than attempt 1.
 
@@ -396,9 +435,9 @@ For section `i`:
 2. Its display times are `dts + ctts`, from `stts` and `ctts`.
 3. Sort them. `media_start` is the `lead_in_frames`-th smallest of them (0-based), and `media_end` is the end of the latest-shown sample of the section.
 4. The video edit is `(media_time = media_start, duration = media_end - media_start)`.
-5. Map the visible start to presentation time with the track's existing single edit (fold in its offset, as `editlist.py old_offset` does). For the sound track, `media_time = round(t_visible_start × audio_timescale + audio_offset)` and `duration` is the same as the video's. Round to the nearest tick and log the largest rounding: it is at most half a sample.
-6. Every section gets an edit, including those without a lead-in, so that the gaps left by the existing join are closed. This was tested.
-7. **Movie timescale.** Set `mvhd.timescale` to the video media timescale, so that video edit durations are exact. Rescale `mvhd.duration`, every `tkhd.duration` and every other track's existing `elst` durations to match. **This change was not tested in Apple players.** The E6 files kept FFmpeg's 1/1000 timescale. Step 2 must run the AVFoundation check (`tools/applesync.swift`) on a file with the changed timescale, including a 23.976 fps source, before it ships. If Apple does not accept it, keep 1/1000 and round each edit's duration down to the millisecond, giving the remainder to the next edit. That keeps the total exact; error stays under 1 ms per seam.
+5. **Replaced by 4.10.5 (re-check).** The built writer computes each sound edit from the video clock, as `media_time = round(t_visible_start × audio_timescale + audio_offset)`. That is wrong as soon as a section's sound has priming or end padding: in MP4 the sound is one run of packets, so each later section's sound sits further along the media timeline than the video clock says. The writer must place each section's sound edit from that section's own sound packets, after setting the true sample durations (4.10.5).
+6. Every section gets an edit, including those without a lead-in, so that the gaps left by the existing join are closed. This was tested (E6, E14 g). The video edit's length is the section's own length: the time from its first shown picture to the end of its last picture, where the last picture lasts the section's usual picture duration. It is not the stretched duration that the export gives the last picture before a join point.
+7. **Movie timescale.** Set `mvhd.timescale` to the video media timescale, so that video edit durations are exact. Rescale `mvhd.duration`, every `tkhd.duration` and every other track's existing `elst` durations to match. Partly tested since then (E14 g): AVFoundation's reader accepted timescale 16000 with 30 fps and 23.976 fps video and placed every section exactly. QuickTime Player's window was not tested. If Apple ever fails to accept it, keep 1/1000 and round each edit's duration down to the millisecond, giving the remainder to the next edit. That keeps the total exact, and the error stays under 1 ms per seam.
 
 Refuse (then fall back) if a track has an edit list other than one entry, or one empty entry plus one entry; if there are several video tracks; or if any audio or video `media_time` comes out negative.
 
@@ -449,6 +488,8 @@ Add `exact_start_bytes(movie, choice)`:
 - `'lead-in'`: 0 per clip. Add **one output size** to the job (the edit-list step writes a new file), that is, `factor + 1` for MP4 and MOV whenever any clip has a lead-in.
 - `'recompress'`: `n × width × height × 1.5 × (2 if pix_fmt is 10-bit else 1) × 0.5 × 3`. The 0.5 is above the measured 0.18–0.23 of raw size; the 3 counts `run.hevc`, `run.mkv` and `video.mkv`/`section.mkv`. When a join has a re-compressed start, also add the size of every part that 4.3.5 may complete with setup data: every untrimmed clip, plus one more copy of each trimmed part. This is counted in advance, because detection only happens after the cuts.
 
+- **Step 2a (4.10.4):** add the size of every untrimmed MP4, MOV or M4V clip that has AAC sound or HEVC video, which is staged once more before MKVToolNix appends it, plus one more copy of each trimmed HEVC part that needs setup data. The MP4 or MOV edit step writes one more output file, so add one output size whenever the output is MP4 or MOV.
+
 Report it in the join check `starts[].extraBytes`, and use the existing "Not enough free space…" message unchanged.
 
 ### 4.8 Stop handling
@@ -464,18 +505,209 @@ Add one test: Stop during `encode_lossless_run` (a monkeypatched slow command) l
 - `docs/decisions/`: a new record, "Exact-start method for each output", applied from D-038 and D-040. It holds the table in section 2, and it rules out MP4 re-compression, single-description renumbering and H.264 lossless in MKV. Add it to the README index. The owner's answer on MKV defaults is already recorded as D-047.
 - Issue #65: a comment with the evidence summary and a link to this design's commit.
 
+### 4.10 Step 2a (#45): sound priming, HEVC setup data and sound position at join points
+
+**Why it was redesigned.** The first fix was to stage MP4 and MOV clips with AAC through FFmpeg into MKV. It worked only for whole H.264 clips. The re-check and the measurements in E14 found four more problems:
+
+- trimmed sections lose their priming packet;
+- MKVToolNix rewrites HEVC keyframes;
+- the priming check never ran;
+- in MP4 and MOV the sound drifts later at every join point.
+
+All the measurements and fixes below come from the app's own join code on generated clips (E14). The commands are in 9.8.
+
+**What changes, in order of the data flow.**
+
+#### 4.10.1 Read priming and end padding correctly (`scan_join_packets`)
+
+FFprobe 9.0.2 reports them under the keys `side_datum/skip_samples:skip_samples` and `side_datum/skip_samples:discard_padding`. Map each key that ends in `:skip_samples` or `:discard_padding` to `skip_samples` or `discard_padding`. Keep accepting the bare names that older FFprobe versions print. Add a unit test that parses one line in each form.
+
+#### 4.10.2 The rule at each join point (`verify_join_packets`)
+
+With 4.10.1 in place, every join of two AAC clips fails today, for a reason that is not a fault. MKV can hold a start skip only once per track, as `CodecDelay`. So MKVToolNix and FFmpeg keep every later section's first sound packet (its priming) but drop its skip mark. They keep end padding (`DiscardPadding`) everywhere. The rule:
+
+- **Section 1:** every packet's priming and end padding must be equal, as today.
+- **Sections 2 onwards:** the section's **first** packet in each sound track may arrive with skip 0 where the staged part had a skip S > 0. Its time and content are still compared as today. End padding must be equal on every packet, and every other value must be equal.
+- Return, for each later section and sound track, the skip that was dropped ("priming played"). 4.10.5 uses it, and the log gets one line: "MKV keeps sound priming only at the very start. At each later join point about N ms of decoder start-up sound is played while the previous picture stays on screen. Sound and pictures stay in step."
+
+This matches what was measured (E14 b): each later section's pictures start 21 ms (23 ms) after the previous ones end, and the priming plays during that time. In MP4 and MOV, 4.10.5 removes both.
+
+#### 4.10.3 One extra sound packet before an AAC cut (`plan_clip_trim`, and so `plan_exact_start`)
+
+The rule applies to each sound track that meets all three conditions:
+
+- its codec is AAC (any profile);
+- the source declares a start skip (the first packet has `skip_samples > 0`, or the stream has `initial_padding > 0`);
+- the section does not start at the track's first packet.
+
+For such a track, also keep the packet just before the first kept one.
+
+- The staged MKV inherits the source's codec delay, so that packet is decoded and skipped, never played. It gives the decoder the one frame of history that AAC needs. Without it, the codec delay is applied to real sound: 21 ms of the section's sound is lost (E14 c).
+- `verify_staged_packets` covers it, because it is in `kept`.
+- Also check that the staged part's first sound packet carries the declared skip.
+- Only AAC was tested. Other codecs with a start skip, such as Opus with its 80 ms pre-roll, keep today's rule, and the log says "Sound may start up to N ms late at this cut (codec)." Opus pre-roll is an issue to file, not part of this step.
+
+#### 4.10.4 Staging before MKVToolNix appends (`run_join_job`, `stage_for_append`)
+
+This runs after cutting, track pairing and audio conversion, and immediately before `append_join_clips` with MKVToolNix. It applies to each part that is still an original MP4, MOV or M4V file (an untrimmed clip) when either of these holds:
+
+- one of its sound tracks has a declared start skip (4.10.3); or
+- its video is HEVC and `setup_coverage` (4.3.5) finds keyframes without in-band VPS, SPS or PPS.
+
+Stage each such part once, as `attempt/stage-{i}/whole.mkv`:
+
+```
+ffmpeg -nostdin -v error -n -i SRC <-map 0:i for each track> -c copy [-bsf:v:<n> hevc_mp4toannexb]
+       -map_chapters -1 <stale_statistic_options> whole.mkv
+```
+
+- **Without the filter**, check it with `verify_staged_packets` for every packet of every track.
+- **With the filter**, check it with `verify_inband_setup(SRC, whole.mkv, video_index)` (4.3.5, points 1 to 4). Those points compare the source and the staged copy directly; the packet payloads are framed the same way in MP4 and MKV.
+
+For trimmed HEVC parts (`cut-{i}`) whose `setup_coverage` is incomplete, run `add_inband_setup` (4.3.5) after the cut is verified, never inside the cutting command.
+
+- H.264 parts need no setup data (E14 d: H.264 joins verify without it).
+- The FFmpeg joining path is unchanged.
+- MP4 and MOV clips with chapters are still refused in Joining (#43). When #43 lands, its package must check these staged copies with chapters.
+- Space: one extra copy of each staged part (4.7).
+- `ValueError` or `RuntimeError` from this stage: the join behaves as when the MKVToolNix result fails verification. It takes today's FFmpeg path when no section is re-compressed, and level 2 of 4.4 applies otherwise.
+
+#### 4.10.5 MP4 and MOV: setup data at export, and one edit per section (`mp4_edits`)
+
+**Setup data at export.**
+
+- When every HEVC source in the join lacked in-band setup data (all of it was added by 4.10.4 or 4.3.5), and **no section is re-compressed** (a re-compressed run needs its own setup data in-band, 4.11), the export to MP4 or MOV removes it again: add `-bsf:v:<n> filter_units=remove_types=32|33|34` for the HEVC track in `remux(..., apple_hevc=True)`. The output then holds the sources' own packets, and `hvc1` is used as the standard intends (all setup data in the sample description).
+- Check that `setup_coverage(export)` finds no keyframe with setup data. Also check that the export's HEVC `framehash` equals the joined MKV's `framehash` taken through the same `filter_units=remove_types=32|33|34`.
+- When any source carried its own in-band setup data, keep it all: AVFoundation decodes `hvc1` both ways (E14 e).
+
+**Section facts.** Extend `verify_join_packets` to return, for each section and from the staged parts it already reads:
+
+- the number of video packets, and the number of lead-in pictures (0 until step 3);
+- `length`: the time from its first shown picture to its last shown picture, plus the section's most common picture duration. Like `lead` below, it comes from the source's own times: the trim plan for a trimmed section, and the video stream's duration in the source probe for an untrimmed one (exact in MP4 and MOV: 4.000 and 4.004 s in E14);
+- for each sound track:
+  - `packets`: the number of sound packets;
+  - `skip`: the first packet's skip;
+  - `padding`: the last packet's end padding;
+  - `lead`: the first sound packet's time minus the first shown picture's time, taken from the **source's own** packet times, not from the staged MKV. MKV rounds to milliseconds, which would put an MP4 source's 1024-sample priming at 1040 samples, the same kind of fault as F18. For a trimmed section the times come from the trim plan's packet table. For an untrimmed source they come from its first packets, read with `ffprobe -read_intervals %+#64`. An MKV source is already in milliseconds, so its own times are as exact as it is.
+
+**True sound sample durations.** Rewrite each sound track's `stts` to one entry, `(packets, frame)`, and its `mdhd` duration to match. `frame` comes from the codec:
+
+| Codec | `frame` |
+|---|---|
+| AAC | the stream's `frame_size`, normally 1024 |
+| AC-3 | 1536 |
+| MP2, MP3 | 1152 |
+| DTS core | the stream's `frame_size` |
+| PCM | packet size ÷ (channels × bytes per sample), as several entries |
+
+If the codec is not in the table, or FFprobe gives no `frame_size`, no edits are written: level 3 decides (4.4). This changes only that track's `stts` and `mdhd`. Today the export carries MKV's millisecond rounding (1008 and 1056 instead of 1024, E14 f), which makes edits land in the wrong place.
+
+**Edits.** Every MP4 or MOV join gets them, a single trimmed section included (this also gives it the exact 1024-sample start that F18, #92, asks for). Times are in ticks; the movie timescale is the video's (4.5.2 point 7).
+
+- **Video**, section k: one edit, `duration = length_k`, `media_time` = the media time of the first shown picture (after the lead-in, 4.5.2).
+- **Sound**, section k, one sound track:
+  - Write M_k for the section's first packet's position on the track's media timeline, that is, the sum of `packets × frame` over the sections before it.
+  - Section time t, counted from the first shown picture, corresponds to media position `M_k + skip + (t − a) × rate`, where `a = lead + skip/rate` is when the first audible sample plays. For a lead-in, a is also counted from the first shown picture, not from the keyframe.
+  - If a ≤ 0, write one edit: `media_time = M_k + skip − a × rate`, rounded to the nearest sample.
+  - If a > 0 (the sound starts after the picture), write an empty edit of `a` (`media_time = −1`), then the edit from `M_k + skip`.
+  - If the section's sound ends before `length_k`, shorten its edit and fill the rest with an empty edit. Sound ends at `a + (packets × frame − skip − padding) / rate`. Apple plays an empty edit as exact silence (E14 g).
+  - The edits of each section add up to exactly `length_k`. Log the largest rounding.
+- **Text and chapter tracks** are re-timed by 4.5.3. That step moves from step 3 into this one, because closing the join gaps moves every later section about 21 ms earlier. Until it is built, a join with text tracks or chapters into MP4 or MOV takes the level 3 decision (4.4) instead of edits.
+
+**Checks** (in `verify_join_edits`, after 4.5.4 points 1, 2 and 4, with point 3's sound tolerance of one packet at each join point):
+
+1. Only the sound tracks' `stts` and `mdhd` durations, `edts`, `mvhd`, `tkhd` durations and the re-timed text tables changed (canonical comparison, as 4.5.4 point 4).
+2. Every sample's size and data are unchanged (`-ignore_editlist 1` packet hashes, as 4.5.4 point 1).
+3. Work out the sound and video relation again from the **written** file's own tables, separately from the plan. For each section and sound track, the presentation time at which the section's first audible sample plays, minus the presentation time of its first shown picture, must equal `a` within 1 ms.
+
+**Fallback.** This is level 3 of 4.4. Work out the drift a no-edit export would have from the section facts: for each sound track, the sum over join points of the previous section's `padding` plus the dropped priming. Then publish the plain export with notice H when the drift is at most half a picture, and stop with notice I otherwise.
+
+**What the user is told.**
+
+- MKV: nothing new besides the log line of 4.10.2. Sound stays in step in players that follow timestamps.
+- MP4 and MOV: notice J in the join check, a "Sound at join points" paragraph in the guide's Joining topic, and notices H or I when edits could not be written.
+- Can it be fixed for every player without re-encoding? **No.** AAC sound can only be cut at whole packets without re-encoding. Edit lists are the standard way to hide priming and padding. Apple's frameworks follow them to the sample; FFmpeg-based players keep each section's last packet whole (E14 g). Within D-038, edits are the best supported method: Apple exact, and the others no worse than without edits. MKV keeps the sound in step through its timestamps (E14 b).
+
+**Tests** (in `tests/test_joining.py` and `tests/test_mp4_edits.py`). Fixtures are generated as in E14: H.264 + AAC 48 kHz and HEVC + AAC 44.1 kHz, 4 s, MP4 and MOV, made with `ffmpeg -f lavfi`.
+
+1. `scan_join_packets` parses both forms of the side-data keys.
+2. Joins of four whole clips into MKV, MP4 and MOV pass. A clip with changed end padding fails, and a later section losing its skip passes.
+3. Three trimmed sections, H.264 and HEVC, into MKV, MP4 and MOV pass. The staged first sound packet carries the skip.
+4. HEVC from MP4 joins with MKVToolNix (not the FFmpeg path; assert the log line). In the MP4 and MOV outputs, no keyframe has in-band setup data, and the video packets equal the sources' own.
+5. Sound position: decoded sound of each section placed against its pictures. In MKV, within 2 ms when decoded by timestamps (`aresample=async=1`). In MP4 and MOV, within 1 ms by the written file's tables (check 3).
+6. **Apple check**, skipped when `swiftc` is missing: `tools/applecheck.swift` (from `appledump.swift`, 9.8) decodes the MP4 and MOV. Every section's pictures must be identical to the source's, and the sound lag at 0.5, 2.0 and 3.5 s into each section at most 2 samples.
+7. Level 3: a monkeypatched edit check that fails publishes the plain export with notice H when the drift is small, and stops with notice I when it is large.
+
+### 4.11 Choosing the method for each cut, and re-compression in MP4 and MOV (D-050, E15)
+
+**The candidates for a cut.** There is no method at all when the cut is on a keyframe (D-040). Otherwise:
+
+| Method | Outputs | Can be used when | Players (measured) | Cost |
+|---|---|---|---|---|
+| Lossless re-compression | MKV, MP4, MOV | HEVC 8 or 10-bit 4:2:0, progressive, single-layer; the section reaches the next keyframe; FFmpeg with libx265 and MKVToolNix present; not Dolby Vision until #74; run pictures carry no SEI or RPU until step 7 is built | MKV (E4): exact in FFmpeg, VLC and mpv. MP4 and MOV (E15): exact in AVFoundation, FFmpeg software and VideoToolbox, and VLC software. VLC hardware jitter as on untouched video. TVs untested. | Encoding time (about 5 pictures a second at 2792×2160 with `veryfast`, E11); about 0.2 of the raw picture size for each re-compressed picture; the run is marked level 8.5 |
+| Hidden lead-in | MP4, MOV | H.264 or HEVC; any profile, bit depth or HDR; not Dolby Vision until #74 | Exact in Apple's players. FFmpeg-based players show each later section about one picture late with B-frames. VLC shows about one hidden picture at each join (E6). | None: no packet changes |
+| Keyframe start | all | always | the section starts M pictures early | none |
+
+**Automatic (the default).** For each cut that is not on a keyframe:
+
+1. **MKV:** use re-compression when it can be used (D-047); otherwise start at the keyframe.
+2. **MP4 and MOV:** use re-compression when it can be used and the run is within the limits; otherwise a hidden lead-in when it can be used; otherwise start at the keyframe. Re-compression comes first because D-038 asks for the best supported method, and E15 shows it exact in more of the common players than a lead-in.
+3. **Limits** for re-compression in MP4 and MOV. The run must be at most 250 pictures, and the space it is estimated to need (4.7) at most 2 GB; beyond either, the cut uses a lead-in. These are named constants in `exact_starts.py`. MKV keeps its D-047 rule and has no limit, because it has no lead-in to fall back to.
+
+**The user can change the choice** (the owner's rule that preferences become settings with a safe default; D-049 follows the same pattern):
+
+- **Settings → Joining, "Exact starts in MP4 and MOV":**
+  - Automatic (recommended, the default);
+  - Prefer hidden lead-in (no re-encoding; exact in Apple's players);
+  - Prefer re-compression (exact in more players; slower and larger);
+  - Always start at a keyframe.
+- **Settings → Joining, "Exact starts in MKV":** Automatic (recommended, the default; D-047) or Always start at a keyframe. D-047 rules out only a setting that is **off** by default.
+- **For one section**, in the trim player: a "Start method" menu, which offers Automatic and the methods that can be used for that cut, each with its one-line player note. The choice goes into the job as `trims[i].method`. The worker uses it when it is possible, and otherwise takes the next method in the chain with notice E.
+- Stored values: absent means Automatic, so existing users get the default.
+
+**What the trim player says.** Each line names the method, what it costs and where it plays exactly:
+
+- **Re-compression:** "Frame N is not a keyframe. The join re-compresses frames N to P (M frames) without any loss of quality and copies the rest. It plays exactly in Apple's players, VLC and IINA. This adds about X MB and a short encoding step. Some TVs may not play the re-compressed frames smoothly."
+- **Lead-in:** the existing text, with the player note: "Exact in Apple's players. VLC may show a frame of the hidden part at the join, and IINA or Plex may show the join one frame late."
+- **Keyframe start, because of a setting:** "Starts at keyframe K (M frames early), as set in Settings."
+
+The run log names the method used for each section, why Automatic chose it, and every fallback with its reason.
+
+**How re-compression is built for MP4 and MOV.**
+
+- The section is staged exactly as for MKV (4.3.1 to 4.3.5, 4.3.7). The joined MKV is checked as for MKV (4.3.6), then exported by `remux(..., apple_hevc=True)` as `hvc1`.
+- The run's own VPS, SPS and PPS stay in-band. The setup-data removal of 4.10.5 is skipped for any join with a re-compressed section.
+- The `hvcC` completeness marks are cleared with the existing `hevc_setup_without_completeness`, as the app already does for joins whose setup data changes inside the video (#73).
+- Strictly, the standard (ISO/IEC 14496-15) expects `hev1` when setup data changes inside the video. Apple's frameworks cannot decode `hev1` (E3, E15), so `hvc1` is used deliberately, as since build 61. The decision record for this design says so.
+- Then 4.10.5 runs: the re-compressed section has a lead-in of 0, and its first shown picture is the first run picture.
+
+**Run-time checks for MP4 and MOV, besides 4.3.7.** Any failure falls back down the chain: a lead-in, then a keyframe start (4.4, level 2).
+
+1. The export decoded by FFmpeg (software), from the first run picture to the first keyframe after the run, has the source's picture hashes. Compare with `framemd5` as in 4.3.7.
+2. `setup_coverage` of the export finds the run's setup data at the run's first picture, and the source's at the keyframe after it.
+3. **The Apple check.** The worker runs the bundled helper `apple-decode-check`, built from P02's `tools/applecheck.swift` and shipped in the app like `pgs_ocr`. It decodes the same pictures with AVFoundation and compares them with the source's pictures decoded the same way. If the helper is missing (a run from source), log that the Apple check was skipped. This also closes #72's "Joined HEVC is not checked for Apple decoding".
+
+**Tests** (in step 5b of section 5):
+
+- HEVC 8-bit and 10-bit (10-bit was not yet tested in this layout), MP4 and MOV, three sections;
+- every picture identical in FFmpeg software, VideoToolbox forced, and the Apple check;
+- exact seeks into a run (AVFoundation), as in E15;
+- the setting and override paths: Prefer lead-in gives edit lists and no run; Always keyframe gives neither;
+- the chain re-compression, then lead-in, then keyframe, with a monkeypatched check failure at each stage.
+
 ---
 
 ## 5. Order of work (each step can ship on its own)
 
 | Step | Content | Kind | Model |
 |---|---|---|---|
-| 1 | `choose_start_method`, `plan_exact_start` (no behaviour change yet: every method still runs as `'keyframe'`), join-check `starts` (window read, 2), unit tests for the table. **Additions after the check:** the Dolby Vision row (notice F) and the `reordered` row (notice G); messages state the method actually used, which while step 1 stands alone is always the keyframe start. | mechanical | Sonnet |
-| 2a | **Blocking for lead-ins: fix #45** (AAC clips from MP4/MOV fail to join into MP4/MOV with "start offset changed 0.021 → 0"). Diagnosis (E13b): MKVToolNix turns MP4 AAC priming into an audible packet at 0 and delays the video by 21 ms; FFmpeg's MKV copy keeps priming as a −21 ms packet with "skip 1024 samples", and MKVToolNix keeps both tracks at 0 when appending such FFmpeg-made parts. Candidate fix, to be proved in #45 with today's checks: stage every MP4/MOV/M4V clip that has AAC through `ffmpeg -c copy … .mkv` before MKVToolNix appends it (trimmed clips already are), then check that the priming survives the join (sound starts with "skip 1024" and A/V offsets unchanged). Without this, most lead-in joins from MP4 or MOV sources fail at export and fall back (level 3), so lead-ins must not ship before it. | **risky** (sound timing) | Sonnet builds, Opus reviews |
-| 2 | `mp4_edits.py`: edit-list plan, writer (moov rewrite keeping box order, `_shift_offsets` with co64 widening), movie timescale (with its Apple check, 4.5.2 point 7), verification 4.5.4 points 1–4 (point 3 as redefined); tests on synthetic H.264 + AAC with B-frames, MP4 and MOV, including a rotated file, an HEVC open-GOP B-frame source (untested so far) and a file past 4 GB (synthetic offsets) | **risky** (box writing) | Sonnet builds, Opus reviews |
-| 3 | Text and chapter re-timing (4.5.3) and checks 5–6; turn lead-ins on for MP4 and MOV (after 2a); level 3 fallback (4.4); trim player and join-check texts; USER_GUIDE topic | **risky** for re-timing; mechanical for UI and text | Sonnet |
+| 1 | `choose_start_method`, `plan_exact_start` (no behaviour change yet: every method still runs as `'keyframe'`), join-check `starts` (window read, 2), unit tests for the table. **Additions after the check:** the Dolby Vision row (notice F) and the `reordered` row (notice G); messages state the method actually used, which while step 1 stands alone is always the keyframe start. **Built:** the rules and plan (`2581491`, `01296fc`). **Left:** join-check `starts`, the `reordered` forecast and guard as corrected in 4.3.6. | mechanical | Sonnet |
+| 2a | **Blocking for lead-ins: fix #45.** Redesigned in **4.10** after the re-check (E14), in two parts. **2a-i** (4.10.1–4.10.4): read priming and end padding correctly, the rule at each join point, one extra packet before an AAC cut, staging and setup data before MKVToolNix appends. With this alone, MKV joins are right, and MP4 and MOV joins export, but with the drift of E14 f. **2a-ii** (4.10.5): setup data removed again at export, true sound durations, one edit per section, text and chapter re-timing (4.5.3, moved here from step 3), checks and level 3. 2a-i and 2a-ii ship together for MP4 and MOV. Without 2a, a join of clips with AAC into MP4 or MOV stops at the export (nothing is published; level 3 does not cover the export), so lead-ins must not ship before it. | **risky** (sound timing) | Sonnet builds, Opus reviews |
+| 2 | `mp4_edits.py`: edit-list plan, writer (moov rewrite keeping box order, `_shift_offsets` with co64 widening), movie timescale (with its Apple check, 4.5.2 point 7), verification 4.5.4 points 1–4 (point 3 as redefined); tests on synthetic H.264 + AAC with B-frames, MP4 and MOV, including a rotated file, an HEVC open-GOP B-frame source (untested so far) and a file past 4 GB (synthetic offsets). **Built in `4d56419`**; 2a-ii replaces its sound edit computation (4.5.2 point 5) and makes it apply to every MP4 and MOV join. | **risky** (box writing) | Sonnet builds, Opus reviews |
+| 3 | Checks 5–6 (4.5.4); turn lead-ins on for MP4 and MOV (after 2a); the lead-in part of level 3 (4.4); trim player and join-check texts; USER_GUIDE topic. Text and chapter re-timing (4.5.3) moved to 2a-ii. | **risky** for the switch-on; mechanical for UI and text | Sonnet builds, Opus reviews |
 | 4 | `encode_lossless_run`, `reference_hashes` and the lossless proof; HEVC 8-bit only; no metadata copy yet: a source whose pictures in the run carry SEI (other than the skipped types) or RPU units falls back to the keyframe start with notice E, until step 7 | moderate | Sonnet |
 | 5 | Section assembly (4.3.4), setup data and its verification (4.3.5, merged here from the former step 6: re-compression must not ship without it), MKVToolNix timing measure and correction (4.3.4 step 4, 4.3.6), the FFmpeg-path guard, section verification (4.3.7), levels 1 and 2 of the fallback (4.4, including the `build_join` restructuring); turn re-compression on for MKV with HEVC 8 and 10-bit. Tests include a source whose keyframes have no setup data (`filter_units=remove_types=32|33|34`) and an injected append failure that must end in attempt 2. | **risky** | Sonnet builds, Opus reviews |
+| 5b | **Re-compression in MP4 and MOV (4.11, D-050, E15):** the method chain for MP4 and MOV (re-compression, then lead-in, then keyframe start), the limits, the export without setup-data removal and with completeness cleared, run-time checks 1 to 3 of 4.11 (the Apple check helper bundled in the app), and the settings and per-section override (worker side; the Swift side is in step 3's UI work or a package of its own). | **risky** | Sonnet builds, Opus reviews |
 | 6 | (merged into step 5) | — | — |
 | 7 | Per-picture metadata copy (4.3.3) for HDR10+ and other SEI, with fixtures (recipe in 9.6); the enhancement-layer refusal. Dolby Vision RPU copying is built and tested here but stays switched off by notice F until #74 is fixed; then remove the Dolby Vision row from `choose_start_method` and run the Dolby Vision fixture end to end. | moderate | Sonnet |
 | 8 | Space estimate, progress, stop test; PROJECT_PLAN, decision record and issue comment | mechanical | Haiku or Sonnet |
@@ -499,8 +731,11 @@ Add one test: Stop during `encode_lossless_run` (a monkeypatched slow command) l
 - **VLC 3**: about one extra picture at each lead-in seam in software, and a brief flash of hidden pictures with hardware decoding.
 - MKV lossless runs are very high bit rate (about 360 Mbit/s at 2792×2160) and are marked level 8.5. Players on this Mac handled them; TVs and streaming boxes were not tested. The owner chose automatic exact starts anyway (D-047), and the help says MP4 or MOV is the safer choice for TVs.
 - **Dolby Vision** starts at the keyframe until #74 is fixed (notice F).
+- **Re-compression in MP4 and MOV** (4.11) was measured only on a small 8-bit synthetic clip (E15). 10-bit, HDR, 4K and long runs in this layout are tests in step 5b. The `hvc1` label with setup data changing inside the video departs from the letter of ISO/IEC 14496-15, for Apple compatibility, as the app already does since build 61.
 - **Lead-ins from MP4 or MOV sources with AAC** wait for #45 (step 2a).
-- **Not yet tested:** an HEVC open-GOP B-frame source with a lead-in in MP4 (E6 used H.264), and the changed movie timescale in Apple players (4.5.2 point 7). Both are tests in step 2.
+- **Sound at join points in MP4 and MOV** (E14 g): Apple's frameworks keep it in step to the sample with the edits of 4.10.5. FFmpeg-based players (IINA, mpv, probably Plex and Jellyfin) play each section's last sound packet whole, so the sound runs later by up to one sound frame per join point (measured 10.7 ms per join at 48 kHz). That cannot be fixed without re-encoding sound; notice J says so, and MKV is the choice for those players. VLC 3 reads MP4 with its own code and was not measured.
+- **MKV join points** (E14 b): each later section's pictures start one sound frame (21–23 ms for AAC) after the previous section ends, and the decoder's start-up sound plays in that time. This is how MKVToolNix appends and is unchanged; sound stays in step.
+- **Not yet tested:** an HEVC open-GOP B-frame source with a lead-in in MP4 (E6 used H.264); QuickTime Player's own window with the changed movie timescale (AVFoundation's reader accepted it, E14 g); sound codecs other than AAC at join points (4.10.5 covers AC-3, MP2, MP3, DTS core and PCM by their fixed frame sizes, untested); Opus cuts (4.10.3).
 - Sound in MKV starts on whole sound packets, as today: up to about 21 ms (AAC) or 32 ms (AC-3) of the first packet is lost at an exact start.
 - Untested inputs, listed under section 1, fall back or are only covered by the run-time checks.
 
@@ -579,3 +814,74 @@ Both tools keep **display order**; this was checked by matching bytes against ea
 - **Edit lists:** `exact/editlist.py` (`START@DURATION` ranges on the current timeline; folds in the existing single edit; leaves `tkhd` matrices alone).
 - **Sample descriptions** (kept for reference; not used by the product): `exact/stsd2.py` with `CLONE=1`.
 - **Apple check:** `exact/applesync.swift`, compiled with `swiftc -parse-as-library -O`. It reports pictures identical, timing irregularities, clicks against flashes, and seek results. Set `TENBIT=1` for 10-bit.
+
+### 9.8 Step 2a measurements (E14)
+
+The scripts were in the scratch folder `plan45/`: `drive.py` runs the real `run_join_job` with the candidate changes patched in, `compare.py` measures with FFmpeg, `applecmp.py` with AVFoundation, and `seamedits2.py` writes the edits. The parts that matter:
+
+- **Priming as FFprobe prints it:** `ffprobe -select_streams a -show_packets -show_entries 'packet=pts_time:packet_side_data=skip_samples,discard_padding' -of compact=p=0 F` gives `side_datum/skip_samples:skip_samples=1024|side_datum/skip_samples:discard_padding=0`.
+- **Setup data in keyframes:** count the lines of `ffmpeg -i F -map 0:v:0 -c copy -bsf:v "noise=drop=not(key)" -f framehash -` against the same with `,filter_units=pass_types=33` added (E13c).
+- **Remove it at export:** `ffmpeg -i joined.mp4 -map 0 -c copy -bsf:v "filter_units=remove_types=32|33|34" -tag:v hvc1 out.mp4`.
+- **Sound placed by timestamps** (as players that follow them do): decode with `-af aresample=async=1:min_hard_comp=0.0005:first_pts=0`.
+- **Edits that fixed the drift** (four 4 s H.264 + AAC 48 kHz sections, video timescale 16000): every sound `stts` entry set to 1024. Video edits `(64000, first picture media time)` for each section. Sound edits `(64000, 1024)`, `(64000, 194560)`, `(64000, 388096)`, `(64000, 581632)`, that is, `189 × 1024 × k + 1024`. The written moov came from `mp4_edits.apply_edits` and `mp4_edits.new_index`, with a hand-made plan.
+- **AVFoundation dump**, compiled with `swiftc -parse-as-library -O appledump.swift -o appledump`. Use it as `appledump FILE PREFIX`. It writes `PREFIX.frames` (time and MD5 of every decoded picture) and `PREFIX.pcm` (mono 16-bit at the track's own rate):
+
+```swift
+import AVFoundation
+import CryptoKit
+func md5(_ image: CVPixelBuffer) -> String {
+    CVPixelBufferLockBaseAddress(image, .readOnly); defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+    var hash = Insecure.MD5()
+    for plane in 0..<CVPixelBufferGetPlaneCount(image) {
+        let base = CVPixelBufferGetBaseAddressOfPlane(image, plane)!, stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane)
+        let bytes = CVPixelBufferGetWidthOfPlane(image, plane) * (plane == 0 ? 1 : 2)
+        for row in 0..<CVPixelBufferGetHeightOfPlane(image, plane) { hash.update(bufferPointer: UnsafeRawBufferPointer(start: base + row * stride, count: bytes)) }
+    }
+    return hash.finalize().map { String(format: "%02x", $0) }.joined()
+}
+@main struct Dump { static func main() async {
+    let args = CommandLine.arguments, asset = AVURLAsset(url: URL(fileURLWithPath: args[1]))
+    if let track = try? await asset.loadTracks(withMediaType: .video).first, let reader = try? AVAssetReader(asset: asset) {
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+        reader.add(output); var lines = ""
+        if reader.startReading() { while let s = output.copyNextSampleBuffer() { if let i = CMSampleBufferGetImageBuffer(s) { lines += String(format: "%.6f ", CMSampleBufferGetPresentationTimeStamp(s).seconds) + md5(i) + "\n" } } }
+        try? lines.write(toFile: args[2] + ".frames", atomically: true, encoding: .utf8)
+        print("video", reader.status == .completed ? "completed" : "failed")
+    }
+    if let track = try? await asset.loadTracks(withMediaType: .audio).first, let reader = try? AVAssetReader(asset: asset) {
+        let rate = (try? await track.load(.formatDescriptions))?.first.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mSampleRate } ?? 48000
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVNumberOfChannelsKey: 1, AVSampleRateKey: rate])
+        reader.add(output); reader.startReading(); var data = Data()
+        while let s = output.copyNextSampleBuffer() { if let b = CMSampleBufferGetDataBuffer(s) {
+            var bytes = [UInt8](repeating: 0, count: CMBlockBufferGetDataLength(b)); CMBlockBufferCopyDataBytes(b, atOffset: 0, dataLength: bytes.count, destination: &bytes); data.append(contentsOf: bytes) } }
+        try? data.write(to: URL(fileURLWithPath: args[2] + ".pcm")); print("audio rate", Int(rate), "samples", data.count / 2)
+    }
+}}
+```
+
+The sound lag of a section is found by taking 1024 samples of the source's decode at 0.5, 2.0 and 3.5 s after its first picture, and searching ±3000 samples around the expected position in the output's decode for the smallest difference. A lag of 0 with a difference of 0 means sample-exact.
+
+### 9.9 Re-compression in MP4 and MOV (E15)
+
+```
+ffmpeg -noautorotate -i hevc-1.mp4 -map 0:v:0 -vf "select=between(n\,10\,23)" -fps_mode passthrough -c:v libx265 -pix_fmt yuv420p \
+  -x265-params "lossless=1:keyint=100000:min-keyint=100000:scenecut=0:open-gop=0:bframes=0:wpp=0:info=0:repeat-headers=1:log-level=error" -f hevc run.hevc
+ffmpeg -i hevc-1.mp4 -map 0:v -c copy -frames:v 0 head.mkv
+mkvmerge -q -o run.mkv --timestamps 0:run.txt run.hevc                       # run.txt: v2, 41.708333 ms steps
+ffmpeg -copyts -ss 1.001 -i hevc-1.mp4 -map 0:v:0 -c copy -avoid_negative_ts disabled \
+  -bsf:v "noise=drop=lt(pts*tb\,1.001-0.0005),setts=pts=PTS-1.001/TB:dts=DTS-1.001/TB,hevc_mp4toannexb" tail.mkv
+mkvmerge -q -o video.mkv head.mkv + run.mkv + tail.mkv                       # first tail keyframe at 0.584 s: no correction needed here
+ffmpeg -i hevc-2.mp4 -map 0:v:0 -c copy -bsf:v hevc_mp4toannexb a.mkv
+mkvmerge -q -o j.mkv a.mkv + video.mkv
+ffmpeg -i j.mkv -map 0 -c copy -tag:v hvc1 j.mp4                             # one sample description, hvcC from the source
+ffmpeg -hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld -i j.mp4 -map 0:v:0 -vf hwdownload,format=nv12 -pix_fmt yuv420p -f framemd5 -
+```
+
+VLC was run headless with no sound and every shown picture saved (the earlier `exact/vlcwatch.py`):
+
+```
+VLC -I dummy --no-audio --vout=vdummy --codec=avcodec --video-filter=scene --scene-format=png --scene-ratio=1 --scene-path=DIR FILE vlc://quit
+```
+
+The captured pictures were matched in order against VLC's own capture of the sources. Exact seeks in AVFoundation used `AVAssetImageGenerator` with zero tolerance, comparing each picture with the one at the same position in the source.
