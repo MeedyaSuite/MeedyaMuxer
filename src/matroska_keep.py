@@ -128,13 +128,17 @@ def _date(nanoseconds):
 def header_edits(source, written, tracks):
     """mkvpropedit options that give the new file the source's segment information and track properties."""
     before, after = mkv.read(source), mkv.read(written)
-    options = ['--edit', 'info']
+    information = []
     for element, name in INFO_PROPERTIES.items():
-        wanted = mkv.get(before[mkv.INFO], element)
+        wanted, found = mkv.get(before[mkv.INFO], element), mkv.get(after[mkv.INFO], element)
+        if element == 'DateUTC' and wanted == found:
+            # mkvpropedit writes whole seconds only, so a date that is already right is left alone.
+            continue
         if wanted is not None:
-            options += ['--set', f'{name}={_date(wanted) if element == "DateUTC" else _text(wanted)}']
-        elif mkv.get(after[mkv.INFO], element) is not None and element != 'SegmentUUID':
-            options += ['--delete', name]
+            information += ['--set', f'{name}={_date(wanted) if element == "DateUTC" else _text(wanted)}']
+        elif found is not None and element != 'SegmentUUID':
+            information += ['--delete', name]
+    options = ['--edit', 'info', *information] if information else []
     originals, copies = mkv.tracks(before), mkv.tracks(after)
     if len(copies) != len(tracks):
         raise RuntimeError(f'The new file has {len(copies)} tracks instead of {len(tracks)}.')
@@ -255,7 +259,8 @@ def restore(source, written, tracks, tools, scratch, run, renamed=None):
     """
     extract, edit = tools
     scratch = Path(scratch)
-    run(edit, str(written), *header_edits(source, written, tracks))
+    if options := header_edits(source, written, tracks):
+        run(edit, str(written), *options)
 
     def exported(kind):
         target = scratch / f'source-{kind}.xml'
@@ -298,6 +303,10 @@ def restore(source, written, tracks, tools, scratch, run, renamed=None):
         ElementTree.ElementTree(document).write(tag_file, encoding='utf-8', xml_declaration=True)
     run(edit, str(written), '--tags', f'all:{tag_file}')
     _restore_attachments(source, written, edit, scratch, run)
+    # Last, so that no later edit can round it again.
+    wanted = mkv.get(mkv.read(source)[mkv.INFO], 'DateUTC')
+    if wanted is not None and mkv.get(mkv.read(written)[mkv.INFO], 'DateUTC') != wanted:
+        mkv.set_date(written, wanted)
 
 
 def _attachment_summary(document):

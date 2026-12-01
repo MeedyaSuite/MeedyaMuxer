@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -119,6 +120,43 @@ class MatroskaKeepTests(unittest.TestCase):
                 shutil.copyfile(self.source, damaged)
                 fixtures.run(fixtures.TOOLS['mkvpropedit'], '--quiet', damaged, *change)
                 self.assertRegex(' / '.join(matroska_keep.differences(self.source, damaged)), name)
+
+    def test_a_date_with_fractions_of_a_second_is_kept_exactly(self):
+        for nanoseconds in (731_221_567_123_456_000, 731_221_567_123_456_789, -86_399_500_000_001):
+            with self.subTest(nanoseconds=nanoseconds):
+                source = self.folder / 'fraction.mkv'
+                shutil.copyfile(self.source, source)
+                matroska_details.set_date(source, nanoseconds)
+                for name, copy in (('remux', lambda output: worker.remux(source, output, lambda _: None)),
+                                   ('plain', lambda output: worker.copy_plain(
+                                       source.rename(source.with_suffix('.mk3d')), output, lambda _: None))):
+                    output = self.folder / f'{name}-{nanoseconds}.mkv'
+                    self.asked.clear()
+                    copy(output)
+                    self.assertEqual(self.asked, UNWRITABLE)
+                    info = matroska_details.read(output)[matroska_details.INFO]
+                    self.assertEqual(matroska_details.get(info, 'DateUTC'), nanoseconds)
+                    self.assert_checksum_of_information(output)
+
+    def assert_checksum_of_information(self, path):
+        data = path.read_bytes()
+        with open(path, 'rb') as file:
+            length = file.seek(0, 2)
+            start, end = matroska_details._segment(file, length)
+            file.seek(start)
+            while header := matroska_details._next(file, end, length):
+                identity, size, begin = header
+                if identity == matroska_details.INFO and data[begin:begin + 2] == b'\xbf\x84':
+                    self.assertEqual(int.from_bytes(data[begin + 2:begin + 6], 'little'),
+                                     zlib.crc32(data[begin + 6:begin + size]))
+                file.seek(begin + (size or 0))
+
+    def test_a_changed_date_is_still_a_loss(self):
+        damaged = self.folder / 'damaged.mkv'
+        shutil.copyfile(self.source, damaged)
+        info = matroska_details.read(self.source)[matroska_details.INFO]
+        matroska_details.set_date(damaged, matroska_details.get(info, 'DateUTC') + 1)
+        self.assertEqual(matroska_keep.differences(self.source, damaged), ['the file date'])
 
     def test_updating_the_same_file_keeps_everything(self):
         movie = self.folder / 'same.mkv'

@@ -11,6 +11,7 @@ is a list of such pairs. Number, text and float values are converted; everything
 from collections import Counter
 import hashlib
 import struct
+import zlib
 
 SEGMENT, CLUSTER, SEEKHEAD, CUES, VOID, CRC = 0x18538067, 0x1F43B675, 0x114D9B74, 0x1C53BB6B, 0xEC, 0xBF
 INFO, TRACKS, CHAPTERS, TAGS, ATTACHMENTS = 0x1549A966, 0x1654AE6B, 0x1043A770, 0x1254C367, 0x1941A469
@@ -245,6 +246,47 @@ def attachment_data(path):
                     file.seek(begin + width)
             file.seek(data + size)
     return found
+
+
+def set_date(path, nanoseconds):
+    """Write the file date to the nanosecond, in place. The file must already hold a date.
+
+    MKVToolNix writes whole seconds only. The date keeps its eight bytes, so nothing moves; a checksum of the
+    segment information is worked out again.
+    """
+    found = False
+    with open(path, 'r+b') as file:
+        length = file.seek(0, 2)
+        start, end = _segment(file, length)
+        file.seek(start)
+        while header := _next(file, end, length):
+            identity, size, data = header
+            if size is None:
+                if identity != CLUSTER:
+                    raise ValueError('A Matroska element has no size.')
+                continue
+            if identity == INFO:
+                content = bytearray(file.read(size))
+                file.seek(data)
+                date = checksum = None
+                while child := _header(file, data + size):
+                    kind, width, begin = child
+                    if kind == IDS['DateUTC'] and width == 8:
+                        date = begin - data
+                    elif kind == CRC and width == 4:
+                        checksum = begin - data
+                    file.seek(begin + width)
+                if date is not None:
+                    content[date:date + 8] = nanoseconds.to_bytes(8, 'big', signed=True)
+                    if checksum is not None:
+                        # The checksum comes first and covers everything after it.
+                        content[checksum:checksum + 4] = zlib.crc32(content[checksum + 4:]).to_bytes(4, 'little')
+                    file.seek(data)
+                    file.write(content)
+                    found = True
+            file.seek(data + size)
+    if not found:
+        raise RuntimeError('The file date could not be written back.')
 
 
 def get(element, name, default=None):
