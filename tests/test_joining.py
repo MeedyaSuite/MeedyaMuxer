@@ -2140,6 +2140,11 @@ class LeadInTests(unittest.TestCase):
         self.check_keyframe_start_instead(
             text, 'Apple\'s decoder shows other pictures than planned where section 2 starts')
 
+    def test_apple_gets_longer_for_a_longer_run(self):
+        from lead_in_checks import apple_limit, APPLE_LIMIT, APPLE_PICTURES
+        self.assertEqual(apple_limit(APPLE_PICTURES), APPLE_LIMIT)
+        self.assertGreater(apple_limit(APPLE_PICTURES + 400), APPLE_LIMIT + 90)
+
     def test_apple_stalling_joins_again(self):
         stalled = self.folder / 'stalled-apple'
         stalled.write_text('#!/bin/sh\nexec /bin/sleep 30\n')

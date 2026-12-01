@@ -20,7 +20,7 @@ AUTOMATIC = 'automatic'
 # lead-in instead (docs/plans/exact-starts.md 4.11). MKV has no lead-in to fall back to, so it has no limit.
 MAX_RUN_PICTURES = 250
 MAX_RUN_BYTES = 2_000_000_000
-APPLE_CHECK_SECONDS = 60  # the limit lead_in_checks.APPLE_LIMIT puts on Apple's decoder
+APPLE_PICTURES = 60  # pictures Apple's decoder checks within its base limit; see lead_in_checks.apple_limit
 ADVICE = ' Choose MP4 or MOV for an exact start.'
 
 
@@ -170,8 +170,9 @@ def choose_start_method(video, extension, packets, start, end, dolby=None, encod
                     + (f'a hidden lead-in of {early} frame(s) instead.' if lead_choice else
                        f'keyframe {keyframe} instead and says so.')),
                     preference_note=('this run is long: encoding it takes a while, and if Apple\'s decoder cannot check '
-                                     f'it within {APPLE_CHECK_SECONDS} seconds the join gives way to the next method '
-                                     'only after that work' if long_run else None))
+                                     'it in time (60 seconds, and a quarter second more for each picture over '
+                                     f'{APPLE_PICTURES}) the join gives way to the next method only after that '
+                                     'work' if long_run else None))
             elif prefer in (RECOMPRESS, AUTOMATIC):
                 passed_over = why
         first, second = (lead_choice, recompress) if prefer == LEAD_IN else (recompress, lead_choice)

@@ -24,6 +24,8 @@ SEEK_EARLY = 1
 APPLE_PICTURES = 60
 # How long one run of Apple's decoder may take. A run that has stalled has not finished by then (E17 h).
 APPLE_LIMIT = 60
+# A long re-compressed run takes Apple's decoder longer, so each of its pictures adds to the limit (#170 point 6).
+APPLE_PER_PICTURE = 0.25
 # How far a picture may be from its planned time.
 NEAR = 0.002
 
@@ -98,12 +100,18 @@ def apple_helper():
     return str(helper) if Path(helper).is_file() else None
 
 
+def apple_limit(count):
+    """Seconds Apple's decoder is given for count pictures."""
+    return APPLE_LIMIT + max(0, count - APPLE_PICTURES) * APPLE_PER_PICTURE
+
+
 def apple_pictures(helper, path, start, count):
     """[(time, hash)] of the first count pictures Apple's decoder gives from a time on."""
+    limit = apple_limit(count)
     try:
-        result = _run((helper, path, f'{float(start):.6f}', count), APPLE_LIMIT)
+        result = _run((helper, path, f'{float(start):.6f}', count), limit)
     except subprocess.TimeoutExpired as error:
-        raise CheckFailed(f'Apple\'s decoder did not finish within {APPLE_LIMIT} seconds') from error
+        raise CheckFailed(f'Apple\'s decoder did not finish within {limit:g} seconds') from error
     if result.returncode:
         reason = (result.stderr.strip().splitlines() or ['no reason given'])[-1]
         raise CheckFailed(f'Apple\'s decoder could not read the pictures ({reason.rstrip(".")})')
