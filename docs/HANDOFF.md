@@ -8,7 +8,7 @@ Current state at 1 December 2026. History is in Git and the issues.
 - **Open:** P05's acceptance needs #81 (move it forward from P38) and #125. From P04b: #115 (other sound at join points is still refused), #116, #117, #118, #122, #123. New: #124 (movie-level tag lists are not written to MKV).
 - **Checks:** 334 tests (3 expected failures that record missed targets) passed after P05.
 - **Next:** decide where #81 and #125 go (Opus); the Opus review R2, which covers P02 to P05 with P04b, #119 and #121.
-- **Local app:** `build/MeedyaMuxer.app` in the work worktree was rebuilt after P04b and is signed with the Developer ID certificate. The installed copy in `/Applications/MeedyaSuite` is older.
+- **Local app:** `build/MeedyaMuxer.app` in the work worktree was rebuilt after P05 (normal build) and is signed with the Developer ID certificate. The installed copy in `/Applications/MeedyaSuite` is older.
 - **Not tested:** use by a person, playback, real recordings, real Keychain prompts.
 - **Waiting on the owner:** merging #61 and then the branch; trying the app; ASAF sample locations and iCloud spatial or immersive originals; whether adjacent sections of one file may be joined (D-035).
 - **Other worktrees:** the Swift port is paused before implementation on `port/swift` in `../MacRemuxHelper-swift-port` (`61e9705`). `../MacRemuxHelper-hdr-merge` and branch `hdr-merge-trial` await the owner's approval to delete.
