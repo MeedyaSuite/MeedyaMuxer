@@ -94,3 +94,4 @@ machine-detectable:
 | [D-049](049-picture-shape-changes-in-mkv-and-mp4.md) | 2026-12-01 | Picture shape changes: longest-running shape in MKV by default, kept in the stream for MP4 and MOV | in force |
 | [D-050](050-mp4-and-mov-cut-method-chosen-per-case.md) | 2026-12-01 | Hidden lead-in is not the fixed method for MP4 and MOV | in force |
 | [D-051](051-detect-auro-3d-automatically.md) | 2026-12-01 | Auro-3D is detected automatically, with a manual override | in force |
+| [D-052](052-auro-3d-is-marked-per-track.md) | 2026-12-01 | Auro-3D is shown and overridden per audio track | in force |
