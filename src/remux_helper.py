@@ -1709,9 +1709,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                if key.lower() != 'title'}
             chapter['tags']['title'] = title
             command.extend((f'-metadata:c:{index}', f'title={title}'))
-        # An MKV made from an MKV keeps every track's own flags (D-058), the default sound among them.
-        keeps_flags = extension == '.mkv' and same_container(before, '.mkv')
-        default_index = None if keeps_flags else default_audio_index(planned, iamf_tracks)
+        # The best sound track is marked as default, in an MKV made from an MKV too (D-061). Such a copy keeps
+        # every other flag of every track (D-058).
+        default_index = default_audio_index(planned, iamf_tracks)
         for index, (stream, codec, replace) in enumerate(planned):
             if index in apple_inputs:
                 command.extend(('-map', f'{apple_inputs[index]}:a:0'))
@@ -1755,7 +1755,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             source_tags = user_tags(stream)
             title = source_tags.get('title')
             handler_name = source_tags.get('handler_name')
-            if stream['codec_type'] == 'audio' and not keeps_flags:
+            if stream['codec_type'] == 'audio':
                 predicted.setdefault('disposition', {})['default'] = int(index == default_index)
             if codec:
                 target = targets[index]

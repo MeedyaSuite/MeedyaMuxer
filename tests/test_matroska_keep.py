@@ -266,6 +266,77 @@ class MatroskaKeepTests(unittest.TestCase):
             self.package()
 
 
+@unittest.skipIf(fixtures.MISSING, 'FFmpeg or MKVToolNix is missing')
+class DefaultSoundTests(unittest.TestCase):
+    """An MKV copy marks the best sound track of the default language and role (D-061) and changes no other flag."""
+
+    # Language, channels and mkvmerge flags of each sound track. The third is the best English main track.
+    SOUND = (('eng', 2, ('default-track-flag',)), ('eng', 2, ('original-flag',)), ('eng', 6, ()),
+             ('eng', 8, ('commentary-flag',)), ('fre', 8, ('default-track-flag',)))
+    FLAGS = [element for element, _ in matroska_keep.FLAGS.values()]
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        shared = Path(folder.name)
+        # Sound alone would otherwise be timed finer than the usual thousandth of a second.
+        command = [fixtures.TOOLS['mkvmerge'], '--quiet', '-o', shared / 'sound.mkv', '--timestamp-scale', '1000000']
+        for number, (language, channels, flags) in enumerate(cls.SOUND):
+            audio = shared / f'{number}.wav'
+            fixtures.run(fixtures.TOOLS['ffmpeg'], '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=r=48000:d=1',
+                         '-ac', str(channels), '-c:a', 'pcm_s16le', audio)
+            command += ['--language', f'0:{language}', '--default-track-flag', f'0:{int("default-track-flag" in flags)}']
+            for flag in flags:
+                if flag != 'default-track-flag':
+                    command += [f'--{flag}', '0:1']
+            command.append(audio)
+        fixtures.run(*command)
+        cls.source = shared / 'sound.mkv'
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.output = Path(folder.name) / 'out.mkv'
+        saved = dict(worker.detail_approval)
+        self.addCleanup(worker.detail_approval.update, saved)
+        worker.detail_approval.update(accepted=set(), confirm=None)
+
+    def flags(self, path):
+        """Each track's flags by identifier, with the value a missing flag stands for."""
+        return {matroska_details.get(track, 'TrackUID'):
+                {name: matroska_details.get(track, name, matroska_keep.DEFAULTS[name]) for name in self.FLAGS}
+                for track in matroska_details.tracks(matroska_details.read(path))}
+
+    def test_the_best_track_is_marked_and_no_other_flag_changes(self):
+        before = self.flags(self.source)
+        identifiers = list(before)
+        worker.remux(self.source, self.output, lambda _: None)
+        after = self.flags(self.output)
+        for number, identifier in enumerate(identifiers):
+            self.assertEqual(after[identifier], dict(before[identifier], FlagDefault=int(number == 2)), number)
+        # The only differences from the source are the default marks changed on purpose.
+        self.assertEqual(matroska_keep.differences(self.source, self.output),
+                         [f'the default flag of track {number}' for number in (1, 3, 5)])
+
+    def test_any_other_flag_change_stops_the_job(self):
+        restore = matroska_keep.restore
+        for track, change in ((1, 'flag-default=1'), (3, 'flag-default=0'), (2, 'flag-original=0'),
+                              (4, 'flag-commentary=0')):
+            with self.subTest(track=track, change=change):
+                def damaged(source, written, *arguments, **options):
+                    restore(source, written, *arguments, **options)
+                    number = next(matroska_details.get(entry, 'TrackNumber') for entry in matroska_details.tracks(
+                        matroska_details.read(written)) if matroska_details.get(entry, 'TrackUID') == wanted)
+                    fixtures.run(fixtures.TOOLS['mkvpropedit'], '--quiet', written, '--edit', f'track:@{number}',
+                                 '--set', change)
+
+                wanted = list(self.flags(self.source))[track - 1]
+                with patch.object(matroska_keep, 'restore', damaged), self.assertRaises(RuntimeError):
+                    worker.remux(self.source, self.output, lambda _: None)
+                self.assertFalse(self.output.exists())
+
+
 @unittest.skipIf(fixtures.MISSING or not fixtures.has_encoder('dvdsub'), 'FFmpeg or MKVToolNix is missing')
 class StoredCompressionTests(unittest.TestCase):
     """Compression stored in the source and dropped by a copy loses nothing, if every frame stays the same."""
