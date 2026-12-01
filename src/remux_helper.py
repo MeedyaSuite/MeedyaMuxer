@@ -11482,53 +11482,56 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     tries += 1
             source_ids[i] = movies[i]['kept_chapter_ids']
     leaving = []
-    for i, part in enumerate(staged):
-        video = next(track for track in movies[i]['streams'] if is_motion_video(track))
-        check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
-        # Only pictures nothing can decode are what the join cannot carry (#169 point 1); ones that decode are fine.
-        if i == 0 and leading_pictures(part, video['index'])[1]:
-            leaving.append(sources[0])
-    if layout is not None:
-        at('Arranging the paired tracks')
-        check_video_counts(sources, movies)
-        rows = read_layout(layout, [movies[i] for i in range(len(movies))])
-        for line in unpaired_tracks(sources, movies, rows):
-            progress(line)
-        templates = [(0, t['index']) for t in movies[0]['streams'] if t['codec_type'] == 'video']
-        templates += [row['template'] for row in rows]
-        arranged = [arrange_join_clip(i, sources, staged, movies, rows, attempt_folder / f'tracks-{i}')
-                    for i in range(len(sources))]
-        staged, movies = [list(part) for part in zip(*arranged)]
-    if reference is not None:
-        at('Converting the approved audio')
-        if reference == LOSSLESS_AUDIO:
-            majority = clips_by_format_coverage(
-                movies, [Fraction(movie['format'].get('duration') or 0) for movie in movies])[0]
-            plans, blocked = plan_lossless_audio(sources, movies, majority, speakers)
-            reference_path = staged[majority]
-        else:
-            if reference not in range(len(sources)):
-                raise ValueError('The clip chosen as the audio format to match is not in the list.')
-            compared = [compare_join_clip(sources[i], movie, movies[reference], speakers)
-                        for i, movie in enumerate(movies)]
-            plans = [conversions for conversions, _ in compared]
-            blocked = [line for _, lines in compared for line in lines]
-            reference_path = staged[reference]
-        if blocked:
-            raise ValueError(' '.join(blocked))
-        for i, conversions in enumerate(plans):
-            if conversions:
-                staged[i], movies[i] = convert_join_audio(
-                    staged[i], movies[i], conversions, reference_path, attempt_folder / f'audio-{i}', speakers)
-    at('Checking join inputs')
-    baseline = [join_track_signature(track) for track in movies[0]['streams']]
-    movies = [align_join_tracks(source, movie, baseline) for source, movie in zip(sources, movies)]
-    if extension in QUICKTIME_EXTENSIONS:
-        for source, movie in zip(sources, movies):
-            try:
-                check_mux_compatibility(movie, extension)
-            except RuntimeError as error:
-                raise ValueError(f'{source.name}: {error}') from error
+    # Track pairing and sound conversion also give way to keyframe starts when they fail with a re-compressed start in
+    # the join (#170 point 8); the same failure comes up again if it was not the start's doing.
+    with falling_back(methods):
+        for i, part in enumerate(staged):
+            video = next(track for track in movies[i]['streams'] if is_motion_video(track))
+            check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
+            # Only pictures nothing can decode are what the join cannot carry (#169 point 1); ones that decode are fine.
+            if i == 0 and leading_pictures(part, video['index'])[1]:
+                leaving.append(sources[0])
+        if layout is not None:
+            at('Arranging the paired tracks')
+            check_video_counts(sources, movies)
+            rows = read_layout(layout, [movies[i] for i in range(len(movies))])
+            for line in unpaired_tracks(sources, movies, rows):
+                progress(line)
+            templates = [(0, t['index']) for t in movies[0]['streams'] if t['codec_type'] == 'video']
+            templates += [row['template'] for row in rows]
+            arranged = [arrange_join_clip(i, sources, staged, movies, rows, attempt_folder / f'tracks-{i}')
+                        for i in range(len(sources))]
+            staged, movies = [list(part) for part in zip(*arranged)]
+        if reference is not None:
+            at('Converting the approved audio')
+            if reference == LOSSLESS_AUDIO:
+                majority = clips_by_format_coverage(
+                    movies, [Fraction(movie['format'].get('duration') or 0) for movie in movies])[0]
+                plans, blocked = plan_lossless_audio(sources, movies, majority, speakers)
+                reference_path = staged[majority]
+            else:
+                if reference not in range(len(sources)):
+                    raise ValueError('The clip chosen as the audio format to match is not in the list.')
+                compared = [compare_join_clip(sources[i], movie, movies[reference], speakers)
+                            for i, movie in enumerate(movies)]
+                plans = [conversions for conversions, _ in compared]
+                blocked = [line for _, lines in compared for line in lines]
+                reference_path = staged[reference]
+            if blocked:
+                raise ValueError(' '.join(blocked))
+            for i, conversions in enumerate(plans):
+                if conversions:
+                    staged[i], movies[i] = convert_join_audio(
+                        staged[i], movies[i], conversions, reference_path, attempt_folder / f'audio-{i}', speakers)
+        at('Checking join inputs')
+        baseline = [join_track_signature(track) for track in movies[0]['streams']]
+        movies = [align_join_tracks(source, movie, baseline) for source, movie in zip(sources, movies)]
+        if extension in QUICKTIME_EXTENSIONS:
+            for source, movie in zip(sources, movies):
+                try:
+                    check_mux_compatibility(movie, extension)
+                except RuntimeError as error:
+                    raise ValueError(f'{source.name}: {error}') from error
     at('Appending clips without re-encoding')
     output = attempt_folder / 'joined.mkv'
     reordered = any([track['index'] for track in movie['streams']] !=

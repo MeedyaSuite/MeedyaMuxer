@@ -200,6 +200,31 @@ class Mp4Tests(unittest.TestCase):
         self.assertIn('lead-in', methods)
         self.assertNotIn('Joining again', text)
 
+    def test_a_failure_in_track_pairing_with_a_re_compressed_start_is_retried_at_keyframes(self):
+        first, second, output = self.pair('pairing')
+        chosen = [(first, 13, None), (second, 40, 83)]
+        real, built, failed = worker.align_join_tracks, worker.build_join, []
+
+        def build(*arguments):
+            failed.append(len(failed))
+            return built(*arguments)
+
+        def align(*arguments, **options):
+            # Only in the first attempt's track pairing, which comes after build_join starts.
+            if failed == [0] and len(failed) == 1 and not getattr(align, 'done', False):
+                align.done = True
+                raise RuntimeError('injected pairing failure')
+            return real(*arguments, **options)
+
+        with patch.object(worker, 'align_join_tracks', align), patch.object(worker, 'build_join', build):
+            text = self.join(chosen, output)
+        self.assertTrue(output.exists(), text[-2000:])
+        self.assertIn('injected pairing failure', text)
+        self.assertIn('Joining again', text)
+        # One step down the chain: a hidden lead-in, since there is one.
+        self.assertGreater(self.hidden(output), 0)
+        self.assertEqual(list(first.parent.glob('.meedya-join-*')), [])
+
     def test_not_enough_room_stops_a_join_before_anything_is_made(self):
         first, second, output = self.pair('room')
         chosen = [(first, 13, None), (second, 40, 83)]
