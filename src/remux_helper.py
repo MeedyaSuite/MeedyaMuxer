@@ -8215,7 +8215,7 @@ def plan_clip_trim(packets, video_index, start, end, subtitles=(), primed=(), aa
             continue
         starts = None if begin is None else from_time
         ends = until if stop < len(video) else None
-        kept[index] = (subtitles_between(track, starts, ends, origin) if index in subtitles
+        kept[index] = (subtitles_between(track, starts, ends, origin, text_gaps(subtitles, index)) if index in subtitles
                        else section_sound(track, index, starts, ends, primed, aac, quicktime, first_section, synced))
     return kept, from_time - origin, until - origin
 
@@ -8228,12 +8228,19 @@ def sound_between(track, starts, ends):
 
 
 # Subtitle packets of a section, refusing a cut through one that is on screen.
-def subtitles_between(track, starts, ends, origin):
+# Whether a subtitle track is MP4 text (mov_text), the only kind whose two-byte samples are empty gaps. `subtitles` is
+# a dict of track number to codec name; a plain set of numbers (older callers) says nothing about the kind.
+def text_gaps(subtitles, index):
+    return isinstance(subtitles, dict) and subtitles.get(index) == 'mov_text'
+
+
+def subtitles_between(track, starts, ends, origin, gap_samples=False):
     cuts = [cut for cut in (starts, ends) if cut is not None]
     for packet in track:
         shown, hidden = packet['pts'], packet['pts'] + packet['duration']
-        # An MP4 text track fills the time between cues with empty samples of two bytes: nothing is on screen.
-        if packet.get('size', 3) <= 2:
+        # An MP4 text track (mov_text only) fills the time between cues with empty samples of two bytes: nothing is
+        # on screen. A short SubRip cue such as "OK" is a real cue and is checked (#173 point 2).
+        if gap_samples and packet.get('size', 3) <= 2:
             continue
         if any(shown < cut - Fraction(1, 1000) and hidden > cut + Fraction(1, 1000) for cut in cuts):
             raise ValueError(f'A subtitle is on screen across the cut at {clip_time_label(shown - origin)} '
@@ -8286,7 +8293,7 @@ def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed
         if index == video_index:
             continue
         if index in subtitles:
-            kept[index] = subtitles_between(track, chosen, ends, origin)
+            kept[index] = subtitles_between(track, chosen, ends, origin, text_gaps(subtitles, index))
         else:
             # Sound begins at the chosen picture, even where hidden pictures are kept before it (4.12).
             kept[index] = section_sound(track, index, chosen, ends, primed, aac, quicktime, first_section, synced)
@@ -8441,7 +8448,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
             continue
         covered = math.ceil(Fraction(skips[index], sound_frame_length(source, track))) if skips[index] else 0
         primed[index] = max(covered, join_priming(codecs[index]) if several else 0)
-    subtitles = {track['index'] for track in tracks if track['codec_type'] == 'subtitle'}
+    subtitles = {track['index']: track.get('codec_name') for track in tracks if track['codec_type'] == 'subtitle'}
     synced = {index for index, codec in codecs.items() if codec in ('truehd', 'mlp')}
     if lead or recompress:
         if choice is None or choice['method'] != method:

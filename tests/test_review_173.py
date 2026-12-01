@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media_fixtures as media
 import remux_helper as worker
+from test_exact_sections import sections_joined
 
 READY = bool(media.FFMPEG) and media.has_encoder('libx264') and bool(worker.shutil.which('mkvmerge'))
 
@@ -41,6 +42,17 @@ class Finding173Tests(unittest.TestCase):
         shown = subprocess.run((media.FFMPEG.replace('ffmpeg', 'ffprobe'), '-v', 'error', '-show_entries',
                                 'format_tags', '-of', 'json', str(output)), capture_output=True, text=True).stdout
         self.assertEqual([k for k in json.loads(shown)['format']['tags'] if k.lower() == 'title'], ['title'])
+
+    def test_2_a_short_subrip_cue_across_a_cut_is_still_refused(self):
+        # A cue of two letters ("OK") is a real cue, not an empty gap sample of MP4 text.
+        clip = media.add_text(self.base, self.folder / 'ok.mkv', cues=[(1500, 2600, 'OK')])
+        other = media.add_text(media.make_clip(self.folder / 'other.mp4', media.H264, 1, seconds=3),
+                               self.folder / 'other.mkv', cues=[(100, 600, 'No')])
+        output = self.folder / 'ok-joined.mkv'
+        with self.assertRaises(AssertionError) as caught:
+            sections_joined([(other, None, None), (clip, 2, None)], output, times=True)
+        self.assertIn('on screen across the cut', str(caught.exception))
+        self.assertFalse(output.exists())
 
 
 if __name__ == '__main__':
