@@ -86,3 +86,5 @@ machine-detectable:
 | [D-041](041-save-to-any-drive.md) | 2026-12-01 | Saving works on every kind of drive | in force |
 | [D-042](042-hidden-lead-in-support-across-the-suite.md) | 2026-12-01 | MeedyaPlayer and MeedyaConverter must fully support hidden lead-in frames | in force |
 | [D-043](043-keep-video-orientation.md) | 2026-12-01 | Video orientation is kept in every processed file | in force |
+| [D-044](044-retain-every-flag-and-metadata.md) | 2026-12-01 | Every flag and item of metadata is retained | in force |
+| [D-045](045-transport-and-program-stream-inputs.md) | 2026-12-01 | TS, M2TS, MPEG and similar inputs are supported | in force |
