@@ -8014,8 +8014,24 @@ def video_placement(track):
         numbers = [int(value) for line in item.get('displaymatrix', '').splitlines() if ':' in line
                    for value in line.split(':', 1)[1].split()]
         if len(numbers) == 9:
-            return tuple(round(numbers[place] / 65536, 3) for place in (6, 7))
+            offset = tuple(round(numbers[place] / 65536, 3) for place in (6, 7))
+            # A turn needs a standard offset to keep the picture in its frame (an iPhone writes it, FFmpeg writes
+            # none). Neither is a placement: only what lies beyond the standard offset is (#175).
+            standard = standard_turn_offset(numbers, track.get('width'), track.get('height'))
+            return (0, 0) if offset in (standard, (0, 0)) else (round(offset[0] - standard[0], 3),
+                                                                round(offset[1] - standard[1], 3))
     return (0, 0)
+
+
+# The offset that puts a turned picture back in the positive quadrant: the amount its corners move below zero.
+def standard_turn_offset(numbers, width, height):
+    try:
+        a, b, c, d = (numbers[place] / 65536 for place in (0, 1, 3, 4))
+        width, height = float(width), float(height)
+    except (TypeError, ValueError):
+        return (0, 0)
+    corners = [(a * x + c * y, b * x + d * y) for x in (0, width) for y in (0, height)]
+    return (round(-min(0, *(x for x, _ in corners)), 3), round(-min(0, *(y for _, y in corners)), 3))
 
 
 def apple_hevc_tag(stream):
