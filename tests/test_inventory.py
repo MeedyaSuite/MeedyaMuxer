@@ -166,10 +166,11 @@ class InventoryOnFiles(unittest.TestCase):
                 'video track 1: the SEI messages inside the video (such as captions, HDR details and markers)']
             ).exists())
 
-    def test_a_plain_copy_of_two_programmes_names_the_loss(self):
-        with self.assertRaisesRegex(RuntimeError, '2 programmes, which are mixed into one file'):
-            self.copy(self.multi, 'mkv')
-        self.assertTrue(self.copy(self.multi, 'mkv', accepted=['2 programmes, which are mixed into one file']).exists())
+    def test_a_plain_copy_of_two_programmes_saves_each_one_on_its_own(self):
+        # P31: the programmes are no longer mixed into one file, so there is no loss to name.
+        output = self.copy(self.multi, 'mkv')
+        self.assertTrue(output.exists())
+        self.assertEqual(len(list(output.parent.glob(f'{output.stem} - *.mkv'))), 1)
 
     def join(self, sources, extension, approve):
         output = self.folder / f'joined-{len(list(self.folder.iterdir()))}.{extension}'
