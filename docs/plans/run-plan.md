@@ -752,6 +752,8 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 
 **R9: final Opus review** of the whole run (`2d8c902..HEAD`), with the full tests and a normal build. It looks at joins end to end, everything that writes or replaces files on disk, and every subprocess call that takes a user's path.
 
+**P42: loss notice, audio companions and main-window settings (#217, #218, #219, D-109). Designed, not built** (Opus design of 2 December 2026: [ux-design-217-219.md](ux-design-217-219.md), section "Builder packages"). Packages, in order, one builder at a time: P1-A loss items in the worker; P2-A companions in the worker; P3-B inspection facts; P3-A main-window groups; P2-B companions in the app; P1-C loss dialog; P1-B chroma location write-back; P3-C second wave; P-DOC guide and decisions (D-113 to D-115 to be recorded with the packages; D-109 is recorded). P1-A and P1-C ship together, as do P2-A and P2-B. Each is reviewed on Opus. Not built: separate builders do it package by package.
+
 **P41: release build.** Section 7. **State (2 December 2026):** release candidate v0.20.0 build 65 built at `9500beb`, checked and copied to the main checkout's `build/release/`; not through R9, not notarised, not published, no tag; not yet reviewed. Details in HANDOFF. **Notarisation (2 December 2026, D-095):** `--release` now signs with the hardened runtime and notarises and staples automatically when a notarytool profile (`MWBMPartners-Notary` or `MEEDYA_NOTARY_PROFILE`) is stored on the build Mac; otherwise it prints NOT NOTARISED. Tested with stand-ins for Apple's tools and a hardened-runtime normal build in a scratch folder; no real submission was made, and the build 65 candidate was not rebuilt.
 
 ---
