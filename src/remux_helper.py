@@ -10216,7 +10216,9 @@ def join_track_signature(track):
     item = dovi_side_data(track) if signature['codec_type'] == 'video' else None
     signature['dolby_vision'] = (None if item is None else
                                  (item.get('dv_profile'), item.get('dv_level'), item.get('dv_bl_signal_compatibility_id')))
-    signature['language'] = user_tags(track).get('language', 'und')
+    # FFmpeg writes 'fra' where mkvmerge writes 'fre' (and ger/deu, dut/nld, chi/zho): the same language (R9).
+    language = user_tags(track).get('language', 'und')
+    signature['language'] = recording_details.SAME_LANGUAGE.get(language, language)
     signature['roles'] = tuple(role for role in
                                ('original', 'forced', 'hearing_impaired', 'visual_impaired',
                                 'descriptions', 'comment', 'dub')

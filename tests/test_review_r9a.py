@@ -192,3 +192,15 @@ class CaptionBackslashTests(unittest.TestCase):
                 embedded_captions.encode('/nonexistent', Path('v.mkv'), [Path('c\\d.srt')], Path('o.mkv'),
                                          Path('r.bin'), 'h264', Fraction(25), (708,), b'')
             self.assertEqual(str(error.exception), self.MESSAGE)
+
+
+class JoinLanguageTests(unittest.TestCase):
+    def test_both_spellings_of_one_language_make_the_same_signature(self):
+        for first, second in (('fra', 'fre'), ('deu', 'ger'), ('nld', 'dut'), ('zho', 'chi')):
+            tracks = [{'codec_type': 'audio', 'codec_name': 'aac', 'channels': 2, 'tags': {'language': code}}
+                      for code in (first, second)]
+            with self.subTest(first=first):
+                self.assertEqual(worker.join_track_signature(tracks[0]), worker.join_track_signature(tracks[1]))
+        english, french = ({'codec_type': 'audio', 'codec_name': 'aac', 'channels': 2, 'tags': {'language': code}}
+                           for code in ('eng', 'fre'))
+        self.assertNotEqual(worker.join_track_signature(english), worker.join_track_signature(french))
