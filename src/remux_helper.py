@@ -2126,7 +2126,16 @@ def keep_picture_shapes(source, partial, extension, tracks, before, choice, repo
     videos = [(position, track) for position, track in enumerate(tracks)
               if track['codec_type'] == 'video' and not is_attached(track)]
     for number, (position, track) in enumerate(videos):
-        runs = picture_shapes.runs_of(ffprobe, source, track['index'], duration, raw=raw_shape_read(before, track))
+        raw = raw_shape_read(before, track)
+        try:
+            runs = picture_shapes.runs_of(ffprobe, source, track['index'], duration, raw=raw)
+        except RuntimeError:
+            if raw is None:
+                raise
+            # A file whose container and video do not list the same key pictures (for example one that hides pictures
+            # with an edit list) cannot have its shapes placed this way; it is saved as before (#215).
+            LOG.info('Picture shapes of video track %s could not be read from its video.', number + 1, exc_info=True)
+            continue
         shapes = picture_shapes.distinct(runs)
         if len(shapes) < 2:
             continue
