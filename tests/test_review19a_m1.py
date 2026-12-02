@@ -20,9 +20,23 @@ def decoder(stderr, code=0, stdout=LISTING):
 
 
 class DecoderMessages(unittest.TestCase):
-    def test_a_note_about_picture_order_with_every_picture_decoded_passes(self):
+    def test_a_repeated_picture_number_passes_only_when_apples_decoder_shows_as_many_pictures(self):
         note = '[hevc @ 0x1] Duplicate POC in a sequence: 4.\n'
-        with mock.patch.object(worker.subprocess, 'run', decoder(note)):
+        with mock.patch.object(worker.subprocess, 'run', decoder(note)), \
+                mock.patch.object(worker, 'packet_counts', return_value=[160]):
+            with mock.patch.object(worker, 'apple_picture_count', return_value=159):
+                worker.verify_every_picture_decodes(Path('joined.mp4'))
+            # R20: FFmpeg did not decode a picture that Apple's decoder shows, so the pictures after it are wrong.
+            with mock.patch.object(worker, 'apple_picture_count', return_value=160):
+                with self.assertRaisesRegex(ValueError, 'decoded 159 pictures.*shows 160.*Nothing was joined'):
+                    worker.verify_every_picture_decodes(Path('joined.mp4'))
+            # Without the helper nothing can show that every picture is there.
+            with mock.patch.object(worker, 'apple_picture_count', return_value=None):
+                with self.assertRaisesRegex(ValueError, 'did not decode every picture.*Nothing was joined'):
+                    worker.verify_every_picture_decodes(Path('joined.mp4'))
+
+    def test_an_order_note_alone_still_passes(self):
+        with mock.patch.object(worker.subprocess, 'run', decoder('[mov @ 0x1] non monotonically increasing dts\n')):
             worker.verify_every_picture_decodes(Path('joined.mp4'))
 
     def test_any_other_message_stops_the_join_and_is_worded_as_what_it_is(self):

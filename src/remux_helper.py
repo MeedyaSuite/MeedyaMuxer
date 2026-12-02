@@ -1623,6 +1623,7 @@ def track_times(path, generate=False):
 INVENTORY_ADVICE = 'Choose another format that can hold them, or agree to go on without them.'
 # A join's refusal points to the output that can hold them. It does not offer to go on without them (#218 item 1).
 JOIN_INVENTORY_ADVICE = 'Choose MKV as the output, which can hold them.'
+JOIN_INVENTORY_ADVICE_FOR_MKV = 'Join the clips again, or make them again so that the output does not lose them.'
 
 
 HDR_STREAM_ITEMS = ('Mastering display metadata', 'Content light level metadata')
@@ -14473,17 +14474,33 @@ def keep_section_shapes(output, parts, movies, work, extension):
 
 
 # FFmpeg must decode every picture of a shape join's file without a message, or nothing is published (R18 S1).
-# Messages that FFmpeg's decoders print while still decoding every picture: the order of the times (checked elsewhere), and
-# a repeated picture-order number, which a clip that starts on a hidden lead-in produces (R19-A M1: 159 of 159 pictures
-# decoded, and the message was reported as a failure). Any other message is a failure, worded as what it is.
-BENIGN_DECODER_MESSAGES = ('non monotonically increasing dts', 'Duplicate POC')
+# The order of the times is checked elsewhere. A repeated picture-order number ("Duplicate POC") is different: FFmpeg's
+# HEVC decoder did NOT decode that picture (R20: a file of 101 stored pictures gave 100, and the 24 after the missing
+# one were wrong). It is let through only when Apple's decoder, which the app ships, shows exactly as many pictures as
+# FFmpeg did, as it does for a clip that starts on a hidden lead-in (R19-A M1). Any other message is a failure.
+ORDER_ONLY_MESSAGES = ('non monotonically increasing dts',)
+DUPLICATE_PICTURE_NUMBER = 'Duplicate POC'
+
+
+# How many pictures Apple's decoder shows for a file, or None where this copy of the app has no decoder helper.
+def apple_picture_count(output, most):
+    helper = lead_in_checks.apple_helper()
+    if helper is None:
+        return None
+    try:
+        return len(lead_in_checks.apple_pictures(helper, str(output), 0, most + 1))
+    except lead_in_checks.CheckFailed:
+        LOG.warning('Apple\'s decoder could not count the pictures.', exc_info=True)
+        return None
 
 
 def verify_every_picture_decodes(output):
     result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(output), '-map', '0:v:0', '-f', 'framemd5',
                              '-'), capture_output=True, text=True)
     lines = [line for line in result.stderr.splitlines() if line.strip()]
-    serious = [line for line in lines if not any(text in line for text in BENIGN_DECODER_MESSAGES)]
+    repeated = [line for line in lines if DUPLICATE_PICTURE_NUMBER in line]
+    serious = [line for line in lines if not any(text in line for text in ORDER_ONLY_MESSAGES)
+               and DUPLICATE_PICTURE_NUMBER not in line]
     decoded = sum(1 for line in result.stdout.splitlines() if line.strip() and not line.startswith('#'))
     if result.returncode or not decoded:
         raise ValueError('The joined file has pictures that cannot be decoded (' + (serious[0] if serious else
@@ -14491,6 +14508,20 @@ def verify_every_picture_decodes(output):
     if serious:
         raise ValueError('FFmpeg reported a problem while decoding the joined file, so its pictures may be damaged ('
                          + serious[0] + '). Nothing was joined.')
+    if repeated:
+        stored = 0
+        try:
+            stored = max(packet_counts(output))
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            LOG.warning('The pictures of the joined file could not be counted.', exc_info=True)
+        shown = apple_picture_count(output, max(stored, decoded) + 16)
+        if shown is None:
+            raise ValueError('FFmpeg did not decode every picture of the joined file (' + repeated[0].split('] ', 1)[-1] +
+                             '), and Apple\'s decoder is not available here to show that the pictures are all there. '
+                             'Nothing was joined.')
+        if shown != decoded:
+            raise ValueError(f'FFmpeg decoded {decoded} pictures of the joined file, but Apple\'s decoder shows {shown}, '
+                             'so pictures that follow a missing one may be wrong. Nothing was joined.')
     if lines:
         LOG.info('Decoding the joined file gave only notes about picture order (%d), with %d pictures decoded.',
                  len(lines), decoded)
@@ -14790,7 +14821,8 @@ def run_join_job(job, nested=False):
                       if extension in QUICKTIME_EXTENSIONS else 0)
             at('Checking what the joined file holds')
             agree_to_losses(join_inventory_check(sources[0], original_movies[0], output, *joined_parts),
-                            progress, JOIN_INVENTORY_ADVICE, inventory=True)
+                            progress, JOIN_INVENTORY_ADVICE if extension != '.mkv' else JOIN_INVENTORY_ADVICE_FOR_MKV,
+                            inventory=True)
             library.publish_file(output, destination)
         print('MEEDYA_PROGRESS=1.000', flush=True)
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
