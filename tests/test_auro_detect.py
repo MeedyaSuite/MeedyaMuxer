@@ -1,7 +1,7 @@
 # Exercise Auro-3D detection and what the app does with its result.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
-"""All Auro-3D material here is synthetic (see auro_fixtures). Detection of real material is not verified.
+"""Most Auro-3D material here is synthetic (see auro_fixtures). Detection was also tried on one real Auro-3D film (2 December 2026), read-only; that sample is not in the repository.
 
 The media tests use small generated files and are skipped without FFmpeg.
 """

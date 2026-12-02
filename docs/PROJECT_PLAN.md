@@ -870,7 +870,7 @@ Bundle B6. Gate run first on generated 720 by 576 H.264 and HEVC clips with AAC 
 
 ## Auro-3D, picture-shape signals and review R18 (2 December 2026)
 
-Auro-3D detection: built and re-tested on synthetic sound (2 December 2026); real material still unverified, because the owner's sample could not be read from its cloud drive. See #38. The listing now has a 60 second limit (#210) and Blu-ray LPCM and any DTS-HD MA profile count as lossless sources (#161).
+Auro-3D detection: built, re-tested on synthetic sound, and validated on one real Auro-3D sample (2 December 2026): both DTS-HD MA Auro-3D tracks were detected, and the Atmos track was not flagged. See #38. The listing has a 60 second limit (#210), and Blu-ray LPCM and any DTS-HD MA profile count as lossless sources (#161); LPCM carriers are still untried on real material.
 
 Picture shape and active-format signals (AFD and similar) must be retained, and written back after a conversion that drops them (D-105, #213). Which paths already keep them is not yet known; an analysis is under way.
 
@@ -879,3 +879,7 @@ Review R18 of the shape joins (#191, D-104): clips of one shape with different s
 ## Tidy items B7 and B8 (#195, #208, #209, 2 December 2026)
 
 Done, not yet reviewed: Apple decode time ceiling, AAC start-up note, failed subtitle probe refused, chapter link of the Apple audio copy, HEVC setup data with trailing bytes, limited-range motion JPEG refused for MOV (D-103), a join's detail approval covers only predicted losses (D-102), encoded_by as an ordinary tag, track-number mapping for the temporary MKV, wording, ISO 6937 accents, guide for one programme among several channels, the programme table across packets, joiners kept in guide text, stop inside a spliced join, the longer-sound notice in the join check, the FFmpeg exit status in stream_hdr_sets, a plain refusal for #209 (D-107), and in the app and build: the Start method clearing, Return during composition, comment fixes and the MKVToolNix signer check (D-106). Left open: #214.
+
+Picture-shape and active-format signals (D-105, #213, #215). Measured 2 December 2026 on generated MPEG-2, H.264 and HEVC files: copying into MKV, MP4 or MOV keeps every in-stream shape change and every AFD byte for byte, and FFmpeg's decoder reports them per frame even from MKV; the MKV container still declares one shape. Gaps to fix, in order: (1) find shape changes in MKV, MP4 and MOV sources from the raw stream, not from ffprobe's per-frame value, which shows the container's; (2) carry each sample description's shape and setup data when an MP4 or MOV input is saved again; (3) give lossless HEVC runs the shape of their own source pictures; (4) compare per-frame shape and AFD in every copy check; (5) re-write AFD and per-section shape after any step that re-encodes, then verify, else say so. Re-writing was proved on a generated H.264 file with pictures unchanged. Not verified: real recordings; players other than Apple's reader and FFmpeg.
+
+Access-unit delimiters (H.264 type 9, HEVC type 35) and filler data (types 12 and 38) dropped by mkvmerge are not a functional loss (D-108); FFmpeg's transport-stream writer puts delimiters back; B2's passthrough retry keeps packets byte-identical where feasible.

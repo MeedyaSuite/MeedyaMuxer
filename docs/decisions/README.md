@@ -150,3 +150,4 @@ machine-detectable:
 | [D-105](105-picture-shape-and-active-format-signals-are-retained-and-rewritten.md) | 2026-12-02 | Picture shape and active-format signals (AFD and similar) are retained, and re-written after conversions that drop them | in force |
 | [D-106](106-the-bundled-mkvtoolnix-must-be-signed-by-its-own-team.md) | 2026-12-02 | The bundled MKVToolNix must be signed by the MKVToolNix project's own team, checked before it is copied | in force |
 | [D-107](107-a-clip-that-states-a-detail-twice-is-refused-with-the-reason.md) | 2026-12-02 | A MOV join of clips that state one detail in two places is refused, with the reason | in force |
+| [D-108](108-access-unit-delimiters-and-filler-data-are-not-a-functional-loss.md) | 2026-12-02 | Access-unit delimiters and filler data are not a functional loss | in force |

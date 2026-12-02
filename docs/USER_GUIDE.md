@@ -29,7 +29,7 @@ This is a pre-release build (version 0.19.6, build 64); the next release will be
 - **Data a copy cannot hold.** Teletext, ad markers and similar data tracks of a television recording are saved in a transport stream file beside the new file, named like it and ending in "- data" (the data sidecar). Players do not play that file. You can switch this off in Settings.
 - **Picture shapes.** MP4 and MOV keep every change of picture shape. In MKV, **Settings** chooses which shape the file states.
 - **In some video that stores pictures out of order**, such as HEVC from many cameras, a section that starts partway through a clip can show one picture two places early in FFmpeg-based players such as VLC at the join. Apple's players are right. Nothing is lost.
-- **Not tested.** Use by a person, QuickTime Player, VLC, IINA, televisions, real recordings of any kind, very large files and the real Keychain prompts. Auro-3D detection is untried on real Auro-3D material (one real sample could not be read from its cloud drive, 2 December 2026).
+- **Not tested.** Use by a person, QuickTime Player, VLC, IINA, televisions, real recordings of any kind, very large files and the real Keychain prompts. Auro-3D detection has been tried on one real Auro-3D film (2 December 2026): both of its Auro-3D tracks were detected and its Atmos track was not. Other kinds of Auro-3D track, such as uncompressed Blu-ray sound, have not been tried.
 
 ### Words used in this guide
 
@@ -70,7 +70,7 @@ AAC loses some detail. ALAC and FLAC are checked against the sound they were mad
 
 ### Auro-3D when remuxing
 
-The app examines lossless 24-bit sound for Auro-3D when a file is added, and a line under the file says **Auro-3D detected** or **Auro-3D not checked**. The limits are those described under Joining; real Auro-3D material has not been tried.
+The app examines lossless 24-bit sound for Auro-3D when a file is added, and a line under the file says **Auro-3D detected** or **Auro-3D not checked**. The limits are those described under Joining. It has been tried on one real Auro-3D film.
 
 A track is **protected** when it was detected, when its name or description says Auro-3D, or, while the setting **Protect tracks that can't be checked** is on, when it could not be checked.
 
@@ -217,7 +217,7 @@ If clips have different audio or subtitle tracks, a table lets you say which tra
 
 Auro-3D hides extra height speakers inside ordinary lossless sound. Re-encoding such a track, or reducing it to fewer bits, destroys them. A protected track is copied untouched, or converted only from a lossless source to 24-bit PCM at the same sample rate, with the same number of channels.
 
-**This has not been tried on real Auro-3D material.** Detection has been tested only on test sound made to the same data format. The method was worked out by others by studying how Auro-3D behaves, not from its makers' specification. Do not rely on it alone: if you know a track is Auro-3D, check the line under the clip, and choose the track yourself if it is not listed.
+**This has been tried on one real Auro-3D film only.** Detection found both Auro-3D tracks and correctly passed over the other tracks. The method was worked out by others by studying how Auro-3D behaves, not from its makers' specification. Do not rely on it alone: if you know a track is Auro-3D, check the line under the clip, and choose the track yourself if it is not listed.
 
 - The app examines lossless 24-bit sound (TrueHD, DTS-HD MA, FLAC, ALAC, PCM and other lossless formats) when a clip is added, and again when clips are compared and joined. A 16-bit or 20-bit track, or compressed sound that loses detail, cannot hold Auro-3D and is not examined.
 - It reads short parts of the track: a short file from start to end, a longer one in a few places. A track counts as detected only when several Auro-3D data blocks pass their checksum. A track with Auro-3D data only in places that were not read would be missed.
@@ -383,6 +383,8 @@ A file whose index is damaged (a box cut short, a missing table, a size that run
 
 Motion JPEG video stated as limited range in an MKV is not saved to MOV, because MOV cannot say a range and a player would show it with the wrong blacks and whites; choose MKV. A file tag called encoded_by is kept or asked about like any other tag, unless its text names software such as Lavf, HandBrake, x264, x265 or MKVToolNix. Joining two MOV clips that state a location both as a keyed entry and in user data (as FFmpeg writes them) is refused with the reason, because the joined file would state it twice. The check that Apple's decoder shows the planned pictures at a section start now stops after 10 minutes at most and falls back to starting at the keyframe.
 
+Picture boundary markers (access-unit delimiters) and padding (filler data) in H.264 and HEVC video may be dropped by MKVToolNix. This is not a loss: they only mark where a picture begins in a raw stream and pad it, MKV and MP4 already keep each picture as its own packet, and they can be made again exactly. A transport stream written from such a file gets the markers again, and the copy and join checks do not report their removal.
+
 ### Other video and audio types
 
 Many other types, such as WebM, MPEG, transport streams (also named M2T, TP or TRP), DVD and camcorder recordings (VOB, EVO, EVOB, MOD, TOD, VRO), AVI and DivX, WMV, F4V, DV, NUT, IVF, AV1 streams (OBU) and Windows Media Center recordings (WTV), can be copied into a container that holds their tracks. Save as MKV first if you want the other options.
@@ -432,6 +434,20 @@ MP4 and MOV can state a file's creation date twice. MKV holds one: a second, dif
 ### Apple spatial audio and spatial video
 
 A recording with Apple spatial audio can go to MOV or MP4 as a complete copy, or to M4A for the sound only. Other formats are refused because the sound would not play. Apple's own copy keeps each sound track's language, including a regional one such as en-GB, and the chapters, also in the sound-only M4A. After every such copy the app reads the languages and chapters back, and if any is missing it names it and asks you to agree before saving. Spatial video keeps both views in MOV or MP4. Apple Immersive Video and the studio format ASAF are not supported.
+
+## Recordings that change picture shape
+
+Some recordings switch between 4:3 and 16:9 inside the video itself. Broadcast video can also carry Active Format Description (AFD), a small note that tells a television where the real picture sits inside the frame. AFD is not a change of shape.
+
+### What each format keeps
+
+MKV can declare only one shape. MeedyaMuxer declares the one you choose (the longest-running by default). The video inside still carries every change and every AFD note unchanged, so players that follow the picture's own signals show each part in its own shape, but many players by default show the declared shape.
+
+MP4 and MOV keep each shape as its own description, and Apple's players follow it. For HEVC, the setup data of the 16:9 part lives only in the second description, because the MP4 and MOV writer in FFmpeg leaves in-stream setup data out. Whether Apple's players accept that setup data put back inside the pictures has not been tested.
+
+### Limits
+
+This was tested on generated files only, not on real recordings. At present shape changes are found only in television recordings and DVD or camcorder files. MKV, MP4 and MOV sources are copied without that check, which is being fixed (#215).
 
 ## Stopping, notifications and logs
 

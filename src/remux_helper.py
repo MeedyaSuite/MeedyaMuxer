@@ -5995,7 +5995,7 @@ def repair_aac_start_skips(source, path, planned, report):
     except ValueError as error:
         # An edit list that is not a plain one is left as FFmpeg wrote it, and the later checks decide.
         LOG.info('AAC start skip not repaired: %s', error)
-        report(f'The start-up setting of AAC track {plain_list(numbers)} could not be checked '
+        report(f'The start-up setting of AAC track {plain_list(numbers)} was not checked '
                f'in the written file, because {aac_repair_reason(error)}; the sound is as FFmpeg wrote it.')
         return
     staged = probe(path)['streams']
