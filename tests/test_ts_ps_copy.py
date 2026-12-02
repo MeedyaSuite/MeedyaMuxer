@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broadcast_fixtures as fixtures
 import plain_copy
+import ts_segments
 import remux_helper as worker
 
 FFMPEG = shutil.which('ffmpeg') and shutil.which('ffprobe')
@@ -235,7 +236,9 @@ class PictureSubtitleTests(unittest.TestCase):
         out = Path(tempfile.mkdtemp(dir=self.folder)) / f'{Path(name).stem}{extension}'
         job = {'source': str(self.folder / name), 'destination': str(out), 'subtitles': True, 'aac': False,
                'audio_changes': False, 'titles': [], **options}
+        # The run log goes to a temporary home, not the real one.
         with unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as printed, \
+                unittest.mock.patch.dict('os.environ', {'HOME': tempfile.mkdtemp(dir=self.folder)}), \
                 unittest.mock.patch.object(worker, 'check_dependencies', return_value=True):
             worker.run_native_job(job, batch=True)
         return out, printed.getvalue()
@@ -269,6 +272,124 @@ class PictureSubtitleTests(unittest.TestCase):
         out, printed = self.run_job('plain.ts', '.mp4')
         self.assertIn('This is a plain copy', printed)
         self.assertTrue(out.exists())
+
+
+def packet_lists(path):
+    """Each stream's packet hashes, in order, as ffprobe reads them."""
+    text = subprocess.run(['ffprobe', '-v', 'error', '-show_packets', '-show_entries', 'packet=stream_index,data_hash',
+                           '-show_data_hash', 'sha256', '-of', 'compact=p=0', str(path)],
+                          capture_output=True, text=True).stdout
+    found = {}
+    for line in text.splitlines():
+        fields = dict(piece.split('=', 1) for piece in line.split('|') if '=' in piece)
+        found.setdefault(int(fields['stream_index']), []).append(fields['data_hash'])
+    return found
+
+
+def seconds(path):
+    return float(worker.probe(path)['format']['duration'])
+
+
+@unittest.skipUnless(FFMPEG, 'FFmpeg is not installed')
+class SpliceTests(unittest.TestCase):
+    """P30: a transport stream that holds several recordings is cut, each part copied, and the parts joined."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.holder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.holder.name)
+        make = fixtures.make_recording
+        make(cls.folder / 'a.ts')
+        make(cls.folder / 'b.ts', frequency=330)
+        fixtures.join_files(cls.folder / 'a.ts', cls.folder / 'b.ts', cls.folder / 'splice.ts')
+        make(cls.folder / 'pa.ts', start_pid=512)
+        fixtures.join_files(cls.folder / 'a.ts', cls.folder / 'pa.ts', cls.folder / 'pmtsame.ts')
+        make(cls.folder / 'wide.ts', aspect='16:9')
+        fixtures.join_files(cls.folder / 'a.ts', cls.folder / 'wide.ts', cls.folder / 'shape.ts')
+        make(cls.folder / 'fewer.ts', sounds=1, start_pid=512)
+        fixtures.join_files(cls.folder / 'a.ts', cls.folder / 'fewer.ts', cls.folder / 'pmtchange.ts')
+        make(cls.folder / 'h1.ts', codec='h264')
+        make(cls.folder / 'h2.ts', codec='h264', frequency=330)
+        fixtures.join_files(cls.folder / 'h1.ts', cls.folder / 'h2.ts', cls.folder / 'hsplice.ts')
+        fixtures.make_damaged(cls.folder / 'a.ts', cls.folder / 'damaged.ts')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.holder.cleanup()
+
+    def cuts(self, name):
+        found = ts_segments.find_cuts(self.folder / name)
+        return found[2] if found else None
+
+    def test_the_cut_is_at_the_exact_packet_and_the_parts_equal_the_recordings(self):
+        found = ts_segments.find_cuts(self.folder / 'splice.ts')
+        self.assertEqual([cut for cut, _ in found[2]], [(self.folder / 'a.ts').stat().st_size // 188])
+        parts = ts_segments.write_parts(self.folder / 'splice.ts', self.folder, found)
+        self.assertEqual(parts[0].read_bytes(), (self.folder / 'a.ts').read_bytes())
+        self.assertEqual(parts[1].read_bytes(), (self.folder / 'b.ts').read_bytes())
+        for part in parts:
+            part.unlink()
+
+    def test_m2ts_packets_are_cut_with_their_four_byte_prefix(self):
+        data = (self.folder / 'splice.ts').read_bytes()
+        prefixed = b''.join(b'\0\0\0\1' + data[at:at + 188] for at in range(0, len(data), 188))
+        path = self.folder / 'splice.m2ts'
+        path.write_bytes(prefixed)
+        found = ts_segments.find_cuts(path)
+        self.assertEqual(found[0], 192)
+        self.assertEqual([cut for cut, _ in found[2]], [(self.folder / 'a.ts').stat().st_size // 188])
+
+    def test_damage_a_clean_file_and_other_formats_are_not_cut(self):
+        self.assertEqual(self.cuts('damaged.ts'), [])
+        self.assertEqual(self.cuts('a.ts'), [])
+        (self.folder / 'text.bin').write_bytes(b'not a transport stream' * 100)
+        self.assertIsNone(ts_segments.find_cuts(self.folder / 'text.bin'))
+
+    def test_a_programme_table_change_is_a_cut(self):
+        self.assertEqual([reason for _, reason in self.cuts('pmtsame.ts')], ['its programme table changes'])
+        self.assertEqual([reason for _, reason in self.cuts('splice.ts')], ['its timestamps start again'])
+
+    def join(self, name, extension):
+        out = Path(tempfile.mkdtemp(dir=self.folder)) / f'{Path(name).stem}{extension}'
+        home = tempfile.mkdtemp(dir=self.folder)
+        with unittest.mock.patch.dict('os.environ', {'HOME': home}), \
+                unittest.mock.patch('sys.stdout', new_callable=io.StringIO), \
+                unittest.mock.patch('sys.stderr', new_callable=io.StringIO):
+            message = worker.copy_plain(self.folder / name, out, lambda line: None)
+        return out, message
+
+    def test_recordings_are_joined_with_every_packet_once_and_the_durations_add_up(self):
+        for name, first, second in (('splice.ts', 'a.ts', 'b.ts'), ('pmtsame.ts', 'a.ts', 'pa.ts')):
+            for extension in ('.mkv', '.mp4', '.mov'):
+                with self.subTest(name=name, extension=extension):
+                    out, message = self.join(name, extension)
+                    self.assertIn('2 joined recordings', message)
+                    wanted, got = packet_lists(self.folder / first), packet_lists(out)
+                    other = packet_lists(self.folder / second)
+                    for stream in wanted:
+                        self.assertEqual(wanted[stream] + other[stream], got[stream], f'stream {stream}')
+                    self.assertAlmostEqual(seconds(out), seconds(self.folder / first) + seconds(self.folder / second),
+                                           delta=0.15)
+                    self.assertFalse([path for path in out.parent.iterdir() if path != out])
+
+    def test_a_change_the_join_cannot_hold_stops_before_anything_is_saved(self):
+        for name, wording in (('shape.ts', 'sample aspect ratio'), ('pmtchange.ts', 'tracks differ'),
+                              ('hsplice.ts', 'sample aspect ratio')):
+            with self.subTest(name=name):
+                if name == 'hsplice.ts':
+                    # The H.264 recordings made here have the same shape, so no change is expected.
+                    out, _ = self.join(name, '.mkv')
+                    self.assertTrue(out.exists())
+                    continue
+                with self.assertRaises(RuntimeError) as caught:
+                    self.join(name, '.mp4')
+                self.assertIn(wording, str(caught.exception))
+                self.assertIn('nothing was saved', str(caught.exception))
+                self.assertEqual(list(self.folder.glob('**/.meedya-splice-*')), [])
+
+    def test_a_spliced_file_with_a_picture_shape_change_is_not_joined_in_mkv_either(self):
+        with self.assertRaises(RuntimeError):
+            self.join('shape.ts', '.mkv')
 
 
 if __name__ == '__main__':

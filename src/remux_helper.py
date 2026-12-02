@@ -53,6 +53,7 @@ import matroska_details
 import matroska_keep
 import mp4_edits
 import plain_copy
+import ts_segments
 import recording_details
 import trickplay
 import video_preservation as stereo_video
@@ -1600,14 +1601,66 @@ def copy_damaged(command, report):
         report(plain_copy.say_damage(damaged))
 
 
+# How the recordings of a spliced transport stream differ in what a join needs to be equal (picture shape, tracks).
+def part_differences(first, other):
+    old, new = plain_copy.media_tracks(first), plain_copy.media_tracks(other)
+    if [(t['codec_type'], t.get('codec_name')) for t in old] != [(t['codec_type'], t.get('codec_name')) for t in new]:
+        return ['the tracks differ: ' + ', '.join(t.get('codec_name', '?') for t in old) + ' then '
+                + ', '.join(t.get('codec_name', '?') for t in new)]
+    found = []
+    for number, (a, b) in enumerate(zip(old, new), 1):
+        fields = ('width', 'height', 'sample_aspect_ratio', 'display_aspect_ratio', 'field_order') \
+            if a['codec_type'] == 'video' else ('sample_rate', 'channels')
+        found += [f'track {number} {field.replace("_", " ")} {a.get(field)} then {b.get(field)}'
+                  for field in fields if a.get(field) != b.get(field)]
+    return found
+
+
+# A transport stream that holds several recordings: copy each part, checked, then join the parts (E.1 step 8, C.1).
+def copy_spliced(source, destination, report, found):
+    size, _, cuts, _ = found
+    needed = 4 * source.stat().st_size
+    if shutil.disk_usage(destination.parent).free < needed:
+        raise RuntimeError(f'Not enough free space beside the destination. About {needed // 1_000_000_000 + 1} GB is '
+                           'needed to cut this file into its recordings, copy and join them.')
+    with job_control.staging('.meedya-splice-', destination.parent) as folder:
+        parts = ts_segments.write_parts(source, folder, found)
+        probes = [probe(part) for part in parts]
+        for number, other in enumerate(probes[1:], 2):
+            if differences := part_differences(probes[0], other):
+                raise RuntimeError(
+                    f'This file holds {len(parts)} recordings one after another, and recording {number} differs from '
+                    'the first in what a join needs to be equal: ' + '; '.join(differences) + '. Joining them across '
+                    'such a change is not built yet, so nothing was saved.')
+        report(f'This file holds {len(parts)} recordings one after another ('
+               + '; '.join(f'part {number + 2} starts where {reason}' for number, (_, reason) in enumerate(cuts))
+               + '). Every packet is kept once. Each recording is copied and checked on its own, then they are joined.')
+        copies = []
+        for number, part in enumerate(parts, 1):
+            report(f'Recording {number} of {len(parts)}…')
+            copies.append(Path(folder, f'{source.stem}-part{number:02d}.mkv'))
+            copy_plain(part, copies[-1], report, splice=False)
+            part.unlink()
+        try:
+            run_join_job({'sources': [str(path) for path in copies], 'destination': str(destination),
+                          'trims': [{} for _ in copies]})
+        except SystemExit:
+            raise RuntimeError('The recordings were copied, but joining them failed. The reason is above.') from None
+    return f'Saved and verified {len(parts)} joined recordings.\n{destination}'
+
+
 # Copy a file without the full workflow into MKV, MP4, MOV or WebM, and prove each track unchanged.
-def copy_plain(source, destination, report, update_progress=None):
+def copy_plain(source, destination, report, update_progress=None, splice=True):
     source, destination = Path(source).resolve(), Path(destination)
     extension = destination.suffix.lower()
     if os.path.lexists(destination):
         raise RuntimeError('That output already exists. Choose a new name.')
     before = probe(source)
     library.refuse_apac(before)
+    if splice and plain_copy.is_transport_stream(before) and extension in {'.mkv', '.mp4', '.mov'}:
+        found = ts_segments.find_cuts(source)
+        if found and found[2]:
+            return copy_spliced(source, destination, report, found)
     tracks, subtitles, left_out = plain_copy.plan(before, extension)
     tolerant = plain_copy.is_transport_stream(before)
     repairs = plan_timing_repairs(source, before, tracks, report)

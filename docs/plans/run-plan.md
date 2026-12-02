@@ -611,6 +611,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R7.
 - **After:** R6.
 - **Ships alone:** yes.
+- **State (2 December 2026):** PARTLY built, not reviewed (R7). `src/ts_segments.py` finds recordings joined end to end (continuity counters break and the sound's timestamps then jump back or over 2 s ahead; damage has no jump and is not cut) and programme table changes (the set of programme map PIDs, or a programme's tracks, changes), cuts at the exact packet (M2TS prefix included), and `copy_spliced` copies each part to a staged MKV, then joins them with `run_join_job`. Measured on generated files: cut at the exact packet, parts byte-equal to the original recordings; same-shape splices and PID-change splices join to MKV, MP4 and MOV with every packet present once and durations adding up. NOT done: splice.ts and hsplice.ts as the plan generates them (4:3 then 16:9) and pmtchange.ts with fewer tracks are refused before anything is saved, naming the difference, because the join refuses different shapes and tracks (needs P32 and the pairing layout). Not tested: real recordings; files of many GB (the scan reads the whole file in Python).
 
 **P31: several programmes**
 - **Issues:** #93 F19.

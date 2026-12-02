@@ -31,6 +31,21 @@ def make_transport(path, seconds=4):
            '-c:v', 'mpeg2video', '-b:v', '2M', '-c:a', 'ac3', '-f', 'mpegts', str(path))
 
 
+def make_recording(path, seconds=4, aspect='4:3', codec='mpeg2video', start_pid=None, sounds=2, frequency=440):
+    """One recording: video of one shape and AC-3 sound tracks, in a transport stream."""
+    video = ('-c:v', 'mpeg2video', '-b:v', '2M', '-aspect', aspect) if codec == 'mpeg2video' else (
+        '-c:v', 'libx264', '-vf', 'setsar=' + ('16/15' if aspect == '4:3' else '64/45'))
+    pids = ('-mpegts_start_pid', str(start_pid), '-mpegts_pmt_start_pid', str(start_pid - 16)) if start_pid else ()
+    ffmpeg(*picture(seconds), *(arg for number in range(sounds) for arg in tone(frequency + 440 * number, seconds)),
+           *(arg for number in range(sounds + 1) for arg in ('-map', str(number))), *video, '-c:a', 'ac3',
+           *pids, '-f', 'mpegts', str(path))
+
+
+def join_files(first, second, path):
+    """Two recordings end to end, as a recorder or `cat` would write them."""
+    Path(path).write_bytes(Path(first).read_bytes() + Path(second).read_bytes())
+
+
 def make_damaged(clean, path):
     """Remove three video packets and corrupt the bytes of two more, then write the result."""
     data = Path(clean).read_bytes()
