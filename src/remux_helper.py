@@ -717,7 +717,7 @@ def video_track_streams(movie):
 
 
 # Compare decoder configuration and presentation signals for copied video tracks.
-def verify_video_signals(source, destination, before, after, planned, expected):
+def verify_video_signals(source, destination, before, after, planned, expected, shape_tracks=()):
     pairs = [(original, written) for (original, _, _), written in zip(planned, after['streams'])
              if is_motion_video(original)]
     for original, written in pairs:
@@ -768,6 +768,10 @@ def verify_video_signals(source, destination, before, after, planned, expected):
             written_boxes, written_refs = dest_signal
             if source_mp4 and dest_mp4:
                 refs = stereo_video.mapped_references(original_refs, mapped_ids)
+                # A track given one description per picture shape (keep_picture_shapes) has more descriptions than its
+                # source; each one must carry what the source's single description carried (R19-A S1).
+                if original['index'] in shape_tracks and len(original_boxes) == 1 and written_boxes:
+                    original_boxes = original_boxes * len(written_boxes)
                 if (original_boxes, refs) != dest_signal:
                     raise RuntimeError(f'Video track {original["index"] + 1} changed its MP4 stereoscopic boxes or references.')
             elif source_mp4 and (any(original_boxes) or original_refs):
@@ -3952,7 +3956,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         LOG.info('Staged tracks (index, type, codec): %s. Chapter index tracks: %s.',
                  [(s['index'], s['codec_type'], s.get('codec_name')) for s in after['streams']], sorted(output_chapters))
         if len(expected['streams']) == len(actual['streams']):
-            verify_video_signals(source, partial, before, actual, planned, expected)
+            verify_video_signals(source, partial, before, actual, planned, expected, shape_tracks=set(shapes_kept))
         tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks,
                                  quantize_both=bool(hdr_writes), shape_tracks=set(shapes_kept))
         # The inventory check (E.1 step 1): what else the new file no longer holds, named, never passed. Converted
