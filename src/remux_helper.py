@@ -485,7 +485,7 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
                     continue
             # The reverse: Matroska holds only the channel count of PCM, where one channel already means
             # mono and two mean left and right. Any other name would be lost, so it still stops the job.
-            if (field == 'channel_layout' and 'matroska' in after['format'].get('format_name', '').split(',')
+            if (field == 'channel_layout' and {'matroska', 'mov'} & set(after['format'].get('format_name', '').split(','))
                     and str(source.get('codec_name', '')).startswith('pcm_')
                     and output.get(field) in (None, 'unknown')
                     and source.get(field) == {1: 'mono', 2: 'stereo'}.get(output.get('channels'))):

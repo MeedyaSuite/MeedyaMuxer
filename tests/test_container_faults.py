@@ -88,10 +88,11 @@ class PlainPcmLayoutTests(unittest.TestCase):
 
     def test_only_plain_mono_and_stereo_may_go_unnamed_in_mkv(self):
         for layout, channels in (('mono', 1), ('stereo', 2)):
-            worker.verify_metadata(self.movie('mov,mp4', layout, channels),
-                                   self.movie('matroska,webm', None, channels))
+            # MP4 records no name for one or two PCM channels either (#165).
+            for container in ('matroska,webm', 'mov,mp4'):
+                worker.verify_metadata(self.movie('mov,mp4', layout, channels), self.movie(container, None, channels))
         for layout, channels, container in (('downmix', 2, 'matroska,webm'), ('5.1', 6, 'matroska,webm'),
-                                            ('stereo', 2, 'mov,mp4')):
+                                            ('downmix', 2, 'mov,mp4')):
             with self.subTest(layout=layout, container=container), \
                     self.assertRaisesRegex(RuntimeError, 'channel layout'):
                 worker.verify_metadata(self.movie('mov,mp4', layout, channels),

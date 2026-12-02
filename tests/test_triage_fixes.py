@@ -98,6 +98,16 @@ class TriageTests(unittest.TestCase):
                          for s in worker.probe(output)['streams']]
                 self.assertEqual(names, ['Picture Name', 'Track Name'])
 
+    def test_165_trimmed_and_whole_mono_pcm_in_mov_remuxes_to_mp4(self):
+        whole = media.make_clip(self.folder / 'pcm.mov', media.H264, 0, seconds=4, codec='pcm')
+        trimmed = self.folder / 'pcm-trimmed.mov'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-ss', '1.0', '-i', whole, '-c', 'copy', trimmed)
+        for source in (whole, trimmed):
+            with self.subTest(source=source.name):
+                output = self.folder / f'{source.stem}-out.mp4'
+                worker.remux(source, output, lambda _: None)
+                self.assertEqual(worker.probe(output)['streams'][1]['channels'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()
