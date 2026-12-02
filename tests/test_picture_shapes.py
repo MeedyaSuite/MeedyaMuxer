@@ -214,7 +214,8 @@ class InspectionTests(unittest.TestCase):
             self.assertEqual([item['number'] for item in listed], [1, 2])
             self.assertIn('4:3', listed[0]['name'])
             self.assertIn('16:9', listed[1]['name'])
-            self.assertIn('1.4 s to 3.4 s', listed[0]['times'])
+            # Said from the first picture, not from the file's own clock, which starts at 1.4 s (#181).
+            self.assertIn('0.0 s to 2.0 s', listed[0]['times'])
             self.assertEqual(worker.queue_inspection(worker.probe(Path(folder, 'one.ts')),
                                                      Path(folder, 'one.ts'))['pictureShapes'], [])
 

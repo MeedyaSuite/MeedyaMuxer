@@ -184,8 +184,8 @@ def plan(movie, extension):
             if layout_would_be_lost(track):
                 raise RuntimeError(
                     f'Track {track["index"] + 1} is PCM sound laid out as {track["channel_layout"]}. {name} records '
-                    'only how many channels PCM has, not where the speakers are, so the layout would be lost. '
-                    'Choose MP4 or MOV, which keep it.')
+                    'only how many channels PCM has, not where the speakers are, and this layout is not the usual one '
+                    'for that many channels, so it would be lost. Choose MP4 or MOV, which keep it.')
     subtitles, left_out = [], []
     # An MKV made from a Matroska file keeps its attached files, which are written back after the copy.
     attachments_stay = extension == '.mkv' and 'matroska' in movie.get('format', {}).get('format_name', '')
@@ -208,12 +208,29 @@ def plan(movie, extension):
     return tracks, subtitles, left_out
 
 
+# The layouts Matroska's own reading of a channel count gives: PCM laid out like this loses nothing, or only a label, in
+# MKV. 5.1 with the side speakers is read back as 5.1 with the back speakers: the same six channels in the same order.
+STANDARD_LAYOUTS = {1: {'mono'}, 2: {'stereo'}, 5: {'5.0', '5.0(side)'}, 6: {'5.1', '5.1(side)'}, 8: {'7.1'}}
+
+
 def layout_would_be_lost(track):
-    """PCM that names a speaker layout other than plain mono or stereo, which Matroska cannot record (#178 M1; the
-    full workflow's rule, verify_metadata in remux_helper.py)."""
+    """PCM whose speaker layout is not the standard one for its number of channels, so that Matroska, which records
+    only the number of channels, could not give it back (#178 M1, narrowed in #181). 4.0 and quad, which differ only
+    in where the speakers are, are the ambiguous cases."""
     layout = track.get('channel_layout')
     return (track['codec_type'] == 'audio' and str(track.get('codec_name', '')).startswith('pcm_')
-            and layout not in (None, 'unknown', {1: 'mono', 2: 'stereo'}.get(track.get('channels'))))
+            and layout not in (None, 'unknown') and layout not in STANDARD_LAYOUTS.get(track.get('channels'), set()))
+
+
+# Said when a copy goes through MKV, which does not record 5.1 with side speakers as such.
+LABEL_NOTE = ('Track {number}: its speakers are named {layout}. MKV records only six channels, which are read back as '
+              '5.1 with back speakers. The channels and their order are the same, only the name differs.')
+
+
+def layout_label_changes(track):
+    """Whether PCM laid out with the side speakers is read back from MKV with the back speakers (a label only)."""
+    return (track['codec_type'] == 'audio' and str(track.get('codec_name', '')).startswith('pcm_')
+            and track.get('channel_layout') in ('5.0(side)', '5.1(side)'))
 
 
 def roles(stream):

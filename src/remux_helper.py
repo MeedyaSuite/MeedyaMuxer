@@ -2126,6 +2126,9 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         later = ' Data tracks are kept in a file beside the new one, as set.' if data_sidecar else ''
         report(f'Left out of {extension[1:].upper()}: {", ".join(left_out)}.'
                + (later if any(item.startswith('data track') for item in left_out) else ''))
+    for track in tracks:
+        if extension == '.mkv' and plain_copy.layout_label_changes(track):
+            report(plain_copy.LABEL_NOTE.format(number=track['index'] + 1, layout=track['channel_layout']))
     with job_control.staging('.meedya-copy-', destination.parent) as stage:
         origin, working = source, before
         if source.suffix.lower() in plain_copy.RAW_VIDEO:
@@ -8594,13 +8597,15 @@ def run_native_job(job, batch=False):
             if len(usable_programmes(source, movie)) > 1:
                 raise RuntimeError('This recording holds several programmes (channels) and has picture subtitles. '
                                    'Picture subtitles need the full workflow, which can save only one programme, so '
-                                   'the others would be lost. Nothing was saved and the original is untouched. '
-                                   'Save the recording as MKV first, with no picture subtitles chosen, to get one '
-                                   'file for each programme.')
+                                   'the others would be lost. This cannot be saved yet. Nothing was saved and the original '
+                                   'is untouched.')
             progress('This transport stream has PGS pictures, so it goes through the full workflow. It is first '
                      'copied without re-encoding into a temporary MKV, and the copy is verified.')
             folder = conversion.enter_context(job_control.staging('.meedya-ts-', destination.parent))
             staged = Path(folder, f'{source.stem}.mkv')
+            for track in plain_copy.media_tracks(movie):
+                if plain_copy.layout_label_changes(track):
+                    progress(plain_copy.LABEL_NOTE.format(number=track['index'] + 1, layout=track['channel_layout']))
             # The data the copy cannot hold is kept from the original, and put in place once the result is saved.
             pgs_sidecar = keep_data_sidecar(source, destination, movie, job.get('dataSidecar', True), progress, folder)
             try:
@@ -8608,8 +8613,8 @@ def run_native_job(job, batch=False):
             except RuntimeError as error:
                 if 'laid out as' in str(error):
                     raise RuntimeError(str(error).split(' Choose MP4')[0] + ' A recording with picture subtitles goes '
-                                       'through a temporary MKV first, so its layout cannot be kept. Nothing was '
-                                       'saved.') from None
+                                       'through a temporary MKV first, so this layout cannot be kept, and it cannot '
+                                       'be saved yet. Nothing was saved.') from None
                 raise
             source, movie = staged, probe(staged)
             stage_name = 'Inspecting the input and checking compatibility'

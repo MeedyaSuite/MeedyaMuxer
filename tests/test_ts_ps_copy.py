@@ -174,12 +174,6 @@ class DiscSoundTests(unittest.TestCase):
             for extension in ('.mkv', '.mp4', '.mov'):
                 with self.subTest(name=name, extension=extension):
                     lines = []
-                    if extension == '.mkv' and name != 'dvd.vob':
-                        # Matroska cannot record where the speakers of 5.1 disc sound are (#178 M1).
-                        with self.assertRaises(RuntimeError) as caught:
-                            self.copy(name, extension, lines)
-                        self.assertIn('laid out as 5.1(side)', str(caught.exception))
-                        continue
                     out, message = self.copy(name, extension, lines)
                     self.assertIn('Saved and verified', message)
                     self.assertTrue(any('plain ' + codec in line for line in lines), lines)
@@ -274,6 +268,20 @@ class PictureSubtitleTests(unittest.TestCase):
                 sidecars = out.with_name(out.name + '.subtitles')
                 self.assertTrue(sidecars.is_dir(), list(out.parent.iterdir()))
                 self.assertTrue(list(sidecars.glob('*.sup')), list(sidecars.iterdir()))
+
+    def test_disc_sound_with_picture_subtitles_is_saved_in_every_format(self):
+        # #181 point 4: a Blu-ray style file with 5.1 (side) PCM and PGS used to be refused in every format.
+        fixtures.make_disc_layout(self.folder / 'disc51.m2ts', '5.1(side)', seconds=3)
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-nostdin', '-i', str(self.folder / 'disc51.m2ts'), '-i',
+                        str(self.folder / 'pgs.m2ts'), '-map', '0', '-map', '1:2', '-c', 'copy', '-f', 'mpegts',
+                        '-mpegts_m2ts_mode', '1', '-streamid', '0:4113', '-streamid', '1:4352', '-streamid', '2:4608',
+                        str(self.folder / 'both.m2ts')], check=True)
+        for extension in ('.mkv', '.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                out, printed = self.run_job('both.m2ts', extension)
+                codecs = [stream['codec_name'] for stream in worker.probe(out)['streams']]
+                self.assertEqual(codecs[:2], ['h264', 'pcm_s24le'])
+                self.assertIn('the name differs', printed)
 
     def test_a_plain_transport_stream_still_takes_the_plain_copy(self):
         out, printed = self.run_job('plain.ts', '.mp4')

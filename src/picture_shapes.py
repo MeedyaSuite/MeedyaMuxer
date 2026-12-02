@@ -52,6 +52,8 @@ def runs_of(ffprobe, path, stream, duration):
     for number, run in enumerate(found):
         run['end'] = found[number + 1]['start'] if number + 1 < len(found) else max(Fraction(duration), run['start'])
         run['width'], run['height'], run['sar'] = run['shape']
+        # Said to the user from the first picture, not from the file's own clock, which may start at 1.4 s or more.
+        run['origin'] = found[0]['start']
     return found
 
 
@@ -94,8 +96,8 @@ def pick(shapes, choice):
 
 def times(runs, shape):
     """Where a shape is shown, in words."""
-    return ', '.join(f'{float(run["start"]):.1f} s to {float(run["end"]):.1f} s'
-                     for run in runs if run['shape'] == shape)
+    return ', '.join(f'{float(run["start"] - run.get("origin", 0)):.1f} s to '
+                     f'{float(run["end"] - run.get("origin", 0)):.1f} s' for run in runs if run['shape'] == shape)
 
 
 def notice(shapes, kept):

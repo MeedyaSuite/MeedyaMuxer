@@ -118,7 +118,8 @@ private struct RemuxSettings: View {
                 .fixedSize(horizontal: false, vertical: true)
             Toggle("Keep data a copy cannot hold in a file beside it", isOn: $dataSidecar)
             Text("Teletext, ad markers and other data tracks of a TV recording cannot go into MKV, MP4 or MOV. They "
-                 + "are saved packet for packet in a transport stream file named after the copy, ending in \"- data\". "
+                 + "are saved as the recording's own packets, copied unchanged, in a transport stream file named after the "
+                 + "copy, ending in \"- data\". The programme guide is not kept this way; its details become tags. "
                  + "Switch this off to leave them out; the Run Log says so.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
