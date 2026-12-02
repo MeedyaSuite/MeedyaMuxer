@@ -11176,8 +11176,9 @@ def lay_out_join(exported, facts, sources, parts=None, runs=()):
     tracks = [track for track in probe(output)['streams'] if track['codec_type'] == 'audio']
     for number, overrun in plan['aligned']:
         progress(f'In this join the {sound_name(tracks[number])} sound track runs longer than the others, so it is '
-                 'lined up with edit lists. Apple\'s players, and players that follow the file\'s timing, keep it '
-                 'in step. A player that plays sound as one continuous run could let that track drift up to about '
+                 'lined up with edit lists. Apple\'s players keep it in step, and players that follow the file\'s '
+                 'timing do too, though FFmpeg-based players can lose about the first fiftieth of a second of that '
+                 'track after each join. A player that plays sound as one continuous run could let that track drift up to about '
                  f'{max(math.ceil(overrun * 1000), 1)} ms late by the end. Choose MKV if you use such a player.')
     if plan['aligned']:
         progress('Because of those edit lists, this app cannot yet use this file in another join or remux it to MKV. '

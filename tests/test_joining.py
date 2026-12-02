@@ -1873,6 +1873,8 @@ class SoundPositionTests(unittest.TestCase):
                 self.assertIn('In this join the AAC sound track runs longer than the others, so it is lined up with '
                               'edit lists.', text)
                 self.assertIn('drift up to about 64 ms late by the end', text)
+                # #139: the lost first frame is named in the Run Log, as the guide does.
+                self.assertIn('can lose about the first fiftieth of a second of that track after each join', text)
                 self.assertEqual([number for number, _ in planned['aligned']], [0 if name == 'aac' else 1])
                 # Only the first track is measured. Where that is the AAC one, FFmpeg gets the first frame after each
                 # join wrong (E17 e), and a player that runs the sound together hears it drift (notice J).
