@@ -2,13 +2,19 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Small checks on generated data. Each test names the item of #195 it covers."""
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import media_fixtures as media
 import remux_helper as worker
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class FailedReadsFailClosed(unittest.TestCase):
@@ -31,6 +37,35 @@ class ToolErrorsKeepTheToolsOwnText(unittest.TestCase):
         self.assertIn('exited with status 183', text)
         self.assertIn('Invalid data found when processing input', text)
         self.assertNotIn('subtitle', text.lower())
+
+
+@unittest.skipUnless(shutil.which('swiftc') and media.FFMPEG, 'swiftc and FFmpeg are needed')
+class AppleCopyKeepsTheChapterLink(unittest.TestCase):
+    def test_a_chapter_list_only_the_picture_pointed_to_is_pointed_to_from_the_sound(self):  # item 6
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            helper = folder / 'AppleAudioCopy'
+            built = subprocess.run([shutil.which('swiftc'), '-O', '-parse-as-library', '-module-cache-path',
+                                    str(folder / 'cache'), str(ROOT / 'src' / 'AppleAudioCopy.swift'), '-o', str(helper)],
+                                   capture_output=True, text=True)
+            if built.returncode:
+                self.skipTest(f'AppleAudioCopy did not build: {built.stderr[-200:]}')
+            (folder / 'chapters.txt').write_text(';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n'
+                                                 '[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n')
+            source = folder / 'source.mov'
+            media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=25:duration=2',
+                      '-f', 'lavfi', '-i', 'sine=duration=2', '-i', folder / 'chapters.txt', '-map', '0', '-map', '1',
+                      '-map_metadata', '2', '-c:v', 'mpeg4', '-c:a', 'aac', source)
+            data = bytearray(source.read_bytes())
+            first = data.find(b'tref')
+            second = data.find(b'tref', first + 4)
+            self.assertGreater(second, first, 'FFmpeg should link the chapters from the picture and the sound')
+            # Make only the picture's link remain, as Apple's own files have it.
+            data[second:second + 4] = b'free'
+            source.write_bytes(data)
+            output = folder / 'sound.mov'
+            subprocess.run([str(helper), 'copy', str(source), str(output), 'audio'], check=True, capture_output=True)
+            self.assertEqual(output.read_bytes().count(b'chap'), 1, 'the copied sound must point to the chapter list')
 
 
 if __name__ == '__main__':

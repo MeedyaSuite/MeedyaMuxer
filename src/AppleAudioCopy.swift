@@ -130,15 +130,31 @@ struct AppleAudioCopy {
         }
         // Links between tracks, such as a fallback or timed data describing a track.
         var lost: [String] = []
+        // Chapter lists that are copied and still have a link from a copied track (#195).
+        var linkedChapters = Set<CMPersistentTrackID>()
         for lane in lanes {
             for kind in try await lane.track.load(.availableTrackAssociationTypes) {
                 for target in try await lane.track.loadAssociatedTracks(ofType: kind) {
                     guard let other = lanes.first(where: { $0.track.trackID == target.trackID }) else { continue }
                     if lane.input.canAddTrackAssociation(withTrackOf: other.input, type: kind.rawValue) {
                         lane.input.addTrackAssociation(withTrackOf: other.input, type: kind.rawValue)
+                        if kind == .chapterList { linkedChapters.insert(target.trackID) }
                     } else {
                         lost.append("\(kind.rawValue) link from track \(lane.track.trackID)")
                     }
+                }
+            }
+        }
+        // A chapter list that only a picture track pointed to (the picture is not copied) is pointed to again from
+        // the first copied sound track, so the chapters stay chapters (#195).
+        if let firstSound = lanes.first(where: { $0.track.mediaType == .audio }) {
+            var wanted = Set<CMPersistentTrackID>()
+            for track in try await movie.load(.tracks) {
+                for target in try await track.loadAssociatedTracks(ofType: .chapterList) { wanted.insert(target.trackID) }
+            }
+            for lane in lanes where wanted.contains(lane.track.trackID) && !linkedChapters.contains(lane.track.trackID) {
+                if firstSound.input.canAddTrackAssociation(withTrackOf: lane.input, type: AVAssetTrack.AssociationType.chapterList.rawValue) {
+                    firstSound.input.addTrackAssociation(withTrackOf: lane.input, type: AVAssetTrack.AssociationType.chapterList.rawValue)
                 }
             }
         }
