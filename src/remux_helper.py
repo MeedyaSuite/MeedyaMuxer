@@ -1646,14 +1646,15 @@ def copy_damaged(command, report):
 
 
 # How the recordings of a spliced transport stream differ in what a join needs to be equal (picture shape, tracks).
-def part_differences(first, other):
+def part_differences(first, other, allow_shape=False):
     old, new = plain_copy.media_tracks(first), plain_copy.media_tracks(other)
     if [(t['codec_type'], t.get('codec_name')) for t in old] != [(t['codec_type'], t.get('codec_name')) for t in new]:
         return ['the tracks differ: ' + ', '.join(t.get('codec_name', '?') for t in old) + ' then '
                 + ', '.join(t.get('codec_name', '?') for t in new)]
     found = []
     for number, (a, b) in enumerate(zip(old, new), 1):
-        fields = ('width', 'height', 'sample_aspect_ratio', 'display_aspect_ratio', 'field_order') \
+        fields = (('field_order',) if allow_shape else
+                  ('width', 'height', 'sample_aspect_ratio', 'display_aspect_ratio', 'field_order')) \
             if a['codec_type'] == 'video' else ('sample_rate', 'channels')
         found += [f'track {number} {field.replace("_", " ")} {a.get(field)} then {b.get(field)}'
                   for field in fields if a.get(field) != b.get(field)]
@@ -1769,7 +1770,7 @@ def keep_picture_shapes(source, partial, extension, tracks, before, choice, repo
 
 
 # A transport stream that holds several recordings: copy each part, checked, then join the parts (E.1 step 8, C.1).
-def copy_spliced(source, destination, report, found):
+def copy_spliced(source, destination, report, found, picture_shape=None):
     size, _, cuts, _ = found
     needed = 4 * source.stat().st_size
     if shutil.disk_usage(destination.parent).free < needed:
@@ -1779,14 +1780,17 @@ def copy_spliced(source, destination, report, found):
         parts = ts_segments.write_parts(source, folder, found)
         probes = [probe(part) for part in parts]
         for number, other in enumerate(probes[1:], 2):
-            if differences := part_differences(probes[0], other):
+            if differences := part_differences(probes[0], other, allow_shape=True):
                 raise RuntimeError(
                     f'This file holds {len(parts)} recordings one after another, and recording {number} differs from '
                     'the first in what a join needs to be equal: ' + '; '.join(differences) + '. Joining them across '
                     'such a change is not built yet, so nothing was saved.')
+        shapes_differ = any(part_differences(probes[0], other) for other in probes[1:])
         report(f'This file holds {len(parts)} recordings one after another ('
                + '; '.join(f'part {number + 2} starts where {reason}' for number, (_, reason) in enumerate(cuts))
                + '). Every packet is kept once. Each recording is copied and checked on its own, then they are joined.')
+        if shapes_differ:
+            return copy_spliced_shapes(source, destination, report, parts, folder, picture_shape)
         copies = []
         for number, part in enumerate(parts, 1):
             report(f'Recording {number} of {len(parts)}…')
@@ -1799,6 +1803,34 @@ def copy_spliced(source, destination, report, found):
         except SystemExit:
             raise RuntimeError('The recordings were copied, but joining them failed. The reason is above.') from None
     return f'Saved and verified {len(parts)} joined recordings.\n{destination}'
+
+
+# Recordings of one kind of track that differ in picture shape (4:3 then 16:9): the parts are put end to end, with
+# every packet kept once, as one stream, which then goes through the ordinary copy, where each shape is kept in MP4 and
+# MOV or declared in MKV (P30, P32, D-049, D-087). The join of the parts cannot be used, because it needs equal shapes.
+def copy_spliced_shapes(source, destination, report, parts, folder, picture_shape):
+    listing = Path(folder, 'parts.txt')
+    listing.write_text(''.join(f"file '{part.name}'\n" for part in parts), encoding='utf-8')
+    staged = Path(folder, f'{source.stem}-continuous.ts')
+    run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-f', 'concat', '-safe', '0', '-i', str(listing), '-map', '0',
+        '-c', 'copy', '-map_metadata', '0', '-f', 'mpegts', str(staged))
+    counts = [packet_counts(part) for part in parts]
+    joined = packet_counts(staged)
+    if [sum(count) for count in zip(*counts)] != joined:
+        raise RuntimeError('The recordings were put end to end, but the result does not hold every packet once, so '
+                           'nothing was saved.')
+    for part in parts:
+        part.unlink()
+    report('The recordings are one stream now, with every packet present once. It is copied and checked next.')
+    copy_plain(staged, destination, report, splice=False, picture_shape=picture_shape)
+    return f'Saved and verified {len(parts)} recordings joined, with their picture shapes kept.\n{destination}'
+
+
+# The number of packets of each track of a file, in track order.
+def packet_counts(path):
+    data = json.loads(run(tool('ffprobe'), '-v', 'error', '-count_packets', '-show_entries',
+                          'stream=index,nb_read_packets', '-of', 'json', str(path)))
+    return [int(stream['nb_read_packets']) for stream in sorted(data['streams'], key=lambda item: item['index'])]
 
 
 # Copy a file without the full workflow into MKV, MP4, MOV or WebM, and prove each track unchanged.
@@ -1831,7 +1863,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
     if whole_file and splice and plain_copy.is_transport_stream(before) and extension in {'.mkv', '.mp4', '.mov'}:
         found = ts_segments.find_cuts(source)
         if found and found[2]:
-            return copy_spliced(source, destination, report, found)
+            return copy_spliced(source, destination, report, found, picture_shape)
     tracks, subtitles, left_out = plain_copy.plan(before, extension)
     tolerant = plain_copy.is_transport_stream(before)
     repairs = plan_timing_repairs(source, before, tracks, report)

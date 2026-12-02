@@ -15,6 +15,7 @@ import unittest.mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broadcast_fixtures as fixtures
+import library_metadata as library
 import plain_copy
 import ts_segments
 import remux_helper as worker
@@ -316,6 +317,8 @@ class SpliceTests(unittest.TestCase):
         fixtures.join_files(cls.folder / 'a.ts', cls.folder / 'fewer.ts', cls.folder / 'pmtchange.ts')
         make(cls.folder / 'h1.ts', codec='h264')
         make(cls.folder / 'h2.ts', codec='h264', frequency=330)
+        make(cls.folder / 'hwide.ts', codec='h264', aspect='16:9', frequency=330)
+        fixtures.join_files(cls.folder / 'h1.ts', cls.folder / 'hwide.ts', cls.folder / 'hshape.ts')
         fixtures.join_files(cls.folder / 'h1.ts', cls.folder / 'h2.ts', cls.folder / 'hsplice.ts')
         fixtures.make_damaged(cls.folder / 'a.ts', cls.folder / 'damaged.ts')
 
@@ -378,24 +381,56 @@ class SpliceTests(unittest.TestCase):
                                            delta=0.15)
                     self.assertFalse([path for path in out.parent.iterdir() if path != out])
 
-    def test_a_change_the_join_cannot_hold_stops_before_anything_is_saved(self):
-        for name, wording in (('shape.ts', 'sample aspect ratio'), ('pmtchange.ts', 'tracks differ'),
-                              ('hsplice.ts', 'sample aspect ratio')):
-            with self.subTest(name=name):
-                if name == 'hsplice.ts':
-                    # The H.264 recordings made here have the same shape, so no change is expected.
-                    out, _ = self.join(name, '.mkv')
-                    self.assertTrue(out.exists())
-                    continue
-                with self.assertRaises(RuntimeError) as caught:
-                    self.join(name, '.mp4')
-                self.assertIn(wording, str(caught.exception))
-                self.assertIn('nothing was saved', str(caught.exception))
-                self.assertEqual(list(self.folder.glob('**/.meedya-splice-*')), [])
+    def test_a_change_of_tracks_the_join_cannot_hold_stops_before_anything_is_saved(self):
+        with self.assertRaises(RuntimeError) as caught:
+            self.join('pmtchange.ts', '.mp4')
+        self.assertIn('tracks differ', str(caught.exception))
+        self.assertIn('nothing was saved', str(caught.exception))
+        self.assertEqual(list(self.folder.glob('**/.meedya-splice-*')), [])
 
-    def test_a_spliced_file_with_a_picture_shape_change_is_not_joined_in_mkv_either(self):
-        with self.assertRaises(RuntimeError):
-            self.join('shape.ts', '.mkv')
+    def test_recordings_of_different_picture_shapes_are_joined_and_each_shape_is_kept(self):
+        for name, first, second in (('shape.ts', 'a.ts', 'wide.ts'), ('hshape.ts', 'h1.ts', 'hwide.ts')):
+            for extension in ('.mkv', '.mp4', '.mov'):
+                with self.subTest(name=name, extension=extension):
+                    out, message = self.join(name, extension)
+                    self.assertIn('2 recordings joined', message)
+                    self.assertFalse([path for path in out.parent.iterdir() if path != out])
+                    wanted, other, got = (packet_lists(self.folder / first), packet_lists(self.folder / second),
+                                          packet_lists(out))
+                    # Every packet of both recordings is there once, track for track.
+                    self.assertEqual([len(wanted[stream]) + len(other[stream]) for stream in sorted(wanted)],
+                                     [len(got[stream]) for stream in sorted(got)])
+                    if name == 'shape.ts':
+                        for stream in wanted:
+                            self.assertEqual(wanted[stream] + other[stream], got[stream], f'stream {stream}')
+                    self.assertAlmostEqual(seconds(out), seconds(self.folder / first) + seconds(self.folder / second),
+                                           delta=0.15)
+                    if extension != '.mkv':
+                        import picture_shapes
+                        with open(out, 'rb') as file:
+                            _, _, movie = library.mp4_movie_index(file)
+                        _, track = picture_shapes._track_of(movie, 0)
+                        offsets, sizes, described, entries = picture_shapes.sample_table(picture_shapes._tables(track)[1])
+                        self.assertEqual(len(entries), 2)
+                        self.assertEqual(sorted(set(described)), [1, 2])
+
+    def test_sound_stays_in_step_with_its_pictures_in_each_part(self):
+        out, _ = self.join('shape.ts', '.mp4')
+        starts = []
+        for stream in (0, 1):
+            starts.append(float(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', str(stream), '-show_entries',
+                                                'packet=pts_time', '-of', 'csv=p=0', '-read_intervals', '%+#1',
+                                                str(out)], capture_output=True, text=True).stdout.split()[0].strip(',')))
+        self.assertLess(abs(starts[0] - starts[1]), 0.2)
+        # The second part starts together: its first sound is within a frame of the second recording's start.
+        pictures = [float(line.split(',')[0]) for line in subprocess.run(
+            ['ffprobe', '-v', 'error', '-select_streams', '0', '-show_entries', 'packet=pts_time,flags', '-of',
+             'csv=p=0', str(out)], capture_output=True, text=True).stdout.splitlines() if 'K' in line]
+        sound = [float(line.split(',')[0]) for line in subprocess.run(
+            ['ffprobe', '-v', 'error', '-select_streams', '1', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0',
+             str(out)], capture_output=True, text=True).stdout.splitlines()]
+        second_start = min(time for time in pictures if time > starts[0] + 3.5)
+        self.assertLess(min(abs(time - second_start) for time in sound), 0.05)
 
 
 @unittest.skipUnless(FFMPEG, 'FFmpeg is not installed')
