@@ -98,7 +98,7 @@ Picture-based subtitles (as used on DVD and Blu-ray) can be saved as sidecars wh
 
 ### Video HDR
 
-For suitable HEVC video the app can add Dolby Vision 8.1 from HDR10+ or HDR10, or remove Dolby Vision or HDR10+. The picture is not re-encoded. Switches that do not apply to a file are greyed out with the reason.
+HDR10 details found only inside the video are written as the file's own in a copy or a join, and are not written when they differ between clips or change during a file; the Run Log says which. For suitable HEVC video the app can add Dolby Vision 8.1 from HDR10+ or HDR10, or remove Dolby Vision or HDR10+. The picture is not re-encoded. Switches that do not apply to a file are greyed out with the reason.
 
 ### Files that hide pictures
 
@@ -374,7 +374,7 @@ Audio can be saved to the formats below without re-encoding. Only suitable forma
 
 After every copy the app compares the new file with the original. Beyond the tracks and tags it already checked, it now also looks at the picture's field order and chroma position, the start delay of the sound, whether several programmes were mixed into one file, and the messages and setup data inside the video (such as captions and HDR details). If the new file would not hold one of them, nothing is saved and the Run Log names it. For track names, tags, mixed programmes and chroma position, the app lists the likely losses before a file is queued, so **Continue Without Them** approves them. A loss of the messages or setup data inside the video is never approved that way: choose another format. Software and downloader tags (such as the encoder name) are not counted as losses. In a join, approving the joined file's other details also approves these.
 
-HDR10 details that only the video states inside itself are also written as the file's own, so players and tools that read the file's details see them. A time code track in a QuickTime file is kept: MKV holds it as a tag of the video, and MP4 and MOV hold it as the track again.
+HDR10 details that only the video states inside itself (HEVC or H.264) are also written as the file's own, so players and tools that read the file's details see them. In a join they are written, in MKV, MP4 and MOV, only when every clip states the same details. If the clips state different details inside their video, none is written and the Run Log says so; each clip's video keeps its own. If the clips' own tags state different details, the join is refused, because one file can state only one set. The same holds for a single file whose details change partway: none is written as the file's own, and the Run Log gives how many different sets it found. Apple's video framework was shown to read the written details in MP4 and MOV for HEVC and H.264; whether QuickTime Player and other players show the picture right was not tried. A time code track in a QuickTime file is kept: MKV holds it as a tag of the video, and MP4 and MOV hold it as the track again.
 
 A file whose index is damaged (a box cut short, a missing table, a size that runs past the end) is refused with a message that says what is damaged. The app never guesses a size to carry on. It was tested by damaging small generated files at random, not with real damaged recordings.
 

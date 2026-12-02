@@ -139,3 +139,4 @@ machine-detectable:
 | [D-094](094-opus-cuts-keep-80-ms-of-pre-roll-in-mkv.md) | 2026-12-02 | Opus cuts keep 80 ms of pre-roll in MKV, and the Run Log gives the true late start of other sound | in force |
 | [D-095](095-release-builds-are-notarised-automatically-when-a-profile-is-configured.md) | 2026-12-02 | Release builds are notarised automatically when a profile is configured | in force |
 | [D-096](096-program-streams-are-staged-to-a-temporary-mkv-in-joining.md) | 2026-12-02 | DVD and camcorder files (program streams) are joined through a temporary MKV, and the pieces of a DVD title are refused | in force |
+| [D-097](097-hdr10-details-in-joins-are-written-only-when-every-clip-agrees.md) | 2026-12-02 | HDR10 details are written as a file's own in a join only when every clip states the same ones, and not at all when they change during a file | in force |

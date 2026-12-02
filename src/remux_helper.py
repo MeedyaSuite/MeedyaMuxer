@@ -1585,12 +1585,16 @@ INVENTORY_ADVICE = 'Choose another format that can hold them, or agree to go on 
 
 
 HDR_STREAM_ITEMS = ('Mastering display metadata', 'Content light level metadata')
+# The values each of those items must state.
+HDR_ITEM_VALUES = {'Mastering display metadata': ('red_x', 'red_y', 'green_x', 'green_y', 'blue_x', 'blue_y',
+                                                   'white_point_x', 'white_point_y', 'max_luminance', 'min_luminance'),
+                   'Content light level metadata': ('max_content', 'max_average')}
 
 
 # HDR10 messages (mastering display, content light level) that an HEVC stream states in its first picture and its
 # container does not, as FFprobe's side data items (F9, #83, P27).
 def in_stream_hdr(path, stream):
-    if stream.get('codec_name') != 'hevc' or not is_motion_video(stream):
+    if stream.get('codec_name') not in {'hevc', 'h264'} or not is_motion_video(stream):
         return []
     missing = set(HDR_STREAM_ITEMS) - {item.get('side_data_type') for item in stream.get('side_data_list', [])}
     if not missing:
@@ -1599,9 +1603,7 @@ def in_stream_hdr(path, stream):
                             '-read_intervals', '%+#1', '-show_frames', '-show_entries', 'frame=side_data_list',
                             '-of', 'json', str(path))).get('frames', [])
     # An item that does not state every value is left alone: half a description is not written as a whole one.
-    needed = {'Mastering display metadata': ('red_x', 'red_y', 'green_x', 'green_y', 'blue_x', 'blue_y',
-                                              'white_point_x', 'white_point_y', 'max_luminance', 'min_luminance'),
-              'Content light level metadata': ('max_content', 'max_average')}
+    needed = HDR_ITEM_VALUES
     # A content light level of 0 and 0 means "unknown" (x265 writes it with HDR10 and no maximum). Matroska readers
     # drop it and it says nothing, so it is neither written nor predicted (#177).
     return [item for frame in frames[:1] for item in frame.get('side_data_list', [])
@@ -1609,6 +1611,152 @@ def in_stream_hdr(path, stream):
             and all(key in item for key in needed[item['side_data_type']])
             and not (item['side_data_type'] == 'Content light level metadata'
                      and not int(item['max_content']) and not int(item['max_average']))]
+
+
+# The HDR10 messages of a whole video track, read from its SEI units: {'mastering': {bytes}, 'light': {bytes}} (the
+# distinct payloads of SEI type 137, mastering display, and 144, content light level). More than one in either means
+# the details change during the file (#193, D-097). FFmpeg writes only the SEI units to a pipe, in pieces; a damaged or
+# unreadable stream gives what could be read.
+HDR_SEI_TYPES = {137: 'mastering', 144: 'light'}
+SEI_UNIT = {'h264': (6, 1), 'hevc': (39, 2)}
+
+
+def sei_hdr_payloads(unit, header):
+    """The HDR10 payloads in one SEI NAL unit (header bytes included): [(kind, bytes)]. Reads at most the unit."""
+    body = bytearray()
+    zeros = 0
+    for byte in unit[header:]:
+        # An emulation prevention byte (00 00 03) is not part of the data.
+        if zeros >= 2 and byte == 3:
+            zeros = 0
+            continue
+        body.append(byte)
+        zeros = zeros + 1 if byte == 0 else 0
+    found, position = [], 0
+    while position < len(body) and not (body[position] == 0x80 and position == len(body) - 1):
+        kind = size = 0
+        while position < len(body) and body[position] == 0xFF:
+            kind += 255
+            position += 1
+        if position >= len(body):
+            break
+        kind += body[position]
+        position += 1
+        while position < len(body) and body[position] == 0xFF:
+            size += 255
+            position += 1
+        if position >= len(body):
+            break
+        size += body[position]
+        position += 1
+        if position + size > len(body):
+            break
+        if kind in HDR_SEI_TYPES:
+            found.append((HDR_SEI_TYPES[kind], bytes(body[position:position + size])))
+        position += size
+    return found
+
+
+def stream_hdr_sets(path, stream):
+    """The distinct HDR10 messages in the video track, read from every SEI unit of it (D-097)."""
+    codec = stream.get('codec_name')
+    if codec not in SEI_UNIT:
+        return {'mastering': set(), 'light': set()}
+    unit_type, header = SEI_UNIT[codec]
+    sets = {'mastering': set(), 'light': set()}
+    command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{stream["index"]}', '-c', 'copy',
+               '-bsf:v', f'{codec}_mp4toannexb,filter_units=pass_types={unit_type}', '-f', codec, '-']
+    pending = b''
+
+    def take(buffer, last):
+        # Units are cut at start codes. The last one may continue in the next piece unless this is the end.
+        starts = [found.start() for found in re.finditer(b'\x00\x00\x01', buffer)]
+        for begin, end in zip(starts, starts[1:] + ([len(buffer)] if last else [])):
+            unit = buffer[begin + 3:end].rstrip(b'\x00')
+            kind = (unit[0] & 31) if header == 1 else ((unit[0] >> 1) & 63) if unit else None
+            if kind == unit_type:
+                for name, payload in sei_hdr_payloads(unit, header):
+                    sets[name].add(payload)
+        return b'' if last else buffer[starts[-1]:] if starts else buffer[-2:]
+
+    with tempfile.TemporaryFile() as errors:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as process:
+            while piece := process.stdout.read(1 << 20):
+                pending = take(pending + piece, False)
+            take(pending, True)
+            process.wait()
+    return sets
+
+
+def hdr_changes(sets):
+    """How many different sets of details the video states in all: 0 or 1 means they never change."""
+    return max(len(sets['mastering']), len(sets['light']))
+
+
+# What the HDR10 details of a join are (#193, D-097). Each part's details are what its container states, with what its
+# video states inside added where the container says nothing. Returns (writes, refuse_writing): the details to write
+# as the file's own for each video track slot, and whether remux must not write any (the parts differ, or a part's
+# details change during it). Parts whose containers state different details are refused: the joined file could state
+# only one set, and the first clip's would be written for all of them.
+def join_hdr(parts, movies, report):
+    writes, skip = {}, False
+    for slot, track in enumerate(movies[0]['streams']):
+        if not is_motion_video(track) or track.get('codec_name') not in {'hevc', 'h264'}:
+            continue
+        held, inside, changing = [], [], []
+        for number, (part, movie) in enumerate(zip(parts, movies), 1):
+            stream = movie['streams'][slot]
+            held.append(hdr_key(item for item in stream.get('side_data_list', [])
+                                if item.get('side_data_type') in HDR_STREAM_ITEMS))
+            found = in_stream_hdr(part, stream)
+            inside.append(hdr_key(found))
+            if found and hdr_changes(stream_hdr_sets(part, stream)) > 1:
+                changing.append(number)
+        label = f'video track {slot + 1}'
+        if any(other != held[0] for other in held[1:]):
+            differing = [number for number, other in enumerate(held, 1) if other != held[0]]
+            raise ValueError(f'The {label} of clip 1 and of clip {differing[0]} state different HDR10 details in '
+                             'their files. A joined file can state only one set, so nothing was joined. Join clips '
+                             'that state the same details, or remove them from one first.')
+        if changing:
+            report(f'The HDR10 details inside the {label} of clip {changing[0]} change during the clip, so none is '
+                   'written as the file\'s own. The video keeps its own.')
+            skip = True
+        elif any(other != inside[0] for other in inside[1:]):
+            differing = [number for number, other in enumerate(inside, 1) if other != inside[0]]
+            report(f'Clip 1 and clip {differing[0]} state different HDR10 details inside their {label}, so none is '
+                   'written as the file\'s own. The video of each clip keeps its own.')
+            skip = True
+        elif inside[0]:
+            writes[slot] = in_stream_hdr(parts[0], movies[0]['streams'][slot])
+    return writes, skip
+
+
+# Items as comparable values: {kind: the values it states, as text}. Mastering values are rounded to the steps the
+# standard states them in, since MKV stores them as decimals and MP4 as whole steps.
+def hdr_key(items):
+    return {item['side_data_type']: tuple(str(comparable_side_data(item, True).get(name))
+                                          for name in HDR_ITEM_VALUES[item['side_data_type']])
+            for item in items}
+
+
+# Write the details found in a join's video as the MKV's own, and check them (#193).
+def write_join_mkv_hdr(output, writes, movies, report):
+    if not mkv_tool_path('mkvpropedit'):
+        report('MKVToolNix is not installed, so the HDR10 details found inside the video are not written as the '
+               'file\'s own. The video itself is unchanged.')
+        return
+    first = movies[0]['streams']
+    ranks = {slot: sum(1 for earlier in first[:slot] if is_motion_video(earlier)) + 1 for slot in writes}
+    write_mkv_hdr(output, {ranks[slot]: items for slot, items in writes.items()}, report)
+    written = [stream for stream in probe(output)['streams'] if stream['codec_type'] == 'video'
+               and not is_attached(stream)]
+    for slot, items in writes.items():
+        held = hdr_key(item for item in written[ranks[slot] - 1].get('side_data_list', [])
+                       if item.get('side_data_type') in HDR_STREAM_ITEMS)
+        if any(held.get(kind) != value for kind, value in hdr_key(items).items()):
+            raise RuntimeError('The HDR10 details written into the joined MKV are not what was written. Nothing was '
+                               'saved.')
 
 
 def decimal(value):
@@ -2637,7 +2785,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, sort_tracks=False,
           confirm_text_sidecars=None, confirm_standard_placement=None,
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
-          remove_added_sei=False, sound_placed_later=False):
+          remove_added_sei=False, sound_placed_later=False, stream_hdr=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -3164,6 +3312,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if extension == '.mkv' and not mkv_tool_path('mkvpropedit'):
                     report('MKVToolNix is not installed, so the HDR10 details found inside the video are not written '
                            'as the file\'s own. The video itself is unchanged.')
+                    found = []
+                elif stream_hdr is False:
+                    # A join that found its clips state different details has already said so (#193, D-097).
+                    found = []
+                elif hdr_changes(sets := stream_hdr_sets(source, stream)) > 1:
+                    report(f'The HDR10 details inside video track {stream["index"] + 1} change during the file '
+                           f'({hdr_changes(sets)} different sets), so none is written as the file\'s own. The video '
+                           'keeps its own.')
                     found = []
             if codec is None and stream['index'] not in hdr_staged and found:
                 # The video states its HDR10 details inside, and the container does not: they are written there too.
@@ -13921,6 +14077,10 @@ def run_join_job(job, nested=False):
                 if sound_led:
                     at('Lining up the sound at each join point')
                     check_join_sound(output, [facts[number] for number in range(len(sources))], sources)
+                at('Reading the HDR10 details')
+                hdr_writes, hdr_skip = join_hdr(staged, movies, progress)
+                if extension == '.mkv' and hdr_writes:
+                    write_join_mkv_hdr(output, hdr_writes, movies, progress)
                 if extension in QUICKTIME_EXTENSIONS:
                     at(f'Exporting the verified join to {extension[1:].upper()}')
                     exported = folder / destination.name
@@ -13938,6 +14098,7 @@ def run_join_job(job, nested=False):
                                      'apart. Pictures are unchanged.')
                         remux(output, exported, progress, apple_hevc=True, remove_added_setup=remove_setup,
                               remove_added_sei=remove_setup and not own_sei, sound_placed_later=sound_led,
+                              stream_hdr=False if hdr_skip else None,
                               update_progress=lambda fraction: print(
                                   f'MEEDYA_PROGRESS={0.70 + 0.29 * fraction:.3f}', flush=True))
                     except (RuntimeError, ValueError):

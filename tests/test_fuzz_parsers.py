@@ -473,6 +473,26 @@ class TransportParserTests(FuzzBase):
                         plain=(RuntimeError,))
 
 
+class SeiParserTests(FuzzBase):
+    """The reader of HDR10 messages in H.264 and HEVC SEI units (#193, D-097)."""
+
+    @classmethod
+    def make_seeds(cls):
+        mastering = bytes(range(24))
+        light = bytes((3, 232, 1, 144))
+        body = bytes((137, 24)) + mastering + bytes((144, 4)) + light + b'\x80'
+        cls.seeds['h264'] = [b'\x06' + body, b'\x06' + bytes((255, 255, 1, 3, 0, 0, 3, 1)) + b'\x80', b'\x06', b'']
+        cls.seeds['hevc'] = [b'\x4e\x01' + body, b'\x4e\x01\x89\x18' + bytes(5), b'\x4e', b'']
+
+    def test_h264_unit(self):
+        self.run_target('remux_helper.sei_hdr_payloads/h264', 'h264', 'plain',
+                        _read(remux_helper.sei_hdr_payloads, 1))
+
+    def test_hevc_unit(self):
+        self.run_target('remux_helper.sei_hdr_payloads/hevc', 'hevc', 'plain',
+                        _read(remux_helper.sei_hdr_payloads, 2))
+
+
 class RegressionTests(unittest.TestCase):
     """The minimal damaged input of each fault the fuzzing found, with the plain message it must now give."""
 

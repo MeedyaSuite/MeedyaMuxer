@@ -859,3 +859,7 @@ Bundle B3. Opus sections of an MKV keep 80 ms of pre-roll, their start skip is s
 ## Program streams in Joining (#192, D-096, 2 December 2026)
 
 Bundle B5. DVD and camcorder files (VOB, MPG, MPEG, EVO, EVOB, MOD, TOD, VRO) are added to Joining and copied into a temporary MKV, as television recordings are, by what they hold rather than their name; several programmes are refused; the pieces of one DVD title are refused. Metadata and the clip player do not open them. Proved on generated MPEG-2 files with MP2, AC-3 and DVD PCM; a real disc with IFO files is not tested (#202). Not yet reviewed.
+
+## HDR10 in joins and H.264 (#193, D-097, 2 December 2026)
+
+Bundle B4. HDR10 details found only inside the video are written as the file's own in MKV joins (by `mkvpropedit` on the joined file), for H.264 as for HEVC, and are not written when the clips differ or the details change during a file. Fixes a fault: MP4 and MOV joins wrote the first clip's details for the whole file. Tested with generated 10-bit clips; Apple's framework reads the written boxes (HEVC and H.264, MP4 and MOV); no player was watched. Not yet reviewed.
