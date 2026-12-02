@@ -10243,7 +10243,10 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
             times; otherwise the whole file is read and packets are dropped by number, as before (#188)."""
             output.unlink(missing_ok=True)
             command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-copyts',
-                       *(('-ss', f'{float(window[0]):.6f}', '-t', f'{float(window[1] - window[0]):.6f}') if fast else ()),
+                       # -seek_timestamp 1 makes -ss an absolute time, as the packet table's are; without it FFmpeg adds the file's
+                       # own first time, which is not zero for television recordings and many camera files (#205).
+                       *(('-seek_timestamp', '1', '-ss', f'{float(window[0]):.6f}',
+                          '-t', f'{float(window[1] - window[0]):.6f}') if fast else ()),
                        '-i', str(source), *text_inputs]
             filters = []
             for number, track in enumerate(tracks):

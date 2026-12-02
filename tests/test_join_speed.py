@@ -93,6 +93,19 @@ class QuickCutTests(Base):
                 self.assertFalse(any('-ss' in command for command in whole_commands))
                 self.assertEqual(worker.read_clip_packets(quick), worker.read_clip_packets(whole))
 
+    def test_a_file_whose_first_time_is_not_zero_is_cut_the_quick_way_too(self):
+        # Television recordings and many camera files start at a later time (#205 item 2).
+        offset = self.folder / 'offset.mkv'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', self.clips['mkv'], '-c', 'copy',
+                  '-output_ts_offset', '7.3', offset)
+        self.assertAlmostEqual(float(worker.probe(offset)['format']['start_time']), 7.3, delta=0.05)
+        self.clips['offset'] = offset
+        with self.assertNoLogs(worker.LOG, 'WARNING'):
+            quick, commands = self.cut('offset', True)
+        whole, _ = self.cut('offset', False)
+        self.assertTrue(any('-ss' in command for command in commands), 'the quick cut did not seek')
+        self.assertEqual(worker.read_clip_packets(quick), worker.read_clip_packets(whole))
+
     def test_hashing_only_the_kept_stretch_gives_the_whole_file_hashes(self):
         for ext in ('mkv', 'mp4'):
             with self.subTest(ext=ext):
