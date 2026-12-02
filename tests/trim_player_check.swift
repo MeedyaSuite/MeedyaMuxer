@@ -58,6 +58,23 @@ struct TrimPlayerCheck {
             if model.picture == nil { fail("\(step): no picture was shown") }
         }
 
+        if arguments.count > 4 && arguments[4] == "television" {
+            // A television recording (transport stream): the first argument is one. It opens, lists its pictures
+            // from the first picture on, and shows one.
+            model.load(one)
+            await shown("television recording")
+            guard let timeline = model.timeline, timeline.count > 10 else { fail("no pictures were listed"); exit(1) }
+            model.show(5)
+            await wait(0.5)
+            if abs(timeline.time(of: 0)) > 0.0005 { fail("the first picture is not at 0") }
+            if model.picture == nil { fail("no picture at frame 5") }
+            print("PICTURES \(timeline.count)")
+            model.close()
+            await expectNone("closing a television recording")
+            print(failed ? "FAILED" : "PASSED")
+            exit(failed ? 1 : 0)
+        }
+
         if arguments.count > 4 {
             model.muted = false
             model.load(one)

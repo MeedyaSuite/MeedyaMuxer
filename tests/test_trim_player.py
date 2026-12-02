@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import exact_starts as rules
 import media_fixtures as media
+import broadcast_fixtures as fixtures
 import remux_helper as worker
 from test_exact_starts import EXACT_START_CASES, PACKETS
 
@@ -60,6 +61,15 @@ class TrimPlayerProcessTests(unittest.TestCase):
 
     def test_stopping_switching_and_closing_leave_no_process(self):
         self.assertIn('PASSED', self.check())
+
+    def test_a_television_recording_opens_and_shows_pictures(self):
+        recording = self.folder / 'recording.ts'
+        fixtures.make_transport(recording, seconds=3)
+        result = subprocess.run([str(self.program), str(recording), str(recording), self.clips[2], 'television'],
+                                capture_output=True, text=True, timeout=180)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASSED', result.stdout)
+        self.assertIn('PICTURES 75', result.stdout)
 
     def test_quitting_leaves_no_process(self):
         lines = dict((line.split(' ', 1) + [''])[:2] for line in self.check('quit').splitlines())
