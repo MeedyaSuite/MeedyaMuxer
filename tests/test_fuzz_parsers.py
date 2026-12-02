@@ -345,6 +345,16 @@ class BoxParserTests(FuzzBase):
     def test_uneven_tracks(self):
         self.run_target('mp4_edits.uneven_tracks', 'box', 'box', with_path('a.mp4', mp4_edits.uneven_tracks))
 
+    def test_make_fast_start(self):
+        def attempt(path):
+            target = path.with_name('fast-out.mp4')
+            target.unlink(missing_ok=True)
+            try:
+                return mp4_edits.make_fast_start(path, target, 4096)
+            finally:
+                target.unlink(missing_ok=True)
+        self.run_target('mp4_edits.make_fast_start', 'box', 'box', with_path('a.mp4', attempt))
+
     def test_hidden_pictures(self):
         self.run_target('mp4_edits.hidden_pictures', 'box', 'box', with_path('a.mp4', mp4_edits.hidden_pictures))
 

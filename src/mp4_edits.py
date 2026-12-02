@@ -1297,6 +1297,218 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
                 raise ValueError('Players would not play the planned sound')
 
 
+# Web-optimised ("fast start") files: the movie index in front of the media data (D-116, #225).
+# A free box right behind the index is the reserve that a later edit may grow the index into.
+RESERVE_VIDEO = 256 * 1024
+RESERVE_SOUND = 16 * 1024
+
+
+def _remap_offsets(body, mapper, widen=True, plain=False):
+    """body with every chunk offset passed through mapper; a 32-bit table whose offsets no longer fit becomes 64-bit."""
+    result = b''
+    for key, value in library.atoms(body):
+        if key in CONTAINERS:
+            value = _remap_offsets(value, mapper, widen, plain)
+        elif key in {b'stco', b'co64'}:
+            form = 'I' if key == b'stco' else 'Q'
+            count = struct.unpack_from('>I', value, 4)[0]
+            entries = [mapper(entry) for entry in struct.unpack_from(f'>{count}{form}', value, 8)]
+            if plain:
+                key, form = b'stco', 'I'
+            elif key == b'stco' and widen and any(entry > LARGEST_32 for entry in entries):
+                key, form = b'co64', 'Q'
+            value = value[:8] + struct.pack(f'>{count}{form}', *entries)
+        result += library.box(key, value)
+    return result
+
+
+def _top_boxes(file):
+    return list(library.find_boxes(file, 0, file.seek(0, 2)))
+
+
+def reserve_after_index(path):
+    """The bytes of a free box right behind the movie index, 0 when there is none (or the index is not first)."""
+    with open(path, 'rb') as file:
+        boxes = _top_boxes(file)
+    for number, (kind, _, _, _) in enumerate(boxes):
+        if kind == b'moov':
+            if number + 1 < len(boxes) and boxes[number + 1][0] == b'free':
+                return boxes[number + 1][2]
+            return 0
+    return 0
+
+
+def has_video(movie):
+    for kind, payload in movie:
+        if kind == b'trak':
+            for name, value in library.atoms(dict(library.atoms(payload))[b'mdia']):
+                if name == b'hdlr' and value[8:12] == b'vide':
+                    return True
+    return False
+
+
+def reserve_for(path):
+    """The reserve to leave: 256 KB for a file with video, 16 KB for sound only."""
+    return RESERVE_VIDEO if has_video(read_movie(path) or []) else RESERVE_SOUND
+
+
+def _digest_tracks(path):
+    """For every track, its sample sizes and one digest of its sample bytes, read through the chunk offsets."""
+    import hashlib
+    movie = read_movie(path)
+    result = []
+    with open(path, 'rb') as file:
+        for kind, payload in movie:
+            if kind != b'trak':
+                continue
+            stbl = dict(library.atoms(dict(library.atoms(dict(library.atoms(payload))[b'mdia']))[b'minf']))[b'stbl']
+            table = dict(library.atoms(stbl))
+            if b'stz2' in table:
+                raise ValueError('Compact sample sizes are not supported.')
+            stsz = table[b'stsz']
+            constant, count = struct.unpack_from('>II', stsz, 4)
+            sizes = [constant] * count if constant else list(struct.unpack_from(f'>{count}I', stsz, 12))
+            if b'co64' in table:
+                chunks = struct.unpack_from(f'>{struct.unpack_from(">I", table[b"co64"], 4)[0]}Q', table[b'co64'], 8)
+            else:
+                chunks = struct.unpack_from(f'>{struct.unpack_from(">I", table[b"stco"], 4)[0]}I', table[b'stco'], 8)
+            stsc = table[b'stsc']
+            runs = [struct.unpack_from('>III', stsc, 8 + 12 * n) for n in range(struct.unpack_from('>I', stsc, 4)[0])]
+            digest, sample = hashlib.sha256(), 0
+            for number, offset in enumerate(chunks, 1):
+                per = [r[1] for r in runs if r[0] <= number][-1]
+                length = sum(sizes[sample:sample + per])
+                sample += per
+                file.seek(offset)
+                data = file.read(length)
+                if len(data) != length:
+                    raise ValueError('A sample lies outside the file.')
+                digest.update(data)
+            if sample != len(sizes):
+                raise ValueError('The sample tables disagree.')
+            result.append((sizes, digest.hexdigest()))
+    return result
+
+
+def _plain_index(path):
+    """The movie index with every chunk offset set to zero in a 32-bit table, so two files can be compared apart from
+    where the data lies and how wide the offsets are."""
+    movie = read_movie(path)
+    return _remap_offsets(library.encode_boxes(movie), lambda entry: 0, plain=True)
+
+
+@plain_damage('movie index of the file')
+def make_fast_start(source, target, reserve=RESERVE_VIDEO, update_progress=None):
+    """Write target as source with the movie index in front of the media data, followed by a free box of at least
+    reserve bytes. Returns False, writing nothing, when source already is fast start with that much reserve.
+
+    Refuses fragmented files, files with more than one index and compressed indexes with a ValueError. The media
+    bytes are copied unchanged; every chunk offset moves with them, and a 32-bit table whose offsets pass 4 GiB
+    becomes a 64-bit one. The result is checked: fast start, the reserve there, every track's sample sizes and
+    sample bytes equal, and the rest of the index (duration, tracks, chapters) equal."""
+    reserve = max(0, int(reserve))
+    if 0 < reserve < 8:
+        reserve = 8
+    with open(source, 'rb') as file:
+        boxes = _top_boxes(file)
+        kinds = [item[0] for item in boxes]
+        if b'moof' in kinds or b'mfra' in kinds:
+            raise ValueError('A fragmented file cannot be made web-optimised.')
+        if kinds.count(b'moov') != 1:
+            raise ValueError('Expected one movie index.')
+        if b'mdat' not in kinds:
+            raise ValueError('The file has no media data.')
+        index_at = kinds.index(b'moov')
+        first_data = kinds.index(b'mdat')
+        _, moov_start, moov_size, moov_header = boxes[index_at]
+        file.seek(moov_start + moov_header)
+        body = file.read(moov_size - moov_header)
+        if b'cmov' in dict(library.atoms(body)):
+            raise ValueError('A compressed movie index cannot be made web-optimised.')
+        following = boxes[index_at + 1] if index_at + 1 < len(boxes) and boxes[index_at + 1][0] == b'free' else None
+        if index_at < first_data and (following[2] if following else 0) >= reserve:
+            return False
+        # What stays in front of the media data, what is left out (the index and its own reserve), what follows.
+        left_out = {index_at} | ({index_at + 1} if following else set())
+        head = [item for number, item in enumerate(boxes[:first_data]) if number not in left_out]
+        tail = [item for number, item in enumerate(boxes) if number >= first_data and number not in left_out]
+        head_size = sum(item[2] for item in head)
+        free_box = library.box(b'free', bytes(reserve - 8)) if reserve else b''
+        index_size = moov_size
+        for _ in range(4):
+            data_start = head_size + index_size + len(free_box)
+            segments, cursor = [], data_start
+            for _, start, size, _ in tail:
+                segments.append((start, size, cursor))
+                cursor += size
+            kept = [(item[1], item[2], position) for item, position in zip(head, _positions(head))]
+
+            def mapper(entry, places=kept + segments):
+                for start, size, new in places:
+                    if start <= entry < start + size:
+                        return new + entry - start
+                raise ValueError('A chunk offset points outside the file\'s boxes.')
+            moov = library.box(b'moov', _remap_offsets(body, mapper))
+            if len(moov) == index_size:
+                break
+            index_size = len(moov)
+        else:
+            raise ValueError('The new movie index would not settle in size.')
+        total = sum(item[2] for item in boxes) - moov_size - (following[2] if following else 0) + len(moov) + len(free_box)
+        written = 0
+        with open(target, 'xb') as output:
+            try:
+                for _, start, size, _ in head:
+                    file.seek(start)
+                    output.write(file.read(size))
+                    written += size
+                output.write(moov + free_box)
+                written += len(moov) + len(free_box)
+                for _, start, size, _ in tail:
+                    file.seek(start)
+                    left = size
+                    while left:
+                        block = file.read(min(left, 8 << 20))
+                        if not block:
+                            raise ValueError('The file ended early.')
+                        output.write(block)
+                        left -= len(block)
+                        written += len(block)
+                        if update_progress:
+                            update_progress(min(0.99, written / max(1, total)))
+            except BaseException:
+                output.close()
+                os.unlink(target)
+                raise
+    try:
+        _check_fast_start(source, target, reserve)
+    except BaseException:
+        os.unlink(target)
+        raise
+    if update_progress:
+        update_progress(1.0)
+    return True
+
+
+def _positions(items):
+    cursor, result = 0, []
+    for item in items:
+        result.append(cursor)
+        cursor += item[2]
+    return result
+
+
+def _check_fast_start(source, target, reserve):
+    if not library.movie_layout(target)['fast_start']:
+        raise ValueError('The web-optimised file does not have its movie index in front.')
+    if reserve_after_index(target) < reserve:
+        raise ValueError('The web-optimised file lacks its reserve.')
+    if _digest_tracks(source) != _digest_tracks(target):
+        raise ValueError('The web-optimised file does not hold the same samples.')
+    if _plain_index(source) != _plain_index(target):
+        raise ValueError('The web-optimised file changed the movie index.')
+
+
 # Files that hide pictures (docs/plans/hidden-pictures.md, #151).
 
 # The playing speed an edit list entry gives when it is the normal one, as a 16.16 fixed point number.
