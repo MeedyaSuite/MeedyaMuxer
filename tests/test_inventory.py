@@ -150,7 +150,7 @@ class InventoryOnFiles(unittest.TestCase):
                 self.assertNotEqual(source[0], 'MD5=d41d8cd98f00b204e9800998ecf8427e')
                 self.assertEqual(inventory.unit_losses(source, written), [])
 
-    def test_a_plain_copy_that_drops_the_sei_messages_is_refused_unless_agreed(self):
+    def test_a_plain_copy_that_drops_the_sei_messages_is_refused_even_if_agreed(self):
         # The copy's own check hashes video without SEI and setup data, so it passed this (F22).
         original = worker.plain_copy.command
 
@@ -162,9 +162,11 @@ class InventoryOnFiles(unittest.TestCase):
         with patch.object(worker.plain_copy, 'command', without_messages):
             with self.assertRaisesRegex(RuntimeError, r'video track 1: the SEI messages inside the video'):
                 self.copy(self.ts, 'mp4')
-            self.assertTrue(self.copy(self.ts, 'mp4', accepted=[
-                'video track 1: the SEI messages inside the video (such as captions, HDR details and markers)']
-            ).exists())
+            # D-113: a loss of the video's own messages is never approved, by its full phrase or by its id (#220 S1).
+            for accepted in ('video track 1: the SEI messages inside the video (such as captions, HDR details and markers)',
+                             'video track 1: the SEI messages inside the video'):
+                with self.assertRaisesRegex(RuntimeError, r'video track 1: the SEI messages inside the video'):
+                    self.copy(self.ts, 'mp4', accepted=[accepted])
 
     def test_a_plain_copy_of_two_programmes_saves_each_one_on_its_own(self):
         # P31: the programmes are no longer mixed into one file, so there is no loss to name.
