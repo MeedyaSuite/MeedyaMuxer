@@ -3223,10 +3223,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 keep_matroska_details(source, output, matroska_plan, before, stage, report, renamed)
 
             keep_matroska(partial)
+        first_chapter_moved = None
         if extension in QUICKTIME_EXTENSIONS and expected.get('chapters'):
-            # MP4 and MOV chapters begin at zero. A first chapter starting within a second is moved there.
+            # MP4 and MOV chapters begin at zero. A first chapter starting later is moved there (#127), and a move
+            # of more than a tenth of a second is said in the Run Log.
             first = expected['chapters'][0]
-            if 0 < Fraction(first['start_time']) < 1:
+            if Fraction(first['start_time']) > 0:
+                if Fraction(first['start_time']) > Fraction(1, 10):
+                    first_chapter_moved = (user_tags(first).get('title', ''), Fraction(first['start_time']))
                 first.update(start_time='0.000000', start=0)
         chapter_gaps = (close_chapter_gaps(expected.get('chapters', []))
                         if extension in QUICKTIME_EXTENSIONS else [])
@@ -3349,6 +3353,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         rewritten = {original['index'] for original, _ in copied} if remove_added_setup else set(hdr_conversions)
         agree_to_losses(inventory_check(source, partial, copied, before, actual, skip_units=rewritten), report,
                         INVENTORY_ADVICE, inventory=True)
+        if first_chapter_moved:
+            name, late = first_chapter_moved
+            report(f'{extension[1:].upper()} chapters begin at the start of the file, so the first chapter “{name}” '
+                   f'now starts at 0 instead of {float(late):.3f} s. Its name and end are kept. Choose MKV to keep its start.')
         if chapter_gaps:
             report(f'{extension[1:].upper()} cannot hold a gap between chapters, so {len(chapter_gaps)} chapter(s) '
                    'now end where the next one starts: '

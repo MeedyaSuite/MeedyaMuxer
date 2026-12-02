@@ -132,3 +132,4 @@ machine-detectable:
 | [D-087](087-one-sample-description-per-picture-shape-in-mp4-and-mov.md) | 2026-12-02 | MP4 and MOV keep a change of picture shape as one sample description per shape, after Apple's reader was measured | in force |
 | [D-088](088-spliced-recordings-with-different-tracks-are-refused.md) | 2026-12-02 | A spliced recording whose second part has fewer or different tracks is refused before anything is saved | in force |
 | [D-089](089-joining-across-picture-shapes-keeps-whole-clips-in-mp4-and-mov.md) | 2026-12-02 | Joining clips of different picture shapes into MP4 or MOV keeps each clip whole, and plain pictures and sound only | in force |
+| [D-090](090-first-chapter-later-than-zero-moves-to-the-start-in-mp4-and-mov.md) | 2026-12-02 | In MP4 and MOV, a first chapter that starts later than zero is moved to the start and the Run Log says so | in force |
