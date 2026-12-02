@@ -48,6 +48,11 @@ def watch(destination):
     _state['destination'] = destination
 
 
+# The file now named, so that a job inside another job can put the outer one back afterwards.
+def watched():
+    return _state['destination']
+
+
 # Record a publication that a new file cannot show, such as replacing the original.
 def commit():
     _state['committed'] = True

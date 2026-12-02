@@ -14132,6 +14132,8 @@ def run_join_job(job, nested=False):
     # A join made inside another job (the parts of a spliced recording) writes to that job's log, and leaves that
     # job's approvals and crash logging as they were (#178).
     outer = dict(detail_approval, accepted=set(detail_approval['accepted'])) if nested else None
+    # It also names the outer job's file as the one to watch, and puts it back when it ends (#195).
+    outer_watch = job_control.watched() if nested else None
     if nested:
         log_path, handler = None, None
     else:
@@ -14403,6 +14405,7 @@ def run_join_job(job, nested=False):
         if nested:
             detail_approval.clear()
             detail_approval.update(outer)
+            job_control.watch(outer_watch)
         else:
             detail_approval['predicted'] = None
             close_run_log(handler)

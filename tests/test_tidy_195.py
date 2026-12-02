@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media_fixtures as media
 import broadcast_guide
+import job_control
 import inventory
 import recording_details
 import remux_helper as worker
@@ -177,6 +178,28 @@ class Iso6937Accents(unittest.TestCase):
         self.assertEqual(broadcast_guide.decode_text(b'Plain text'), 'Plain text')
         # An accent with no letter after it is dropped, never kept as a stray code.
         self.assertEqual(broadcast_guide.decode_text(b'End\xc2'), 'End')
+
+
+@unittest.skipUnless(media.FFMPEG, 'FFmpeg is needed')
+class NestedJoinKeepsTheOuterWatch(unittest.TestCase):
+    def test_a_join_inside_another_job_puts_the_outer_file_back_so_stopping_still_works(self):  # item 17
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            clip = media.make_clip(folder / 'clip.mp4', media.H264, 0, seconds=1)
+            outer = folder / 'outer-output.mkv'
+            job_control.reset()
+            job_control.watch(outer)
+            self.assertFalse(job_control.published())
+            nested = folder / 'inner.mkv'
+            with patch.object(worker, 'check_clip_order', side_effect=ValueError('stop here')), \
+                    patch.object(worker, 'report_failure'), self.assertRaises(SystemExit):
+                worker.run_join_job({'sources': [str(clip)], 'destination': str(nested)}, nested=True)
+            self.assertEqual(job_control.watched(), outer)
+            # The nested file was never made here, but a finished nested join leaves its file behind: stopping the
+            # outer job must still be allowed, so it is the outer file that counts.
+            nested.write_bytes(b'x')
+            self.assertFalse(job_control.published())
+            job_control.reset()
 
 
 if __name__ == '__main__':
