@@ -750,7 +750,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 
 **R9: final Opus review** of the whole run (`2d8c902..HEAD`), with the full tests and a normal build. It looks at joins end to end, everything that writes or replaces files on disk, and every subprocess call that takes a user's path.
 
-**P41: release build.** Section 7.
+**P41: release build.** Section 7. **State (2 December 2026):** release candidate v0.20.0 build 65 built at `9500beb`, checked and copied to the main checkout's `build/release/`; not through R9, not notarised, not published, no tag; not yet reviewed. Details in HANDOFF.
 
 ---
 

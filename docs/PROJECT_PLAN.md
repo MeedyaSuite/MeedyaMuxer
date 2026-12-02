@@ -832,7 +832,7 @@ D-046. Plain copies write a transport stream's channel name and provider into MK
 
 ## The run towards v0.20.0 (2 December 2026, pre-release)
 
-The version is still v0.19.6 build 64. The release will be v0.20.0 and is set by the release step (package P41), not before. Everything below is on `feature/audio-formats`, committed and pushed, and **not yet independently reviewed as a whole**.
+A release candidate, v0.20.0 build 65 (commit `9500beb`, no tag), is built: not through the final whole-run review (R9), not notarised, not published. The version was set by the release step (package P41). Everything below is on `feature/audio-formats`, committed and pushed, and **not yet independently reviewed as a whole**.
 
 **The order of work, every package's state, what each one built, what it did not, and the checks are in [the run plan](plans/run-plan.md)** (packages P01 to P41, reviews R2 to R14, the questions for the owner, and the release steps). This section does not repeat them. The designs it follows are kept as history: [exact starts](plans/history/exact-starts.md), [files that hide pictures](plans/history/hidden-pictures.md), [metadata and formats](plans/history/metadata-and-formats.md) and [the triage of the open fault issues](plans/history/triage-fixes.md). The security scan report is [plans/security-scan-report.md](plans/security-scan-report.md). Decisions D-038 to D-091 are in the [decision register](decisions/README.md).
 
