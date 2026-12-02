@@ -9926,7 +9926,9 @@ def fill_missing_durations(packets, video_indices):
 
 
 # Confirm a staged clip holds exactly the chosen source packets with unchanged relative timing.
-def verify_staged_packets(expected, staged, output_indices, actual=None):
+def verify_staged_packets(expected, staged, output_indices, actual=None, rounded=()):
+    """rounded names source tracks (Opus) whose packets may each be re-timed by up to 1 ms more, because MKVToolNix
+    rounds the times of packets as short as 2.5 ms (#205)."""
     actual = read_clip_packets(staged) if actual is None else actual
     delta = None
     for source_index, wanted in expected.items():
@@ -9936,7 +9938,7 @@ def verify_staged_packets(expected, staged, output_indices, actual=None):
         for before, after in zip(wanted, written):
             shift = after['pts'] - before['pts']
             delta = shift if delta is None else delta
-            if abs(shift - delta) > Fraction(2, 1000):
+            if abs(shift - delta) > Fraction(3 if source_index in rounded else 2, 1000):
                 raise ValueError(f'Preparing the clip changed timing or sync in track {source_index + 1}.')
 
 
@@ -10278,7 +10280,8 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         def written_and_checked():
             table = read_clip_packets(output)
             verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()
-                                   if index not in converted}, output, positions, table)
+                                   if index not in converted}, output, positions, table,
+                                  rounded={track['index'] for track in tracks if track.get('codec_name') == 'opus'})
             return table
 
         # The quick cut is proved by the same hash comparison as the whole-file cut; if it fails for any reason the

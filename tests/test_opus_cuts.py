@@ -171,6 +171,19 @@ class CutTests(Base):
                 self.assertLess(kept, 0.080 + frame / 1000 + 1e-9)
                 self.assertLess(abs(first_sound_time(section) - first_picture_time(section)), 0.0015)
 
+    def test_packets_of_two_and_a_half_milliseconds_are_cut_and_joined_not_refused(self):
+        # MKVToolNix re-times such packets by up to 3 ms, which the 2 ms check refused (#205 item 1).
+        source = make_opus(self.folder / 'frame2_5.mkv', 4, frame_ms=2.5)
+        for start in (2, 2.013, 3.0071):
+            with self.subTest(start=start):
+                section, movie = self.cut(source, start, start + 2, f'cut-2-5-{start}')
+                self.assertGreaterEqual(movie['opus_pre_roll'][1], 0.080 - 1e-9)
+                self.assertLess(abs(first_sound_time(section) - first_picture_time(section)), 0.0015)
+        twin = self.folder / 'frame2_5-twin.mkv'
+        shutil.copy(source, twin)
+        output, text = self.join([source, twin], 'two-and-a-half.mkv', [{'start': '2', 'end': '4'}, {'start': '3', 'end': '5'}])
+        self.assertTrue(output.exists(), text[-1500:])
+
     def test_two_sound_tracks_are_both_prepared(self):
         source = self.folder / 'two.mkv'
         media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', self.mono, '-i', self.stereo, '-map', '0:v',
