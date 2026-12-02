@@ -447,6 +447,19 @@ class ProgrammeTests(unittest.TestCase):
             worker.copy_plain(self.folder / 'multi.ts', folder / 'multi.mkv', lambda line: None)
         self.assertEqual([path.name for path in folder.iterdir()], ['multi - Two.mkv'])
 
+    def test_the_inspection_lists_the_channels_for_the_chooser(self):
+        listed = worker.inspection_programmes(worker.probe(self.folder / 'multi.ts'), self.folder / 'multi.ts')
+        self.assertEqual([item['name'] for item in listed], ['One', 'Two'])
+        self.assertEqual(set(listed[0]), {'number', 'name'})
+        inspection = worker.queue_inspection(worker.probe(self.folder / 'multi.ts'), self.folder / 'multi.ts')
+        self.assertEqual(inspection['programmes'], listed)
+
+    def test_the_swift_chooser_sends_the_key_the_worker_reads(self):
+        swift = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text()
+        self.assertIn('let programmes: [Int]?', swift)
+        self.assertIn('let programmes: [ProgrammeChoice]?', swift)
+        self.assertIn("job.get('programmes')", (Path(worker.__file__)).read_text())
+
     def test_a_choice_that_matches_nothing_is_refused(self):
         with self.assertRaises(RuntimeError):
             self.run_copy('.mkv', programmes=[99])

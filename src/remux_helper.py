@@ -7855,7 +7855,18 @@ def plain_inspection(movie, path):
             'plainFormats': copies, 'detailLoss': predicted_detail_loss(path, errors), 'copyNote': 'This kind of file is copied as it is. For track options, save it '
             'as MKV first and then remux that file.',
             'tracks': [f'{stream["index"] + 1}. {stream["codec_type"]} · {stream.get("codec_name", "unknown")}'
-                       for stream in movie['streams']], 'videoHdr': []}
+                       for stream in movie['streams']], 'videoHdr': [],
+            'programmes': inspection_programmes(movie, path)}
+
+
+# The channels of a transport stream that holds several, for the chooser (P31). Empty for any other file.
+def inspection_programmes(movie, path):
+    try:
+        if not (plain_copy.is_transport_stream(movie) and int(movie.get('format', {}).get('nb_programs') or 0) > 1):
+            return []
+        return [{'number': item['number'], 'name': item['name']} for item in programme_list(path)]
+    except (RuntimeError, ValueError, KeyError, OSError):
+        return []
 
 
 # Report supported options and blockers before the user adds a file to the queue.

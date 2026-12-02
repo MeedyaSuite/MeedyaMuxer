@@ -215,6 +215,8 @@ private struct RemuxJob: Encodable {
     let auro_detected: [Int]
     let auro_unchecked: [Int]
     let auro_unexamined: Bool
+    /// The channels of a transport stream to save, by number. Nil saves every channel the file holds.
+    let programmes: [Int]?
 }
 
 /// Identifies the video stream and the exact HDR operations planned for it.
@@ -298,6 +300,8 @@ private struct QueueOptions {
     var renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
     var hdr = HDRChoices()
     var hdrByStream: [Int: HDRChoices] = [:]
+    /// The channels of a recording that holds several, by number. Nil saves them all. Set per file only.
+    var programmes: Set<Int>? = nil
 
     /// Intersect requested HDR changes with each track’s verified eligibility.
     func hdrJobs(for info: QueueInspection) -> [HDRStreamJob] {
@@ -573,6 +577,13 @@ private final class ConversionPrompt: NSObject {
     }
 }
 
+/// One channel of a transport stream that holds several.
+private struct ProgrammeChoice: Decodable, Identifiable {
+    let number: Int
+    let name: String
+    var id: Int { number }
+}
+
 /// Decodes the worker’s safe options and blockers for a source file.
 private struct QueueInspection: Decodable {
     let capabilities: Set<String>
@@ -592,6 +603,8 @@ private struct QueueInspection: Decodable {
     let copyNote: String?
     /// For each format, the recording or Matroska details it would not keep.
     let detailLoss: [String: [String]]?
+    /// The channels of a recording that holds several, each saved as its own file. Empty or absent for other files.
+    let programmes: [ProgrammeChoice]?
 
     func copiesWhole(_ format: String) -> Bool {
         (appleCopy?.contains(format) ?? false) || (plainFormats?.contains(format) ?? false)
@@ -2130,6 +2143,14 @@ final class Workflow: ObservableObject {
         return answer == (canSwitch ? 1 : 0)
     }
 
+    /// The channels to save, or nil for all of them. A choice that names every channel is the same as no choice.
+    private static func chosenProgrammes(_ options: QueueOptions, _ info: QueueInspection) -> [Int]? {
+        let available = Set((info.programmes ?? []).map(\.number))
+        guard available.count > 1, let chosen = options.programmes else { return nil }
+        let kept = chosen.intersection(available)
+        return kept == available || kept.isEmpty ? nil : kept.sorted()
+    }
+
     /// Resolve file overrides, reserve unique destinations and snapshot the verified worker inputs.
     private func prepareJobs(_ ready: [URL]) -> [QueuedRemux] {
         guard !ready.isEmpty, !inspecting else { return [] }
@@ -2209,7 +2230,8 @@ final class Workflow: ObservableObject {
                                lookup: selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
                                hdr_streams: hdr, auro_detected: auroDetected(source).sorted(),
                                auro_unchecked: auroNotChecked(source).sorted(),
-                               auro_unexamined: auroUnchecked.contains(source))
+                               auro_unexamined: auroUnchecked.contains(source),
+                               programmes: Self.chosenProgrammes(selected, info))
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 return nil
             }
@@ -3488,6 +3510,24 @@ private struct QueueFileEditor: View {
                     }
                     if options.isAudio, let left = inspection.leftOut?[options.format], !left.isEmpty {
                         Text("Left out of \(options.format): \(left.joined(separator: ", ")).").font(.callout)
+                    }
+                    if let channels = inspection.programmes, channels.count > 1 {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Channels").font(.headline)
+                            Text("This recording holds \(channels.count) channels. Each one ticked is saved as its own file, with only its own tracks.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            ForEach(channels) { channel in
+                                Toggle(channel.name, isOn: Binding(
+                                    get: { options.programmes?.contains(channel.number) ?? true },
+                                    set: { on in
+                                        var chosen = options.programmes ?? Set(channels.map(\.number))
+                                        if on { chosen.insert(channel.number) } else { chosen.remove(channel.number) }
+                                        options.programmes = chosen
+                                    }))
+                                    // The last channel stays ticked, as a job with none would save nothing.
+                                    .disabled((options.programmes ?? Set(channels.map(\.number))) == [channel.number])
+                            }
+                        }
                     }
                     QueueOptionControls(options: $options, mediaTypes: inspection.capabilities,
                                         sameFormat: inspection.container == options.format,
