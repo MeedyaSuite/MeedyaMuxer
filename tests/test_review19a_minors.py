@@ -37,5 +37,21 @@ class JoinAdvice(unittest.TestCase):
             self.assertFalse((folder / 'out.mp4').exists())
 
 
+@unittest.skipUnless(media.FFMPEG and media.has_encoder('libx264'), 'FFmpeg with x264 is needed')
+class SingleFileMessages(unittest.TestCase):
+    def test_a_mov_that_states_its_location_twice_is_not_told_to_choose_mov(self):  # #218 item 7
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            source = folder / 'loc.mov'
+            media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x120:r=25:d=2',
+                      '-c:v', 'libx264', '-metadata', 'location=+51.5074-000.1278/', '-movflags', 'use_metadata_tags',
+                      source)
+            with self.assertRaises(RuntimeError) as caught:
+                worker.remux(source, folder / 'again.mov', lambda line: None)
+            message = str(caught.exception)
+            self.assertIn('Choose MP4, or agree to leave these out.', message)
+            self.assertNotIn('Choose MOV', message)
+
+
 if __name__ == '__main__':
     unittest.main()

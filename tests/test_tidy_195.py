@@ -292,6 +292,7 @@ class LocationTagJoin(unittest.TestCase):
             message = str(failed.call_args.args[1])
             self.assertIn('a second copy of location', message)
             self.assertIn('in two places', message)
+            self.assertNotIn('joined file', message)
             self.assertIn('Choose MKV', message)
             self.assertFalse((folder / 'out.mov').exists())
 

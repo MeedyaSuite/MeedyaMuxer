@@ -1175,11 +1175,15 @@ def keep_recording_details(source, output, report, also_lost=(), title=None, cov
         report(f'Recording details could not be checked: {error}')
     # A detail written twice is a fault in the new file, not a loss the user could agree to.
     if twice := [name for name in lost if name.startswith(recording_details.REPEATED)]:
-        raise RuntimeError(f'This output would hold {", ".join(twice)}. That happens when a clip states one detail in two '
+        raise RuntimeError(f'This output would hold {", ".join(twice)}. That happens when a file states one detail in two '
                            'places that a reader treats as one (for example a \'location\' key beside a location in its '
-                           'user data, as FFmpeg writes them), and the joined file would then repeat it. Nothing was '
-                           'saved. Choose MKV, or make the clip again so that it states the detail once.')
-    agree_to_losses([*lost, *also_lost], report, 'Choose MOV or MP4, or agree to leave these out.')
+                           'user data, as FFmpeg writes them), and the new file would then repeat it. Nothing was '
+                           'saved. Choose MKV, or make the file again so that it states the detail once.')
+    # The advice never offers the format that was just chosen (#218 item 7).
+    others = [name for name in ('MOV', 'MP4') if '.' + name.lower() != Path(output).suffix.lower()]
+    advice = (f'Choose {" or ".join(others)}, or agree to leave these out.' if others
+              else 'Agree to leave these out.')
+    agree_to_losses([*lost, *also_lost], report, advice)
 
 
 # A loss named without the detail in brackets at its end, which is how a prediction names it (#195).
