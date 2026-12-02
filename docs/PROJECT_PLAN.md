@@ -840,3 +840,6 @@ What the run contains, in one line each: joins that start a section on any frame
 
 What is left, as issues: the open issues carrying a `status:` label. The ones added by the documentation sweep are #187 to #196. What waits for the owner: the checks in #196 and the questions in the run plan, section 3.
 
+## Parser fuzzing (#190, D-092, 2 December 2026)
+
+Bundle B1 of [plans/issues-187-196.md](plans/issues-187-196.md). `tests/test_fuzz_parsers.py` damages small generated files at random and feeds them to the MP4, Matroska and transport-stream parsers, offline and bounded; the fixes are in D-092 and the scan report ("Fuzzing", "Known faults in the bundled tools"). Not yet independently reviewed. Real damaged recordings were not used.

@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 
 import library_metadata as library
+from damaged_input import plain_damage
 import plain_copy
 
 # File types that can hold these boxes.
@@ -320,6 +321,7 @@ def _intended(movie, title=None, cover=None, packaged=None):
     return movie
 
 
+@plain_damage('movie index of the file')
 def inventory(path, title=None, cover=None, packaged=None):
     """Every recording detail in a QuickTime file, as {(place, key): value digest}.
 

@@ -1986,7 +1986,9 @@ def pmt_pids(path):
         if pid == 0:
             body = packet[offset + 4:]
             if packet[offset + 1] & 0x40:
-                body = body[1 + body[0]:]
+                body = body[1 + body[0]:] if body else b''
+            if len(body) < 8:
+                raise ValueError('The programme table of the transport stream is damaged (its first packet is too short).')
             length = (body[1] & 0x0F) << 8 | body[2]
             entries = body[8:3 + length - 4]
             return {(entries[at + 2] & 0x1F) << 8 | entries[at + 3] for at in range(0, len(entries) - 3, 4)

@@ -25,6 +25,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import safe_xml
+from damaged_input import plain_damage
 
 
 # Build an ISO media box with its enclosing length and four-byte type.
@@ -37,8 +38,10 @@ def atoms(data):
     cursor = 0
     while cursor < len(data):
         # Apple's QuickTime writers may close a list of boxes with a few zero bytes.
-        if len(data) - cursor < 8 and not any(data[cursor:]):
-            return
+        if len(data) - cursor < 8:
+            if not any(data[cursor:]):
+                return
+            raise ValueError('Unexpected metadata box size.')
         size, key = struct.unpack_from('>I4s', data, cursor)
         if not 8 <= size <= len(data) - cursor:
             raise ValueError('Unexpected metadata box size.')
@@ -51,10 +54,16 @@ def find_boxes(file, start, end):
     cursor = start
     while cursor < end:
         file.seek(cursor)
-        size, name = struct.unpack('>I4s', file.read(8))
+        head = file.read(8)
+        if len(head) < 8:
+            raise ValueError('The file ends in the middle of a box header.')
+        size, name = struct.unpack('>I4s', head)
         header = 8
         if size == 1:
-            size, = struct.unpack('>Q', file.read(8))
+            extra = file.read(8)
+            if len(extra) < 8:
+                raise ValueError('The file ends in the middle of a box header.')
+            size, = struct.unpack('>Q', extra)
             header = 16
         if not header <= size <= end - cursor:
             raise ValueError('Unsupported MP4 box size.')
@@ -487,6 +496,7 @@ def track_header_offsets(header):
 
 
 # Snapshot native track flags, language fields, volume, tags and references for readback.
+@plain_damage('movie index of the file')
 def mp4_track_properties(path):
     with Path(path).open('rb') as file:
         _, _, movie = mp4_movie_index(file)
@@ -779,6 +789,7 @@ def mp4_pictures(meta):
 
 
 # The names and descriptions kept for the cover pictures, in picture order. Empty unless they still match.
+@plain_damage('movie index of the file')
 def mp4_cover_details(path):
     with Path(path).open('rb') as file:
         _, _, _, meta, _ = inspect_mp4(file)
@@ -1071,6 +1082,7 @@ def inspect_mp4(file):
 
 
 # Decode native iTunes tags into their original scalar and binary values.
+@plain_damage('movie index of the file')
 def read_apple_tags(path):
     with Path(path).open('rb') as file:
         _, _, _, meta, _ = inspect_mp4(file)
@@ -2279,6 +2291,7 @@ def track_links(path):
 
 
 # (handler, stored sample count) for every track.
+@plain_damage('movie index of the file')
 def sample_counts(path):
     with Path(path).open('rb') as file:
         _, _, movie = mp4_movie_index(file)
@@ -2288,6 +2301,8 @@ def sample_counts(path):
             media = dict(atoms(dict(atoms(value))[b'mdia']))
             table = dict(atoms(dict(atoms(media[b'minf']))[b'stbl']))
             sizes = table.get(b'stsz') or table.get(b'stz2')
+            if sizes is None or len(sizes) < 12:
+                raise ValueError('The movie index of the file is damaged (a track has no table of sample sizes).')
             counts.append((media[b'hdlr'][8:12], struct.unpack_from('>I', sizes, 8)[0]))
     return counts
 

@@ -134,3 +134,4 @@ machine-detectable:
 | [D-089](089-joining-across-picture-shapes-keeps-whole-clips-in-mp4-and-mov.md) | 2026-12-02 | Joining clips of different picture shapes into MP4 or MOV keeps each clip whole, and plain pictures and sound only | in force |
 | [D-090](090-first-chapter-later-than-zero-moves-to-the-start-in-mp4-and-mov.md) | 2026-12-02 | In MP4 and MOV, a first chapter that starts later than zero is moved to the start and the Run Log says so | in force |
 | [D-091](091-run-log-names-a-moved-first-chapter-only-over-a-tenth-of-a-second.md) | 2026-12-02 | The Run Log names a moved first chapter only when it moved by more than a tenth of a second | in force |
+| [D-092](092-parsers-are-fuzzed-offline-and-stop-with-a-plain-error.md) | 2026-12-02 | The file parsers are fuzzed offline, and a damaged file stops with a plain ValueError | in force |

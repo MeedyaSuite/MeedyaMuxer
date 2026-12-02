@@ -373,6 +373,8 @@ After every copy the app compares the new file with the original. Beyond the tra
 
 HDR10 details that only the video states inside itself are also written as the file's own, so players and tools that read the file's details see them. A time code track in a QuickTime file is kept: MKV holds it as a tag of the video, and MP4 and MOV hold it as the track again.
 
+A file whose index is damaged (a box cut short, a missing table, a size that runs past the end) is refused with a message that says what is damaged. The app never guesses a size to carry on. It was tested by damaging small generated files at random, not with real damaged recordings.
+
 ### Other video and audio types
 
 Many other types, such as WebM, MPEG, transport streams (also named M2T, TP or TRP), DVD and camcorder recordings (VOB, EVO, EVOB, MOD, TOD, VRO), AVI and DivX, WMV, F4V, DV, NUT, IVF, AV1 streams (OBU) and Windows Media Center recordings (WTV), can be copied into a container that holds their tracks. Save as MKV first if you want the other options.

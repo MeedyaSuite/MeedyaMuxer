@@ -24,6 +24,7 @@ import struct
 import subprocess
 
 import library_metadata as library
+from damaged_input import plain_damage
 
 CONTAINERS = {b'trak', b'mdia', b'minf', b'stbl'}
 # Subtitle and chapter tracks that can be re-timed: their handlers and the form of their samples.
@@ -119,6 +120,7 @@ def _check_counts(table, kinds=(b'stts', b'ctts')):
             raise ValueError('The video track timing tables disagree.')
 
 
+@plain_damage('movie index of the file')
 def sample_times(track):
     """[(display time, duration)] of every sample, in stored order and the media's own ticks."""
     table = _children(_children(_children(track[b'mdia'])[b'minf'])[b'stbl'])
@@ -1303,6 +1305,7 @@ NORMAL_SPEED = 0x10000
 FIRST_BOXES = {b'ftyp', b'moov', b'mdat', b'wide', b'free', b'skip', b'pnot', b'uuid'}
 
 
+@plain_damage('movie index of the file')
 def edit_entries(track):
     """[(duration in movie ticks, media time, speed)] of a track, empty when it has no edit list."""
     elst = _children(track[b'edts']).get(b'elst') if track.get(b'edts') else None
@@ -1540,6 +1543,7 @@ def _undecodable_leading(path, boxes, times):
     return set()
 
 
+@plain_damage('movie index of the file')
 def hidden_pictures(path):
     """What each video track of an MP4, M4V, MOV, 3GP or 3G2 file keeps from view, read from its index alone.
 
@@ -1611,6 +1615,7 @@ def hides(track):
 TRACK_KINDS = {b'soun': 'sound', b'sbtl': 'subtitle', b'text': 'subtitle', b'subt': 'subtitle', b'clcp': 'subtitle'}
 
 
+@plain_damage('movie index of the file')
 def uneven_tracks(path):
     """The tracks other than video whose edit lists play more than one stretch, or play at another speed (#160).
 

@@ -13,6 +13,7 @@ import struct
 import subprocess
 
 import library_metadata as library
+from damaged_input import plain_damage
 import mp4_edits
 
 # The video codecs whose sample description can be lifted from a copy of one picture.
@@ -145,6 +146,7 @@ def _tables(track):
     return mdia, stbl
 
 
+@plain_damage('sample table of the file')
 def sample_table(stbl):
     """What the sample tables say: (offsets, sizes, descriptions per sample, entry boxes)."""
     tables = dict(stbl)

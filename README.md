@@ -199,6 +199,8 @@ Primary workflow buttons use system Liquid Glass on macOS 26 and later when buil
 
 Run the unit tests, which need no FFmpeg or HDR tools, with `python3 -I -m unittest discover -s tests`.
 
+`tests/test_fuzz_parsers.py` feeds the file parsers damaged copies of small generated files (offline, 60 inputs or 3 seconds per parser). `MEEDYA_FUZZ_ITERATIONS=5000 MEEDYA_FUZZ_SECONDS=40` makes a long run, and `MEEDYA_FUZZ_SEED` changes the random sequence ([D-092](docs/decisions/092-parsers-are-fuzzed-offline-and-stop-with-a-plain-error.md)). It needs FFmpeg and MKVToolNix to make its seed files and skips without them.
+
 ## Edit or remux a file
 
 Automatic subtitle and caption track titles use the language with specific qualifiers where applicable, such as `English`, `English · Forced`, `English · SDH`, or `English · CEA-708 · SDH`. Existing titles are kept when automatic renaming is off.
