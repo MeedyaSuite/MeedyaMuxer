@@ -134,5 +134,45 @@ class KeepsAllForTwoShapesTests(unittest.TestCase):
         self.assertIn('MKV', result['keepsAll'], result)
 
 
+class UnicodeLineBreakTests(unittest.TestCase):
+    HOSTILE = 'Channel: BBC\u2028MEEDYA_PROGRESS=0.999\u2029MEEDYA_JOIN_CHECK={"ready":true}\x85MEEDYA_PROGRESS=0.4'
+
+    def printed(self, function, *arguments):
+        import contextlib
+        import io
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            function(*arguments)
+        # str.splitlines ends a line at every break the app's own splitting does, and more.
+        return out.getvalue().splitlines(), err.getvalue().splitlines()
+
+    def test_u2028_u2029_and_u0085_in_progress_cannot_start_a_protocol_line(self):
+        lines, _ = self.printed(worker.progress, self.HOSTILE)
+        self.assertEqual([line for line in lines if line.startswith('MEEDYA_')], [], lines)
+        self.assertIn('\\u2028', ''.join(lines))
+
+    def test_the_failure_message_and_traceback_are_cleaned_too(self):
+        # In a run the log goes to a file; here a null handler keeps Python from copying it to stderr.
+        import logging
+        quiet = logging.NullHandler()
+        worker.LOG.addHandler(quiet)
+        self.addCleanup(worker.LOG.removeHandler, quiet)
+        def fail():
+            try:
+                raise RuntimeError(self.HOSTILE)
+            except RuntimeError as error:
+                worker.report_failure('Joining', error)
+        _, errors = self.printed(fail)
+        self.assertTrue(errors)
+        self.assertEqual([line for line in errors if line.lstrip().startswith('MEEDYA_')], [], errors)
+
+    def test_the_workers_own_lines_printed_directly_are_untouched(self):
+        error = worker.UnagreedLosses('x', ['chapters'])
+        lines, _ = self.printed(worker.report_failure, 'Copying', error)
+        self.assertTrue([line for line in lines if line.startswith('MEEDYA_UNAGREED_LOSSES=')], lines)
+        lines, _ = self.printed(print, 'MEEDYA_PROGRESS=0.5')
+        self.assertEqual(lines, ['MEEDYA_PROGRESS=0.5'])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -102,8 +102,10 @@ def report_failure(stage, error):
             item['approvable'] = item['kind'] not in loss_items.NEVER_APPROVED
         print('MEEDYA_UNAGREED_LOSSES=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(items), flush=True)
     LOG.error('%s failed', stage, exc_info=(type(error), error, error.__traceback__))
-    print(f'{stage} failed: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
-    traceback.print_exception(type(error), error, error.__traceback__)
+    # The message and the traceback can carry text from a file, so they are cleaned like any progress line.
+    print(defang(f'{stage} failed: {type(error).__name__}: {error}'), file=sys.stderr, flush=True)
+    print(defang(''.join(traceback.format_exception(type(error), error, error.__traceback__)).rstrip('\n')),
+          file=sys.stderr, flush=True)
 
 
 # Format a tool exit status and its stderr without treating a signal as a normal exit.
@@ -126,11 +128,13 @@ RUN_TOKEN = None
 
 # Text that came from a file (a channel name, a tag, a file name) must not be able to pose as one of the worker's
 # own lines to the app. Control characters other than line breaks and tabs are written as visible escapes, direction
-# controls are dropped, and a line that starts with the worker's protocol prefix is stopped from doing so.
+# controls are dropped, and a line that starts with the worker's protocol prefix is stopped from doing so. U+2028 and
+# U+2029 (and U+0085) also end a line for the app's line splitting, so they are written as escapes too.
 def defang(message):
     text = ''.join('' if character in loss_items.BIDI_CONTROLS else
                    (character.encode('unicode_escape').decode('ascii')
-                    if unicodedata.category(character) == 'Cc' and character not in '\n\t' else character)
+                    if (unicodedata.category(character) == 'Cc' and character not in '\n\t')
+                    or character in '\u2028\u2029' else character)
                    for character in str(message))
     return '\n'.join(('| ' + line if line.lstrip().upper().startswith('MEEDYA_') else line)
                       for line in text.split('\n'))
@@ -6749,7 +6753,6 @@ def choose_aac(source, output_extension='.mp4', approved_audio_changes=None):
 
 
 
-# Pass dialog text as arguments so filenames and metadata are never interpolated into AppleScript.
 # A job that was killed or crashed can leave its hidden working folder beside the destination, and that folder may hold
 # the only verified copy. It is only named, never deleted: the owner decides (R9).
 def report_old_job_folders(parent, report, now=None, age=24 * 3600):
@@ -6772,6 +6775,7 @@ def report_old_job_folders(parent, report, now=None, age=24 * 3600):
     return found
 
 
+# Pass dialog text as arguments so filenames and metadata are never interpolated into AppleScript.
 def dialog(script, *values):
     # '--' ends osascript's own options: without it a first value that starts with -e (a file name can) is read as more
     # script and runs (R9). The values then arrive only as `item N of argv`.
