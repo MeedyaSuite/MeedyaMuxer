@@ -345,6 +345,12 @@ Audio can be saved to the formats below without re-encoding. Only suitable forma
 - **MP3**: a file with exactly one MP3 track
 - **OGG**: Opus, Vorbis and FLAC (some players play only the first track)
 
+### What a copy is checked for
+
+After every copy the app compares the new file with the original. Beyond the tracks and tags it already checked, it now also looks at the picture's field order and chroma position, the start delay of the sound, whether several programmes were mixed into one file, and the messages and setup data inside the video (such as captions and HDR details). If the new file would not hold one of them, the app names it and asks before saving, and you can choose another format or agree to go on without it. In a join, approving the joined file's other details also approves these.
+
+HDR10 details that only the video states inside itself are also written as the file's own, so players and tools that read the file's details see them. A time code track in a QuickTime file is kept: MKV holds it as a tag of the video, and MP4 and MOV hold it as the track again.
+
 ### Other video and audio types
 
 Many other types, such as WebM, MPEG, transport streams, AVI and WMV, can be copied into a container that holds their tracks. Save as MKV first if you want the other options.

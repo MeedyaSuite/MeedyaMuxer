@@ -545,6 +545,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R6.
 - **After:** R5.
 - **Ships alone:** yes.
+- **State (1 December 2026):** built, not reviewed (R6). `src/inventory.py` lists what a track holds that the older checks did not compare: field order (by family, top first or bottom first, because FFmpeg reads Matroska's top-first as `tb` and the same video in MP4 as `tt`), chroma location, the sound's start delay (within 1 ms; not for MP3, whose 1105 is the decoder's own constant), closed captions and film grain flags, programmes (more than one), a track's language and title, file tags and chapters (plain copy), and the SEI messages and parameter sets of H.264 and HEVC (F22). Anything lost is named and goes through `agree_to_losses` (D-032). Reproduced on the parent first: a container-only chroma location (top left) was lost in MP4 and MOV without notice; two programmes were mixed into one file without notice; a plain copy that dropped the SEI messages was passed. Not reproduced: the `fiel` box of interlaced H.264 in MOV (FFprobe reads the field order from the stream, so the field order is kept). Tests: `tests/test_inventory.py`.
 
 **P25: inventory check for joins and audio outputs**
 - **Issues:** #70.
@@ -555,6 +556,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R6.
 - **After:** P24.
 - **Ships alone:** yes.
+- **State (1 December 2026):** built, not reviewed (R6). Joins compare the first clip's video with the output (chroma location, field order, parameter sets) and name what is missing; `acceptDetailLoss` approves such notices as a class, because the join check cannot name them before the join is made (follow-up #176). The join's own sound is not compared with the first clip's: trimmed joins legitimately change its start delay (1024 became 1136 to 2176 samples), and `check_join_sound` checks it. Audio outputs (M4A, MP3, OGG) go through the same check. Not tested: Vorbis (this FFmpeg has no Vorbis encoder), Opus to OGG with a pre-skip other than FFmpeg's own, SEI messages of joins (a cut can remove them with their pictures). Tests: `tests/test_inventory.py`.
 
 **P26: timecode**
 - **Issues:** #77 F3.
@@ -564,6 +566,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R6.
 - **After:** P25.
 - **Ships alone:** yes.
+- **State (1 December 2026):** built, not reviewed (R6). Reproduced first: a MOV with a time code track failed to MKV (FFmpeg status), MP4 (no tag for the track) and MOV (`KeyError`). The track is no longer copied as a track when the video states the same time code as its TIMECODE tag; MKV keeps the tag, and MP4 and MOV get the track again from FFmpeg's muxer. Measured: MOV to MKV, MP4 and MOV and every pair back keeps `01:02:03:04`; a video that states a time code with no track also gets one in MP4 and MOV. Not tested: that an editing program reads the written track, drop-frame time codes, several time code tracks. Tests: `tests/test_timecode.py`.
 
 **P27: HDR10 metadata from the stream, and staging precision**
 - **Issues:** #83 F9, #82 F8.
@@ -573,6 +576,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R6.
 - **After:** P25.
 - **Ships alone:** yes.
+- **State (1 December 2026):** built, not reviewed (R6). F8: the staging check now compares mastering values in steps of 1/50000 on both sides; reproduced on the parent (an HDR conversion of an MKV with mastering metadata failed with "changed video side data"), completes now. F9: for HEVC whose container states no mastering display or content light level but whose first picture does, remux writes them as the container's own: MKV through `mkvpropedit`, MP4 and MOV as `mdcv` and `clli` boxes (`hdr_metadata.set_mp4_hdr_boxes`). Video packets are unchanged. Not done: joins to MKV (made by MKVToolNix, not remux); not tested: Apple's players with the written boxes, HDR10 in H.264, values that change during the clip. Tests: `tests/test_hdr_p27.py`.
 
 **P28: TS and PS plain copy, part 1**
 - **Issues:** #71.
