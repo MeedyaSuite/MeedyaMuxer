@@ -29,6 +29,20 @@ UNKNOWN = {None, '', 'unknown', 'unspecified', 'N/A'}
 # person made, so they are not named (#177: AVI's ISFT, the encoder tag, the page address yt-dlp style tools add).
 MUXER_TAGS = {'software', 'encoder', 'isft', 'encoded_by', 'purl', 'major_brand', 'minor_version',
               'compatible_brands', 'creation_time'}
+# The encoded_by tag is ordinary text that a person may have written (a ripper's name, a credit). It is a muxer's own
+# tag only when its value names software that is known to write it (#195).
+KNOWN_SOFTWARE = ('lavf', 'lavc', 'handbrake', 'x264', 'x265', 'mkvtoolnix', 'libebml', 'libmatroska', 'ffmpeg')
+
+
+def muxer_tag(key, values):
+    """Whether a file tag is a program's note about itself. values is the tag's value or all of its values."""
+    key = key.lower()
+    if key not in MUXER_TAGS:
+        return False
+    if key != 'encoded_by':
+        return True
+    values = [values] if isinstance(values, str) else list(values)
+    return all(any(name in str(value).lower() for name in KNOWN_SOFTWARE) for value in values)
 
 
 def family(order):
@@ -126,7 +140,7 @@ def losses(pairs, before, after, tags=None):
         old_tags, new_tags = tags(before['format']), tags(after['format'])
         named += [f'file tag {key}' for key, value in old_tags.items()
                   if new_tags.get(key) != value and new_tags.get(key.replace(' ', '_')) != value
-                  and key.lower() not in MUXER_TAGS]
+                  and not muxer_tag(key, old_tags[key])]
         if len(before.get('chapters', [])) != len(after.get('chapters', [])):
             named.append('chapters')
     return named + file_losses(before, after)

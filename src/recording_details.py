@@ -18,6 +18,7 @@ import struct
 import subprocess
 import tempfile
 
+import inventory as inventory_rules
 import library_metadata as library
 from damaged_input import plain_damage
 import plain_copy
@@ -172,7 +173,8 @@ def _recording_keys(meta):
     """Keys that say something about the recording, leaving out those about how the file was written."""
     # A keyed copy of the cover names is a leftover of copying that record as an ordinary tag.
     return {key: value for key, value in _keyed(meta).items()
-            if key.lower() not in PACKAGING_TAGS | {'creation_time', '©too', library.COVER_DETAILS_LABEL.lower()}}
+            if (key.lower() not in PACKAGING_TAGS or (key.lower() == 'encoded_by' and not packaging_tag(key.lower(), value)))
+            and key.lower() not in {'creation_time', '©too', library.COVER_DETAILS_LABEL.lower()}}
 
 
 # Keys that name the file's own brand, which a copy must not take from its source.
@@ -495,11 +497,19 @@ def _ffprobe():
     return _find_probe[0]()
 
 
+def packaging_tag(key, values):
+    """A tag a program wrote about the file's own packaging. encoded_by counts only when it names known software, since
+    otherwise it is something a person may have written and is kept or asked about like any other tag (#195)."""
+    if key == 'encoded_by':
+        return inventory_rules.muxer_tag(key, values)
+    return key in PACKAGING_TAGS
+
+
 def _tag_losses(source, output):
     original, held = text_tags(source), text_tags(output)
     everywhere = set().union(*held.values()) if held else set()
     return sorted(key for key, values in original.items()
-                  if key not in PACKAGING_TAGS and not values <= held.get(key, set()) and not values <= everywhere)
+                  if not packaging_tag(key, values) and not values <= held.get(key, set()) and not values <= everywhere)
 
 
 def lost_text_tags(source, output):
@@ -518,7 +528,7 @@ def lost_text_tags(source, output):
 def all_names(source):
     """Every recording detail a file holds, by name."""
     if not applies(source):
-        return sorted(key for key in text_tags(source) if key not in PACKAGING_TAGS)
+        return sorted(key for key, values in text_tags(source).items() if not packaging_tag(key, values))
     return sorted({_timed_name(key) if place == 'timed' else _name(key) for place, key in inventory(source)})
 
 

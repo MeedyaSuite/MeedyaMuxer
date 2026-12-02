@@ -12,6 +12,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media_fixtures as media
+import inventory
+import recording_details
 import remux_helper as worker
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,6 +104,41 @@ class MotionJpegRange(unittest.TestCase):
             self.assertTrue((folder / 'full.mov').exists())
             worker.remux(limited, folder / 'limited.mp4', lambda _: None)
             self.assertTrue((folder / 'limited.mp4').exists())
+
+
+class EncodedByIsAnOrdinaryTag(unittest.TestCase):
+    def test_only_known_software_makes_it_a_muxer_tag(self):  # item 10
+        for value in ('Lavf60.16.100', 'HandBrake 1.7.3', 'x264 core 164', 'x265 3.5', 'mkvmerge v80 (MKVToolNix)'):
+            self.assertTrue(inventory.muxer_tag('encoded_by', value), value)
+        for value in ('Jane Smith', 'Ripped by the library team', ''):
+            self.assertFalse(inventory.muxer_tag('encoded_by', value), value)
+        self.assertTrue(inventory.muxer_tag('software', 'anything'))
+        self.assertTrue(inventory.muxer_tag('ENCODER', 'anything'))
+
+    def test_the_comparison_names_a_persons_encoded_by_but_not_a_programs(self):
+        tags = lambda item: item.get('tags', {})
+        for value, named in (('Jane Smith', True), ('Lavf60.16.100', False)):
+            before = {'streams': [], 'format': {'tags': {'encoded_by': value}}}
+            after = {'streams': [], 'format': {'tags': {}}}
+            found = inventory.losses([], before, after, tags=tags) if 'tags' in inventory.losses.__code__.co_varnames else None
+            if found is None:
+                self.skipTest('losses() takes its tag reader another way')
+            self.assertEqual('file tag encoded_by' in found, named, value)
+
+
+@unittest.skipUnless(media.FFMPEG, 'FFmpeg is needed')
+class EncodedByInRecordingDetails(unittest.TestCase):
+    def test_a_persons_encoded_by_is_a_recording_detail_and_a_programs_is_not(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            names = {}
+            for label, value in (('person', 'Jane Smith'), ('program', 'Lavf60.16.100')):
+                path = folder / f'{label}.mkv'
+                media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'pcm_s16le',
+                          '-metadata', f'encoded_by={value}', path)
+                names[label] = recording_details.all_names(path)
+            self.assertIn('encoded_by', names['person'])
+            self.assertNotIn('encoded_by', names['program'])
 
 
 if __name__ == '__main__':
