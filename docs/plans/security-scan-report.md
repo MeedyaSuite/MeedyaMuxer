@@ -76,3 +76,7 @@ run silently skipped them. The 79 results were all reviewed.
 - `codesign --verify` and `plutil -lint` on a built app: no build was made.
 - The Swift code was type-checked, not run; no app launch. Tools under `tools/` other than `check_decisions_recorded.py` are Swift or the decision check only.
 - `swiftc` warnings were checked with `-typecheck`, not with the `-O` release build.
+
+## Later changes to the same files (#185, same sitting)
+
+The review fixes for #185 touched `src/remux_helper.py` too (a per-clip PCM hole check before a join into MP4 or MOV, and a refusal of MKV chapters stored out of order; tests in `tests/test_review_185.py`; the AAC hole is #186). They are separate commits from the scan fixes above.
