@@ -10884,17 +10884,23 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         primed[index] = max(covered, join_priming(codecs[index]) if several else 0)
     subtitles = {track['index']: track.get('codec_name') for track in tracks if track['codec_type'] == 'subtitle'}
     synced = {index for index, codec in codecs.items() if codec in ('truehd', 'mlp')}
-    if lead or recompress:
-        if choice is None or choice['method'] != method:
-            raise ValueError(f'{source.name}: it is not known where the exact start falls.')
-        planned = plan_exact_start(packets, video_index, start, end, subtitles, choice, primed, led, quicktime,
-                                   first_section, synced)
-        kept, from_time, until = planned['kept'], planned['from_time'], planned['until']
-        shown_from = planned['shown_from']
-    else:
-        kept, from_time, until = plan_clip_trim(packets, video_index, start, end, subtitles, primed, led, quicktime,
-                                                first_section, synced)
-        shown_from = from_time
+    try:
+        if lead or recompress:
+            if choice is None or choice['method'] != method:
+                raise ValueError(f'{source.name}: it is not known where the exact start falls.')
+            planned = plan_exact_start(packets, video_index, start, end, subtitles, choice, primed, led, quicktime,
+                                       first_section, synced)
+            kept, from_time, until = planned['kept'], planned['from_time'], planned['until']
+            shown_from = planned['shown_from']
+        else:
+            kept, from_time, until = plan_clip_trim(packets, video_index, start, end, subtitles, primed, led, quicktime,
+                                                    first_section, synced)
+            shown_from = from_time
+    except ValueError as error:
+        # Say which clip holds the subtitle that is on screen across the cut (R9).
+        if str(error).startswith('A subtitle is on screen across the cut'):
+            raise ValueError(f'{source.name}: {error}') from None
+        raise
     origin = min(p['pts'] for p in packets[video_index])
     hidden = sum(packets[video_index][i]['pts'] < origin + shown_from for i in kept[video_index])
     if lead:
@@ -11948,7 +11954,7 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
                       'summary': reencoded_summary({i for i, found in enumerate(plans) if found}, durations)
                       + f' Needs about {added // 1_000_000} MB for the audio.',
                       'detail': '\n'.join(lines + [
-                          'Loses no further quality.',
+                          pcm_quality_note(plans),
                           'PCM cannot carry Dolby settings such as dialogue level or volume range.'])}
     else:
         differences.extend(line for line in blocked if line not in differences)
@@ -11964,6 +11970,14 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
         differences = options[0]['detail'].split('\n')
     return {'ready': False, 'differences': differences, 'options': options,
             'askSpeakers': speakers_differ(movies)}
+
+
+# 32-bit sound cannot be held by 24-bit PCM, so the note must not say that nothing is lost (R9).
+def pcm_quality_note(plans):
+    if any(int(track.get('bits_per_raw_sample') or 0) > 24 and target.get('codec_name') == 'pcm_s24le'
+           for conversions in plans for track, target in conversions):
+        return 'Reduces 32-bit sound to 24-bit, which is the most this uncompressed format holds here.'
+    return 'Loses no further quality.'
 
 
 def pcm_bytes(track, seconds):
@@ -13944,6 +13958,10 @@ def read_join_inputs(sources):
                 f'Clip {position} ({source.name}) is spatial video with two views (one for each eye). Joining cannot '
                 'carry the second view yet, so the joined file would show one eye only and nothing was joined. To '
                 'keep this clip as it is in another container, remux it to MP4 or MOV.')
+        if any(track['codec_type'] == 'attachment' or track.get('disposition', {}).get('attached_pic')
+               for track in tracks):
+            raise ValueError(f'{source.name} has attached files. Clips with attached files such as fonts '
+                             'cannot be joined yet; remove the attachments or use one clip.')
         if not any(is_motion_video(track) for track in tracks) or any(
                 track['codec_type'] not in {'video', 'audio', 'subtitle'}
                 or track.get('disposition', {}).get('attached_pic') for track in tracks):

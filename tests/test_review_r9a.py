@@ -3,6 +3,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """No window is shown and nothing is launched. HOME and TMPDIR must be scratch folders."""
+from fractions import Fraction
 import json
 from pathlib import Path
 import shutil
@@ -322,3 +323,38 @@ class ForgedLineTests(unittest.TestCase):
         self.assertIn('workerSettings["runToken"] = runToken', app)
         self.assertIn('LossNotice.parseUnagreed(line, token: runToken)', app)
         self.assertIn('static func parseUnagreed(_ line: String, token: String? = nil)', notice)
+
+
+class SubtitleAcrossCutNamesTheClipTests(unittest.TestCase):
+    def test_the_refusal_names_the_clip(self):
+        video = [{'pts': Fraction(n, 25), 'dts': Fraction(n, 25), 'duration': Fraction(1, 25), 'key': n % 10 == 0,
+                  'size': 100} for n in range(60)]
+        subtitle = [{'pts': Fraction(7, 10), 'duration': Fraction(1, 5), 'key': True, 'size': 20}]
+        movie = {'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'h264', 'avg_frame_rate': '25/1'},
+                             {'index': 1, 'codec_type': 'subtitle', 'codec_name': 'subrip'}], 'format': {}}
+        with self.assertRaisesRegex(ValueError, r'^Holiday clip\.mkv: A subtitle is on screen across the cut'):
+            worker.trim_join_clip(Path('Holiday clip.mkv'), movie, Fraction(1), None, Path('/nonexistent'),
+                                  packets={0: video, 1: subtitle})
+
+
+class AttachedFilesRefusalTests(unittest.TestCase):
+    def test_a_clip_with_a_font_gets_a_plain_refusal(self):
+        from unittest.mock import patch
+        movie = {'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'h264'},
+                             {'index': 1, 'codec_type': 'attachment', 'codec_name': 'ttf'}], 'format': {}}
+        with patch.object(worker, 'join_probe', return_value=movie), patch.object(worker, 'picture_edits',
+                                                                                  return_value=None), \
+                patch.object(worker, 'uneven_edits', return_value=[]), patch.object(worker.library, 'refuse_apac'), \
+                patch.object(worker, 'progress'):
+            with self.assertRaisesRegex(ValueError, 'Clips with attached files .* cannot be joined yet; remove the '
+                                                    'attachments or use one clip'):
+                worker.read_join_inputs([Path('Show.mkv')])
+
+
+class PcmQualityNoteTests(unittest.TestCase):
+    def test_32_bit_sound_to_24_bit_pcm_is_not_called_lossless(self):
+        wide = {'bits_per_raw_sample': '32'}
+        target = {'codec_name': 'pcm_s24le'}
+        self.assertEqual(worker.pcm_quality_note([[(wide, target)]]).split(' ')[0], 'Reduces')
+        self.assertEqual(worker.pcm_quality_note([[({'bits_per_raw_sample': '24'}, target)]]), 'Loses no further quality.')
+        self.assertEqual(worker.pcm_quality_note([[({}, target)]]), 'Loses no further quality.')
