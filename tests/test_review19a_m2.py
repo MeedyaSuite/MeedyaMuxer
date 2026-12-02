@@ -2,6 +2,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Generated clips whose file wrapper states a pixel shape that the video itself does not state the same way."""
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,20 @@ class WrapperAndVideoDisagree(unittest.TestCase):
         media.run(media.FFMPEG, *source, '-vf', 'format=yuv420p', '-c:v', 'libx264', cls.folder / 'none.mp4')
         media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', cls.folder / 'none.mp4', '-c', 'copy',
                   '-aspect', '16:9', cls.folder / 'h264-none.mov')
+
+    def test_ntsc_widescreen_in_mkv_is_the_same_shape_in_the_wrapper_and_the_video(self):  # R20 fix 1
+        # mkvmerge stores NTSC 16:9 (720x480) as the display size 853x480: the wrapper says 853:720 and the video
+        # 32:27, the same shape to within 0.04 percent. Valid DVD rips look like this.
+        if not shutil.which('mkvmerge'):
+            self.skipTest('MKVToolNix is needed')
+        source = ('-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=720x480:rate=30000/1001', '-t', '1')
+        for name, aspect in (('w', '16:9'), ('n', '4:3')):
+            media.run(media.FFMPEG, *source, '-vf', 'format=yuv420p', '-aspect', aspect, '-c:v', 'mpeg2video',
+                      self.folder / f'{name}.mpg')
+            media.run('mkvmerge', '-q', '-o', self.folder / f'{name}.mkv', self.folder / f'{name}.mpg')
+        for name in ('w', 'n'):
+            clip = self.folder / f'{name}.mkv'
+            worker.refuse_container_only_shapes([clip], [worker.probe(clip)])
 
     def refusal(self, name, position=1):
         clips = [self.folder / 'in.mp4'] * (position - 1) + [self.folder / name]

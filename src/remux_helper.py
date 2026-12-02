@@ -2731,7 +2731,8 @@ def refuse_container_only_shapes(sources, movies):
         said = picture_shapes.ratio(probed.stdout.decode(errors='replace').strip().split(',')[0])
         inside = said or Fraction(1)
         stated = picture_shapes.ratio(video.get('sample_aspect_ratio')) or Fraction(1)
-        if inside != stated:
+        # A wrapper states a display size in whole pixels (NTSC 16:9 as 853x480), so 853:720 and 32:27 are one shape.
+        if inside != stated and abs(inside - stated) > Fraction(5, 1000) * inside:
             label = f'Clip {number} ({source.name})'
             if said is None:
                 raise ValueError(f'{label} states its picture shape only in its file wrapper ({stated.numerator}:'
