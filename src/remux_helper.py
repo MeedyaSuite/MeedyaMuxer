@@ -901,8 +901,12 @@ def verify_contiguous_audio(path, stream):
     command = (tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
                '-show_frames', '-show_entries', 'frame=best_effort_timestamp_time,nb_samples',
                '-of', 'compact=p=0', str(path))
-    tolerance = Fraction(stream['time_base']) + Fraction(1, 1000000)
+    # Frames are checked against the exact running sample count from the first frame, not against the previous frame's
+    # rounded time: MKVToolNix packs several FLAC frames in one block, and FFmpeg then times them in whole-millisecond
+    # steps with a jump of up to 1.67 ms at the next block (R9). A real hole (tens of milliseconds) is still refused.
+    tolerance = 3 * Fraction(stream['time_base']) + Fraction(1, 1000000)
     rate = int(stream['sample_rate'])
+    origin, counted = None, 0
     with tempfile.TemporaryFile() as errors:
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
             expected = None
@@ -915,9 +919,12 @@ def verify_contiguous_audio(path, stream):
                     if timestamp in (None, 'N/A'):
                         raise ValueError('Apple ALAC staging requires an audio timeline with timestamps.')
                     start = Fraction(timestamp)
-                    if expected is not None and abs(start - expected) > tolerance:
+                    if origin is None:
+                        origin = start
+                    elif abs(start - expected) > tolerance:
                         raise ValueError('Apple ALAC staging would change an audio gap or discontinuity.')
-                    expected = start + Fraction(int(fields['nb_samples']), rate)
+                    counted += int(fields['nb_samples'])
+                    expected = origin + Fraction(counted, rate)
                 if process.wait() or errors.tell() or expected is None:
                     raise ValueError('The audio timeline could not be verified for Apple ALAC staging.')
                 return expected

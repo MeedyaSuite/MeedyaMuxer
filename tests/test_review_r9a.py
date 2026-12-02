@@ -204,3 +204,31 @@ class JoinLanguageTests(unittest.TestCase):
         english, french = ({'codec_type': 'audio', 'codec_name': 'aac', 'channels': 2, 'tags': {'language': code}}
                            for code in ('eng', 'fre'))
         self.assertNotEqual(worker.join_track_signature(english), worker.join_track_signature(french))
+
+
+@unittest.skipUnless(media.FFMPEG and media.has_encoder('libx264') and MKVMERGE, 'needs FFmpeg and MKVToolNix')
+class FlacContinuityTests(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.base)
+
+    def audio_stream(self, path):
+        return next(s for s in worker.probe(path)['streams'] if s['codec_type'] == 'audio')
+
+    def test_flac_blocks_packed_by_mkvtoolnix_are_continuous(self):
+        written = self.base / 'ff.mkv'
+        packed = self.base / 'mm.mkv'
+        media.run(media.FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=4', '-f', 'lavfi',
+                  '-i', 'aevalsrc=0.3*sin(2*PI*440*t):s=48000:d=4:c=stereo', '-c:v', 'libx264', '-c:a', 'flac', written)
+        subprocess.run([MKVMERGE, '-q', '-o', str(packed), str(written)], check=True, capture_output=True)
+        for path in (written, packed):
+            with self.subTest(path=path.name):
+                self.assertGreater(worker.verify_contiguous_audio(path, self.audio_stream(path)), 3.9)
+
+    def test_a_real_hole_in_the_audio_is_still_refused(self):
+        gap = self.base / 'gap.mka'
+        media.run(media.FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                  'aevalsrc=0.3*sin(2*PI*440*t):s=48000:d=4:c=stereo', '-af',
+                  'asetpts=if(gte(N\\,100000)\\,PTS+4800\\,PTS)', '-c:a', 'flac', gap)
+        with self.assertRaises(ValueError):
+            worker.verify_contiguous_audio(gap, self.audio_stream(gap))
