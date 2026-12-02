@@ -15,6 +15,7 @@ import library_metadata as library
 import media_fixtures as media
 import mp4_edits
 import remux_helper as worker
+from test_exact_sections import sections_joined
 
 READY = bool(media.FFMPEG) and media.has_encoder('libx264') and bool(worker.shutil.which('mkvmerge'))
 
@@ -69,6 +70,20 @@ class TriageTests(unittest.TestCase):
         self.assertIn('several separate stretches', str(caught.exception))
         self.assertNotIn('ffmpeg exited', str(caught.exception))
         self.assertFalse(output.exists())
+
+    def decoded_sound(self, path):
+        return media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-i', path, '-map', '0:a:0', '-f', 's16le', '-')
+
+    def test_118_whole_pcm_clips_whose_sound_stops_a_few_milliseconds_early_join_into_mov_and_mp4(self):
+        clips = [media.make_clip(self.folder / f'pcm{n}.mov', media.H264, n, seconds=3, codec='pcm',
+                                 sound_seconds=2.996) for n in range(2)]
+        for extension in ('mov', 'mp4'):
+            with self.subTest(extension=extension):
+                output = self.folder / f'pcm-joined.{extension}'
+                log = sections_joined([(clip, None, None) for clip in clips], output)
+                self.assertIn('Joined and verified 2 clip(s)', log)
+                # Every sample of both clips is there, in order, with nothing added or lost.
+                self.assertEqual(self.decoded_sound(output), b''.join(self.decoded_sound(clip) for clip in clips))
 
 
 if __name__ == '__main__':

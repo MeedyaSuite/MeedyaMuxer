@@ -3389,7 +3389,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if not subtitle_cues_match(source_cues, written_cues):
                     raise RuntimeError(f'Track {original["index"] + 1} changed subtitle text or cue timing.')
                 continue
-            if (extension in QUICKTIME_EXTENSIONS and not codec
+            if (extension in QUICKTIME_EXTENSIONS and not codec and not sound_placed_later
                     and str(original.get('codec_name', '')).startswith('pcm_')):
                 require_continuous_pcm(source, original)
             if is_motion_video(original):
