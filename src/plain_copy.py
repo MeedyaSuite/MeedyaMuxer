@@ -49,6 +49,9 @@ DESCRIBED = {'visual_impaired', 'descriptions'}
 TOLERANCE = Fraction(1, 10)
 
 
+# Disc sound that no output holds as it is. It is reformatted to plain little-endian PCM of the same samples.
+DISC_PCM = {'pcm_bluray', 'pcm_dvd'}
+DISC_PCM_OUTPUTS = {'.mkv', '.mp4', '.mov'}
 # Sound with the same length in every frame. Only these can have their times checked against a frame grid.
 FIXED_FRAME_SOUND = {'ac3', 'eac3', 'mp2', 'dts'}
 # The only messages FFmpeg may print about damage while a transport stream is copied (measured, FFmpeg 9.0.2).
@@ -57,6 +60,21 @@ DAMAGE_MESSAGES = (re.compile(r'Packet corrupt \(stream = (\d+), dts = (-?\d+)\)
                    re.compile(r'corrupt input packet in stream (\d+)$'))
 MESSAGE = re.compile(r'\[(warning|error|fatal|panic)\] (.*)$')
 TRANSPORT_CLOCK = 90000
+
+
+def disc_pcm_codec(stream):
+    """The plain PCM that holds a disc track's samples exactly: 16 bits stay 16, 20 and 24 bits become 24."""
+    return 'pcm_s16le' if stream.get('sample_fmt') in {'s16', 's16p'} else 'pcm_s24le'
+
+
+def is_reformatted(stream, extension):
+    return stream.get('codec_name') in DISC_PCM and extension in DISC_PCM_OUTPUTS
+
+
+def needs_full_workflow(movie):
+    """A transport stream with PGS pictures goes through the full workflow, which handles them (E.1 step 7)."""
+    return is_transport_stream(movie) and any(
+        stream.get('codec_name') == 'hdmv_pgs_subtitle' for stream in movie['streams'])
 
 
 def is_transport_stream(movie):
@@ -137,7 +155,7 @@ def plan(movie, extension):
         if codec == 'wavpack':
             raise RuntimeError('WavPack audio cannot yet be copied with verification.')
         allowed = video if track['codec_type'] == 'video' else audio
-        if allowed is not None and codec not in allowed:
+        if allowed is not None and codec not in allowed and not is_reformatted(track, extension):
             raise RuntimeError(f'{name} cannot hold the {codec.upper()} {track["codec_type"]} track without '
                                're-encoding.')
     subtitles, left_out = [], []
@@ -186,6 +204,8 @@ def command(ffmpeg, source, partial, movie, extension, tolerant=False, repaired=
         arguments.extend(('-map', f'0:{stream["index"]}'))
     arguments.extend(('-c', 'copy', '-map_metadata', '0', '-map_chapters', '0'))
     for position, stream in enumerate(tracks + [stream for stream, _ in subtitles]):
+        if is_reformatted(stream, extension):
+            arguments.extend((f'-c:{position}', disc_pcm_codec(stream)))
         if stream['index'] in repaired:
             arguments.extend((f'-bsf:{position}', 'setts=ts=if(eq(PTS\\,NEXT_PTS)\\,PREV_OUTPTS+PREV_OUTDURATION\\,PTS)'))
     for position, (_, codec) in enumerate(subtitles):
@@ -215,10 +235,12 @@ def verify(before, after, extension, source_digests, output_digests, source_time
     starts = []
     for number, (old, new) in enumerate(zip(tracks, written), 1):
         for field in ('codec_name', 'width', 'height', 'sample_rate', 'channels'):
+            if field == 'codec_name' and is_reformatted(old, extension) and new.get(field) == disc_pcm_codec(old):
+                continue
             if old.get(field) != new.get(field):
                 raise RuntimeError(f'Track {number} changed its {field.replace("_", " ")}.')
         if source_digests.get(old['index']) is None or source_digests[old['index']] != output_digests.get(new['index']):
-            raise RuntimeError(f'Track {number} does not hold the same compressed data.')
+            raise RuntimeError(f'Track {number} does not hold the same ' + ('decoded samples.' if is_reformatted(old, extension) else 'compressed data.'))
         first, last, pieces, untimed = source_times.get(old['index'], (None, None, 0, 0))
         new_first, new_last, new_pieces, new_untimed = output_times.get(new['index'], (None, None, 0, 0))
         if old['codec_type'] == 'video' and pieces != new_pieces:

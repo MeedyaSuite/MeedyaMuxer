@@ -5,7 +5,7 @@
 
 """Local macOS GUI for verified remuxing and audio companions."""
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from fractions import Fraction
@@ -1400,8 +1400,15 @@ def track_digest(path, stream):
     return run(*command).strip()
 
 
-def track_digests(path, tracks):
-    return {stream['index']: track_digest(path, stream) for stream in tracks}
+# Hash a track's decoded samples as 32-bit PCM, for sound that is reformatted rather than copied byte for byte.
+def decoded_digest(path, stream):
+    return run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{stream["index"]}',
+               '-c:a', 'pcm_s32le', '-f', 'hash', '-hash', 'sha256', 'pipe:1').strip()
+
+
+def track_digests(path, tracks, decoded=None):
+    return {stream['index']: decoded_digest(path, stream) if decoded and stream['index'] in decoded
+            else track_digest(path, stream) for stream in tracks}
 
 
 # First and last time, number of pieces and number without a time, for every track.
@@ -1631,6 +1638,11 @@ def copy_plain(source, destination, report, update_progress=None):
                    'when it declares none. Check the speed of the result.')
         partial = Path(stage, f'copy{extension}')
         report('Copying every track without re-encoding…')
+        for track in tracks:
+            if plain_copy.is_reformatted(track, extension):
+                report(f'Track {track["index"] + 1} is disc PCM ({track["codec_name"]}), which {extension[1:].upper()} '
+                       f'cannot hold as it is. Its samples are written as plain {plain_copy.disc_pcm_codec(track)} '
+                       'and checked to decode to the same samples.')
         command = recording_details.with_program_tags(
             plain_copy.command(tool('ffmpeg'), origin, partial, working, extension, tolerant, set(repairs)),
             source, extension)
@@ -1662,10 +1674,13 @@ def copy_plain(source, destination, report, update_progress=None):
         report('Verifying every track…')
         written = probe(partial)
         kept = plain_copy.plan(working, extension)[0]
-        original = track_digests(source, tracks)
+        reformatted = {track['index'] for track in tracks if plain_copy.is_reformatted(track, extension)}
+        original = track_digests(source, tracks, reformatted)
         # The digests of a raw source are compared with the output directly, so the timing step is checked too.
         digests = {new['index']: original[old['index']] for old, new in zip(tracks, kept)} if origin != source else original
-        plain_copy.verify(working, written, extension, digests, track_digests(partial, plain_copy.media_tracks(written)),
+        decoded = {new['index'] for old, new in zip(kept, plain_copy.media_tracks(written)) if old['index'] in reformatted}
+        plain_copy.verify(working, written, extension, digests,
+                          track_digests(partial, plain_copy.media_tracks(written), decoded),
                           track_times(origin, generate=True), track_times(partial))
         check_timing_repairs(partial, list(zip(kept, plain_copy.media_tracks(written))), repairs)
         # A raw source is read through the timed file made above, which is what the copy came from.
@@ -7655,7 +7670,9 @@ def plain_inspection(movie, path):
 
 # Report supported options and blockers before the user adds a file to the queue.
 def queue_inspection(movie, path=None):
-    if path is not None and Path(path).suffix.lower() in plain_copy.OTHER_INPUTS:
+    # A transport stream with PGS pictures has the full options: the job copies it to a staged MKV first (P29).
+    if (path is not None and Path(path).suffix.lower() in plain_copy.OTHER_INPUTS
+            and not plain_copy.needs_full_workflow(movie)):
         return plain_inspection(movie, path)
     streams = movie['streams']
     capabilities = {'subtitle' if stream.get('codec_tag_string') in {'c608', 'c708'}
@@ -7891,6 +7908,7 @@ def run_native_job(job, batch=False):
         print('MEEDYA_STATISTICS=' + json.dumps({'phase': phase, 'fields': fields or {}}), flush=True)
 
     stage_name = 'Preparing the remux job'
+    conversion = ExitStack()
     try:
         source = Path(job['source']).absolute()
         destination = Path(job['destination']).resolve()
@@ -7907,6 +7925,7 @@ def run_native_job(job, batch=False):
         stage_name = 'Inspecting the input and checking compatibility'
         statistics(stage_name)
         movie = probe(source)
+        original = source
         overwrite = bool(job.get('overwrite') and source.suffix.lower() == extension
                          and same_container(movie, extension))
         if overwrite and not can_replace_source(source):
@@ -7932,6 +7951,18 @@ def run_native_job(job, batch=False):
                                   lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)))
             print('MEEDYA_PROGRESS=1.000', flush=True)
             return
+        if extension != '.webm' and plain_copy.needs_full_workflow(movie):
+            # The full workflow reads MKV, MP4 and MOV. A transport stream with PGS pictures is first copied, checked,
+            # into a staged MKV with its own name, which then goes through the whole workflow (E.1 step 7, P29).
+            stage_name = 'Copying the transport stream into a staged MKV'
+            statistics(stage_name)
+            progress('This transport stream has PGS pictures, so it goes through the full workflow. It is first '
+                     'copied without re-encoding into a temporary MKV, and the copy is verified.')
+            staged = Path(conversion.enter_context(job_control.staging('.meedya-ts-', destination.parent)),
+                          f'{source.stem}.mkv')
+            progress(copy_plain(source, staged, progress))
+            source, movie = staged, probe(staged)
+            stage_name = 'Inspecting the input and checking compatibility'
         if extension in QUICKTIME_EXTENSIONS and needs_whole_copy(source, movie):
             stage_name = 'Copying with macOS'
             statistics(stage_name)
@@ -8200,9 +8231,9 @@ def run_native_job(job, batch=False):
                 progress(message)
             if trash_after_export:
                 try:
-                    if not destination.is_file() or destination.samefile(source):
+                    if not destination.is_file() or destination.samefile(original):
                         raise RuntimeError('The verified export is no longer available as a separate file.')
-                    trashed = trash_original(source, revision)
+                    trashed = trash_original(original, revision)
                     progress(f'Moved the original to Trash: {trashed}')
                 except (OSError, RuntimeError) as error:
                     LOG.warning('The output was published, but moving the source to Trash failed.', exc_info=True)
@@ -8212,6 +8243,7 @@ def run_native_job(job, batch=False):
         report_failure(stage_name, error)
         raise SystemExit(1)
     finally:
+        conversion.close()
         close_run_log(handler)
 
 

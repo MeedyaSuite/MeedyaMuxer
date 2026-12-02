@@ -357,6 +357,8 @@ Many other types, such as WebM, MPEG, transport streams, AVI and WMV, can be cop
 
 A damaged transport stream recording is copied exactly as it was received, and the log names the times where it is damaged. Nothing is removed or repaired. DVD and HD DVD style program streams (MPG, VOB and EVO) sometimes give two frames of sound the same time, which MP4 and MOV cannot hold. The app corrects only those times, and only when they clearly fall on the regular frame spacing. The sound data itself is never changed, and the log says when this was done.
 
+Blu-ray and DVD disc sound (LPCM) cannot be held as it is by MKV, MP4 or MOV. It is written as plain PCM with the same samples, 16 bits stay 16 bits and 20 or 24 bits become 24 bits, and the app checks that the new sound decodes to exactly the same samples before saving. WebM does not take it. A transport stream with PGS picture subtitles gets the full options: it is first copied into a temporary MKV, which is checked and removed afterwards, and that file then goes through the full Remux workflow, so MP4 and MOV get the subtitles as sidecar files. One difference remains: MKV does not record the layout of PCM channels, so a player may place the six channels of 5.1 disc sound differently.
+
 ### Names and track flags
 
 When copying other file types, the app writes the channel name of a TV recording and each track's flags (such as audio description) into the new file. If something cannot be written in the chosen format, the app names it and asks before saving without it.

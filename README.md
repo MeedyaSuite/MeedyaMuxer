@@ -369,7 +369,7 @@ Rotation and mirroring settings are kept through remuxing and joining into MKV, 
 
 ## Writing details back
 
-Where FFmpeg drops something a format can hold, the worker writes it back and checks it: a transport stream's channel name and provider, track flags (audio description in MOV and M4A as a track characteristic), and no added default flag in MKV ([#70](https://github.com/MeedyaSuite/MacRemuxHelper/issues/70)). A damaged transport stream is copied as received with its damaged times named, and duplicate sound times in MPG, VOB and EVO files are corrected when they provably lie on the frame grid ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)).
+Where FFmpeg drops something a format can hold, the worker writes it back and checks it: a transport stream's channel name and provider, track flags (audio description in MOV and M4A as a track characteristic), and no added default flag in MKV ([#70](https://github.com/MeedyaSuite/MacRemuxHelper/issues/70)). A damaged transport stream is copied as received with its damaged times named, and duplicate sound times in MPG, VOB and EVO files are corrected when they provably lie on the frame grid ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Blu-ray and DVD PCM is written as plain PCM and checked sample for sample, and a transport stream with PGS subtitles goes through the full workflow.
 
 ## Recording details
 

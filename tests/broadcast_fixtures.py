@@ -48,11 +48,31 @@ def make_damaged(clean, path):
     Path(path).write_bytes(b''.join(kept))
 
 
-def make_disc(path, seconds=4):
-    """A 192-byte-packet Blu-ray style file: H.264, Blu-ray PCM and AC-3."""
-    ffmpeg(*picture(seconds), *tone(440, seconds), *tone(880, seconds), '-map', '0', '-map', '1', '-map', '2',
-           '-c:v', 'libx264', '-c:a:0', 'pcm_bluray', '-c:a:1', 'ac3', '-f', 'mpegts', '-mpegts_m2ts_mode', '1',
+def make_disc(path, seconds=4, bits=24):
+    """A 192-byte-packet Blu-ray style file: H.264, 5.1 Blu-ray PCM of 16 or 24 bits, and 5.1 AC-3."""
+    layout = '5.1'
+    inputs = [arg for number in range(6) for arg in tone(300 + 100 * number, seconds)]
+    fmt = 's16' if bits == 16 else 's32'
+    ffmpeg(*picture(seconds), *inputs, '-filter_complex',
+           f'[1][2][3][4][5][6]amerge=inputs=6,aformat=sample_fmts={fmt}:channel_layouts={layout},asplit[a][b]',
+           '-map', '0', '-map', '[a]', '-map', '[b]', '-c:v', 'libx264', '-c:a:0', 'pcm_bluray', '-c:a:1', 'ac3',
+           '-f', 'mpegts', '-mpegts_m2ts_mode', '1', str(path))
+
+
+def make_dvd_pcm(path, seconds=2):
+    """A DVD style program stream with MPEG-2 video and 16-bit DVD PCM."""
+    ffmpeg(*picture(seconds), *tone(440, seconds), '-c:v', 'mpeg2video', '-c:a', 'pcm_dvd', '-ac', '2', '-f', 'vob',
            str(path))
+
+
+def make_pgs_transport(path, seconds=3):
+    """An M2TS file with H.264, AC-3 and a small PGS subtitle track (two pictures)."""
+    import matroska_fixtures
+    sup = Path(path).with_suffix('.sup')
+    matroska_fixtures.pgs_stream(sup)
+    ffmpeg(*picture(seconds), *tone(440, seconds), '-i', str(sup), '-map', '0', '-map', '1', '-map', '2',
+           '-c:v', 'libx264', '-c:a', 'ac3', '-c:s', 'copy', '-f', 'mpegts', '-mpegts_m2ts_mode', '1', str(path))
+    sup.unlink()
 
 
 def stamp(prefix, value):

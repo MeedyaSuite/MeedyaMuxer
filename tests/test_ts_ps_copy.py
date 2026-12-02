@@ -3,12 +3,14 @@
 
 """Real FFmpeg runs on generated files. No real broadcast or disc recording is used."""
 from fractions import Fraction
+import io
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -137,6 +139,136 @@ class GeneratedCopyTests(unittest.TestCase):
         out, _, _ = self.copy('prog.vob', '.mp4')
         written = worker.track_digests(out, plain_copy.media_tracks(worker.probe(out)))
         self.assertEqual(list(source.values()), list(written.values()))
+
+
+@unittest.skipUnless(FFMPEG, 'FFmpeg is not installed')
+class DiscSoundTests(unittest.TestCase):
+    """P29: Blu-ray and DVD PCM is reformatted, and the decoded samples are compared."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.holder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.holder.name)
+        fixtures.make_disc(cls.folder / 'disc.m2ts')
+        fixtures.make_disc(cls.folder / 'disc16.m2ts', bits=16)
+        fixtures.make_dvd_pcm(cls.folder / 'dvd.vob')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.holder.cleanup()
+
+    def samples(self, path, stream):
+        return subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{stream}', '-c:a',
+                               'pcm_s32le', '-f', 'hash', '-hash', 'sha256', '-'], capture_output=True,
+                              text=True).stdout.strip()
+
+    def copy(self, name, extension, lines=None):
+        out = Path(tempfile.mkdtemp(dir=self.folder)) / f'{Path(name).stem}{extension}'
+        message = worker.copy_plain(self.folder / name, out, (lines if lines is not None else []).append)
+        return out, message
+
+    def test_every_output_holds_the_same_decoded_samples(self):
+        for name, codec in (('disc.m2ts', 'pcm_s24le'), ('disc16.m2ts', 'pcm_s16le'), ('dvd.vob', 'pcm_s16le')):
+            for extension in ('.mkv', '.mp4', '.mov'):
+                with self.subTest(name=name, extension=extension):
+                    lines = []
+                    out, message = self.copy(name, extension, lines)
+                    self.assertIn('Saved and verified', message)
+                    self.assertTrue(any('plain ' + codec in line for line in lines), lines)
+                    written = worker.probe(out)
+                    audio = [stream for stream in written['streams'] if stream['codec_type'] == 'audio']
+                    self.assertEqual(audio[0]['codec_name'], codec)
+                    # The sound is also compared here, apart from the app's own check.
+                    self.assertEqual(self.samples(self.folder / name, 1), self.samples(out, audio[0]['index']))
+
+    def test_the_other_sound_of_a_disc_file_is_still_copied_byte_for_byte(self):
+        out, _ = self.copy('disc.m2ts', '.mp4')
+        tracks = [stream for stream in worker.probe(out)['streams'] if stream['codec_type'] == 'audio']
+        self.assertEqual([stream['codec_name'] for stream in tracks], ['pcm_s24le', 'ac3'])
+        source = worker.probe(self.folder / 'disc.m2ts')['streams'][2]
+        self.assertEqual(worker.track_digest(self.folder / 'disc.m2ts', source), worker.track_digest(out, tracks[1]))
+
+    def test_changed_samples_are_caught(self):
+        original = worker.decoded_digest
+
+        def tampered(path, stream):
+            digest = original(path, stream)
+            return digest if str(path).endswith('.m2ts') else 'changed' + digest
+
+        with unittest.mock.patch.object(worker, 'decoded_digest', tampered):
+            with self.assertRaises(RuntimeError) as caught:
+                self.copy('disc.m2ts', '.mkv')
+        self.assertIn('decoded samples', str(caught.exception))
+
+    def test_webm_still_refuses_disc_pcm(self):
+        with self.assertRaises(RuntimeError):
+            plain_copy.plan(worker.probe(self.folder / 'disc.m2ts'), '.webm')
+
+    def test_apple_decodes_the_reformatted_sound_in_mp4_and_mov(self):
+        import apple_check
+        if not apple_check.SWIFTC:
+            self.skipTest('swiftc is not installed')
+        for extension in ('.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                out, _ = self.copy('disc.m2ts', extension)
+                _, sound = apple_check.decode(out, rate=48000, track=0)
+                # Four seconds at 48000, plus what Apple's reader pads.
+                self.assertGreater(len(sound), 4 * 48000 * 0.9)
+
+
+@unittest.skipUnless(FFMPEG, 'FFmpeg is not installed')
+class PictureSubtitleTests(unittest.TestCase):
+    """P29: a transport stream with PGS pictures goes through the full workflow."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.holder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.holder.name)
+        fixtures.make_pgs_transport(cls.folder / 'pgs.m2ts')
+        fixtures.make_transport(cls.folder / 'plain.ts')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.holder.cleanup()
+
+    def run_job(self, name, extension, **options):
+        out = Path(tempfile.mkdtemp(dir=self.folder)) / f'{Path(name).stem}{extension}'
+        job = {'source': str(self.folder / name), 'destination': str(out), 'subtitles': True, 'aac': False,
+               'audio_changes': False, 'titles': [], **options}
+        with unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as printed, \
+                unittest.mock.patch.object(worker, 'check_dependencies', return_value=True):
+            worker.run_native_job(job, batch=True)
+        return out, printed.getvalue()
+
+    def test_inspection_offers_the_full_options_only_for_a_transport_stream_with_pgs(self):
+        pgs = worker.queue_inspection(worker.probe(self.folder / 'pgs.m2ts'), self.folder / 'pgs.m2ts')
+        plain = worker.queue_inspection(worker.probe(self.folder / 'plain.ts'), self.folder / 'plain.ts')
+        self.assertFalse(pgs.get('plainFormats'))
+        self.assertTrue(plain.get('plainFormats'))
+
+    def test_mkv_keeps_the_pgs_track_and_the_source_is_untouched(self):
+        before = (self.folder / 'pgs.m2ts').read_bytes()
+        out, printed = self.run_job('pgs.m2ts', '.mkv')
+        codecs = [stream['codec_name'] for stream in worker.probe(out)['streams']]
+        self.assertEqual(codecs, ['h264', 'ac3', 'hdmv_pgs_subtitle'])
+        self.assertIn('goes through the full workflow', printed)
+        self.assertEqual((self.folder / 'pgs.m2ts').read_bytes(), before)
+        self.assertFalse([path for path in out.parent.iterdir() if path != out], list(out.parent.iterdir()))
+
+    def test_mp4_and_mov_get_the_picture_subtitles_as_sidecars(self):
+        for extension in ('.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                out, _ = self.run_job('pgs.m2ts', extension)
+                codecs = [stream['codec_name'] for stream in worker.probe(out)['streams']]
+                self.assertNotIn('hdmv_pgs_subtitle', codecs)
+                sidecars = out.with_name(out.name + '.subtitles')
+                self.assertTrue(sidecars.is_dir(), list(out.parent.iterdir()))
+                self.assertTrue(list(sidecars.glob('*.sup')), list(sidecars.iterdir()))
+
+    def test_a_plain_transport_stream_still_takes_the_plain_copy(self):
+        out, printed = self.run_job('plain.ts', '.mp4')
+        self.assertIn('This is a plain copy', printed)
+        self.assertTrue(out.exists())
 
 
 if __name__ == '__main__':
