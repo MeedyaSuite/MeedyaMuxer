@@ -216,6 +216,11 @@ def sample_table(stbl):
 STREAM_FORMS = {'mpeg2video': ('mpeg2video', 'mpegvideo'), 'h264': ('h264', 'h264'), 'hevc': ('hevc', 'hevc')}
 
 
+OPEN_GOP_HINT = ('This is usual for H.264 whose key pictures lean on the pictures before them (open GOP), which cannot '
+                 'be given a description of their own; save the clips as MKV, or make them again with closed groups of '
+                 'pictures.')
+
+
 def lift_entry(ffmpeg, ffprobe, source, stream, codec, extension, run, work):
     """The sample description FFmpeg writes for the first key picture of a run, read from the source itself, which is
     where the setup data of each shape is (an MP4 keeps it outside the pictures)."""
@@ -234,7 +239,7 @@ def lift_entry(ffmpeg, ffprobe, source, stream, codec, extension, run, work):
                   if frame.get('pkt_pos', 'N/A') != 'N/A'
                   and (frame['width'], frame['height'], ratio(frame.get('sample_aspect_ratio'))) == run['shape']), None)
     if where is None:
-        raise RuntimeError('The first picture of a new shape could not be found in the source.')
+        raise RuntimeError('The first picture of a new shape could not be found in the source. ' + OPEN_GOP_HINT)
     stream_file = Path(work, 'picture.' + reader)
     stream_file.write_bytes(window.read_bytes()[where:])
     target = Path(work, 'lifted' + extension)
@@ -247,7 +252,8 @@ def lift_entry(ffmpeg, ffprobe, source, stream, codec, extension, run, work):
     window.unlink()
     stream_file.unlink()
     if made.returncode or not target.is_file():
-        raise RuntimeError('The setup data of a new picture shape could not be read: ' + made.stderr.strip()[-200:])
+        raise RuntimeError('The setup data of a new picture shape could not be read. ' + (OPEN_GOP_HINT if codec == 'h264' else '')
+                           + 'FFmpeg said: ' + made.stderr.strip()[-200:])
     with open(target, 'rb') as file:
         _, _, movie = library.mp4_movie_index(file)
     _, track = _track_of(movie, 0)
