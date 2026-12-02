@@ -899,3 +899,5 @@ P37, television recordings in Joining, Metadata (read only) and the trim player 
 P38, joining across picture shapes into MP4 and MOV (D-089) and FLAC from NUT to MP4 ([#86](https://github.com/MeedyaSuite/MacRemuxHelper/issues/86)). Built 2 December 2026, not reviewed. Next: R8 review of P36 to P38, then P39 onward.
 
 P29, disc sound and PGS in transport streams ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Built 2 December 2026, not reviewed: Blu-ray and DVD PCM is reformatted with a decoded-sample check; transport streams with PGS go through the full workflow by way of a verified staged MKV.
+
+R13 fixes ([#183](https://github.com/MeedyaSuite/MacRemuxHelper/issues/183)) and the triage of the open fault issues ([triage-fixes.md](plans/triage-fixes.md)). Built 2 December 2026, not reviewed: joins across picture shapes check each part against its clip, take only same-size aspect changes and ask before dropping recording details; television recordings that change shape are refused for MP4 and MOV joins; the raw-packet sidecar resyncs and reports skipped bytes; and the fixes #118, #127 (D-090), #139, #164, #165 and #175.

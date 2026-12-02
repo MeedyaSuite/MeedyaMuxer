@@ -380,6 +380,8 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 
 ### Block E: other known faults
 
+**Triage of the open fault issues (2 December 2026, built, not reviewed):** every open fault issue in the list was checked against the branch; the table of outcomes is in [triage-fixes.md](triage-fixes.md). Seven fixes were made (#118, #127, #139 wording, #164 audio export, #165 PCM layout, #175 two cases) and the review of #183 was fixed (S1 to S4 and minors).
+
 **DS1: Opus diagnosis sessions** (read-only; they may run alongside Block B or C). The answers are written into this file as short designs, committed between packages.
 - **(a) #48:** carrying or converting `mov_text` in joins. Decide whether it is carried or converted, and what styling survives each way (D-044).
 - **(b) #72 item 1:** a trimmed open-GOP HEVC section shows one picture early in FFmpeg-based players.
