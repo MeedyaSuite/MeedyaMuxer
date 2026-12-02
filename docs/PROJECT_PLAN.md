@@ -867,3 +867,11 @@ Bundle B4. HDR10 details found only inside the video are written as the file's o
 ## Joins across picture shapes (#191, D-101, 2 December 2026)
 
 Bundle B6. Gate run first on generated 720 by 576 H.264 and HEVC clips with AAC (pixel shapes 16:15 and 64:45) into MP4: every video and sound packet identical to its source, each section in its own shape in Apple's reader, every picture decoded, the join's sound checks passed. So clips that differ only in picture shape now go through the ordinary join, with one sample description for each section whose shape differs from the section before; the transport-stream route is gone from joins (it stays for television recordings that change shape inside one recording). Trims, chapters, subtitles, PCM in MOV, HEVC and frame-rate differences (25 and 29.97) were tested; the 5.3 ms sound drift per join is gone (measured 0 ms to the sample). MKV, other sizes and turned clips stay refused. Also: MP2 sound into MP4 is refused at the start (#203, D-099); clips that differ only in setup data are not a shape change (#204, D-100); HDR10 details of tagged and untagged clips are compared as they count and refused before any work (#206). Not yet reviewed. Needs the owner: real recordings and the app's windows (#196).
+
+## Auro-3D, picture-shape signals and review R18 (2 December 2026)
+
+Auro-3D detection: built and re-tested on synthetic sound (2 December 2026); real material still unverified, because the owner's sample could not be read from its cloud drive. See #38. The listing now has a 60 second limit (#210) and Blu-ray LPCM and any DTS-HD MA profile count as lossless sources (#161).
+
+Picture shape and active-format signals (AFD and similar) must be retained, and written back after a conversion that drops them (D-105, #213). Which paths already keep them is not yet known; an analysis is under way.
+
+Review R18 of the shape joins (#191, D-104): clips of one shape with different setup data are refused, a shape join's file must decode every picture, and HEVC re-compressed starts are not used in shape joins. Not yet reviewed.

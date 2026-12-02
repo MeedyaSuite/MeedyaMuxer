@@ -29,7 +29,7 @@ This is a pre-release build (version 0.19.6, build 64); the next release will be
 - **Data a copy cannot hold.** Teletext, ad markers and similar data tracks of a television recording are saved in a transport stream file beside the new file, named like it and ending in "- data" (the data sidecar). Players do not play that file. You can switch this off in Settings.
 - **Picture shapes.** MP4 and MOV keep every change of picture shape. In MKV, **Settings** chooses which shape the file states.
 - **In some video that stores pictures out of order**, such as HEVC from many cameras, a section that starts partway through a clip can show one picture two places early in FFmpeg-based players such as VLC at the join. Apple's players are right. Nothing is lost.
-- **Not tested.** Use by a person, QuickTime Player, VLC, IINA, televisions, real recordings of any kind, very large files and the real Keychain prompts. Auro-3D detection is untried on real Auro-3D material.
+- **Not tested.** Use by a person, QuickTime Player, VLC, IINA, televisions, real recordings of any kind, very large files and the real Keychain prompts. Auro-3D detection is untried on real Auro-3D material (one real sample could not be read from its cloud drive, 2 December 2026).
 
 ### Words used in this guide
 
@@ -221,6 +221,7 @@ Auro-3D hides extra height speakers inside ordinary lossless sound. Re-encoding 
 - It reads short parts of the track: a short file from start to end, a longer one in a few places. A track counts as detected only when several Auro-3D data blocks pass their checksum. A track with Auro-3D data only in places that were not read would be missed.
 - A detected track is protected without any action, and the line under the clip says **detected**. It cannot be switched off.
 - **Not checked** means the app has no answer for the track: for example any error while decoding it, less sound than the file says it holds, sound that decodes only as a lossy version (as DTS-HD MA can), the time limit being reached, or silence in every part read. It does not mean the track is not Auro-3D.
+- **Files on cloud drives.** Some cloud drives that appear in Finder (under Locations) must download a whole file before any app can read part of it. A large film can then take minutes before the app can examine it, and the drive may give up first. The Auro-3D check then says **not checked**, and the track is protected while the setting is on. Copy the file to this Mac, or have the drive keep it downloaded, before adding it.
 - A track that is not checked is protected while **Protect tracks that can't be checked** is on (see Remuxing). With it off, such a track is protected only if its name says Auro-3D or you choose it. Right-click the clip and choose **Check for Auro-3D Again** to retry.
 - When clips differ, a conversion that would change a protected track is not offered. If no conversion is left, the app says the clips cannot be joined, and the Run Log names the track, says why and says what you can do: choose **Convert to PCM** where it keeps the track's channels, join clips whose sound already matches, or, for a track that could not be checked, switch the setting off.
 - The join treats no track as less protected than the list or the comparison showed, even if its own check finds nothing or runs out of time.
