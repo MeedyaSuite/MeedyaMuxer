@@ -157,5 +157,17 @@ class TemporaryCopyNumbering(unittest.TestCase):
         self.assertIsNone(worker.staged_numbering_note(original, {'streams': [self.track(0, 'video')]}))
 
 
+class ProgramStreamTimingWording(unittest.TestCase):
+    def test_a_frame_with_no_time_is_not_called_a_shared_time(self):  # item 12
+        said = []
+        movie = {'format': {'format_name': 'mpeg'}}
+        track = {'index': 1, 'codec_type': 'audio', 'codec_name': 'ac3'}
+        with patch.object(worker, 'packet_clock', return_value={1: [(None, 1), (5, 1)]}):
+            self.assertEqual(worker.plan_timing_repairs(Path('x.vob'), movie, [track], said.append), {})
+        self.assertEqual(len(said), 1)
+        self.assertIn('has a frame with no time of its own', said[0])
+        self.assertNotIn('share a time', said[0])
+
+
 if __name__ == '__main__':
     unittest.main()

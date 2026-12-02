@@ -1936,8 +1936,12 @@ def plan_timing_repairs(source, before, tracks, report):
         try:
             predicted = plain_copy.timing_repair(clock[track['index']])
         except ValueError as problem:
-            report(f'Sound track {track["index"] + 1} has frames that share a time, and that could not be proved '
-                   f'to be a slip in the file ({problem}). Its times are copied as they are.')
+            if str(problem) == 'a frame has no time':
+                report(f'Sound track {track["index"] + 1} has a frame with no time of its own, so its times could not be '
+                       'checked against the frame grid. Its times are copied as they are.')
+            else:
+                report(f'Sound track {track["index"] + 1} has frames that share a time, and that could not be proved '
+                       f'to be a slip in the file ({problem}). Its times are copied as they are.')
             continue
         if predicted:
             repairs[track['index']] = predicted
