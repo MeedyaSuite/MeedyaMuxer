@@ -253,7 +253,8 @@ def hevc_configuration_without_completeness(data):
                 return None
             size = int.from_bytes(data[offset:offset + 2], 'big')
             offset += 2 + size
-    return bytes(result) if offset == len(data) else None
+    # Bytes after the last list are kept as they are, so two copies of the same setup data still compare equal (#195).
+    return bytes(result) if offset <= len(data) else None
 
 
 def normalized_hevc_configuration(data):

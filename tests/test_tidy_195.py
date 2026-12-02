@@ -68,5 +68,19 @@ class AppleCopyKeepsTheChapterLink(unittest.TestCase):
             self.assertEqual(output.read_bytes().count(b'chap'), 1, 'the copied sound must point to the chapter list')
 
 
+class HevcSetupWithTrailingBytes(unittest.TestCase):
+    def data(self, mark):
+        parameter = b'abc'
+        return (bytes([1]) + bytes(21) + bytes([1]) + bytes([mark | 32]) + b'\x00\x01' + len(parameter).to_bytes(2, 'big')
+                + parameter)
+
+    def test_trailing_bytes_are_compared_as_they_are_and_the_mark_is_still_cleared(self):  # item 7
+        from video_preservation import hevc_configuration_without_completeness as cleared
+        marked, plain = self.data(0x80) + b'\x07\x08', self.data(0) + b'\x07\x08'
+        self.assertEqual(cleared(marked), plain)
+        self.assertNotEqual(cleared(marked), cleared(self.data(0x80) + b'\x07\x09'))
+        self.assertIsNone(cleared(self.data(0)[:-1]))
+
+
 if __name__ == '__main__':
     unittest.main()
