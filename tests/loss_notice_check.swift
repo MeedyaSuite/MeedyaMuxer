@@ -125,6 +125,18 @@ struct LossNoticeCheck {
         expect(LossNotice.ids([cosmetic, cosmetic, lost]) == ["name", "reel"], "ids once each")
         expect(!item("units", .unrecoverable, kind: "video-units").canBeAgreed && cosmetic.canBeAgreed, "never agreeable kinds")
 
+        // The worker marks a loss it will never accept an agreement to; the app never offers to agree to it (#220 S1).
+        let refused = (try? JSONDecoder().decode(LossItem.self, from: Data(
+            "{\"id\":\"video track 1: 2 parameter set(s) inside the video\",\"kind\":\"video-units\",\"approvable\":false}".utf8)))
+        expect(refused != nil && !refused!.canBeAgreed, "a refusal marked approvable false cannot be agreed")
+        var refusedItem = cosmetic
+        refusedItem.approvable = false
+        expect(!refusedItem.canBeAgreed, "approvable false alone is enough")
+        let kept = LossNotice.jobAdding([refusedItem, playback], to: ["--job", "{\"accept_metadata_loss\":[]}"])
+        let keptJob = (try? JSONSerialization.jsonObject(with: Data((kept?[1] ?? "").utf8))) as? [String: Any]
+        let keptIds = keptJob?["accept_metadata_loss"] as? [String]
+        expect(keptIds == ["chroma"], "a refusal is never added to a job's approval")
+
         // Adding agreed details to a saved job: the ids once, the items once, everything else untouched.
         let base = "{\"source\":\"/a.mkv\",\"accept_metadata_loss\":[\"name\"],\"accept_losses\":[],\"aac\":true}"
         let changed = LossNotice.jobAdding([cosmetic, playback], to: ["--job", base])

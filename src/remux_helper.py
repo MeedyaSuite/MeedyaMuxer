@@ -95,8 +95,12 @@ def close_run_log(handler):
 def report_failure(stage, error):
     if isinstance(error, UnagreedLosses):
         # The app reads this line and offers the details to the user, who can then run the job again (D-113).
-        print('MEEDYA_UNAGREED_LOSSES=' + json.dumps(loss_items.items_from_phrases(
-            error.names, detail_approval.get('movie'), detail_approval.get('container') or '')), flush=True)
+        items = loss_items.items_from_phrases(error.names, detail_approval.get('movie'),
+                                              detail_approval.get('container') or '')
+        # A loss of the video's own messages or setup data can never be agreed to; the app must not offer to (#220 S1).
+        for item in items:
+            item['approvable'] = item['kind'] not in loss_items.NEVER_APPROVED
+        print('MEEDYA_UNAGREED_LOSSES=' + json.dumps(items), flush=True)
     LOG.error('%s failed', stage, exc_info=(type(error), error, error.__traceback__))
     print(f'{stage} failed: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
     traceback.print_exception(type(error), error, error.__traceback__)
@@ -1211,11 +1215,13 @@ def agree_to_losses(lost, report, advice, inventory=False):
     accepted = detail_approval['accepted']
     forecast = detail_approval.get('predicted')
     # The video's own messages and setup data are named only by their full phrase, which no list the app builds holds.
+    # The never-approved test comes first: two of these phrases have no bracket at their end, so their id is the whole
+    # phrase, and an id matched before the test would approve them (#220 S1).
     unapproved = [name for name in lost
-                  if not (name in accepted
-                          or not loss_items.never_approved(name)
-                          and (predicted_name(name) in accepted
-                               or inventory and forecast is not None and predicted_name(name) in forecast))]
+                  if loss_items.never_approved(name)
+                  or not (name in accepted
+                          or predicted_name(name) in accepted
+                          or inventory and forecast is not None and predicted_name(name) in forecast)]
     if unapproved and not (detail_approval['confirm'] and detail_approval['confirm'](unapproved)):
         shown = forecast is not None or detail_approval.get('shown')
         extra = ' These were not among the details you agreed to leave out.' if shown else ''

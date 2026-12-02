@@ -55,15 +55,17 @@ struct LossItem: Codable, Identifiable, Equatable {
     var effect = ""
     var severity = LossSeverity.playback
     var text = ""
+    /// False for a loss the worker will never accept an agreement to (the video's own setup data). Absent means true.
+    var approvable = true
 
     /// The same id can belong to two clips of a join, so the file is part of what tells rows apart.
     var id: String { file + "\u{1F}" + itemID }
 
     /// Losses of the video's own messages or setup data stop a job whatever has been agreed.
-    var canBeAgreed: Bool { !["video-units", "video-track-count"].contains(kind) }
+    var canBeAgreed: Bool { approvable && !["video-units", "video-track-count"].contains(kind) }
 
     enum CodingKeys: String, CodingKey {
-        case itemID = "id", file, scope, track, trackLabel, kind, detail, value, effect, severity, text
+        case itemID = "id", file, scope, track, trackLabel, kind, detail, value, effect, severity, text, approvable
     }
 
     init(itemID: String, file: String = "", scope: String = "file", track: Int? = nil,
@@ -94,6 +96,7 @@ struct LossItem: Codable, Identifiable, Equatable {
                   kind: string(.kind).isEmpty ? "other" : string(.kind),
                   detail: string(.detail).isEmpty ? named : string(.detail), value: string(.value),
                   effect: string(.effect), severity: LossSeverity(worker: string(.severity)), text: string(.text))
+        approvable = (try? values.decodeIfPresent(Bool.self, forKey: .approvable)) ?? true
     }
 
     func encode(to encoder: Encoder) throws {
@@ -109,6 +112,7 @@ struct LossItem: Codable, Identifiable, Equatable {
         try values.encode(effect, forKey: .effect)
         try values.encode(severity.rawValue, forKey: .severity)
         try values.encode(text, forKey: .text)
+        try values.encode(approvable, forKey: .approvable)
     }
 }
 
@@ -284,6 +288,7 @@ enum LossNotice {
         guard let position = arguments.firstIndex(of: "--job"), arguments.indices.contains(position + 1),
               var job = (try? JSONSerialization.jsonObject(with: Data(arguments[position + 1].utf8))) as? [String: Any]
         else { return nil }
+        let items = items.filter(\.canBeAgreed)
         let agreed = (job["accept_metadata_loss"] as? [String]) ?? []
         job["accept_metadata_loss"] = agreed + ids(items).filter { !agreed.contains($0) }
         let known = Set(((job["accept_losses"] as? [[String: Any]]) ?? []).compactMap { $0["id"] as? String })
