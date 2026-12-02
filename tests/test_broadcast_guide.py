@@ -179,6 +179,16 @@ class OtherTablesAndSeveralChannelsTests(unittest.TestCase):
         worker.copy_plain(self.folder / 'several.ts', out, lambda line: None)
         self.assertEqual(self.tags(out).get('title'), 'The Evening News')
 
+    def test_a_numbered_programme_with_no_entry_uses_the_only_listed_channel(self):  # #218 item 8
+        fixtures.add_guide(self.folder / 'plain.ts', self.folder / 'only.ts', service=7, events=[event()],
+                           services=dict(service=7, provider='P', name='Only'))
+        # The generated recording lists a channel of its own as well; here the table lists one channel only.
+        with unittest.mock.patch.object(guide, 'read_services', return_value={7: ('P', 'Only')}):
+            found = guide.read_file(self.folder / 'only.ts', 3)
+            self.assertEqual((found.get('title'), found.get('service_name')), ('The Evening News', 'Only'))
+        with unittest.mock.patch.object(guide, 'read_services', return_value={7: ('P', 'Only'), 8: ('P', 'Two')}):
+            self.assertEqual(guide.read_file(self.folder / 'only.ts', 3), {})
+
 
 if __name__ == '__main__':
     unittest.main()

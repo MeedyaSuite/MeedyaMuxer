@@ -256,6 +256,9 @@ def tags_of(data, size, offset, service=None):
     if service is None:
         listed = sorted(services)
         service = listed[0] if len(listed) == 1 else None
+    elif service not in services and len(services) == 1:
+        # The programme number the recording names has no entry, but the table lists one channel only: that is it (#218 item 8).
+        service = next(iter(services))
     if service is None:
         return {}
     moment, _ = read_clock(found)
