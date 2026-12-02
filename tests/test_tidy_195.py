@@ -141,5 +141,21 @@ class EncodedByInRecordingDetails(unittest.TestCase):
             self.assertNotIn('encoded_by', names['program'])
 
 
+class TemporaryCopyNumbering(unittest.TestCase):
+    def track(self, index, kind, codec='x'):
+        return {'index': index, 'codec_type': kind, 'codec_name': codec, 'disposition': {}}
+
+    def test_numbers_that_moved_are_mapped_back_and_equal_numbers_say_nothing(self):  # item 11
+        original = {'format': {'format_name': 'mpegts'}, 'streams': [
+            self.track(0, 'video'), self.track(1, 'data'), self.track(2, 'audio'), self.track(3, 'subtitle')]}
+        staged = {'streams': [self.track(0, 'video'), self.track(1, 'audio'), self.track(2, 'subtitle')]}
+        note = worker.staged_numbering_note(original, staged)
+        self.assertIn('its track 2 is track 3 of the recording', note)
+        self.assertIn('its track 3 is track 4 of the recording', note)
+        same = {'format': {'format_name': 'mpegts'}, 'streams': [self.track(0, 'video'), self.track(1, 'audio')]}
+        self.assertIsNone(worker.staged_numbering_note(same, {'streams': same['streams']}))
+        self.assertIsNone(worker.staged_numbering_note(original, {'streams': [self.track(0, 'video')]}))
+
+
 if __name__ == '__main__':
     unittest.main()

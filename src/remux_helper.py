@@ -4180,6 +4180,21 @@ def serialize_subrip_overlaps(cues):
                        for index, (start, end, text) in enumerate(intervals, 1)) + '\n\n'
 
 
+# The messages of a recording that goes through a temporary MKV count the copy's tracks. Where a data track the copy
+# left out had come before another track, those numbers differ from the recording's, so the log says how they map (#195).
+def staged_numbering_note(original, staged):
+    kept = [stream for stream in original['streams']
+            if stream['codec_type'] in {'video', 'audio', 'subtitle'} and not is_attached(stream)]
+    written = [stream for stream in staged['streams'] if not is_attached(stream)]
+    if len(kept) != len(written) or any(a.get('codec_type') != b.get('codec_type') for a, b in zip(kept, written)):
+        return None
+    moved = [(a['index'] + 1, b['index'] + 1) for a, b in zip(kept, written) if a['index'] != b['index']]
+    if not moved:
+        return None
+    return ('Track numbers in the messages that follow count the temporary copy: ' + ', '.join(
+        f'its track {copy} is track {old} of the recording' for old, copy in moved) + '.')
+
+
 # Check timed-text conversion on a small subtitle-only stage before copying media.
 def preflight_text_tracks(source, streams, stage, report, video_size, muxer, confirm_standard_placement=None):
     # Extract in one read of the movie and retain the original packets for fallback.
@@ -9212,7 +9227,10 @@ def run_native_job(job, batch=False):
                                        'through a temporary MKV first, so this layout cannot be kept, and it cannot '
                                        'be saved yet. Nothing was saved.') from None
                 raise
-            source, movie = staged, probe(staged)
+            staged_movie = probe(staged)
+            if note := staged_numbering_note(movie, staged_movie):
+                progress(note)
+            source, movie = staged, staged_movie
             stage_name = 'Inspecting the input and checking compatibility'
         if extension in QUICKTIME_EXTENSIONS and needs_whole_copy(source, movie):
             stage_name = 'Copying with macOS'
