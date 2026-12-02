@@ -1031,7 +1031,7 @@ struct TrimPlayerView: View {
             }
             HStack {
                 // A choice the menu no longer lists (the start was edited) shows as Automatic, so the picker never
-                // holds a selection without a matching item. The stored choice stays; the worker gives way anyway.
+                // holds a selection without a matching item. The stored choice is then cleared (see .task below).
                 Picker("Start method", selection: Binding(get: { usable.contains(method(selected)) ? method(selected) : "" },
                                                           set: { chooseMethod(selected, $0) })) {
                     Text("Automatic (from Settings)").tag("")
@@ -1039,6 +1039,12 @@ struct TrimPlayerView: View {
                 }
                 .frame(maxWidth: 340)
                 Text("For this section only.").font(.caption).foregroundStyle(.secondary)
+            }
+            // What the menu shows is what is sent: a stored choice that the menu no longer lists is cleared, so a
+            // stale one is not sent while Automatic is shown (#195).
+            .task(id: usable) {
+                let stored = method(selected)
+                if !stored.isEmpty && !usable.contains(stored) { chooseMethod(selected, "") }
             }
         }
     }

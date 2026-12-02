@@ -1170,8 +1170,8 @@ private struct FreeSpaceLabel: View {
     }
 }
 
-@MainActor
 /// Coordinates the native queues, file selection, worker processes and results on the main actor.
+@MainActor
 final class Workflow: ObservableObject {
     static let shared = Workflow()
 
@@ -2792,7 +2792,8 @@ final class Workflow: ObservableObject {
         running = false
     }
 
-    /// Ask the worker how these clips differ. Nothing is written.
+    /// Ask the worker how these clips differ. It writes no output file. Television recordings are copied first, as
+    /// temporary files in a staging folder beside the output, and the worker removes them afterwards.
     private func compareClips(_ script: URL, _ options: [String: Any], name: String) async -> JoinCheck? {
         guard let json = jsonString(options) else { return nil }
         var check: JoinCheck?
@@ -3249,7 +3250,12 @@ private struct TrackLanguagePicker: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if state.custom {
                         TextField("Custom language code", text: $state.code, prompt: Text("e.g. en-GB"))
-                            .onSubmit { if !state.code.isEmpty { choose(state.code) } }
+                            // Return that confirms a word being composed with an input method (for example Japanese)
+                            // is not a request to use the code (#175).
+                            .onSubmit {
+                                let composing = (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+                                if !state.code.isEmpty && !composing { choose(state.code) }
+                            }
                         HStack {
                             Button("Back") { state.custom = false }
                             Spacer()
