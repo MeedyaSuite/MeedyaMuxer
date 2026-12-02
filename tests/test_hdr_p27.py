@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -89,6 +90,15 @@ class InStreamHdr(unittest.TestCase):
                 self.assertEqual((int(light['max_content']), int(light['max_average'])), (1000, 400))
                 self.assertEqual(video['color_transfer'], 'smpte2084')
                 self.assertEqual(worker.packet_hashes(output)[0], worker.packet_hashes(self.source)[0])
+
+    def test_a_message_that_is_not_complete_is_not_written(self):
+        # A frame that states only some mastering values (seen in a generated clip of another test) must not stop
+        # the copy or be written as a whole description.
+        half = json.dumps({'frames': [{'side_data_list': [{'side_data_type': 'Mastering display metadata',
+                                                           'red_x': '1/2'}]}]})
+        stream = worker.probe(self.source)['streams'][0]
+        with unittest.mock.patch.object(worker, 'run', return_value=half):
+            self.assertEqual(worker.in_stream_hdr(self.source, stream), [])
 
     def test_a_copy_that_already_states_them_is_left_as_it_is(self):
         first = self.remux('again-source.mkv')

@@ -1446,8 +1446,13 @@ def in_stream_hdr(path, stream):
     frames = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
                             '-read_intervals', '%+#1', '-show_frames', '-show_entries', 'frame=side_data_list',
                             '-of', 'json', str(path))).get('frames', [])
+    # An item that does not state every value is left alone: half a description is not written as a whole one.
+    needed = {'Mastering display metadata': ('red_x', 'red_y', 'green_x', 'green_y', 'blue_x', 'blue_y',
+                                              'white_point_x', 'white_point_y', 'max_luminance', 'min_luminance'),
+              'Content light level metadata': ('max_content', 'max_average')}
     return [item for frame in frames[:1] for item in frame.get('side_data_list', [])
-            if item.get('side_data_type') in missing]
+            if item.get('side_data_type') in missing
+            and all(key in item for key in needed[item['side_data_type']])]
 
 
 def decimal(value):
