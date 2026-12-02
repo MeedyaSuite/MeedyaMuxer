@@ -95,5 +95,44 @@ class CzechClipsJoinTests(unittest.TestCase):
         self.assertAlmostEqual(pitch(output, 3.5, 2.0), 1000, delta=25)
 
 
+def join_check(base, sources, destination, name='check'):
+    home = base / 'home'
+    home.mkdir(exist_ok=True)
+    job = {'sources': [str(s) for s in sources], 'destination': str(base / destination),
+           'trims': [{'start': '', 'end': '', 'unit': 'time'}] * len(sources)}
+    done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--join-check',
+                           json.dumps(job)], capture_output=True, text=True, env=dict(os.environ, HOME=str(home)),
+                          stdin=subprocess.DEVNULL)
+    line = next((l for l in done.stdout.splitlines() if l.startswith('MEEDYA_JOIN_CHECK=')), None)
+    if line is None:
+        raise AssertionError(done.stdout[-1500:] + done.stderr[-1500:])
+    return json.loads(line[len('MEEDYA_JOIN_CHECK='):])
+
+
+@unittest.skipUnless(media.FFMPEG and media.has_encoder('libx264'), 'needs FFmpeg with x264')
+class KeepsAllForTwoShapesTests(unittest.TestCase):
+    def clips(self, first_sar, second_sar):
+        base = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, base)
+        found = []
+        for number, sar in enumerate((first_sar, second_sar)):
+            plain = media.make_clip(base / f'p{number}.mkv', number=number, seconds=3, sar=sar)
+            found.append(media.add_text(plain, base / f'c{number}.mkv',
+                                        chapters=((0, 1500, f'One {number}'), (1500, 3000, f'Two {number}'))))
+        return base, found
+
+    def test_clips_of_two_shapes_are_never_offered_mkv(self):
+        base, clips = self.clips('16/15', '64/45')
+        for destination in ('out.mp4', 'out.mov'):
+            with self.subTest(destination=destination):
+                result = join_check(base, clips, destination)
+                self.assertNotIn('MKV', result['keepsAll'], result['keepsAll'])
+
+    def test_clips_of_one_shape_are_unchanged(self):
+        base, clips = self.clips('64/45', '64/45')
+        result = join_check(base, clips, 'out.mp4')
+        self.assertIn('MKV', result['keepsAll'], result)
+
+
 if __name__ == '__main__':
     unittest.main()

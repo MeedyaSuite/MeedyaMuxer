@@ -14096,7 +14096,9 @@ def join_formats_keeping_all(job, sources, movies, trees):
             other = dict(job, destination=str(Path(job.get('destination') or 'joined').with_suffix(f'.{extension}')))
             # A format that would refuse these clips outright keeps nothing, however short its list of losses (R9).
             refuse_sound_mp4_cannot_hold(sources, movies, f'.{extension}', other)
-            if shape_only_differences(movies):
+            # While the shape flag is on, the signatures leave the shape out, so the clips' own difference cannot be
+            # seen again here: the flag itself says the clips differ only in shape.
+            if SHAPE_JOIN or shape_only_differences(movies):
                 refuse_shape_join_for(f'.{extension}')
             if f'.{extension}' in QUICKTIME_EXTENSIONS:
                 for movie in movies:
