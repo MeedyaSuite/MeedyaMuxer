@@ -10,3 +10,5 @@
 **Supersedes:** nothing.
 
 **Issue:** [#195](https://github.com/MeedyaSuite/MacRemuxHelper/issues/195)
+
+**Superseded in part by:** D-112
