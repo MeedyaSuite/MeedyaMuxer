@@ -144,3 +144,7 @@ machine-detectable:
 | [D-099](099-mp2-sound-is-refused-for-mp4-joins-at-the-start.md) | 2026-12-02 | A join that would put MP2 sound into MP4 is refused at the start, with the reason | in force |
 | [D-100](100-clips-that-differ-only-in-setup-data-are-not-a-picture-shape-change.md) | 2026-12-02 | Clips that differ only in their setup data are not a change of picture shape, and are refused with that reason | in force |
 | [D-101](101-joins-across-picture-shapes-use-the-ordinary-join-with-one-description-per-section.md) | 2026-12-02 | Joins across picture shapes use the ordinary join, with one sample description for each section whose shape differs | in force |
+| [D-102](102-a-joins-detail-approval-covers-only-the-losses-that-were-predicted.md) | 2026-12-02 | A join's detail approval covers only the losses that were predicted and shown; any other loss stops it | in force |
+| [D-103](103-limited-range-motion-jpeg-is-refused-for-mov.md) | 2026-12-02 | Limited-range motion JPEG in MKV is refused for MOV, which cannot state a range | in force |
+| [D-104](104-shape-joins-refuse-unequal-setup-data-and-never-recompress-hevc-starts.md) | 2026-12-02 | Shape joins refuse clips of one shape with different setup data, check every picture decodes, and do not re-compress HEVC starts | in force |
+| [D-105](105-picture-shape-and-active-format-signals-are-retained-and-rewritten.md) | 2026-12-02 | Picture shape and active-format signals (AFD and similar) are retained, and re-written after conversions that drop them | in force |
