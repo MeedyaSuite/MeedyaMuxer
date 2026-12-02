@@ -1840,7 +1840,7 @@ final class Workflow: ObservableObject {
     /// details added to what it may leave out, or close the review. Nothing was saved by the stopped job.
     func review(_ stopped: UUID) {
         guard let review = stoppedReviews.first(where: { $0.id == stopped }) else { return }
-        let format = review.job.override?.format ?? options.format
+        let format = URL(fileURLWithPath: review.job.destinationKey).pathExtension.uppercased()
         let agreeable = review.items.allSatisfy(\.canBeAgreed)
         let message = "\"\(review.job.name)\" as \(format) stopped after the copy: the check found "
             + "\(LossNotice.detailsWord(review.items.count)) that was not shown before. Nothing was saved, and your "
@@ -2284,13 +2284,21 @@ final class Workflow: ObservableObject {
         }
     }
 
-    /// Whether the job for this file moves the original to the Trash or replaces it, as `prepareJobs` decides.
-    private func movesOriginal(_ source: URL) -> Bool {
+    /// Whether the job for this file replaces the original (the old file goes to the Trash), as `prepareJobs` decides.
+    private func replacesOriginal(_ source: URL) -> Bool {
         guard let info = inspections[source] else { return false }
         let selected = overrides[source] ?? options
         // An audio file or a complete copy never replaces or trashes its original.
         if selected.isAudio || info.copiesWhole(selected.format) { return false }
-        return (selected.overwrite && info.container == selected.format) || selected.trashSourceAfterExport
+        return selected.overwrite && info.container == selected.format
+    }
+
+    /// Whether the job for this file moves the original to the Trash or replaces it.
+    private func movesOriginal(_ source: URL) -> Bool {
+        guard let info = inspections[source] else { return false }
+        let selected = overrides[source] ?? options
+        if selected.isAudio || info.copiesWhole(selected.format) { return false }
+        return replacesOriginal(source) || selected.trashSourceAfterExport
     }
 
     /// Show the list of details a file would not keep, read-only, from the file row's Review… button.
@@ -2336,7 +2344,7 @@ final class Workflow: ObservableObject {
             ? "\"\(affected[0].0.lastPathComponent)\" saved as \(affected[0].1) would not keep \(LossNotice.detailsWord(count))."
             : "\(affected.count) files would not keep \(LossNotice.detailsWord(count)) between them."
         if moves {
-            message += affected.count == 1 && !(overrides[affected[0].0] ?? options).trashSourceAfterExport
+            message += affected.count == 1 && replacesOriginal(affected[0].0)
                 ? " This job then replaces the original; the old file goes to the Trash, so the Trash would hold the only copy of these details."
                 : affected.count == 1 ? " This job then moves the original to the Trash, so the Trash would hold the only copy of these details."
                 : " Some of these jobs then move or replace the original, so the Trash would hold the only copy of those details."
