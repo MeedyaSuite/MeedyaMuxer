@@ -30,3 +30,46 @@ class OsascriptValuesTests(unittest.TestCase):
                     # No window: the script only returns the first value it was given.
                     self.assertEqual(worker.dialog('return item 1 of argv', value, 'second'), value)
             self.assertFalse(marker.exists())
+
+
+class SharedPlexMatchTests(unittest.TestCase):
+    def publish(self, out, episode, existing=None, show='Show'):
+        work = Path(tempfile.mkdtemp(dir=out.parent))
+        stage = work / 'stage'
+        stage.mkdir()
+        name = f'{show} S01E{episode:02d}.mkv'
+        (stage / name).write_bytes(b'x')
+        record = {'type': 'episode', 'show': show, 'season': 1, 'episode': episode}
+        (stage / '.plexmatch').write_text(library.plex_hint(record, name))
+        (stage / 'manifest.json').write_text(json.dumps({'artwork': [], 'nfo_aliases': []}))
+        library.publish_flat_package(stage, out, name)
+        shutil.rmtree(work)
+        return out / '.plexmatch'
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.base)
+        self.out = self.base / 'show'
+        self.out.mkdir()
+
+    def test_first_then_second_episode_share_one_readable_file(self):
+        self.publish(self.out, 1)
+        match = self.publish(self.out, 2)
+        self.assertEqual(match.read_text().splitlines(),
+                         ['title: Show', 'season: 1', 'ep: 1: Show S01E01.mkv', 'ep: 2: Show S01E02.mkv'])
+        self.assertNotIn(b'\\', match.read_bytes())
+
+    def test_hand_written_file_keeps_every_line_and_gains_the_episode(self):
+        original = b'title: Show\r\nseason: 1\r\n# my own note\r\nyear: 1999\r\nep: 1: Show S01E01.mkv\r\n'
+        (self.out / '.plexmatch').write_bytes(original)
+        match = self.publish(self.out, 2)
+        data = match.read_bytes()
+        self.assertTrue(data.startswith(original))
+        self.assertIn(b'ep: 2: Show S01E02.mkv\r\n', data)
+
+    def test_mismatched_header_leaves_existing_file_alone(self):
+        original = b'title: Other Show\nseason: 4\nep: 1: Other.mkv\n'
+        (self.out / '.plexmatch').write_bytes(original)
+        self.publish(self.out, 2)
+        self.assertEqual((self.out / '.plexmatch').read_bytes(), original)
+        self.assertIn('ep: 2: Show S01E02.mkv', (self.out / 'Show S01E02.plexmatch').read_text())

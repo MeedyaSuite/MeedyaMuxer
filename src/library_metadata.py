@@ -2552,8 +2552,16 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
                 new_headers = [line for line in new_lines if not line.startswith(b'ep: ')]
                 if (old_headers[:2] == new_headers[:2]
                         and (set(old_headers).issubset(new_headers) or set(new_headers).issubset(old_headers))):
-                    episode_line = new_lines[-1]
-                    merged = b'\\n'.join(dict.fromkeys(old_headers + new_headers + old_lines + [episode_line])) + b'\\n'
+                    # Every line of the existing file stays exactly as it is, including the user's own lines and its
+                    # line endings; only lines it does not have yet are added at the end (R9).
+                    known = {line.strip() for line in old_lines}
+                    additions = [line for line in new_lines if line.strip() not in known]
+                    newline = b'\r\n' if b'\r\n' in previous else b'\n'
+                    merged = previous
+                    if additions:
+                        if merged and not merged.endswith((b'\n', b'\r')):
+                            merged += newline
+                        merged += newline.join(dict.fromkeys(additions)) + newline
                     if merged != previous:
                         plex_update = target, previous, merged
                     continue
