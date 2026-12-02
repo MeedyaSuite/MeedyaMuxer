@@ -422,6 +422,20 @@ def creation_date_options(source, extension):
     return date_options(json.loads(result.stdout).get('format', {}).get('tags', {}).get('creation_time'))
 
 
+def guide_tags(source, held=None, service=None):
+    """The details of the broadcast guide that the new file does not get another way: title, description, genre and
+    date of the programme on at the start. Nothing the file already states is overwritten, and nothing the channel's
+    own names already give is repeated (P34)."""
+    import broadcast_guide
+    try:
+        found = broadcast_guide.read_file(source, service)
+        stated = {key.lower() for key in text_tags(source, file_level=True)}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    return {key: value for key, value in found.items()
+            if key not in (held or {}) and key.lower() not in stated}
+
+
 def with_program_tags(command, source, extension, tags=None):
     """The FFmpeg command, also writing the channel's names as tags of the new file."""
     tags = program_tags(source) if tags is None else tags

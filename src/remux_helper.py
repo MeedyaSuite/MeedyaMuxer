@@ -1899,9 +1899,15 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
                 report(f'Track {track["index"] + 1} is disc PCM ({track["codec_name"]}), which {extension[1:].upper()} '
                        f'cannot hold as it is. Its samples are written as plain {plain_copy.disc_pcm_codec(track)} '
                        'and checked to decode to the same samples.')
+        programme_tags = recording_details.program_tags(source) if only is None else only['tags']
+        guide = {}
+        if tolerant:
+            guide = recording_details.guide_tags(source, programme_tags, None if only is None else only['number'])
+            if guide:
+                report('Added from the broadcast guide: ' + ', '.join(guide) + '.')
         command = recording_details.with_program_tags(
             plain_copy.command(tool('ffmpeg'), origin, partial, working, extension, tolerant, set(repairs)),
-            source, extension, None if only is None else only['tags'])
+            source, extension, {**programme_tags, **guide})
         if carry:
             at = command.index('-i')
             command = [*command[:at], '-copyts', '-ignore_editlist', '1', *command[at:at + 2], '-avoid_negative_ts',
@@ -1932,6 +1938,8 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
             update_progress(0.6)
         report('Verifying every track…')
         written = probe(partial)
+        if missing := [key for key in guide if key not in {name.lower() for name in written['format'].get('tags', {})}]:
+            report('The broadcast guide gave ' + ', '.join(missing) + ', which this format could not hold.')
         kept = plain_copy.plan(working, extension)[0]
         reformatted = {track['index'] for track in tracks if plain_copy.is_reformatted(track, extension)}
         original = track_digests(source, tracks, reformatted)

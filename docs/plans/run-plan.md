@@ -668,6 +668,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R7.
 - **After:** P30.
 - **Ships alone:** yes.
+- **State (2 December 2026):** built, not reviewed (R7). `src/broadcast_guide.py` reads the SDT (channel, provider), EIT (event name, short and extended text, kind from the content descriptor, start time) and TDT/TOT (clock, local offset) from the first 48 MB of a transport stream, chooses the event whose time covers the first clock time (else the running one, else the first present event) for the programme's service, and gives title, description, genre and date; `recording_details.guide_tags` keeps out anything the file already states (a title is never overwritten) or the channel names already give, and `copy_plain` writes them with the channel tags, reports them, and notes any that the format could not hold. Tested with sections built by hand (`tests/test_broadcast_guide.py`: times, text tables, event choice, a section over several packets) and a generated recording with those sections in front, to MKV, MP4 and MOV. Not tested: real broadcasts (ATSC PSIP is not read, only DVB; ISO 6937 accents beyond Latin-1; the first 48 MB only; EIT schedule tables are read but a recording that starts mid-programme uses the clock); a multi-programme file's per-programme guide is passed but not tested; the broadcast date is not written for the MKV `DATE_RECORDED` element specially (FFmpeg's `date` tag).
 
 **P35: sidecar for data the output cannot hold**
 - **Issues:** #87 F13.

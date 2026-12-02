@@ -323,3 +323,90 @@ def add_empty_programme(source, path, number=7, pmt_pid=0x1100):
             packet[place] = 0xFF
         data[at:at + PACKET] = packet
     Path(path).write_bytes(bytes(data))
+
+
+# ---- synthetic service information (P34): sections built by hand, as FFmpeg writes none of the guide ----
+
+def mjd_time(when):
+    """A time as the tables state it: modified Julian date, then hours, minutes and seconds in BCD."""
+    year, month, day = when.year - 1900, when.month, when.day
+    carry = 1 if month in (1, 2) else 0
+    mjd = 14956 + day + int((year - carry) * 365.25) + int((month + 1 + carry * 12) * 30.6001)
+    bcd = lambda value: ((value // 10) << 4) | (value % 10)
+    return bytes([mjd >> 8, mjd & 255, bcd(when.hour), bcd(when.minute), bcd(when.second)])
+
+
+def section(table, body, extended=True):
+    """One section with its length and check value. `body` follows the three header bytes."""
+    size = len(body) + (4 if extended else 0)
+    head = bytes([table, (0xF0 if extended else 0x70) | size >> 8, size & 255])
+    whole = head + body
+    return whole + crc32_mpeg(whole).to_bytes(4, 'big') if extended else whole
+
+
+def descriptor(tag, body):
+    return bytes([tag, len(body)]) + body
+
+
+def short_event(name, text, language=b'eng', prefix=b''):
+    name, text = prefix + name.encode('latin-1' if not prefix else 'utf-8'), prefix + text.encode('latin-1' if not prefix else 'utf-8')
+    return descriptor(0x4D, language + bytes([len(name)]) + name + bytes([len(text)]) + text)
+
+
+def extended_event(number, last, text, language=b'eng'):
+    encoded = text.encode('latin-1')
+    return descriptor(0x4E, bytes([number << 4 | last]) + language + b'\x00' + bytes([len(encoded)]) + encoded)
+
+
+def eit_section(service, events, table=0x4E, number=0):
+    """events: [(start, minutes, running status, [descriptors])]."""
+    body = bytes([service >> 8, service & 255, 0xC1, number, 0, 0, 1, 0, 1, 0, table])
+    for number_, (start, minutes, running, descriptors) in enumerate(events, 1):
+        joined = b''.join(descriptors)
+        body += (bytes([0, number_]) + mjd_time(start) + bytes([minutes // 60 // 10 << 4 | minutes // 60 % 10,
+                                                                  minutes % 60 // 10 << 4 | minutes % 60 % 10, 0])
+                 + bytes([running << 5 | len(joined) >> 8, len(joined) & 255]) + joined)
+    return section(table, body)
+
+
+def sdt_section(service, provider, name):
+    inner = descriptor(0x48, bytes([1, len(provider)]) + provider.encode() + bytes([len(name)]) + name.encode())
+    body = (bytes([0, 1, 0xC1, 0, 0, 0, 1, 0xFF]) + bytes([service >> 8, service & 255, 0xFC])
+            + bytes([0x80 | len(inner) >> 8, len(inner) & 255]) + inner)
+    return section(0x42, body)
+
+
+def tdt_section(when):
+    return section(0x70, mjd_time(when), extended=False)
+
+
+def tot_section(when, offset_minutes=60):
+    hours, minutes = divmod(abs(offset_minutes), 60)
+    bcd = lambda value: ((value // 10) << 4) | (value % 10)
+    inner = descriptor(0x58, b'GBR' + bytes([0x02, bcd(hours), bcd(minutes)]) + mjd_time(when) + b'\x01\x00')
+    body = mjd_time(when) + bytes([0xF0 | len(inner) >> 8, len(inner) & 255]) + inner
+    return section(0x73, body)
+
+
+def packets_of(pid, data, counter=0):
+    """A section split into transport packets, each with its counter."""
+    out, first, data = [], True, b'\x00' + data if True else data
+    for at in range(0, len(data), 184):
+        chunk = data[at:at + 184].ljust(184, b'\xff')
+        head = bytes([0x47, (0x40 if at == 0 else 0) | pid >> 8, pid & 255, 0x10 | counter & 15])
+        out.append(head + chunk)
+        counter += 1
+    return out
+
+
+def add_guide(source, path, service=1, when=None, events=None):
+    """The recording with an event table and a clock put in front of it. `events` as eit_section takes them."""
+    from datetime import datetime, timezone
+    when = when or datetime(2026, 5, 6, 20, 30, 0, tzinfo=timezone.utc)
+    sections = [(0x12, eit_section(service, events)), (0x14, tdt_section(when)), (0x14, tot_section(when))]
+    packets, counters = [], {}
+    for pid, data in sections:
+        made = packets_of(pid, data, counters.get(pid, 0))
+        counters[pid] = counters.get(pid, 0) + len(made)
+        packets += made
+    Path(path).write_bytes(b''.join(packets) + Path(source).read_bytes())
