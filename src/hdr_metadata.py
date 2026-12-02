@@ -9,7 +9,6 @@ here so sample count, order and timestamps stay exact.
 """
 from fractions import Fraction
 import hashlib
-import json
 from pathlib import Path
 import re
 import struct

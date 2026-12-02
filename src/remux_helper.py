@@ -7,7 +7,7 @@
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import timezone
 from fractions import Fraction
 from functools import lru_cache
 import ctypes
@@ -3971,7 +3971,7 @@ def comparable_subtitle_styles(cues):
         token = tag[0]
         if tag[2]:
             colors.append(tag[2].casefold())
-        elif token == '</font>':
+        elif token == '</font>':  # noqa: S105  # nosec B105 - a subtitle markup tag, not a password
             if not colors:
                 return None
             colors.pop()

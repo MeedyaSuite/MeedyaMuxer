@@ -27,7 +27,8 @@ def _check(data):
 def fromstring(data):
     """Like ElementTree.fromstring, for XML text or bytes that came from a media file."""
     _check(data)
-    return ElementTree.fromstring(data)
+    # _check() has already refused entity declarations, which is the part that makes this call unsafe.
+    return ElementTree.fromstring(data)  # noqa: S314  # nosec B314
 
 
 def parse(path):

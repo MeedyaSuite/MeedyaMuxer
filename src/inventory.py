@@ -165,7 +165,7 @@ def unit_losses(before, after):
     found = []
     old_messages, old_sets = before
     new_messages, new_sets = after
-    empty = hashlib.md5(b'').hexdigest()
+    empty = hashlib.md5(b'', usedforsecurity=False).hexdigest()
     if old_messages.replace('MD5=', '') not in (empty, '') and old_messages != new_messages:
         found.append('the SEI messages inside the video (such as captions, HDR details and markers)')
     if old_sets - new_sets:

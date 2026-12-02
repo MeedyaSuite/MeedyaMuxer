@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import struct
 import subprocess
-import tempfile
 
 import library_metadata as library
 import mp4_edits

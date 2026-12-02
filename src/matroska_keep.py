@@ -11,7 +11,6 @@ element by element, without either tool, and names everything the new file does 
 from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-import hashlib
 from pathlib import Path
 from xml.etree import ElementTree
 
