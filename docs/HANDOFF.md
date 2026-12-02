@@ -27,7 +27,7 @@ next. Last refreshed 3 December 2026 (after the R9 re-check fixes).
   offered for clips of two shapes (`ac3312f`); U+2028/2029/0085 escaped and
   failure text cleaned (`d43ac63`). Tests: `tests/test_review_r9c.py`.
 - **Tests:** part A, full suite 1161 tests OK at `1b85977`. After the re-check
-  fixes the full suite is run once (result in the final report). Swift is only
+  fixes: full suite 1181 tests OK (1 skipped) at `9b6cb1b`. Swift is only
   type-checked; no app launch, no playback.
 - **Next:** (1) Opus review of the R9 re-check fixes. (2) Opus review of R19-A and
   B6 to B8. (3) Left of #215 and Auro-3D (#153, #216). (4) P3-B, P3-A, P1-B,
