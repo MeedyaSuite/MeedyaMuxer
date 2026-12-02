@@ -220,7 +220,7 @@ class ShapeJoinOtherTests(unittest.TestCase):
         for at in range(len(data) // 3, len(data) // 3 + 4000, 7):
             data[at] ^= 0xFF
         broken.write_bytes(bytes(data))
-        with self.assertRaisesRegex(ValueError, 'cannot be decoded.*Nothing was joined'):
+        with self.assertRaisesRegex(ValueError, '(cannot be decoded|may be damaged).*Nothing was joined'):
             worker.verify_every_picture_decodes(broken)
         worker.verify_every_picture_decodes(self.mp4[0])
 

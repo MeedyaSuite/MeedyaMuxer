@@ -14332,14 +14332,27 @@ def keep_section_shapes(output, parts, movies, work, extension):
 
 
 # FFmpeg must decode every picture of a shape join's file without a message, or nothing is published (R18 S1).
+# Messages that FFmpeg's decoders print while still decoding every picture: the order of the times (checked elsewhere), and
+# a repeated picture-order number, which a clip that starts on a hidden lead-in produces (R19-A M1: 159 of 159 pictures
+# decoded, and the message was reported as a failure). Any other message is a failure, worded as what it is.
+BENIGN_DECODER_MESSAGES = ('non monotonically increasing dts', 'Duplicate POC')
+
+
 def verify_every_picture_decodes(output):
-    result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(output), '-map', '0:v:0', '-f', 'null', '-'),
-                            capture_output=True, text=True)
-    # The times of the pictures are checked elsewhere; a note about their order is not a failure to decode.
-    lines = [line for line in result.stderr.splitlines() if line.strip() and 'non monotonically increasing dts' not in line]
-    if result.returncode or lines:
-        raise ValueError('The joined file has pictures that cannot be decoded (' + (lines[0] if lines else
-                         f'FFmpeg exited with status {result.returncode}') + '). Nothing was joined.')
+    result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(output), '-map', '0:v:0', '-f', 'framemd5',
+                             '-'), capture_output=True, text=True)
+    lines = [line for line in result.stderr.splitlines() if line.strip()]
+    serious = [line for line in lines if not any(text in line for text in BENIGN_DECODER_MESSAGES)]
+    decoded = sum(1 for line in result.stdout.splitlines() if line.strip() and not line.startswith('#'))
+    if result.returncode or not decoded:
+        raise ValueError('The joined file has pictures that cannot be decoded (' + (serious[0] if serious else
+                         f'FFmpeg exited with status {result.returncode} after {decoded} pictures') + '). Nothing was joined.')
+    if serious:
+        raise ValueError('FFmpeg reported a problem while decoding the joined file, so its pictures may be damaged ('
+                         + serious[0] + '). Nothing was joined.')
+    if lines:
+        LOG.info('Decoding the joined file gave only notes about picture order (%d), with %d pictures decoded.',
+                 len(lines), decoded)
 
 
 # Dispatch a standalone verified join from the native app.
