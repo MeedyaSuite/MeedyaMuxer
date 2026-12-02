@@ -84,13 +84,24 @@ def join_files(first, second, path):
     Path(path).write_bytes(Path(first).read_bytes() + Path(second).read_bytes())
 
 
-def make_damaged(clean, path):
-    """Remove three video packets and corrupt the bytes of two more, then write the result."""
+def make_recording_with_subtitles(path, seconds=8):
+    """One recording with picture subtitles that appear rarely (#178 S3): private-data packets with long gaps."""
+    import matroska_fixtures
+    sup = Path(path).with_suffix('.sup')
+    matroska_fixtures.pgs_stream(sup, shown_at=((0.0, 0.1), (6.5, 7.2)))
+    ffmpeg(*picture(seconds), *tone(440, seconds), '-i', str(sup), '-map', '0', '-map', '1', '-map', '2',
+           '-c:v', 'mpeg2video', '-b:v', '2M', '-c:a', 'ac3', '-c:s', 'copy', '-f', 'mpegts', str(path))
+    sup.unlink()
+
+
+def make_damaged(clean, path, later=0):
+    """Remove three video packets and corrupt the bytes of two more, then write the result. `later` moves the damage
+    that many video packets further into the file."""
     data = Path(clean).read_bytes()
     packets = [data[at:at + PACKET] for at in range(0, len(data) - PACKET + 1, PACKET)]
     video = [number for number, packet in enumerate(packets) if ((packet[1] & 0x1F) << 8 | packet[2]) == 256]
-    removed = {video[100], video[101], video[300]}
-    corrupted = {video[200], video[400]}
+    removed = {video[later + 100], video[later + 101], video[later + 300]}
+    corrupted = {video[later + 200], video[later + 400]}
     kept = []
     for number, packet in enumerate(packets):
         if number in removed:

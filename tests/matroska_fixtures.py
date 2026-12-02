@@ -141,8 +141,8 @@ def raw_tracks(folder, alpha=True):
     return [*parts, audio, second, text]
 
 
-def pgs_stream(path):
-    """A small PGS subtitle stream: two pictures, each shown and then cleared."""
+def pgs_stream(path, shown_at=((0.2, 1.0), (1.4, 2.4))):
+    """A small PGS subtitle stream: two pictures, each shown and then cleared (at the times given)."""
     def number(value, width=2):
         return value.to_bytes(width, 'big')
 
@@ -151,7 +151,7 @@ def pgs_stream(path):
 
     found = bytearray()
     window = bytes((1, 0)) + number(16) + number(16) + number(64) + number(16)
-    for count, (start, end) in enumerate(((0.2, 1.0), (1.4, 2.4))):
+    for count, (start, end) in enumerate(shown_at):
         # Sixteen lines of one colour, which compresses well.
         lines = bytes((0, 0x80 | 60, 1, 0, 0)) * 16
         shown = number(128) + number(96) + bytes((0x10,)) + number(count * 2) + bytes((0x80, 0, 0, 1))

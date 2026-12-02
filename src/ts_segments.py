@@ -45,6 +45,29 @@ def read_stamp(payload):
     return ((b[0] >> 1) & 7) << 30 | b[1] << 22 | (b[2] >> 1) << 15 | b[3] << 7 | b[4] >> 1
 
 
+# What a programme table says each stream carries (#178 S3). Subtitles, teletext and data carry sparse times that
+# are no sign of a splice, so only sound and picture are used.
+AUDIO_TYPES = {0x03, 0x04, 0x0F, 0x11, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x8A, 0xA1, 0xA2}
+VIDEO_TYPES = {0x01, 0x02, 0x10, 0x1B, 0x20, 0x24, 0x27, 0x42, 0xD1, 0xEA}
+# Descriptors that make private data (type 0x06) sound: AC-3, E-AC-3, DTS, AAC, and DTS-HD.
+AUDIO_DESCRIPTORS = {0x6A, 0x7A, 0x7B, 0x7C, 0x7F}
+
+
+def kind_of(stream_type, descriptors):
+    """'audio', 'video' or 'other' for a stream of a programme map."""
+    if stream_type in AUDIO_TYPES:
+        return 'audio'
+    if stream_type in VIDEO_TYPES:
+        return 'video'
+    if stream_type == 0x06:
+        place = 0
+        while place + 2 <= len(descriptors):
+            if descriptors[place] in AUDIO_DESCRIPTORS:
+                return 'audio'
+            place += 2 + descriptors[place + 1]
+    return 'other'
+
+
 def jump(before, after, sound):
     step = (after - before) % CLOCK
     if step > CLOCK // 2:
@@ -67,6 +90,7 @@ def scan(data):
     size, offset = layout
     count = len(data) // size
     last, breaks, stamps, tables, pmt_pids, tables_of = {}, [], {}, [], set(), []
+    kinds = {}
     for number in range(count):
         at = number * size + offset
         if data[at] != SYNC:
@@ -108,12 +132,16 @@ def scan(data):
                 tracks, place = [], 12 + info
                 while place + 5 <= 3 + length - 4:
                     tracks.append((section[place], (section[place + 1] & 0x1F) << 8 | section[place + 2]))
-                    place += 5 + ((section[place + 3] & 15) << 8 | section[place + 4])
+                    descriptors = ((section[place + 3] & 15) << 8 | section[place + 4])
+                    kinds[tracks[-1][1]] = kind_of(section[place], section[place + 5:place + 5 + descriptors])
+                    place += 5 + descriptors
                 tables.append((number, pid, tuple(sorted(tracks))))
             continue
         stamp = read_stamp(payload)
-        if stamp is not None:
-            stamps.setdefault(pid, []).append((number, stamp, not 0xE0 <= payload[3] <= 0xEF))
+        if stamp is not None and kinds.get(pid) != 'other':
+            known = kinds.get(pid)
+            stamps.setdefault(pid, []).append(
+                (number, stamp, known == 'audio' if known else not 0xE0 <= payload[3] <= 0xEF))
     return size, offset, breaks, stamps, tables, pmt_pids, tables_of
 
 

@@ -13,6 +13,7 @@ import unittest.mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broadcast_fixtures as fixtures
+import ts_segments
 import remux_helper as worker
 
 FFMPEG = shutil.which('ffmpeg') and shutil.which('ffprobe')
@@ -119,6 +120,45 @@ class PictureSubtitleProgrammeTests(unittest.TestCase):
         self.assertIn('several programmes', printed.getvalue() + errors.getvalue())
         self.assertEqual(list(out.parent.iterdir()), [])
         self.assertEqual((self.folder / 'multipgs.m2ts').read_bytes(), before)
+
+
+@unittest.skipUnless(FFMPEG, 'FFmpeg is not installed')
+class SubtitleDamageTests(unittest.TestCase):
+    """S3: damage in a recording with sparse picture subtitles is damage, not two recordings."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.holder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.holder.name)
+        fixtures.make_recording_with_subtitles(cls.folder / 'subs.ts')
+        fixtures.make_damaged(cls.folder / 'subs.ts', cls.folder / 'subs-damaged.ts', later=1500)
+        fixtures.make_recording_with_subtitles(cls.folder / 'subs2.ts')
+        fixtures.join_files(cls.folder / 'subs.ts', cls.folder / 'subs2.ts', cls.folder / 'subs-spliced.ts')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.holder.cleanup()
+
+    def test_damage_is_not_a_cut(self):
+        self.assertEqual(ts_segments.find_cuts(self.folder / 'subs-damaged.ts')[2], [])
+
+    def test_two_recordings_with_subtitles_are_still_cut(self):
+        self.assertEqual(len(ts_segments.find_cuts(self.folder / 'subs-spliced.ts')[2]), 1)
+
+    def test_the_damaged_recording_is_copied_and_the_damage_named(self):
+        out = Path(tempfile.mkdtemp(dir=self.folder)) / 'result.mkv'
+        lines = []
+        worker.copy_plain(self.folder / 'subs-damaged.ts', out, lines.append)
+        self.assertTrue(out.exists())
+        self.assertTrue([line for line in lines if 'damaged' in line.lower() or 'corrupt' in line.lower()], lines)
+
+    def test_types_are_read_from_the_programme_table(self):
+        self.assertEqual(ts_segments.kind_of(0x81, b''), 'audio')
+        self.assertEqual(ts_segments.kind_of(0x06, bytes([0x6A, 1, 0])), 'audio')
+        self.assertEqual(ts_segments.kind_of(0x06, bytes([0x59, 8]) + bytes(8)), 'other')
+        self.assertEqual(ts_segments.kind_of(0x06, b''), 'other')
+        self.assertEqual(ts_segments.kind_of(0x90, b''), 'other')
+        self.assertEqual(ts_segments.kind_of(0x1B, b''), 'video')
 
 
 if __name__ == '__main__':
