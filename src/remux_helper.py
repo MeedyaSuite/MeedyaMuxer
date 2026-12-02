@@ -2674,23 +2674,31 @@ def refuse_unequal_setup_in_a_shape(lists):
 # A join across picture shapes lifts each shape from the video itself. A clip whose shape is stated only by its file
 # wrapper (an aspect set while copying) has no such picture, so it is refused early with the reason (R18).
 def refuse_container_only_shapes(sources, movies):
-    for source, movie in zip(sources, movies):
+    for number, (source, movie) in enumerate(zip(sources, movies), 1):
         video = next((track for track in movie['streams'] if is_motion_video(track)), None)
-        form = picture_shapes.CODECS.get(video.get('codec_name')) if video else None
-        if not form:
+        codec = video.get('codec_name') if video else None
+        if codec not in picture_shapes.CODECS:
             continue
+        writer, reader = picture_shapes.STREAM_FORMS[codec]
         result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source), '-map', f'0:{video["index"]}',
-                                 '-c', 'copy', '-frames:v', '1', *picture_shapes.stream_conversion(video['codec_name']),
-                                 '-f', form[0], '-'), capture_output=True)
+                                 '-c', 'copy', '-frames:v', '1', *picture_shapes.stream_conversion(codec),
+                                 '-f', writer, '-'), capture_output=True)
         if result.returncode or not result.stdout:
             continue
-        probed = subprocess.run((tool('ffprobe'), '-v', 'error', '-f', form[0], '-show_entries', 'stream=sample_aspect_ratio',
+        probed = subprocess.run((tool('ffprobe'), '-v', 'error', '-f', reader, '-show_entries', 'stream=sample_aspect_ratio',
                                  '-of', 'csv=p=0', '-'), input=result.stdout, capture_output=True)
-        inside = picture_shapes.ratio(probed.stdout.decode(errors='replace').strip().split(',')[0]) or Fraction(1)
+        said = picture_shapes.ratio(probed.stdout.decode(errors='replace').strip().split(',')[0])
+        inside = said or Fraction(1)
         stated = picture_shapes.ratio(video.get('sample_aspect_ratio')) or Fraction(1)
         if inside != stated:
-            raise ValueError(f'{source.name} states its picture shape only in its file wrapper, not inside the video, '
-                             'so a join cannot give it a shape of its own. Nothing was joined.')
+            label = f'Clip {number} ({source.name})'
+            if said is None:
+                raise ValueError(f'{label} states its picture shape only in its file wrapper ({stated.numerator}:'
+                                 f'{stated.denominator}), not inside the video, so a join cannot give it a shape of '
+                                 'its own. Nothing was joined.')
+            raise ValueError(f'{label} states one picture shape in its file wrapper ({stated.numerator}:'
+                             f'{stated.denominator}) and a different one inside the video ({inside.numerator}:'
+                             f'{inside.denominator}), so a join cannot tell which to give it. Nothing was joined.')
 
 
 # The number of packets of each track of a file, in track order.
