@@ -54,13 +54,19 @@ def decode_6937(data):
     return ''.join(out)
 
 
+# Format characters that spell words: the zero-width joiner and non-joiner (Persian, Indic scripts, emoji) and the
+# left-to-right and right-to-left marks. Every other format character is removed (#195).
+KEPT_FORMAT_CHARACTERS = '\u200c\u200d\u200e\u200f'
+
+
 def clean_text(text, limit=MAX_TEXT):
     """Only readable text: the guide's new-line code becomes a new line, its other control codes go, and so does every
     control character (a zero byte in an FFmpeg argument stops the copy). The result is cut at limit."""
     # In the two-byte table the codes sit at U+E080 to U+E09F.
     text = re.sub(r'[\x80-\x9f\ue080-\ue09f]', lambda found: '\n' if found.group() in '\x8a\ue08a' else '', text)
     text = ''.join(char for char in text
-                   if char == '\n' or (unicodedata.category(char) not in ('Cc', 'Cf', 'Cs', 'Co', 'Cn')))
+                   if char == '\n' or char in KEPT_FORMAT_CHARACTERS
+                   or (unicodedata.category(char) not in ('Cc', 'Cf', 'Cs', 'Co', 'Cn')))
     return text[:limit]
 
 

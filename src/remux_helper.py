@@ -2191,19 +2191,35 @@ def raw_packets(path, skipped=None):
 
 # The PIDs that carry the programme maps, from the first PAT in the file.
 def pmt_pids(path):
+    section = None
     for count, (pid, packet, offset) in enumerate(raw_packets(path)):
         if count >= 200000:
             break
-        if pid == 0:
-            body = packet[offset + 4:]
-            if packet[offset + 1] & 0x40:
-                body = body[1 + body[0]:] if body else b''
+        if pid != 0 or not packet[offset + 3] & 0x10:
+            continue
+        # The payload follows the adaptation field, when the packet has one (#195).
+        start = offset + 4
+        if packet[offset + 3] & 0x20:
+            start += 1 + packet[offset + 4]
+        body = packet[start:offset + 188]
+        if packet[offset + 1] & 0x40:
+            if not body:
+                continue
+            body = body[1 + body[0]:]
             if len(body) < 8:
                 raise ValueError('The programme table of the transport stream is damaged (its first packet is too short).')
-            length = (body[1] & 0x0F) << 8 | body[2]
-            entries = body[8:3 + length - 4]
-            return {(entries[at + 2] & 0x1F) << 8 | entries[at + 3] for at in range(0, len(entries) - 3, 4)
-                    if entries[at] << 8 | entries[at + 1]}
+            section = bytearray(body)
+        elif section is not None:
+            section += body
+        else:
+            continue
+        # The table may run over several packets: read on until all of its length has arrived.
+        length = (section[1] & 0x0F) << 8 | section[2]
+        if len(section) < 3 + length:
+            continue
+        entries = bytes(section[8:3 + length - 4])
+        return {(entries[at + 2] & 0x1F) << 8 | entries[at + 3] for at in range(0, len(entries) - 3, 4)
+                if entries[at] << 8 | entries[at + 1]}
     return set()
 
 

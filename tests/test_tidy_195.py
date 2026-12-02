@@ -202,5 +202,38 @@ class NestedJoinKeepsTheOuterWatch(unittest.TestCase):
             job_control.reset()
 
 
+class ProgrammeTableAcrossPackets(unittest.TestCase):
+    def packets(self, programmes, adaptation):
+        entries = b''.join((number).to_bytes(2, 'big') + (0xE000 | 0x100 + number).to_bytes(2, 'big')
+                           for number in range(1, programmes + 1))
+        body = bytes([0, 0xB0 | (len(entries) + 9) >> 8, (len(entries) + 9) & 255, 0, 1, 0xC1, 0, 0]) + entries + bytes(4)
+        data, first, counter = b'', True, 0
+        payload = b'\x00' + body
+        while payload:
+            stuffing = bytes([7, 0]) + bytes(6) if adaptation else b''
+            room = 184 - len(stuffing)
+            chunk, payload = payload[:room], payload[room:]
+            head = bytes([0x47, (0x40 if first else 0), 0, (0x30 if adaptation else 0x10) | counter])
+            data += head + stuffing + chunk.ljust(room, b'\xff')
+            first, counter = False, counter + 1
+        null = bytes([0x47, 0x1F, 0xFF, 0x10]) + bytes(184)
+        return data + null * 8
+
+    def test_a_table_over_several_packets_and_an_adaptation_field_are_read(self):  # item 18
+        import tempfile
+        with tempfile.TemporaryDirectory() as name:
+            for programmes, adaptation in ((3, False), (3, True), (60, False), (60, True)):
+                path = Path(name) / f'pat-{programmes}-{adaptation}.ts'
+                path.write_bytes(self.packets(programmes, adaptation))
+                self.assertEqual(worker.pmt_pids(path), {0x100 + n for n in range(1, programmes + 1)},
+                                 (programmes, adaptation))
+
+
+class FormatCharactersInGuideText(unittest.TestCase):
+    def test_joiners_and_direction_marks_stay_and_other_format_characters_go(self):  # item 19
+        text = 'a\u200db\u200cc\u200ed\u200fe\u200bf\u2060g\ufeffh\u00adi'
+        self.assertEqual(broadcast_guide.clean_text(text), 'a\u200db\u200cc\u200ed\u200fefghi')
+
+
 if __name__ == '__main__':
     unittest.main()
