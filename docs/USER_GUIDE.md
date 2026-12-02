@@ -64,7 +64,7 @@ This is a pre-release build (version 0.19.6, build 64); the next release will be
 
 - **Add AAC Companions When Needed** adds an AAC track for players that cannot play the original. The original is kept.
 - **Allow AAC Parameter Changes** permits a lower sample rate, reduced precision or relabelled speakers.
-- **Add ALAC Companions** and **Add FLAC Companions** add a lossless copy of a lossless track. FLAC companions are offered for MKV.
+- **Add ALAC Companions** and **Add FLAC Companions** add a lossless copy of a lossless track. FLAC companions are offered for MKV and MP4. MOV cannot hold FLAC, so the choice is shown switched off there, with the reason.
 
 AAC loses some detail. ALAC and FLAC are checked against the sound they were made from.
 
@@ -86,7 +86,9 @@ Before anything is written, the app checks that the folder has room for the file
 
 A protected Auro-3D track gets the exact FLAC copy but never the relabelled ALAC copy, because moving the channel positions could break Auro-3D (this has not been tried on real material).
 
-The setting **When ALAC cannot hold the speakers** (FLAC and ALAC 7.1 wide; FLAC only; ALAC 7.1 wide only; ALAC mixed down to 5.1; skip the lossless copy) is understood by the worker, but the app does not show it yet, so the first choice applies. Sound with other eight-channel layouts, or more than eight channels, gets a FLAC copy only where FLAC can hold it, and no ALAC copy.
+The setting **When ALAC cannot hold the speakers** is in **Settings**, under **Audio**. Its choices are: FLAC with the same speakers and ALAC 7.1 wide (Recommended, the default); FLAC only; ALAC 7.1 wide only; ALAC mixed down to 5.1; and skip the lossless copy. In **Edit Options…** each file can use its own choice or follow the setting. With FLAC only, a MOV file gets no lossless copy, and the reason is shown: MOV cannot hold FLAC, so choose MP4 or MKV or change the setting.
+
+Before anything runs, the file's line in the list says what each lossless track will get, for example **Lossless: track 2 → FLAC 7.1 + ALAC 7.1 wide**, or **No lossless copy for track 2 (see Edit Options)**. **Edit Options…**, under **Lossless copies**, lists each track with what it gets and the most the copy can take (for example "up to 4.1 GB"), and the reason for anything that is skipped. The app only shows what the worker planned; it does not work this out itself. Sound with other eight-channel layouts, or more than eight channels, gets a FLAC copy only where FLAC can hold it, and no ALAC copy.
 
 ### Auro-3D when remuxing
 
@@ -140,6 +142,24 @@ An edit list can also make a sound or subtitle track play several separate stret
 - **MKV** and **WebM** are refused, with nothing saved.
 - Joining cannot use such a file yet.
 
+### Details a format cannot keep
+
+Some formats cannot hold every detail of a file: a name, a language region, a recording place, a time code reel name and so on. Before the app saves without a detail, it says so, and lists every detail with its value, what changes for you and how serious it is. Nothing is left out unless you agree.
+
+Each row has one of three levels, always written as a word as well as a symbol:
+
+- **Cannot be recovered**: a recorded fact or hidden data that the format cannot hold and this app cannot add back later. Only the original keeps it.
+- **Affects playback or quality**: a player will show, play or choose something differently.
+- **Cosmetic**: only a name, label or tag changes. The picture, sound and subtitles are exactly the same, and the Metadata tab can type it back in.
+
+The most serious come first, grouped by file and then by track. The line above the list counts them. **Copy List** puts the whole list on the clipboard. If every file could use MOV or MP4 and keep all of them, **Use MOV Instead** (or MP4) is offered. **Continue Without Them** saves without them; **Cancel** saves nothing. Neither is the default button, and Escape cancels. VoiceOver reads each row as one item: track, level, detail, value, then what changes.
+
+A file that would lose details shows a line under it, for example **MP4 cannot keep 1 detail (affects playback or quality)**, with **Review…** to see the list without being asked to decide. A waiting job's line says **Agreed: 1 detail not kept**. The Run Log lists every detail the copy was agreed to leave out, before the copy starts, and then the result of the check after it.
+
+If the check after the copy finds a detail that was not on the list you agreed to, the job stops and nothing is saved. In a queue, the run goes on to the next job, and the stopped job appears under **Stopped for review** with **Review…**. The review lists the details. **Run Again Without Them** puts the job at the front of the queue with those details added to what it may leave out; **Close** leaves it; **Open Run Log** shows the log. Some losses, such as a change to the video's own setup data, can never be agreed to, and the review then offers no way to run again.
+
+In **Settings**, under **Remuxing**, **When only cosmetic details would be lost** can be **Ask every time** (the default) or **Continue and list them in the Run Log**. The second choice applies only when every detail is cosmetic and the job neither moves nor replaces the original. It never covers details that affect playback or cannot be recovered. The file still shows its warning line, and the Run Log marks the details as agreed by your setting. The dialog's checkbox **Don't ask again when only cosmetic details would be lost** sets the same choice. Joining always asks.
+
 ### Originals
 
 Originals are kept unless you choose otherwise:
@@ -163,6 +183,10 @@ Some jobs always keep the original, and say so.
 6. Click **Join Clips…** and give the new file a name that is not in use.
 
 The Run Log shows what was joined and the result of the checks. **Add Output to Remuxing** passes the new file on for further work. **Show in Finder** reveals it.
+
+### Details a join cannot keep
+
+When the joined file would not keep some detail of the clips, the app lists them before the join starts, in the same list as Remuxing (see **Details a format cannot keep** under Remuxing): chapters, a recording place, a language region, sound that runs longer than the first track and so on. The wording says "The joined MP4 would not keep 2 details. Your clips are not changed." The buttons are **Continue Without Them** and **Cancel**. For MP4 and MOV the dialog says that MKV keeps all of them: to use it, cancel, choose MKV and join again. Only the details shown are agreed to; anything else found after the join stops it and saves nothing. Joining always asks, whatever the setting for cosmetic details says. Where **Exact starts** apply, see **Starting a section on any frame** below.
 
 ### Clips a join cannot carry yet
 
@@ -321,7 +345,7 @@ The preview shows HDR video without converting its colours, so it can look dull.
 
 **Current Job** shows the stage, progress, time taken and speed.
 
-A queue run does not stop to ask questions. Where a choice would be needed it takes the safe one and records it in the Run Log.
+A queue run does not stop to ask questions. Where a choice would be needed it takes the safe one and records it in the Run Log. A job that stops because a detail was not on the list you agreed to does not stop the queue: the queue moves on, and the stopped job waits under **Stopped for review**, where **Review…** shows the details and offers **Run Again Without Them** (see Remuxing, under **Details a format cannot keep**).
 
 ## Properties
 
@@ -437,7 +461,7 @@ A television recording may carry data tracks, such as teletext, ad markers and t
 
 ### Names and track flags
 
-When copying other file types, the app writes the channel name of a TV recording and each track's flags (such as audio description) into the new file. If something cannot be written in the chosen format, the app names it and asks before saving without it.
+MP4 and MOV keep a track's name, so a titled MKV track going to MP4 or MOV is not listed as a loss. When copying other file types, the app writes the channel name of a TV recording and each track's flags (such as audio description) into the new file. If something cannot be written in the chosen format, the app names it and asks before saving without it.
 
 ### Recordings from a phone or camera
 
@@ -493,11 +517,11 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 
 ## Settings
 
-- **Remuxing**: whether new batches move sources to the Trash after export, and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**).
+- **Remuxing**: whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**).
 - **Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV (see **Starting a section on any frame** under Joining).
 - **Track Titles**: which kinds of track are renamed by default.
 - **Subtitles**: whether subtitles are kept, and whether captions are created.
-- **Audio**: the preferred AAC encoder and its quality, and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing).
+- **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing).
 - **Catalogs**: keys for online catalogs and the IMDb data folder.
 - **Credits**: the services and programs the app uses, including MKVToolNix.
 
