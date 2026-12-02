@@ -4,7 +4,7 @@ The [project outline](PROJECT_OUTLINE.md) defines the scope and acceptance crite
 
 For each package, use a capable lower-cost model at medium effort to gather facts and implement. Use the strongest tier at high effort for design and independent review. Keep one active planning agent at a time. Run the checks for real before reporting that a workflow passed.
 
-P40 (security and code-validity scans) is done and not yet reviewed: see [the scan report](plans/security-scan-report.md).
+The current run, towards v0.20.0, has one section at the end of this file: [The run towards v0.20.0](#the-run-towards-v0200-2-december-2026-pre-release). P40 (security and code-validity scans) is done and not yet reviewed: see [the scan report](plans/security-scan-report.md).
 
 ## Next acceptance pass
 
@@ -451,7 +451,7 @@ An independent Opus review then found: unnamed surround PCM could not be paired 
 
 ### Sound priming and HEVC setup data at join points (#45, step 2a-i)
 
-[Late start #45](https://github.com/MeedyaSuite/MacRemuxHelper/issues/45) · [Design](plans/exact-starts.md) 4.10.1 to 4.10.4 and 4.3.5
+[Late start #45](https://github.com/MeedyaSuite/MacRemuxHelper/issues/45) · [Design](plans/history/exact-starts.md) 4.10.1 to 4.10.4 and 4.3.5
 
 Built 1 December 2026, not reviewed, version unchanged. The join check now reads sound priming and end padding (it had read names FFprobe does not print, so it never fired) and applies one rule: only the first sound packet of a later section may arrive without its priming skip. A cut AAC section keeps one packet before it. Before MKVToolNix appends, MP4 and MOV clips with a start skip are copied to MKV by FFmpeg, and HEVC keyframes are given their setup data, each checked against its source. Measured on generated H.264 + AAC 48 kHz and HEVC + AAC 44.1 kHz clips: MKV sound within 2 ms by timestamps and pictures identical. MP4 and MOV exports now succeed but still drift (up to 17 ms per join on whole clips, and 20 ms early per join on some trimmed ones) until the edit lists of 4.10.5 are built; do not release without them. Not done: playback, real recordings.
 
@@ -475,67 +475,67 @@ Built 1 December 2026, not reviewed, version unchanged (D-055). An AC-3 join int
 
 ### The sound-led layout for MP4 and MOV joins (#45, #129, package P04c)
 
-[Design](plans/exact-starts.md) 4.12 · Decision D-060 (supersedes D-055)
+[Design](plans/history/exact-starts.md) 4.12 · Decision D-060 (supersedes D-055)
 
 Built 1 December 2026, not reviewed, version unchanged. Replaces the aligned sound edits, the plain-export fallback and the AC-3 drift rule described in the two sections above and below. Sound is not cut at joins; each section's pictures start where its own sound plays and the picture before is held (at most 0.1 s); video decode times are rebuilt to one decode delay; MP3, E-AC-3, DTS and PCM are accepted; a failed check publishes nothing. Measured on generated clips: pictures and sound within 0.35 ms in AVFoundation, FFmpeg by timestamps and FFmpeg as one run, except a longer second AAC track (notice J). Differences from the design and limits: exact-starts 4.12, "As built". Not done: playback, QuickTime Player, VLC, IINA, real recordings, review.
 
 ### Exact starts: join check, forecast and guard (#65, package P06)
 
-[Design](plans/exact-starts.md) 2 and 4.3.6
+[Design](plans/history/exact-starts.md) 2 and 4.3.6
 
 Built 1 December 2026, not reviewed, version unchanged. The join check reports where each chosen start will fall, reading the first 64 pictures and a window of 30 seconds either side (120 if no keyframe follows), not the whole file. No start between keyframes is exact yet, and the messages say so. The Run Log says how early each section starts. Tested on generated H.264 clips. The app does not show the new check results yet.
 
 ### Exact starts: attempts and fallback (#65, package P07)
 
-[Design](plans/exact-starts.md) 4.4
+[Design](plans/history/exact-starts.md) 4.4
 
 Built 1 December 2026, not reviewed, version unchanged. Everything from cutting to the check of the appended MKV is one function that works in its own new folder. A re-compressed start whose cut fails starts at its keyframe; a later failure in a join with such a start deletes the first attempt and joins again without it. Nothing uses a re-compressed start yet, so users see no change. Tested by setting the method and injecting failures.
 
 ### Exact starts: hidden lead-ins in MP4 and MOV (#65, packages P08 and P09, D-065)
 
-[Design](plans/exact-starts.md) 4.5, 4.12 and "As built (P08)"
+[Design](plans/history/exact-starts.md) 4.5, 4.12 and "As built (P08)"
 
 Built 1 December 2026, not reviewed, version unchanged. The trim player shows how each start will begin by its own copy of the rules, and the Joining tab shows the join check's note under each clip. A section of an MP4 or MOV join, one clip alone included, starts on the chosen frame where its H.264 or HEVC video has no B-frames: the pictures from the keyframe before are copied and hidden, and its sound is cut at the chosen picture. FFmpeg and, in the built app, Apple's decoder check the pictures where such sections start; a join that fails is made again from the keyframes. Video with B-frames starts at the keyframe because Apple's reader stalled on some such joins, HEVC as well as H.264 (#147). Measured on generated 320x180 clips (H.264 and HEVC, MP4 and MOV, lead-ins in one or all sections, rotated and mirrored copies, chapters and subtitles; HEVC with an open group of pictures and B-frames chosen by the test, FFmpeg readings only): the shown pictures are the chosen source pictures, and sound is within 0.03 ms (0.34 ms from Matroska sources). Also open: #148, #149. Not done: playback, QuickTime Player, VLC, IINA, real recordings, large files, review.
 
 ### Exact starts: lossless re-compression in MKV (#65, packages P10 and P11, D-071)
 
-[Design](plans/exact-starts.md) 4.3 and 4.4, with "As built (P10 and P11)"
+[Design](plans/history/exact-starts.md) 4.3 and 4.4, with "As built (P10 and P11)"
 
 Built 1 December 2026, not reviewed, version unchanged. An MKV join re-compresses the pictures from the chosen one to the next keyframe for suitable HEVC video and copies the rest. Every section is checked against its source before it is joined, and a section or join that fails starts at its keyframe. Pictures that carry data that was not yet copied (HDR10+, captions, Dolby Vision, HDR10 details on keyframes) started at the keyframe until P12 (below). Tested on generated 320x180 clips only (8 and 10-bit, open groups of pictures, variable frame rate, rotated and mirrored, MP4, MOV and MKV sources, joined again, Stop during encoding at 1920x1080). Not done: playback, hardware players, real recordings, 4K, long runs, review.
 
 ### Exact starts: re-compression in MP4 and MOV, the method chain and the settings (#65, packages P11b and P11c, D-072)
 
-[Design](plans/exact-starts.md) 4.11 and 4.4, with "As built (P11b and P11c)"
+[Design](plans/history/exact-starts.md) 4.11 and 4.4, with "As built (P11b and P11c)"
 
 Built 1 December 2026, not reviewed, version unchanged. An MP4 or MOV join starts a section between keyframes by lossless re-compression for suitable HEVC (also with B-frames), up to 250 pictures and about 2 GB of room, and otherwise by a hidden lead-in, then the keyframe start. A failed cut, check or join gives way to the next method, up to three attempts. The new file is checked with FFmpeg and with Apple's decoder against the source's own pictures. Settings, Joining (Automatic, Prefer hidden lead-in, Prefer re-compression, Always keyframe; MKV: Automatic or Always keyframe) and a Start method menu for one section in the trim player. Tested on generated 320x180 clips (8 and 10-bit, MP4 and MOV, from MP4 and MKV sources, the chain under injected failures, Stop with a real signal) and the trim player's rules against the worker's. Not done: playback, 4K, long runs, HDR, real recordings, clicking through the new Swift, review. D-049 picture-shape settings are P32 and P33.
 
 ### Exact starts: per-picture data is copied onto re-compressed pictures (#65, package P12, D-073)
 
-[Design](plans/exact-starts.md) 4.3.3, with "As built (P12)"
+[Design](plans/history/exact-starts.md) 4.3.3, with "As built (P12)"
 
 Built 1 December 2026, not reviewed, version unchanged. A section that starts by re-compression now keeps what its source pictures carried: HDR10+, captions, time codes and other per-picture messages are copied unchanged, and the HDR, 3D and orientation messages the keyframe before sets are copied onto the first new picture. The copy is read back, and the finished section is compared again with a fresh reading of the source; anything not provably identical starts at the keyframe with the reason (a second video layer, data kept beside the picture by the container, a message that changes partway, unreadable data). Dolby Vision units are copied by the code but stay refused until #74 is settled. Tested on generated 320x180 clips in MKV, MP4 and MOV, with HDR10+ and Dolby Vision made by `hdr10plus_tool` and `dovi_tool` and read back by them. Not done: real HDR10+, Dolby Vision or HDR10 recordings, playback, 4K, long runs, review.
 
 ### Exact starts: space, progress, stop and records (#65, #45, package P13, D-074, D-075)
 
-[Design](plans/exact-starts.md) 4.7 to 4.9, with "As built (P13)"
+[Design](plans/history/exact-starts.md) 4.7 to 4.9, with "As built (P13)"
 
 Built 1 December 2026, not reviewed, version unchanged. The space estimate and Stop handling were already in place from P08 to P11c; P13 adds a test that a join with too little room stops before anything is made, a check of the re-compression estimate, a message that says why a preferred start method was passed over (#170 point 5) and a note on the cost of a long re-compressed run (#170 point 6). Two decision records bring the exact-start table (D-074) and the rule for sound at join points (D-075) into one place each. Not covered: a cap on the Apple check for long runs, a real full disk, playback.
 
 ### Dolby Vision switched on for exact starts, and kept in MOV joins (#74, D-077)
 
-[Design](plans/exact-starts.md), "Dolby Vision switched on"
+[Design](plans/history/exact-starts.md), "Dolby Vision switched on"
 
 Built 1 December 2026, not reviewed, version unchanged. Dolby Vision video (profiles 5 and 8) starts a section exactly like other HEVC, with its per-picture data copied and checked, and a join into MOV keeps the Dolby Vision record that FFmpeg's MOV writer leaves out. Tested on generated clips with `dovi_tool`; no real recordings, profile 7 or 8.4, or playback.
 
 ### Files that hide pictures (#151, package P09b, D-067, D-068)
 
-[Design](plans/hidden-pictures.md), with "As built (P09b)"
+[Design](plans/history/hidden-pictures.md), with "As built (P09b)"
 
 Built 1 December 2026, not reviewed, version unchanged. A video track hides pictures when its edit list leaves a stored picture out, plays several stretches, plays at another speed or, in a fragmented file, does more than play the track once. Such a file is remuxed to MP4 or MOV with the pictures still hidden: the tracks are copied without the edit lists and the source's own are written into the copy. MKV, WebM and joins refuse it with the reason. Where it plays one stretch at normal speed it can still be converted or given added tracks. Every MP4 or MOV copy is checked from its written index, and a join that hides lead-in pictures says what that rules out. Measured on generated clips only: the app's own lead-in joins (H.264 MP4 and HEVC MOV), trims by FFmpeg and by an AVFoundation passthrough export, and files with two edits that carry straight on; FFmpeg and, except where B-frames are hidden, AVFoundation show the source's pictures at the source's times, and FFmpeg's decoded sound is the same. Ordinary files with start offsets, empty edits, AAC priming, negative composition offsets, other movie clocks, fragments and 3GP gave the same results as before the change. Not done: playback, QuickTime Player, VLC, IINA, real recordings, files over 4 GB, Dolby Vision and HDR files that hide pictures, review. Later: #154 to #156. Open: #157 to #160.
 
 ### Review fixes to files that hide pictures (#160, #162, #163, D-070)
 
-[Design](plans/hidden-pictures.md), "As built (after review)"
+[Design](plans/history/hidden-pictures.md), "As built (after review)"
 
 Built 1 December 2026, not reviewed, version unchanged. Sound or subtitles that play several stretches or another speed are now copied with their own edit lists into MP4 and MOV and refused for MKV and joins; before, a remux of the app's own AAC beside AC-3 join wrote sound the file does not play and passed its checks. Undecodable pictures left before the first keyframe of an open-GOP cut no longer count as hidden. Trims with PCM sound copy again, a zero clock or a huge timing table no longer stops or stalls the worker, and one refusal says what to do. Measured on generated clips against the code before P09b: the newly refused cases are joins and MKV copies of files that hide pictures or play sound in stretches. Open: the rest of #163. Not done: playback, QuickTime Player, VLC, IINA, real recordings, large files, review.
 
@@ -549,7 +549,7 @@ Built 1 December 2026, not reviewed, version unchanged. A section whose sound ru
 
 ### One edit per section in MP4 and MOV joins (#45, step 2a-ii)
 
-[Late start #45](https://github.com/MeedyaSuite/MacRemuxHelper/issues/45) · [Design](plans/exact-starts.md) 4.10.5 · Decision D-053 · open: [#111](https://github.com/MeedyaSuite/MacRemuxHelper/issues/111), [#112](https://github.com/MeedyaSuite/MacRemuxHelper/issues/112), [#113](https://github.com/MeedyaSuite/MacRemuxHelper/issues/113)
+[Late start #45](https://github.com/MeedyaSuite/MacRemuxHelper/issues/45) · [Design](plans/history/exact-starts.md) 4.10.5 · Decision D-053 · open: [#111](https://github.com/MeedyaSuite/MacRemuxHelper/issues/111), [#112](https://github.com/MeedyaSuite/MacRemuxHelper/issues/112), [#113](https://github.com/MeedyaSuite/MacRemuxHelper/issues/113)
 
 Partly working, 1 December 2026, not reviewed, version unchanged. Every MP4 or MOV join now gets the sound's true sample durations and one edit per section, checked from the written file; setup data that joining added is removed at export; a failed check publishes the plain export only when its drift is under half a picture; the join check says what other players may do; the Run Log names sound lost to a start skip longer than a packet (#107).
 
@@ -830,76 +830,13 @@ D-046. Plain copies write a transport stream's channel name and provider into MK
 
 #73. MP4 and MOV outputs made from MKV or other non-QuickTime files now name HEVC `hvc1`. Checked with generated 10-bit clips: Apple frameworks decode the output and pictures match the source. `main` and earlier releases wrote `hev1`. A QuickTime source keeps its own name, so a source that is already `hev1` stays unplayable in Apple software.
 
-## Faults found between containers (steps 2 and 3)
+## The run towards v0.20.0 (2 December 2026, pre-release)
 
-[plans/metadata-and-formats.md](plans/metadata-and-formats.md) E.1 steps 2 and 3. On the branch, not reviewed, version not changed: #85, #80, #79, #78, #91, #75, #76, #84, #90 (commits `93cca7d` to `99014d5`). Checked with small generated files and `tests/test_container_faults.py`; 240 tests passed on this Mac. Not opened in the app, no real camera or disc files, and Apple playback not checked (cover pictures and titles were read back with AVFoundation). Found and not fixed: #97, #98, #99, and #17 (colour range, MKV to MP4).
+The version is still v0.19.6 build 64. The release will be v0.20.0 and is set by the release step (package P41), not before. Everything below is on `feature/audio-formats`, committed and pushed, and **not yet independently reviewed as a whole**.
 
-## Auro-3D chosen for each track
+**The order of work, every package's state, what each one built, what it did not, and the checks are in [the run plan](plans/run-plan.md)** (packages P01 to P41, reviews R2 to R14, the questions for the owner, and the release steps). This section does not repeat them. The designs it follows are kept as history: [exact starts](plans/history/exact-starts.md), [files that hide pictures](plans/history/hidden-pictures.md), [metadata and formats](plans/history/metadata-and-formats.md) and [the triage of the open fault issues](plans/history/triage-fixes.md). The security scan report is [plans/security-scan-report.md](plans/security-scan-report.md). Decisions D-038 to D-090 are in the [decision register](decisions/README.md).
 
-D-052, the manual half of run-plan item A1 ([#38](https://github.com/MeedyaSuite/MacRemuxHelper/issues/38)). On the branch, not reviewed, version not changed. The Joining row's tick box is replaced by a right-click **Treat as Auro-3D** that lists the clip's TrueHD, DTS-HD MA, FLAC, ALAC and 24-bit PCM tracks, and a line on the row names the protected tracks. The join and join-check message `auro` holds, for each clip, a list of track numbers counted from 0; the older yes/no is still accepted and protects what it did. The mark stays with its track through cutting, pairing, conversion and staging, which also keeps name-based protection when pairing gives a track another title. Automatic detection came afterwards (next section). Tested with generated clips; no Auro-3D material, no use of the window.
+What the run contains, in one line each: joins that start a section on any frame (hidden lead-in, or lossless re-compression of the first pictures), sound-led MP4 and MOV joins, MKV remux that keeps editions and advanced features, Auro-3D detection and protection, files that hide pictures, lost details written back, television recordings and many more input types, picture-shape changes kept in MP4 and MOV, joins across shapes, the data sidecar, MKVToolNix included in the app, security scans, and the fixes of every review so far.
 
-## Auro-3D detection
+What is left, as issues: the open issues carrying a `status:` label. The ones added by the documentation sweep are #187 to #196. What waits for the owner: the checks in #196 and the questions in the run plan, section 3.
 
-D-051, D-052 and D-066, run-plan item A1 ([#38](https://github.com/MeedyaSuite/MacRemuxHelper/issues/38)). On the branch, not reviewed, version not changed. `src/auro_detect.py` decodes short parts of each lossless track of 24 bits or unknown depth with FFmpeg into memory (nothing is written to disk) and looks for Auro-3D data blocks: a run of sixteen 1s in the lowest bit, a length and a checksum read from the same samples. Three different blocks of one length, a whole number of lengths apart in one channel, are needed. A file of 30 seconds or less is read whole; a longer one in 5-second parts at 0 s, 20 s, 25%, 50% and 75%. Limits: 30 s a track, 90 s a file; a track that reaches a limit, fails to decode or holds only silence is "not checked". Joining examines clips when added (`--auro-detect`, one file at a time, ended when the file leaves the lists or the app closes), in the join check when clips' audio differs, and before a join that converts sound. A remux examines the tracks it would copy from or replace, refuses lossy copies and ALAC replacement of a protected track ([#150](https://github.com/MeedyaSuite/MacRemuxHelper/issues/150)), and the Remuxing list shows the result. The method is rewritten from MIT-licensed third-party code (`third_party/auro3d/NOTICE.txt`, copied into the app), to be replaced by MediaInfo's ([#153](https://github.com/MeedyaSuite/MacRemuxHelper/issues/153)). Tested with synthetic blocks only (`tests/test_auro_detect.py`): **no real Auro-3D material, so detection of it is unverified**; no use of the window.
-
-## Exact starts
-
-Design: [plans/exact-starts.md](plans/exact-starts.md) (D-038, D-040, #65). Nine build steps.
-
-## Faults in cuts and joins (run-plan packages P14 to P18)
-
-P14, TrueHD cuts ([#42](https://github.com/MeedyaSuite/MacRemuxHelper/issues/42)). Built 1 December 2026 on the branch, not reviewed, version unchanged. A section cut from a TrueHD clip now starts its sound at the first major sync packet at or after the cut (`from_major_sync`, used by `section_sound`), because FFmpeg drops the packets before it and the packet check then refused the cut. The sound begins up to 16 packets (13 ms at 48 kHz) after the first picture, as silence, with its own times kept. Tested on generated 48 kHz TrueHD clips in MKV (`tests/test_truehd_cuts.py`): three trimmed clips join into MKV, the sound decodes to the source's own samples and is within 1 ms of its pictures. Not tested: real TrueHD recordings, Atmos, other sample rates, TrueHD in MP4.
-
-P15, MP4 and MOV chapters in Joining ([#43](https://github.com/MeedyaSuite/MacRemuxHelper/issues/43)). Built 1 December 2026 on the branch, not reviewed, version unchanged. `join_probe` now takes the QuickTime chapter text track (found by `chapter_index_streams`) out of the clip's track list and keeps its number in `chapter_tracks`; the chapters stay in the clip's chapter list and go through the existing chapter logic. Tested on generated H.264 clips (`tests/test_quicktime_chapters.py`): MP4 and MOV clips with two chapters each, joined whole and trimmed into MKV, MP4 and MOV; names and times read back, no extra track. Not tested: chapters from a camera or from Apple's own tools, chapter tracks with pictures, HEVC clips.
-
-P16, `mov_text` in joins ([#48](https://github.com/MeedyaSuite/MacRemuxHelper/issues/48), D-079). Built 1 December 2026 on the branch, not reviewed, version unchanged. Design in the run plan (DS1 a). Clips with MP4 text subtitles are staged to MKV with the text converted, a cut section's text is written at its own times, the styling that is lost is a notice that needs approval, and the staged text is compared cue by cue. Tested on generated H.264 and HEVC clips in MP4 and MOV (`tests/test_text_subtitles_join.py`), whole and trimmed, into MKV, MP4 and MOV. Not tested: colours or positions in real files, clips with several text tracks, a join mixing MKV and MP4 text clips, Apple or other players.
-
-P17, writing lost details back ([#89](https://github.com/MeedyaSuite/MacRemuxHelper/issues/89), [#92](https://github.com/MeedyaSuite/MacRemuxHelper/issues/92), [#88](https://github.com/MeedyaSuite/MacRemuxHelper/issues/88), [#49](https://github.com/MeedyaSuite/MacRemuxHelper/issues/49); D-080). Built 1 December 2026 on the branch, not reviewed, version unchanged. Regional languages are written into `elng` or the MKV language-IETF field after a remux; the AAC edit list and sample table are restored to the source's own start skip and played length (decoded hash equal to the original); an M4A from an MKV gets its other tags and original mark. Tested on generated clips with real FFmpeg and MKVToolNix (`tests/test_write_back_details.py`). Not tested: several tracks with different regional languages, AAC from sources with a delayed start, files with edit lists other than a single plain one (left as FFmpeg wrote them), MP4 or MOV sources of M4A export, players.
-
-P18, APAC copy details ([#59](https://github.com/MeedyaSuite/MacRemuxHelper/issues/59), [#62](https://github.com/MeedyaSuite/MacRemuxHelper/issues/62); D-081). Built 1 December 2026 on the branch, not reviewed, version unchanged. Apple's copy kept languages (including en-GB) in every case measured, and kept chapters unless only the sound was copied; `AppleAudioCopy` now includes the chapter text track in a sound-only copy, and the app checks languages and chapters after every Apple copy and names what is missing. Tested on a generated APAC file made with AVAssetWriter, copied to M4A, MOV and MP4 (`tests/test_apple_copy_details.py`). Not tested: real iPhone recordings, files with several audio tracks, other chapter kinds, players. The rest of #62 (extra pictures, MP3 chapter shift and so on) is untouched.
-
-P19, lesser findings in Python ([#72](https://github.com/MeedyaSuite/MacRemuxHelper/issues/72), [#74](https://github.com/MeedyaSuite/MacRemuxHelper/issues/74); D-082). Built 1 December 2026 on the branch, not reviewed, version unchanged. Dolby Vision is part of the pairing signature; joins refuse clips placed differently in the frame; one function clears the HEVC completeness mark; the file's brand keys are not put back from a source's key box; known camera entries show names; an iTunes-style entry with a blank name is shown as "(no name)" and no longer crashes an MKV copy (a block of the MP4 remux could not be reproduced); the Run Log says what a kept date or place means after a trim. Tests on generated files in `tests/test_lesser_findings.py`, each failing before the change. Not tested: real AVFoundation files with a blank-named entry, real camera files.
-
-#173 review fixes (same day, not reviewed): M4A from an MKV with titled tracks, short SubRip cues across a cut, the index at the front after an en-GB language, a join section with no subtitle cue, and a regional code that cannot be mapped. Tests: `tests/test_review_173.py`.
-
-P20, open-GOP lead-in picture ([#72](https://github.com/MeedyaSuite/MacRemuxHelper/issues/72) item 1). Diagnosed 1 December 2026, not built: the cause is measured, the cure first thought of (an end-of-sequence unit) drops two pictures, and the working cure (re-compressing the section's first second) waits on the owner. Design and question in the run plan. The Dolby Vision part was done by D-077 and D-078.
-
-P21, spatial and spherical joins ([#74](https://github.com/MeedyaSuite/MacRemuxHelper/issues/74) item 3, [#60](https://github.com/MeedyaSuite/MacRemuxHelper/issues/60); D-082). Built in part 1 December 2026, not reviewed: a join of clips with two views is refused with the reason (before, one view would have been lost silently); side-by-side and spherical joins were measured on generated Matroska clips and already behave safely. A native MP4 join that carries both views is not built and needs real recordings. Tests: `tests/test_spatial_joins.py`, `tests/test_lesser_findings.py`.
-
-P22, trim player and saving ([#64](https://github.com/MeedyaSuite/MacRemuxHelper/issues/64), [#68](https://github.com/MeedyaSuite/MacRemuxHelper/issues/68)). Built 1 December 2026, not reviewed: free space is read off the window and refreshed every 30 seconds; Return after typing a time gives focus back to the player's keys; missing picture durations get the usual spacing in the join as in the player; on drives that support the exclusive rename the file is renamed in without replacing, so a kill leaves no empty file under the name; on exFAT and FAT32 the exclusive rename does not work either, so the placeholder-then-replace last resort stays and a force-quit or power cut can leave an empty file under the name (Stop cannot), never replacing an existing file (corrected after the review, #175, D-086). The scan-ending point was already fixed in d3a7752. The build passes; the player was not run and the Swift changes have no UI test. Tests: `tests/test_publish_file.py`.
-
-P23, regression tests and colour range ([#17](https://github.com/MeedyaSuite/MacRemuxHelper/issues/17), [#32](https://github.com/MeedyaSuite/MacRemuxHelper/issues/32), [#36](https://github.com/MeedyaSuite/MacRemuxHelper/issues/36), [#46](https://github.com/MeedyaSuite/MacRemuxHelper/issues/46); D-083). Built 1 December 2026, not reviewed: an unspecified colour range equals limited range in MP4 and MOV; media tests in `tests/test_regressions_p23.py` fail at 2eef008 for #17, #32 and #46 and pass now. The #36 fixture did not reproduce the fault at 2eef008, so it is a guard only.
-
-P24, inventory check for remux and plain copy ([#96](https://github.com/MeedyaSuite/MacRemuxHelper/issues/96), [#70](https://github.com/MeedyaSuite/MacRemuxHelper/issues/70), [#3](https://github.com/MeedyaSuite/MacRemuxHelper/issues/3)). Built 1 December 2026, not reviewed: `src/inventory.py` names what a copy no longer holds (chroma location, field order, sound start delay, programmes, names, SEI messages and parameter sets of video) and puts it through the D-032 agreement. Tests: `tests/test_inventory.py`.
-
-P25, the same for joins and audio outputs (#70). Built 1 December 2026, not reviewed: video of a join is compared with the first clip; M4A, MP3 and OGG copies are checked; a join's sound is left to its own checks. Follow-up: #176.
-
-P26, time code ([#77](https://github.com/MeedyaSuite/MacRemuxHelper/issues/77)). Built 1 December 2026, not reviewed: a QuickTime time code track is kept as the video's TIMECODE tag in MKV and as the track again in MP4 and MOV. Tests: `tests/test_timecode.py`.
-
-P27, HDR10 details from the stream, and staging precision ([#83](https://github.com/MeedyaSuite/MacRemuxHelper/issues/83), [#82](https://github.com/MeedyaSuite/MacRemuxHelper/issues/82)). Built 1 December 2026, not reviewed: HDR10 mastering and light-level messages found inside HEVC video are written as the container's own; the HDR staging check compares in steps of 1/50000. Tests: `tests/test_hdr_p27.py`.
-
-P28, damaged transport streams and program stream sound times ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Built 2 December 2026, not reviewed: a damaged transport stream is copied as received and its damaged times are named; duplicate sound times in MPG, VOB and EVO files are corrected when provably on the frame grid. Tests: `tests/test_ts_ps_copy.py`.
-
-P31, several programmes ([#93](https://github.com/MeedyaSuite/MacRemuxHelper/issues/93)). Built 2 December 2026, not reviewed: a transport stream with several programmes is saved as one file per programme; the options sheet lists the channels so some can be left out.
-
-P32, recordings that change picture shape ([#95](https://github.com/MeedyaSuite/MacRemuxHelper/issues/95), [#70](https://github.com/MeedyaSuite/MacRemuxHelper/issues/70), D-049, D-087). Built 2 December 2026, worker only, not reviewed: MP4 and MOV get one sample description per shape (measured with Apple's reader); MKV declares the shape the job chooses. `src/picture_shapes.py`, tests in `tests/test_picture_shapes.py`.
-
-P33, picture shape setting and chooser (#70, #71, D-049). Built 2 December 2026, not reviewed: Settings, the per-file sheet and an ask dialog for MKV; MP4 and MOV keep every shape.
-
-P34, broadcast guide details as tags ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71), [#70](https://github.com/MeedyaSuite/MacRemuxHelper/issues/70), D-046). Built 2 December 2026, not reviewed: title, description, kind and date from the guide tables of a transport stream (`src/broadcast_guide.py`).
-
-P35, sidecar for data a copy cannot hold ([#87](https://github.com/MeedyaSuite/MacRemuxHelper/issues/87)). Built 2 December 2026, not reviewed: data tracks of a transport stream are kept as the source's own packets (with PAT and PMT, guide PID left out) in `<name> - data.ts` beside the copy, unless the setting is off.
-
-#181 fixes (2 December 2026, not reviewed): guide text in other code tables and control characters, the data sidecar on every route, 5.1 and 7.1 PCM layouts, channel tags on two-shape splices. Details: run plan P34, P35 and the #181 comment.
-
-P35b, MKVToolNix in the app ([#131](https://github.com/MeedyaSuite/MacRemuxHelper/issues/131), D-059). Built 2 December 2026, not reviewed: bundled 103.0 with licence and source offer; a newer installed copy is preferred.
-
-P36, new input types ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Built 2 December 2026 except MPLS (#180), not reviewed.
-
-P37, television recordings in Joining, Metadata (read only) and the trim player ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Built 2 December 2026, not reviewed; remainder #182.
-
-P38, joining across picture shapes into MP4 and MOV (D-089) and FLAC from NUT to MP4 ([#86](https://github.com/MeedyaSuite/MacRemuxHelper/issues/86)). Built 2 December 2026, not reviewed. Next: R8 review of P36 to P38, then P39 onward.
-
-P29, disc sound and PGS in transport streams ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Built 2 December 2026, not reviewed: Blu-ray and DVD PCM is reformatted with a decoded-sample check; transport streams with PGS go through the full workflow by way of a verified staged MKV.
-
-R13 fixes ([#183](https://github.com/MeedyaSuite/MacRemuxHelper/issues/183)) and the triage of the open fault issues ([triage-fixes.md](plans/triage-fixes.md)). Built 2 December 2026, not reviewed: joins across picture shapes check each part against its clip, take only same-size aspect changes and ask before dropping recording details; television recordings that change shape are refused for MP4 and MOV joins; the raw-packet sidecar resyncs and reports skipped bytes; and the fixes #118, #127 (D-090), #139, #164, #165 and #175.

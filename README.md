@@ -11,6 +11,8 @@ MeedyaMuxer is a local macOS tool for remuxing and preparing MKV, MP4 and MOV fi
 
 [Project goals and outline](docs/PROJECT_OUTLINE.md) · [Project plan](docs/PROJECT_PLAN.md) · [Current handoff](docs/HANDOFF.md)
 
+**State.** The branch `feature/audio-formats` is a pre-release: the version is still v0.19.6 build 64, and the release will be v0.20.0. Most of the work on it is not yet independently reviewed and was tested on generated files only. The order of work is in the [run plan](docs/plans/run-plan.md); decisions are in the [decision register](docs/decisions/README.md); what the app does and its limits are in the in-app guide ([docs/USER_GUIDE.md](docs/USER_GUIDE.md), "What this release does and its limits").
+
 ## Repository layout
 
 - [`src/`](src/) contains the Swift, Python and C sources and bundled language data.

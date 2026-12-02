@@ -1,6 +1,6 @@
 # Triage of the open fault issues (2 December 2026)
 
-Built by the triage builder on `feature/audio-formats`, not yet reviewed. Every issue in the triage list was read against the branch. An issue whose fault is already fixed carries the label `fixed-on-branch` and a comment naming the commit and test; none was closed. Issues that need an owner decision, a design, real recordings or playback were left open with a one-line reason. Linked from [the run plan](run-plan.md), Block E.
+Built by the triage builder on `feature/audio-formats`, not yet reviewed. Every issue in the triage list was read against the branch. An issue whose fault is already fixed carries the label `fixed-on-branch` and a comment naming the commit and test; none was closed. Issues that need an owner decision, a design, real recordings or playback were left open with a one-line reason. Linked from [the run plan](../run-plan.md), Block E.
 
 Fixes made in this pass, each its own commit with a test on generated files that failed before (tests in `tests/test_triage_fixes.py` and `tests/test_review_183.py`): #127 (73d37d9), #164 audio export (bc3d896), #118 (3e926be), #139 wording (de88351), #175 track titles (572e431) and no-cue joins (63086c7), #165 PCM layout (2cd8904). The #183 review fixes S1 to S4 and minors are in commits 6b7819b, b81717a, 35bc3b7, d5862f6, f36f6c6, dd5905b and 2d35f36.
 
@@ -83,3 +83,5 @@ Not tested: playback, Apple players, real recordings, large files. The fixed-bef
 | #180 | Open: needs real media | one real Blu-ray playlist from the owner; .wtv not generated |
 | #181 | Fixed before (label added) | tests/test_guide_text_181.py, test_sidecar_181.py, test_spliced_tags_181.py; 5.1 (side) label on the PGS route left |
 | #182 | Open: needs design or measurement | features, not faults |
+
+**Terminal line (2 December 2026):** built in `73d37d9`, `bc3d896`, `3e926be`, `de88351`, `572e431`, `63086c7`, `2cd8904` and the #183 fixes `6b7819b`, `b81717a`, `35bc3b7`, `d5862f6`, `f36f6c6`, `dd5905b`, `2d35f36`; table committed in `801dc30`. Superseded for the later review (R14) by the comments on #185 and #186. History: the outcomes now live on the issues; this table is no longer kept up to date.

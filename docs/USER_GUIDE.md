@@ -18,6 +18,19 @@ Drop files on the window, press **Command-O**, use **Open With** in Finder, or d
 
 MeedyaMuxer includes MKVToolNix, the free tools it uses for Matroska files. If you have installed a newer MKVToolNix yourself, the app uses yours instead, and never changes it. The Run Log and **Set Up Tools…** say which copy is in use. The app does not include every tool. Click **Set Up Tools…** to check what is installed and to install what is missing. A job that needs a missing tool says which one.
 
+### What this release does and its limits
+
+This is a pre-release build (version 0.19.6, build 64); the next release will be numbered 0.20.0. What it does, and what was and was not tried:
+
+- **Starting a section on any frame.** A join, or a trimmed clip, can start exactly on the frame you chose in MP4, MOV and (for HEVC video) MKV. See **Starting a section on any frame** under Joining. H.264 in MKV, and some other cases, start at the keyframe before, and the Run Log says why. This was checked with FFmpeg and Apple's video reader on generated clips. No player was watched, and no real camera or broadcast recording was used.
+- **Joins and the sound at them.** Clips can be joined into MKV, MP4 and MOV without re-encoding. In MP4 and MOV the picture before a join may stay on screen for up to about a tenth of a second so that the sound lines up (see **Sound at join points**). Some sound formats, such as ALAC, FLAC, Opus and Dolby TrueHD, cannot be joined into MP4 or MOV; choose MKV. In an MKV join, sound with a start-up stretch may start a few thousandths of a second late at a cut. Players that are not built on FFmpeg were not listened to at join points.
+- **Television recordings.** Transport streams (TS, M2TS, MTS and their other names) can be copied, joined and read; they can be cut in the trim player. Program streams (VOB, MPG, EVO and similar) can be copied but not joined yet. Blu-ray playlists (MPLS) are not supported. A recording whose picture shape changes (4:3 to 16:9) is kept in MP4 and MOV, and MKV states one shape. Clips of two shapes join into MP4 and MOV as whole clips only; start and end times, chapters and subtitles across a change of shape are refused for now.
+- **Dolby Vision.** Exact starts keep Dolby Vision, but this was tried on generated clips only. A join of clips that differ in Dolby Vision is refused.
+- **Data a copy cannot hold.** Teletext, ad markers and similar data tracks of a television recording are saved in a transport stream file beside the new file, named like it and ending in "- data" (the data sidecar). Players do not play that file. You can switch this off in Settings.
+- **Picture shapes.** MP4 and MOV keep every change of picture shape. In MKV, **Settings** chooses which shape the file states.
+- **In some video that stores pictures out of order**, such as HEVC from many cameras, a section that starts partway through a clip can show one picture two places early in FFmpeg-based players such as VLC at the join. Apple's players are right. Nothing is lost.
+- **Not tested.** Use by a person, QuickTime Player, VLC, IINA, televisions, real recordings of any kind, very large files and the real Keychain prompts. Auro-3D detection is untried on real Auro-3D material.
+
 ### Words used in this guide
 
 - **Container**: the file type that holds the tracks, such as MKV, MP4 or MOV.
@@ -26,6 +39,10 @@ MeedyaMuxer includes MKVToolNix, the free tools it uses for Matroska files. If y
 - **Re-encode**: unpack and compress the picture or sound again. This takes time and can lose quality.
 - **Keyframe**: a complete picture. Other pictures are stored as changes, so a copied section has to begin on a keyframe.
 - **Sidecar**: an extra file saved beside the output, such as a subtitle file or artwork.
+- **Transport stream** (TS, M2TS, MTS): the file type of digital television recordings and Blu-ray discs. A recording may hold several programmes (channels).
+- **Program stream** (MPG, VOB, EVO): the older file type of DVD and camcorder recordings.
+- **Dolby Vision**: extra picture information for televisions that show it. A copy has to keep it exactly.
+- **Picture shape**: the width-to-height shape shown on screen, such as 4:3 or 16:9.
 
 ## Remuxing
 
@@ -118,7 +135,7 @@ Some jobs always keep the original, and say so.
 
 ## Joining
 
-1. Click **Add Clips…** or drop MKV, MP4, M4V or MOV files.
+1. Click **Add Clips…** or drop MKV, MP4, M4V or MOV files, or television recordings (TS, M2TS, MTS).
 2. Put them in order by dragging, or with the arrow buttons.
 3. To use only part of a clip, type a start, an end or both, or use the trim player.
 4. Choose **MKV**, **MP4** or **MOV** under **Output**.
@@ -293,7 +310,7 @@ The last two take longer. **Stop** ends a measurement. Nothing in the file is ch
 
 ## Metadata
 
-Drop one MKV, MP4, M4V or MOV file. Its tags and tracks are listed.
+Drop one MKV, MP4, M4V or MOV file. Its tags and tracks are listed. A television recording can be opened, but only read: copy it to MKV, MP4 or MOV from Remuxing first if you want to edit it.
 
 Click **Edit** to change the title, description, dates, genres, credits, rating, episode details, the video quality label, and track settings such as language and default track.
 
@@ -369,7 +386,7 @@ A transport stream with PGS picture subtitles gets the full options: it is first
 
 ### Recordings that change picture shape
 
-A television recording can switch between 4:3 and 16:9 partway through, with no break. MP4 and MOV keep the change: the app writes one description of the picture for each shape, so players that follow it show each part in its own shape, and the pictures themselves are not touched. MKV can state only one shape for the whole file. The Run Log names the shapes and the times each is shown. The file states the shape that is shown longest, unless you choose otherwise. In Settings under Remuxing, **When a recording changes picture shape (MKV)** offers the longest-running part (the default), the first part, or to ask for each file. For one file, open **Options for This File** and use **Picture shape** to pick the first part or one of the listed shapes. The list is read when the file is added, and not for a file larger than 4 GB, which is still saved with every shape kept and the longest-running shape stated in MKV. A transport stream file that holds two recordings one after another, the second in another shape, is saved as one file with both. If the second recording has different tracks from the first, the app stops before saving anything and names the difference. Joining separate clips of different shapes in the Joining tab is not built yet. If a change cannot be kept in MP4 or MOV, nothing is saved and the Run Log says why; MKV can be used instead.
+A television recording can switch between 4:3 and 16:9 partway through, with no break. MP4 and MOV keep the change: the app writes one description of the picture for each shape, so players that follow it show each part in its own shape, and the pictures themselves are not touched. MKV can state only one shape for the whole file. The Run Log names the shapes and the times each is shown. The file states the shape that is shown longest, unless you choose otherwise. In Settings under Remuxing, **When a recording changes picture shape (MKV)** offers the longest-running part (the default), the first part, or to ask for each file. For one file, open **Options for This File** and use **Picture shape** to pick the first part or one of the listed shapes. The list is read when the file is added, and not for a file larger than 4 GB, which is still saved with every shape kept and the longest-running shape stated in MKV. A transport stream file that holds two recordings one after another, the second in another shape, is saved as one file with both. If the second recording has different tracks from the first, the app stops before saving anything and names the difference. Joining separate clips of different shapes is described under **Other video and audio types**. If a change cannot be kept in MP4 or MOV, nothing is saved and the Run Log says why; MKV can be used instead.
 
 ### Programme guide details
 
@@ -423,7 +440,7 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 
 ## Settings
 
-- **Remuxing**: whether new batches move sources to the Trash after export, and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept).
+- **Remuxing**: whether new batches move sources to the Trash after export, and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**).
 - **Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV (see **Starting a section on any frame** under Joining).
 - **Track Titles**: which kinds of track are renamed by default.
 - **Subtitles**: whether subtitles are kept, and whether captions are created.

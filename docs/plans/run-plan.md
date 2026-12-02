@@ -1,6 +1,6 @@
 # Run plan: known faults, exact joins and the format work (D-048)
 
-Status, 1 December 2026: the order of work for the autonomous run that D-048 describes. Written on Opus for builders on Sonnet or Haiku. Nothing below is built unless the package says so. P04 was redesigned after it was built (exact-starts E16); its rework, P04b, is built with open points (#122, #123). The designs live in [exact-starts.md](exact-starts.md) and [metadata-and-formats.md](metadata-and-formats.md); this file only orders and scopes the work. When the run ends, give this file one terminal line and move it to the history folder. **Changed after review R2 (1 December 2026):** MP4 and MOV joins move to the sound-led layout (exact-starts 4.12, E17); package P04c, next in the queue, replaces P04b's sound edits and level 3; items 1, 2 and 9 of section 2 are amended, and section 3 asks the owner for one viewing check.
+Status, 1 December 2026: the order of work for the autonomous run that D-048 describes. Written on Opus for builders on Sonnet or Haiku. Nothing below is built unless the package says so. P04 was redesigned after it was built (exact-starts E16); its rework, P04b, is built with open points (#122, #123). The designs live in [exact-starts.md](history/exact-starts.md) and [metadata-and-formats.md](history/metadata-and-formats.md); this file only orders and scopes the work. When the run ends, give this file one terminal line and move it to the history folder. **Changed after review R2 (1 December 2026):** MP4 and MOV joins move to the sound-led layout (exact-starts 4.12, E17); package P04c, next in the queue, replaces P04b's sound edits and level 3; items 1, 2 and 9 of section 2 are amended, and section 3 asks the owner for one viewing check.
 
 Starting point: branch `feature/audio-formats`, HEAD `59a46f2`, 233 tests. Package P01 is being built, partly committed and partly in the working tree. Already built but not yet used by joins: `src/exact_starts.py` and `plan_exact_start` (exact-starts step 1), `src/mp4_edits.py` (step 2) and `src/lossless.py` (step 4).
 
@@ -273,7 +273,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 
 **R3: Opus review of P06 to P09.**
 
-**P09b: files that hide pictures** ([design](hidden-pictures.md) section 2; release blocker, before P10)
+**P09b: files that hide pictures** ([design](history/hidden-pictures.md) section 2; release blocker, before P10)
 - **State (1 December 2026):** built, not reviewed (review R3b); decisions D-067 and D-068. Differences: "As built (P09b)" in the design.
 - **Review fixes (1 December 2026, `e23837e`, not reviewed):** sound and other tracks with several stretches (#160, D-070), open-GOP leading pictures (#162), and points 1 to 3 and 5 of #163; "As built (after review)" in the design.
 - **Issues:** #151, #160, #162, #163.
@@ -326,7 +326,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
   - 4.11 tests, HEVC 8-bit and 10-bit, MP4 and MOV;
   - every picture identical in FFmpeg software, VideoToolbox forced and the bundled Apple check;
   - each fallback step taken under an injected failure;
-  - (from [hidden-pictures](hidden-pictures.md), #151) an HEVC MP4 or MOV join with re-compressed starts hides no picture, can be joined again whole, and remuxes to MKV with every picture identical.
+  - (from [hidden-pictures](history/hidden-pictures.md), #151) an HEVC MP4 or MOV join with re-compressed starts hides no picture, can be joined again whole, and remuxes to MKV with every picture identical.
 - **Risk:** high.
 - **Review:** yes, R4.
 - **After:** P11.
@@ -372,7 +372,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 
 **R4: Opus review of P10 to P13, including P11b and P11c.** #65 stays open after it for the owner's manual acceptance (exact-starts step 9).
 
-**Later (after the release unless the owner asks otherwise): files that hide pictures** ([design](hidden-pictures.md) section 3). Each needs an Opus review.
+**Later (after the release unless the owner asks otherwise): files that hide pictures** ([design](history/hidden-pictures.md) section 3). Each needs an Opus review.
 
 - **P13a: MKV and conversions for sources that hide pictures** (#156). HEVC only for MKV; H.264 stays refused. After P11.
 - **P13b: joins of files trimmed elsewhere (one stretch)** (#155). Times count from the first shown picture, in the worker and the trim player. After P11c.
@@ -380,7 +380,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 
 ### Block E: other known faults
 
-**Triage of the open fault issues (2 December 2026, built, not reviewed):** every open fault issue in the list was checked against the branch; the table of outcomes is in [triage-fixes.md](triage-fixes.md). Seven fixes were made (#118, #127, #139 wording, #164 audio export, #165 PCM layout, #175 two cases) and the review of #183 was fixed (S1 to S4 and minors).
+**Triage of the open fault issues (2 December 2026, built, not reviewed):** every open fault issue in the list was checked against the branch; the table of outcomes is in [triage-fixes.md](history/triage-fixes.md). Seven fixes were made (#118, #127, #139 wording, #164 audio export, #165 PCM layout, #175 two cases) and the review of #183 was fixed (S1 to S4 and minors).
 
 **DS1: Opus diagnosis sessions** (read-only; they may run alongside Block B or C). The answers are written into this file as short designs, committed between packages.
 - **(a) #48:** carrying or converting `mov_text` in joins. Decide whether it is carried or converted, and what styling survives each way (D-044).
@@ -742,6 +742,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** short Opus check of the register against the code.
 - **After:** R8.
 - **Ships alone:** yes.
+- **State (2 December 2026):** built, not reviewed (the short Opus check of the register is still to do). Done: the guide has "What this release does and its limits" and corrected sentences (television recordings in Joining, picture shapes, Metadata, the data sidecar setting); PROJECT_PLAN has one section for the run; HANDOFF is one screen; the finished designs and the triage table moved to `plans/history/` with a terminal line each (the three designs left a one-line stub at the old path because decision records and code comments name them); every issue touched in the run has a comment and a status label (none closed); new issues #187 to #196 for deferred items; the register check is [register-check.md](register-check.md) (drift in D-090, D-049 and D-087, and status lines). Not done: the full suite was not re-run (docs only).
 
 **P40: security and code-validity scans, with fixes until clean.** Section 5. Opus triages the findings, Sonnet fixes them, and only the fixed checks are re-run, for at most three rounds. **Done 2 December 2026, not reviewed:** three real findings fixed (XML entities `5d8a7c2`, asserts that carried work `a2f475f`, catalog redirects `6c95902`), the rest triaged as false positive or style (#184). Report: [security-scan-report.md](security-scan-report.md).
 

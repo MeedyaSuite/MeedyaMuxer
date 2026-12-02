@@ -1,0 +1,20 @@
+# Register check against the code and the instruction files (2 December 2026)
+
+Done by the P39 sweep on `feature/audio-formats`. The shape check `tools/audit-checks/check_decisions_recorded.py` passes (90 decisions, D-090 highest, all indexed, none unpointed). For D-056 to D-090 every code name in a record's "Where" line was looked for in `src` and `tests`: all exist. That shows the places are real, not that each decision is still true; the points below are the ones a read of the records against the code and the guide turned up. Decision files were not edited. This is a one-off record and is not kept up to date.
+
+## Drift found
+
+1. **D-090 against the code.** The record says the Run Log names the moved first chapter and its old start. The code (`remux` in `src/remux_helper.py`) says so only when the first chapter started more than 0.1 s in; a smaller move is silent. The guide says "more than a tenth of a second", so the guide matches the code. Raised by the #185 review as a minor point. Needs a decision: change the code to always say, or take a new record (D-091) that says "over 0.1 s" and names D-090.
+2. **D-087 against D-049.** D-049 says MP4 and MOV keep a change of picture shape "in the video data", and its "Where" line says "not complete; see the plan in `docs/plans/`". D-087 measured that this does not work in Apple's reader and chose one sample description per shape, but says "Supersedes: nothing". D-049's MP4 and MOV sentence is therefore superseded in part by D-087 and neither record says so. D-049's "Where" line is also stale (the plan has moved to `docs/plans/history/`; the code is `src/picture_shapes.py`). Fix: a new record that names both, or a "Superseded in part by: D-087" note on D-049 with D-087's "Supersedes" line corrected. Not done here, because the check wants both sides to agree and D-087 may not be edited.
+3. **Status lines that disagree with their notes.** D-053 has "Superseded by: D-054" but its status line says "in force". The same may hold for D-054 (replaced by D-060 per the register), D-012, D-058 and D-073 (each superseded in part). Only D-055 reads "superseded by D-060" in its status line. The check does not read status lines against notes.
+4. **Records that name moved files.** Many records and code comments name `docs/plans/exact-starts.md`, `hidden-pictures.md` and `metadata-and-formats.md`. These plans moved to `docs/plans/history/`. A one-line stub is left at each old path so none of those references is broken. `tests/test_triage_fixes.py` names `docs/plans/triage-fixes.md`, which moved without a stub (a comment only; the next change to that test should name `docs/plans/history/triage-fixes.md`).
+5. **Open decisions still waiting.** D-084 (setting to re-compress open-group starts, #174), D-088 (end early or fill with silence, #179), D-056 (a chapter overlap that still stops, #126) and D-063 (multi-file muxing after the release, #144) are recorded and tracked; none is built. D-035 (adjacent sections of one file) waits on the owner.
+6. **Nothing found** against D-056 to D-089 beyond the points above: the guide and the code agree with D-059 (bundled MKVToolNix, newer installed copy preferred), D-065 and D-077 (hidden lead-in without B-frames; Dolby Vision switched on), D-072 (HEVC re-compressed first in MP4 and MOV), D-078 (Dolby Vision mismatch refused), D-079, D-080, D-081, D-082, D-083, D-086, D-089. Not checked against running behaviour: only against the source, the guide and the tests' names.
+
+## Instruction files
+
+The repository has no `CLAUDE.md`, `.claude/CLAUDE.md` or `AGENTS.md` (not in this worktree, not in the main checkout), so there is no instruction file that restates or points at a decision, and nothing to realign. The owner's global rule says a project's decision register lives in `docs/decisions/` and that tool folders hold pointers only; this repository follows that. If an instruction file is added, it should point at `docs/decisions/README.md` and `docs/HANDOFF.md` and carry no copy of either.
+
+## For the Opus check that follows
+
+Read points 1 to 3 against the code and decide them; the rest are records of fact.
