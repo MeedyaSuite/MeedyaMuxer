@@ -6702,8 +6702,10 @@ def choose_aac(source, output_extension='.mp4', approved_audio_changes=None):
 
 # Pass dialog text as arguments so filenames and metadata are never interpolated into AppleScript.
 def dialog(script, *values):
+    # '--' ends osascript's own options: without it a first value that starts with -e (a file name can) is read as more
+    # script and runs (R9). The values then arrive only as `item N of argv`.
     command = ['/usr/bin/osascript', '-e', 'on run argv', '-e', script,
-               '-e', 'end run', *map(str, values)]
+               '-e', 'end run', '--', *map(str, values)]
     result = subprocess.run(command, text=True, capture_output=True)
     if result.returncode:
         if '(-128)' in result.stderr:
