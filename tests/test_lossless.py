@@ -81,6 +81,23 @@ class RunTests(unittest.TestCase):
                 self.assertEqual(self.frames(run), expected, name)
                 self.assertGreater(len(expected), 0)
 
+    def test_the_run_keeps_the_pixel_shape_the_video_states_not_the_containers(self):  # #215 point 3
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, 'sar.mkv')
+            subprocess.run([FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=4', '-vf',
+                            'setsar=64/45', '-c:v', 'libx265', '-x265-params', 'log-level=none:keyint=25:min-keyint=25:'
+                            'scenecut=0:bframes=3:open-gop=1', '-pix_fmt', 'yuv420p', str(Path(folder, 'a.mkv'))],
+                           check=True, capture_output=True)
+            # The container is made to say 1:1 while the video keeps stating 64:45.
+            subprocess.run([FFMPEG, '-v', 'error', '-y', '-i', str(Path(folder, 'a.mkv')), '-c', 'copy', '-aspect',
+                            '16:9', str(path)], check=True, capture_output=True)
+            self.assertNotEqual(worker.probe(path)['streams'][0]['sample_aspect_ratio'], '64:45')
+            plan, run = self.encode(folder, path, 33)
+            stated = subprocess.run([FFPROBE, '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+                                     'stream=sample_aspect_ratio', '-of', 'csv=p=0', str(run)], capture_output=True,
+                                    text=True).stdout.strip().strip(',')
+            self.assertEqual(stated, '64:45')
+
     def test_a_different_picture_is_caught(self):
         with tempfile.TemporaryDirectory() as folder:
             source = self.source(folder, 'd.mkv')

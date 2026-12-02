@@ -370,6 +370,19 @@ def expected_signatures(found):
     return result
 
 
+def _own_pixel_shape(ffmpeg, ffprobe, source, video, key_time):
+    """The pixel shape (as a fraction) that the video states at its keyframe key_time, or None when it cannot be read."""
+    import picture_shapes
+    if video.get('codec_name') not in picture_shapes.CODECS:
+        return None
+    try:
+        runs = picture_shapes.runs_of(ffprobe, source, video['index'], Fraction(0), raw=(ffmpeg, video['codec_name']))
+    except (RuntimeError, ValueError, OSError):
+        return None
+    chosen = [run for run in runs if run['start'] <= key_time + Fraction(1, 1000)]
+    return chosen[-1]['shape'][2] if chosen else None
+
+
 def encode_lossless_run(ffmpeg, ffprobe, probe, source, video, plan, folder, frame, first_key):
     """Write folder/run.hevc holding plan['recompress'] without loss, or raise.
 
@@ -389,12 +402,18 @@ def encode_lossless_run(ffmpeg, ffprobe, probe, source, video, plan, folder, fra
         raise ValueError('The pictures to re-compress carry data that cannot be copied: '
                          + ', '.join(sorted(found['refused'])) + '.')
     pixels = video['pix_fmt']
+    filters = _picture_filter(times, key_time, frame)
     try:
         wanted = reference_hashes(ffmpeg, source, index, pixels, times, key_time, seek, frame)
     except ValueError:
         # Some containers, such as transport streams, cannot be entered accurately, so read from the start.
         seek = None
         wanted = reference_hashes(ffmpeg, source, index, pixels, times, key_time, seek, frame)
+    # The pictures keep the pixel shape their own source keyframe states inside the video. FFprobe shows only the
+    # container's value for an MKV, MP4 or MOV, which may differ, so the video is read as a raw stream (#215).
+    shape = _own_pixel_shape(ffmpeg, ffprobe, source, video, first_key)
+    if shape:
+        filters = f'{filters},setsar={shape.numerator}/{shape.denominator}'
     quality = folder / 'run.qp'
     quality.write_text(''.join(f'{number} {"P" if number else "I"}\n' for number in range(len(times))))
     run = folder / 'run.hevc'
@@ -405,7 +424,7 @@ def encode_lossless_run(ffmpeg, ffprobe, probe, source, video, plan, folder, fra
     # but refusing here gives the plain reason.
     if ':' in str(quality):
         raise ValueError('The output folder name contains a colon, which the encoder cannot accept.')
-    _run(_decode(ffmpeg, source, index, seek, _picture_filter(times, key_time, frame))
+    _run(_decode(ffmpeg, source, index, seek, filters)
          + ['-frames:v', str(len(times)), '-c:v', 'libx265', '-preset', 'veryfast', '-pix_fmt', pixels,
             '-x265-params', options, '-f', 'hevc', str(run)])
     put = copy_picture_metadata(run, found)
@@ -414,6 +433,8 @@ def encode_lossless_run(ffmpeg, ffprobe, probe, source, video, plan, folder, fra
     for field in SAME:
         old, new = video.get(field), written.get(field)
         if field == 'sample_aspect_ratio':
+            if shape:
+                old = f'{shape.numerator}:{shape.denominator}'
             old, new = (None if value in ('0:1', '1:1') else value for value in (old, new))
         if old not in (None, 'unknown') and old != new:
             raise ValueError(f'The re-compressed pictures differ in {field.replace("_", " ")}.')
