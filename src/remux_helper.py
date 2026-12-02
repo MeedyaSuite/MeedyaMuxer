@@ -918,28 +918,21 @@ def require_continuous_pcm(path, stream):
                          'cannot keep. Choose MKV output.') from error
 
 
-# A join into MP4 or MOV keeps each clip's sound as one unbroken run, so a hole inside a clip's own sound would
+# A join into MP4 or MOV keeps each clip's sound as one unbroken run, so a hole inside a clip's own PCM sound would
 # slide everything after it earlier, while the join's checks still said the sound was in step (#185). The check is
 # made on each clip's own track, not on the joined intermediate file, where the few milliseconds by which a clip's
 # sound may stop short of its picture (#118) look like holes. A PCM track may stop up to 20 ms early; more, or any
-# hole inside the clip, is refused. AAC gets the hole check only (its last frame is never exactly at the end).
+# hole inside the clip, is refused. AAC is not checked here: FFmpeg reports its priming frames as small gaps in
+# ordinary MP4 files, so the same test refuses good files (a hole inside an AAC clip is its own issue).
 SOUND_SHORT_AT_END = Fraction(1, 50)
 
 
 def require_unbroken_join_sound(path, movie, stream):
-    name = str(stream.get('codec_name', ''))
-    if stream.get('codec_type') != 'audio' or not (name == 'aac' or name.startswith('pcm_')):
+    if stream.get('codec_type') != 'audio' or not str(stream.get('codec_name', '')).startswith('pcm_'):
         return
-    if name.startswith('pcm_'):
-        end = require_continuous_pcm(path, stream)
-    else:
-        try:
-            end = verify_contiguous_audio(path, stream)
-        except ValueError as error:
-            raise ValueError(f'Track {stream["index"] + 1} sound has a gap or overlap that MP4 and MOV cannot keep. '
-                             'Choose MKV output.') from error
+    end = require_continuous_pcm(path, stream)
     clip_end = Fraction(movie['format'].get('start_time') or 0) + Fraction(movie['format'].get('duration') or 0)
-    if name.startswith('pcm_') and clip_end and end + SOUND_SHORT_AT_END < clip_end:
+    if clip_end and end + SOUND_SHORT_AT_END < clip_end:
         raise ValueError(f'Track {stream["index"] + 1} PCM audio stops {float(clip_end - end):.3f} s before the '
                          'clip ends, which MP4 and MOV cannot keep in step. Choose MKV output.')
 

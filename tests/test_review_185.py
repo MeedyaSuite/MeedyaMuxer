@@ -46,12 +46,6 @@ class SoundHoleTests(unittest.TestCase):
             with self.subTest(extension=extension):
                 self.assertIn('Choose MKV output', self.refused(clips, extension))
 
-    def test_185_a_hole_inside_an_aac_clip_is_refused_too(self):
-        clips = [self.clip_with_hole(f'aac{n}', 'aac') for n in range(2)]
-        for extension in ('mov', 'mp4'):
-            with self.subTest(extension=extension):
-                self.assertIn('Choose MKV output', self.refused(clips, extension))
-
     def test_185_pcm_that_stops_100_ms_early_is_refused_but_4_and_10_ms_still_join(self):
         early = [media.make_clip(self.folder / f'early{n}.mov', media.H264, n, seconds=3, codec='pcm',
                                  sound_seconds=2.9) for n in range(2)]
