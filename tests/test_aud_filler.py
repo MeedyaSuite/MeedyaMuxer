@@ -1,4 +1,4 @@
-# Access-unit delimiters and filler data are not a functional loss (D-108): what each path does with them.
+# Access-unit delimiters and filler data are not a functional loss (D-108, D-111): what each path does with them.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Generated H.264 and HEVC files that carry access-unit delimiters (AUD: H.264 unit type 9, HEVC type 35). mkvmerge
 drops them (MKV and MP4 store each picture as its own packet, so nothing is lost); FFmpeg's transport-stream writer puts
@@ -97,6 +97,33 @@ class AccessUnitDelimiterTests(unittest.TestCase):
                         self.fail(str(failed.call_args))
                 self.assertTrue(joined.exists())
                 self.assertNotIn('Not kept', printed.getvalue())
+
+
+@unittest.skipUnless(READY, 'FFmpeg with x264 and x265 and MKVToolNix are needed')
+class FillerDataTests(unittest.TestCase):
+    """D-111, R19-A: mkvmerge drops filler data too, and nothing creates it again, so a constant-bit-rate file loses the
+    padding that made it constant. Playback is unaffected; the file is not byte-identical."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.cbr = cls.folder / 'cbr.mp4'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=2',
+                  '-c:v', 'libx264', '-g', '25', '-x264-params', 'nal-hrd=cbr:bitrate=2000:vbv-maxrate=2000:vbv-bufsize=2000',
+                  cls.cbr)
+
+    def test_filler_is_dropped_by_mkvmerge_and_not_made_again(self):
+        _, _, before = counts(self.cbr, 'h264')
+        self.assertGreater(before, 0, 'the clip must carry filler for this test to mean anything')
+        made = self.folder / 'cbr.mkv'
+        subprocess.run(['mkvmerge', '-q', '-o', str(made), str(self.cbr)], check=True)
+        self.assertEqual(counts(made, 'h264')[2], 0)
+        out = self.folder / 'cbr.ts'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', made, '-c', 'copy', '-f', 'mpegts', out)
+        self.assertEqual(counts(out, 'h264')[2], 0)
+        self.assertLess(made.stat().st_size, self.cbr.stat().st_size)
 
 
 if __name__ == '__main__':

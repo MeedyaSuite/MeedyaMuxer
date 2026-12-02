@@ -25,9 +25,11 @@ DELAY_TOLERANCE = Fraction(1, 1000)
 # families, not the exact letters, are compared.
 TOP_FIRST, BOTTOM_FIRST = {'tt', 'tb'}, {'bb', 'bt'}
 UNKNOWN = {None, '', 'unknown', 'unspecified', 'N/A'}
-# Access-unit delimiters (H.264 unit type 9, HEVC 35) and filler data (12, 38) are never named as lost: mkvmerge drops them,
-# they only mark where a picture starts in a raw stream and pad it, MKV and MP4 keep each picture as its own packet, and a
-# transport stream writer puts the delimiters back (D-108, tests/test_aud_filler.py). Do not add them to the unit checks.
+# Access-unit delimiters (H.264 unit type 9, HEVC 35) and filler data (12, 38) are never named as lost: mkvmerge drops
+# both. Delimiters only mark where a picture starts in a raw stream, MKV and MP4 keep each picture as its own packet, and
+# a transport stream writer puts them back. Filler data is NOT made again by anything: a constant-bit-rate file loses the
+# padding that made it constant (measured: 49 filler units, about 488 KB, became none, 2.3 KB). Playback is unaffected,
+# but the file is not byte-identical (D-108, D-111, tests/test_aud_filler.py). Do not add them to the unit checks.
 # File tags that a muxer or a downloader writes about itself, not about the recording. Losing them loses nothing a
 # person made, so they are not named (#177: AVI's ISFT, the encoder tag, the page address yt-dlp style tools add).
 MUXER_TAGS = {'software', 'encoder', 'isft', 'encoded_by', 'purl', 'major_brand', 'minor_version',

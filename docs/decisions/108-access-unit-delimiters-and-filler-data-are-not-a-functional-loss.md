@@ -10,3 +10,5 @@
 **Supersedes:** nothing.
 
 **Issue:** none: no gap was found.
+
+**Superseded in part by:** D-111
