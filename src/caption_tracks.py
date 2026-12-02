@@ -206,8 +206,16 @@ def reframe_pgs(source, crop):
             raise ValueError('A PGS display set is missing its end segment.')
 
 
+# GStreamer reads a backslash in a file location as an escape, so such a path would be cut short and the tool's own
+# message would be shown. Say it plainly first (R9).
+def refuse_backslash(*paths):
+    if any('\\' in str(path) for path in paths):
+        raise ValueError('A file name with a backslash cannot be used for caption conversion.')
+
+
 # Build temporary CEA donor tracks with the GStreamer pipeline for the selected formats.
 def encode_srt(launcher, source, folder, frame_rate, formats=(708, 608)):
+    refuse_backslash(source, folder)
     supported = {Fraction(rate) for rate in ('24000/1001', '24', '25', '30000/1001', '30',
                                               '50', '60000/1001', '60')}
     if frame_rate not in supported:

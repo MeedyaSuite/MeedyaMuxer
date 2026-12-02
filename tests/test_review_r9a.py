@@ -14,6 +14,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import caption_tracks
+import embedded_captions
 import library_metadata as library
 import remux_helper as worker
 
@@ -174,3 +176,19 @@ class OldJobFolderTests(unittest.TestCase):
         text = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
         self.assertLess(text.index('report_old_job_folders(destination.parent, progress)'),
                         text.index("job_control.staging('.meedya-job-', destination.parent)"))
+
+
+class CaptionBackslashTests(unittest.TestCase):
+    MESSAGE = 'A file name with a backslash cannot be used for caption conversion.'
+
+    def test_a_backslash_in_a_caption_path_gets_the_plain_message_before_any_tool_runs(self):
+        from fractions import Fraction
+        from unittest.mock import patch
+        with patch('subprocess.run', side_effect=AssertionError('no tool may run')):
+            with self.assertRaises(ValueError) as error:
+                caption_tracks.encode_srt('/nonexistent', Path('a\\b.srt'), Path('/tmp'), Fraction(25))
+            self.assertEqual(str(error.exception), self.MESSAGE)
+            with self.assertRaises(ValueError) as error:
+                embedded_captions.encode('/nonexistent', Path('v.mkv'), [Path('c\\d.srt')], Path('o.mkv'),
+                                         Path('r.bin'), 'h264', Fraction(25), (708,), b'')
+            self.assertEqual(str(error.exception), self.MESSAGE)

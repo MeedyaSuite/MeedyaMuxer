@@ -9,6 +9,8 @@ import re
 import subprocess
 import tempfile
 
+import caption_tracks
+
 
 VIDEO_TYPES = {
     'h264': ('avc', {7, 8}, {6}),
@@ -246,6 +248,7 @@ def verify_captions(reference, inserted, rate, expected):
 
 # Generate in-band caption payloads for the requested format and source tracks.
 def encode(launcher, video, inputs, output, reference, codec, rate, formats, extradata):
+    caption_tracks.refuse_backslash(video, *inputs, output, reference)
     parser = 'h264' if codec == 'h264' else 'h265'
     rate = f'{rate.numerator}/{rate.denominator}'
     caps = f'closedcaption/x-cea-708,format=cc_data,framerate={rate}'
