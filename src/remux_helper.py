@@ -1037,7 +1037,11 @@ def agree_to_losses(lost, report, advice, inventory=False):
     # A join's inventory notices are approved as a class by the job's approval, because the join check cannot name
     # them before the join has been made (#176).
     everything = inventory and detail_approval.get('inventory')
-    unapproved = [name for name in lost if name not in detail_approval['accepted'] and not everything]
+    # The class the inspection offered (#177): approves what the copy then names about tracks, tags and programmes,
+    # but never a loss of the video's own messages or parameter sets, which stay a refusal.
+    by_class = inventory and INVENTORY_CLASS in detail_approval['accepted']
+    unapproved = [name for name in lost if name not in detail_approval['accepted'] and not everything
+                  and not (by_class and 'inside the video' not in name)]
     if unapproved and not (detail_approval['confirm'] and detail_approval['confirm'](unapproved)):
         raise RuntimeError(f'This output would not keep: {", ".join(unapproved)}. Nothing was saved. {advice}')
     if lost:
@@ -1437,6 +1441,9 @@ def track_times(path, generate=False):
     return {index: tuple(entry) for index, entry in times.items()}
 
 
+# Offered with the exact phrases the inspection can predict, so that "Continue Without Them" also covers what the
+# comparison after a copy names (the phrases may differ in wording, such as a file tag's name).
+INVENTORY_CLASS = 'other details of the tracks and the file that this format cannot hold, named in the run log'
 INVENTORY_ADVICE = 'Choose another format that can hold them, or agree to go on without them.'
 
 
@@ -1534,7 +1541,7 @@ def join_inventory_check(source, first, output):
     old = [s for s in first['streams'] if s['codec_type'] == 'video' and not is_attached(s)]
     new = [s for s in after['streams'] if s['codec_type'] == 'video' and not is_attached(s)]
     if len(old) != len(new):
-        return []
+        return [f'{len(old)} video track(s) of the first clip became {len(new)} in the joined file']
     lost = inventory.losses([(a, b, a['index'] + 1) for a, b in zip(old, new)], first, after)
     for a, b in zip(old, new):
         if a.get('codec_name') in inventory.UNIT_TYPES:
@@ -7671,10 +7678,48 @@ def embedded_caption_capability(path, movie):
     return 'cea-scan-unavailable'
 
 
+# What a copy into each format is likely to name in the after-copy comparison, from the source alone (#177).
+def predicted_inventory_loss(path, errors):
+    try:
+        movie = probe(path)
+    except (RuntimeError, ValueError, OSError):
+        return {}
+    matroska = 'matroska' in movie.get('format', {}).get('format_name', '')
+    result = {}
+    for container, blockers in errors.items():
+        extension = f'.{container.lower()}'
+        if extension not in plain_copy.CONTAINERS or (blockers and 'omit' in blockers):
+            continue
+        found = []
+        programmes = int(movie.get('format', {}).get('nb_programs') or 0)
+        if programmes > 1:
+            found.append(f'{programmes} programmes, which are mixed into one file')
+        if extension in {'.mp4', '.mov'}:
+            found += [f'{stream.get("codec_type")} track {stream["index"] + 1}: {field}'
+                      for stream in plain_copy.media_tracks(movie) for field in ('language', 'title')
+                      if user_tags(stream).get(field) not in (None, '', 'und')
+                      and (field == 'title' or '-' in user_tags(stream)[field])]
+        if matroska and extension in {'.mp4', '.mov'}:
+            found += [f'video track {stream["index"] + 1}: chroma location'
+                      for stream in plain_copy.media_tracks(movie) if stream['codec_type'] == 'video'
+                      and stream.get('chroma_location') not in inventory.UNKNOWN]
+        if found:
+            result[container] = [*found, INVENTORY_CLASS]
+    return result
+
+
 # For each offered format, the recording details it would not keep.
 def predicted_detail_loss(path, errors):
     if path is None:
         return {}
+    return merge_losses(predicted_recording_loss(path, errors), predicted_inventory_loss(path, errors))
+
+
+def merge_losses(first, second):
+    return {key: [*dict.fromkeys([*first.get(key, []), *second.get(key, [])])] for key in {*first, *second}}
+
+
+def predicted_recording_loss(path, errors):
     matroska = Path(path).suffix.lower() in {'.mkv', '.mk3d', '.webm'}
     if not matroska and not recording_details.checked(path):
         return {}

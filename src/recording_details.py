@@ -31,7 +31,7 @@ CREATED = 'file creation date'
 # Marks a user-data entry whose name a tag in a metadata list already has.
 USER_TEXT = 'udta:'
 # Tags written by a program about the file's own packaging. Losing them loses nothing about the recording.
-PACKAGING_TAGS = WRAPPER_KEYS | {'handler_name', 'vendor_id', 'duration', 'language', 'bps', 'number_of_frames',
+PACKAGING_TAGS = WRAPPER_KEYS | {'software', 'encoder', 'isft', 'encoded_by', 'purl', 'handler_name', 'vendor_id', 'duration', 'language', 'bps', 'number_of_frames',
                                  'number_of_bytes', '_statistics_tags', '_statistics_writing_app',
                                  '_statistics_writing_date_utc', 'variant_bitrate', 'service_name',
                                  'service_provider'}

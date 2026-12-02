@@ -25,6 +25,10 @@ DELAY_TOLERANCE = Fraction(1, 1000)
 # families, not the exact letters, are compared.
 TOP_FIRST, BOTTOM_FIRST = {'tt', 'tb'}, {'bb', 'bt'}
 UNKNOWN = {None, '', 'unknown', 'unspecified', 'N/A'}
+# File tags that a muxer or a downloader writes about itself, not about the recording. Losing them loses nothing a
+# person made, so they are not named (#177: AVI's ISFT, the encoder tag, the page address yt-dlp style tools add).
+MUXER_TAGS = {'software', 'encoder', 'isft', 'encoded_by', 'purl', 'major_brand', 'minor_version',
+              'compatible_brands', 'creation_time'}
 
 
 def family(order):
@@ -122,7 +126,7 @@ def losses(pairs, before, after, tags=None):
         old_tags, new_tags = tags(before['format']), tags(after['format'])
         named += [f'file tag {key}' for key, value in old_tags.items()
                   if new_tags.get(key) != value and new_tags.get(key.replace(' ', '_')) != value
-                  and key != 'creation_time']
+                  and key.lower() not in MUXER_TAGS]
         if len(before.get('chapters', [])) != len(after.get('chapters', [])):
             named.append('chapters')
     return named + file_losses(before, after)
