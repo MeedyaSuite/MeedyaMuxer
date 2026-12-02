@@ -9,11 +9,12 @@ by track. Subtitles never decide which outputs are offered: they are converted w
 named when they are left out.
 """
 from fractions import Fraction
+import re
 
 # Inputs with the full workflow.
 FULL_INPUTS = {'.mkv', '.mp4', '.m4v', '.mov'}
 # Further video files, then raw video streams without a container.
-OTHER_VIDEO = {'.mk3d', '.webm', '.ogv', '.mpg', '.mpeg', '.vob', '.ts', '.m2ts', '.mts', '.avi', '.wmv', '.asf',
+OTHER_VIDEO = {'.mk3d', '.webm', '.ogv', '.mpg', '.mpeg', '.vob', '.evo', '.ts', '.m2ts', '.mts', '.avi', '.wmv', '.asf',
                '.flv', '.3gp', '.3g2', '.mxf'}
 RAW_VIDEO = {'.h264', '.264', '.avc', '.h265', '.265', '.hevc', '.m2v', '.m1v'}
 AUDIO_FILES = {'.m4a', '.m4b', '.qta', '.mka', '.weba', '.mp3', '.mp2', '.mpa', '.aac', '.ac3', '.eac3', '.ec3',
@@ -46,6 +47,75 @@ ROLES = ('default', 'dub', 'original', 'comment', 'lyrics', 'karaoke', 'forced',
 DESCRIBED = {'visual_impaired', 'descriptions'}
 # Largest difference that is only rounding between container clocks, in seconds.
 TOLERANCE = Fraction(1, 10)
+
+
+# Sound with the same length in every frame. Only these can have their times checked against a frame grid.
+FIXED_FRAME_SOUND = {'ac3', 'eac3', 'mp2', 'dts'}
+# The only messages FFmpeg may print about damage while a transport stream is copied (measured, FFmpeg 9.0.2).
+# Anything else at error level still stops the copy.
+DAMAGE_MESSAGES = (re.compile(r'Packet corrupt \(stream = (\d+), dts = (-?\d+)\)\.$'),
+                   re.compile(r'corrupt input packet in stream (\d+)$'))
+MESSAGE = re.compile(r'\[(warning|error|fatal|panic)\] (.*)$')
+TRANSPORT_CLOCK = 90000
+
+
+def is_transport_stream(movie):
+    return 'mpegts' in movie.get('format', {}).get('format_name', '').split(',')
+
+
+def is_program_stream(movie):
+    return 'mpeg' in movie.get('format', {}).get('format_name', '').split(',')
+
+
+def read_messages(stderr):
+    """Split FFmpeg's messages into damaged stretches (stream, seconds) and anything that must stop the copy."""
+    damaged, stopping = [], []
+    for line in stderr.splitlines():
+        found = MESSAGE.search(line)
+        if not found:
+            continue
+        level, text = found.groups()
+        matched = [pattern.match(text) for pattern in DAMAGE_MESSAGES]
+        if matched[0]:
+            damaged.append((int(matched[0].group(1)), Fraction(int(matched[0].group(2)), TRANSPORT_CLOCK)))
+        elif level in {'error', 'fatal', 'panic'} and not matched[1]:
+            stopping.append(line.strip())
+    return sorted(set(damaged), key=lambda item: (item[1], item[0])), stopping
+
+
+def say_damage(damaged):
+    """One sentence naming where the recording was damaged, for the log."""
+    if not damaged:
+        return ''
+    times = sorted({time for _, time in damaged})
+    shown = ', '.join(f'{float(time):.2f} s' for time in times[:10]) + (f' and {len(times) - 10} more' if len(times) > 10 else '')
+    return (f'The recording is damaged at {shown}. It is copied exactly as received: nothing was removed or '
+            'repaired.')
+
+
+def timing_repair(times, tolerance=1):
+    """Predict the repaired times of one sound track whose frames share a time (E.1 step 7, C.2).
+
+    `times` is a list of (time, length) in the source clock. A frame that shares its time with the next one is
+    given its predecessor's time plus its predecessor's length, which is what FFmpeg's `setts` does. Return the
+    new times only when every changed frame then lies on the frame grid between its neighbours; return None when
+    nothing needs changing, and raise ValueError when a change cannot be proven.
+    """
+    new = [stamp for stamp, _ in times]
+    changed = []
+    for number in range(len(times) - 1):
+        if times[number][0] is None or times[number + 1][0] is None:
+            raise ValueError('a frame has no time')
+        if times[number][0] != times[number + 1][0]:
+            continue
+        if number == 0 or times[number - 1][1] is None:
+            raise ValueError('the first frame shares its time')
+        new[number] = new[number - 1] + times[number - 1][1]
+        before, after = new[number] - new[number - 1], times[number + 1][0] - new[number]
+        if before <= 0 or after <= 0 or abs(before - after) > tolerance:
+            raise ValueError('the frames do not lie on one grid')
+        changed.append(number)
+    return (new, changed) if changed else None
 
 
 def media_tracks(movie):
@@ -104,14 +174,20 @@ def lost_roles(before, after, extension):
             for number, (old, new) in enumerate(pairs, 1) for role in sorted(roles(old) - roles(new))]
 
 
-def command(ffmpeg, source, partial, movie, extension):
+def command(ffmpeg, source, partial, movie, extension, tolerant=False, repaired=()):
+    """The FFmpeg arguments. `tolerant` copies damaged transport streams as received (messages read afterwards);
+    `repaired` holds the source index of each sound track whose duplicate times are repaired."""
     muxer = CONTAINERS[extension][0]
     tracks, subtitles, _ = plan(movie, extension)
     # Older containers may not time every picture, so let FFmpeg fill the gaps.
-    arguments = [ffmpeg, '-v', 'error', '-xerror', '-nostdin', '-fflags', '+genpts', '-i', str(source)]
+    arguments = [ffmpeg, '-hide_banner', '-nostats', '-nostdin', '-fflags', '+genpts', '-i', str(source)]
+    arguments[1:1] = ['-v', 'level+warning'] if tolerant else ['-v', 'error', '-xerror']
     for stream in tracks + [stream for stream, _ in subtitles]:
         arguments.extend(('-map', f'0:{stream["index"]}'))
     arguments.extend(('-c', 'copy', '-map_metadata', '0', '-map_chapters', '0'))
+    for position, stream in enumerate(tracks + [stream for stream, _ in subtitles]):
+        if stream['index'] in repaired:
+            arguments.extend((f'-bsf:{position}', 'setts=ts=if(eq(PTS\\,NEXT_PTS)\\,PREV_OUTPTS+PREV_OUTDURATION\\,PTS)'))
     for position, (_, codec) in enumerate(subtitles):
         arguments.extend((f'-c:s:{position}', codec))
     # State every track's flags, so that none is added or forgotten.

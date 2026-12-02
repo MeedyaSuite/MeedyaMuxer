@@ -875,3 +875,5 @@ P25, the same for joins and audio outputs (#70). Built 1 December 2026, not revi
 P26, time code ([#77](https://github.com/MeedyaSuite/MacRemuxHelper/issues/77)). Built 1 December 2026, not reviewed: a QuickTime time code track is kept as the video's TIMECODE tag in MKV and as the track again in MP4 and MOV. Tests: `tests/test_timecode.py`.
 
 P27, HDR10 details from the stream, and staging precision ([#83](https://github.com/MeedyaSuite/MacRemuxHelper/issues/83), [#82](https://github.com/MeedyaSuite/MacRemuxHelper/issues/82)). Built 1 December 2026, not reviewed: HDR10 mastering and light-level messages found inside HEVC video are written as the container's own; the HDR staging check compares in steps of 1/50000. Tests: `tests/test_hdr_p27.py`.
+
+P28, damaged transport streams and program stream sound times ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Built 2 December 2026, not reviewed: a damaged transport stream is copied as received and its damaged times are named; duplicate sound times in MPG, VOB and EVO files are corrected when provably on the frame grid. Tests: `tests/test_ts_ps_copy.py`.

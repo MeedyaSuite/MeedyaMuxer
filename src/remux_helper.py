@@ -1532,6 +1532,67 @@ def join_inventory_check(source, first, output):
     return lost
 
 
+# Every packet's time and length, in the stream's own clock, for the listed streams (None when unstated).
+def packet_clock(path, indexes):
+    text = run(tool('ffprobe'), '-v', 'error', '-fflags', '+genpts', '-show_packets', '-show_entries',
+               'packet=stream_index,pts,duration', '-of', 'compact=p=0', str(path))
+    found = {index: [] for index in indexes}
+    for line in text.splitlines():
+        fields = dict(piece.split('=', 1) for piece in line.split('|') if '=' in piece)
+        if int(fields.get('stream_index', -1)) in found:
+            number = lambda value: int(value) if value and value.lstrip('-').isdigit() else None
+            found[int(fields['stream_index'])].append((number(fields.get('pts')), number(fields.get('duration'))))
+    return found
+
+
+# Sound tracks of a program stream whose frames share a time, with the repaired times that were predicted (C.2).
+def plan_timing_repairs(source, before, tracks, report):
+    if not plain_copy.is_program_stream(before):
+        return {}
+    candidates = [track for track in tracks if track['codec_type'] == 'audio'
+                  and track.get('codec_name') in plain_copy.FIXED_FRAME_SOUND]
+    clock, repairs = packet_clock(source, [track['index'] for track in candidates]), {}
+    for track in candidates:
+        try:
+            predicted = plain_copy.timing_repair(clock[track['index']])
+        except ValueError as problem:
+            report(f'Sound track {track["index"] + 1} has frames that share a time, and that could not be proved '
+                   f'to be a slip in the file ({problem}). Its times are copied as they are.')
+            continue
+        if predicted:
+            repairs[track['index']] = predicted
+            report(f'Sound track {track["index"] + 1}: {len(predicted[1])} frame(s) shared the time of the next '
+                   'one. Their times are corrected to the frame grid; the sound data is not changed.')
+    return repairs
+
+
+# The written sound must follow the predicted times (up to the output clock's rounding, 1.5 ms).
+def check_timing_repairs(partial, pairs, repairs):
+    for old, new in pairs:
+        if old['index'] not in repairs:
+            continue
+        text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(new['index']), '-show_entries',
+                   'packet=pts_time', '-of', 'csv=p=0', str(partial))
+        written = [Fraction(line) for line in text.split()]
+        predicted = repairs[old['index']][0]
+        if len(written) != len(predicted):
+            raise RuntimeError(f'Sound track {old["index"] + 1} has {len(written)} frames instead of {len(predicted)}.')
+        for number, (got, wanted) in enumerate(zip(written, predicted)):
+            if abs((got - written[0]) - Fraction(wanted - predicted[0], plain_copy.TRANSPORT_CLOCK)) > Fraction(3, 2000):
+                raise RuntimeError(f'Sound track {old["index"] + 1}: frame {number + 1} is not at its predicted time.')
+
+
+# Copy a transport stream as received. FFmpeg flags damaged packets but still delivers them, so its messages are
+# read instead of stopping at the first one: the damage is reported, and any other error still stops the copy.
+def copy_damaged(command, report):
+    result = subprocess.run(command, capture_output=True, text=True)
+    damaged, stopping = plain_copy.read_messages(result.stderr)
+    if result.returncode or stopping:
+        raise command_failure(command[0], result.returncode, '\n'.join(stopping) or result.stderr)
+    if damaged:
+        report(plain_copy.say_damage(damaged))
+
+
 # Copy a file without the full workflow into MKV, MP4, MOV or WebM, and prove each track unchanged.
 def copy_plain(source, destination, report, update_progress=None):
     source, destination = Path(source).resolve(), Path(destination)
@@ -1541,6 +1602,8 @@ def copy_plain(source, destination, report, update_progress=None):
     before = probe(source)
     library.refuse_apac(before)
     tracks, subtitles, left_out = plain_copy.plan(before, extension)
+    tolerant = plain_copy.is_transport_stream(before)
+    repairs = plan_timing_repairs(source, before, tracks, report)
     pictures = picture_edits(source)
     copying = {stream['index'] for stream in tracks + [stream for stream, _ in subtitles]}
     hiding = [track for track in pictures or () if mp4_edits.hides(track)]
@@ -1569,12 +1632,16 @@ def copy_plain(source, destination, report, update_progress=None):
         partial = Path(stage, f'copy{extension}')
         report('Copying every track without re-encoding…')
         command = recording_details.with_program_tags(
-            plain_copy.command(tool('ffmpeg'), origin, partial, working, extension), source, extension)
+            plain_copy.command(tool('ffmpeg'), origin, partial, working, extension, tolerant, set(repairs)),
+            source, extension)
         if carry:
             at = command.index('-i')
             command = [*command[:at], '-copyts', '-ignore_editlist', '1', *command[at:at + 2], '-avoid_negative_ts',
                        'disabled', *command[at + 2:]]
-        run(*command)
+        if tolerant:
+            copy_damaged(command, report)
+        else:
+            run(*command)
         if carry:
             report('Copying the source\'s edit lists…')
             copied = {new: old['index'] for new, old in enumerate(tracks)}
@@ -1600,6 +1667,7 @@ def copy_plain(source, destination, report, update_progress=None):
         digests = {new['index']: original[old['index']] for old, new in zip(tracks, kept)} if origin != source else original
         plain_copy.verify(working, written, extension, digests, track_digests(partial, plain_copy.media_tracks(written)),
                           track_times(origin, generate=True), track_times(partial))
+        check_timing_repairs(partial, list(zip(kept, plain_copy.media_tracks(written))), repairs)
         # A raw source is read through the timed file made above, which is what the copy came from.
         agree_to_losses(inventory_check(origin, partial, list(zip(kept, plain_copy.media_tracks(written))),
                                         working, written, names=True),

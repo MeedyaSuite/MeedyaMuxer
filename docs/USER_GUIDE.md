@@ -355,6 +355,8 @@ HDR10 details that only the video states inside itself are also written as the f
 
 Many other types, such as WebM, MPEG, transport streams, AVI and WMV, can be copied into a container that holds their tracks. Save as MKV first if you want the other options.
 
+A damaged transport stream recording is copied exactly as it was received, and the log names the times where it is damaged. Nothing is removed or repaired. DVD and HD DVD style program streams (MPG, VOB and EVO) sometimes give two frames of sound the same time, which MP4 and MOV cannot hold. The app corrects only those times, and only when they clearly fall on the regular frame spacing. The sound data itself is never changed, and the log says when this was done.
+
 ### Names and track flags
 
 When copying other file types, the app writes the channel name of a TV recording and each track's flags (such as audio description) into the new file. If something cannot be written in the chosen format, the app names it and asks before saving without it.

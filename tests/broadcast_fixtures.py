@@ -1,0 +1,134 @@
+# Generated broadcast and disc files for the transport and program stream tests (P28 onward).
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""Small files made with FFmpeg, and by hand where FFmpeg's own writer cannot make the fault under test.
+
+Nothing here is a real broadcast or disc recording. The damage and the shifted sound times imitate the faults
+measured in the metadata-and-formats plan (C.2 and C.4).
+"""
+from pathlib import Path
+import struct
+import subprocess
+
+PACKET = 188
+
+
+def ffmpeg(*arguments):
+    subprocess.run(('ffmpeg', '-v', 'error', '-y', '-nostdin', *arguments), check=True)
+
+
+def picture(seconds=4):
+    return ('-f', 'lavfi', '-i', f'testsrc=s=720x576:r=25:d={seconds}')
+
+
+def tone(frequency, seconds=4):
+    return ('-f', 'lavfi', '-i', f'sine=f={frequency}:d={seconds}:r=48000')
+
+
+def make_transport(path, seconds=4):
+    """MPEG-2 video with two AC-3 sound tracks in a transport stream."""
+    ffmpeg(*picture(seconds), *tone(440, seconds), *tone(880, seconds), '-map', '0', '-map', '1', '-map', '2',
+           '-c:v', 'mpeg2video', '-b:v', '2M', '-c:a', 'ac3', '-f', 'mpegts', str(path))
+
+
+def make_damaged(clean, path):
+    """Remove three video packets and corrupt the bytes of two more, then write the result."""
+    data = Path(clean).read_bytes()
+    packets = [data[at:at + PACKET] for at in range(0, len(data) - PACKET + 1, PACKET)]
+    video = [number for number, packet in enumerate(packets) if ((packet[1] & 0x1F) << 8 | packet[2]) == 256]
+    removed = {video[100], video[101], video[300]}
+    corrupted = {video[200], video[400]}
+    kept = []
+    for number, packet in enumerate(packets):
+        if number in removed:
+            continue
+        if number in corrupted:
+            packet = packet[:20] + bytes(byte ^ 0xFF for byte in packet[20:60]) + packet[60:]
+        kept.append(packet)
+    Path(path).write_bytes(b''.join(kept))
+
+
+def make_disc(path, seconds=4):
+    """A 192-byte-packet Blu-ray style file: H.264, Blu-ray PCM and AC-3."""
+    ffmpeg(*picture(seconds), *tone(440, seconds), *tone(880, seconds), '-map', '0', '-map', '1', '-map', '2',
+           '-c:v', 'libx264', '-c:a:0', 'pcm_bluray', '-c:a:1', 'ac3', '-f', 'mpegts', '-mpegts_m2ts_mode', '1',
+           str(path))
+
+
+def stamp(prefix, value):
+    return bytes([(prefix << 4) | (((value >> 30) & 7) << 1) | 1, (value >> 22) & 255,
+                  (((value >> 15) & 127) << 1) | 1, (value >> 7) & 255, ((value & 127) << 1) | 1])
+
+
+def pack_header(clock):
+    base = clock & ((1 << 33) - 1)
+    body = bytes([0x44 | (((base >> 30) & 7) << 3) | ((base >> 28) & 3), (base >> 20) & 255,
+                  0x04 | (((base >> 15) & 31) << 3) | ((base >> 13) & 3), (base >> 5) & 255,
+                  0x04 | ((base & 31) << 3), 1])
+    rate = 25200
+    return b'\x00\x00\x01\xba' + body + bytes([(rate >> 14) & 255, (rate >> 6) & 255, ((rate & 63) << 2) | 3, 0xF8])
+
+
+def packet(stream, payload, time=None):
+    head = bytes([0x80, 0, 0]) if time is None else bytes([0x80, 0x80, 5]) + stamp(2, time)
+    body = head + payload
+    return b'\x00\x00\x01' + bytes([stream]) + struct.pack('>H', len(body)) + body
+
+
+def starts(data, code):
+    found, at = [], data.find(b'\x00\x00\x01')
+    while 0 <= at < len(data) - 3:
+        if data[at + 3] == code:
+            found.append(at)
+        at = data.find(b'\x00\x00\x01', at + 3)
+    return found
+
+
+def make_program(path, seconds=4, late=(), kind='vob'):
+    """An MPEG-2 program stream with two AC-3 sound tracks written by hand, one frame per about 1.3 packets.
+
+    A packet in `late` (counted in 1000-byte steps of the sound) is stamped with the time of the next frame, which
+    is the fault measured in C.2: two frames then share a time. FFmpeg's own writer never makes it.
+    """
+    folder = Path(path).parent
+    video = folder / f'{Path(path).name}.m2v'
+    ffmpeg(*picture(seconds), '-c:v', 'mpeg2video', '-b:v', '2M', '-bf', '0', '-g', '12', '-f', 'mpeg2video', str(video))
+    sound = []
+    for number, frequency in enumerate((440, 880)):
+        raw = folder / f'{Path(path).name}.{number}.ac3'
+        ffmpeg(*tone(frequency, seconds), '-c:a', 'ac3', '-b:a', '192k', '-f', 'ac3', str(raw))
+        sound.append(raw.read_bytes())
+        raw.unlink()
+    es = video.read_bytes()
+    video.unlink()
+    frame, ticks, chunk, lead = 768, 2880, 1000, 45000
+    pictures = starts(es, 0)
+    headers = sorted(starts(es, 0xB3) + starts(es, 0xB8))
+    cuts = []
+    for number, at in enumerate(pictures):
+        near = [h for h in headers if (pictures[number - 1] if number else -1) < h < at]
+        cuts.append(min(near) if near else (0 if number == 0 else at))
+    cuts.append(len(es))
+    events = []
+    for number in range(len(pictures)):
+        time = lead + number * 3600
+        events.append((time, 0, packet(0xE0, es[cuts[number]:cuts[number + 1]], time)))
+    for number, raw in enumerate(sound):
+        for at in range(0, len(raw), chunk):
+            piece = raw[at:at + chunk]
+            first = -(-at // frame) * frame
+            if first < at + len(piece):
+                time = lead + (first // frame) * ticks + (ticks if at in late else 0)
+                count = (at + len(piece) - first + frame - 1) // frame
+                payload = bytes([0x80 + number, count]) + struct.pack('>H', first - at + 1) + piece
+                events.append((time, 1 + number, packet(0xBD, payload, time)))
+            else:
+                events.append((lead + at // frame * ticks, 1 + number,
+                               packet(0xBD, bytes([0x80 + number, 0, 0, 0]) + piece)))
+    events.sort(key=lambda event: event[:2])
+    out, clock = bytearray(), 0
+    for time, _, data in events:
+        clock = max(clock, time - 36000, 0)
+        out += pack_header(clock) + data
+    out += b'\x00\x00\x01\xb9'
+    Path(path).write_bytes(out)
