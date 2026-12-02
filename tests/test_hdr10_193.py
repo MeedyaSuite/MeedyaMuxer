@@ -216,7 +216,7 @@ class Hdr10Tests(unittest.TestCase):
         for extension in ('.mkv', '.mp4'):
             with self.subTest(extension=extension):
                 output, text, failed = self.join([first, second], extension)
-                self.assertIn('state different HDR10 details in their files', failed or '')
+                self.assertIn('state different HDR10 details.', failed or '')
                 self.assertFalse(output.exists())
         # The same details in both tags join as before and keep them.
         twin = self.folder / 'tagged3.mkv'
@@ -224,6 +224,36 @@ class Hdr10Tests(unittest.TestCase):
         output, text, failed = self.join([first, twin], '.mp4')
         self.assertIsNone(failed, text)
         self.assertEqual(worker.hdr_key(held(output).values()), worker.hdr_key(held(first).values()))
+
+    def test_tagged_and_untagged_clips_with_the_same_details_join_206(self):
+        # One clip states the details in its tags, the other only inside its video (what a plain copy leaves).
+        tagged = self.folder / 'mixed-tagged.mkv'
+        shutil.copy(self.a, tagged)
+        worker.write_mkv_hdr(tagged, {1: worker.in_stream_hdr(self.a, video_of(self.a))}, lambda line: None)
+        remuxed = self.folder / 'mixed-remuxed.mp4'
+        worker.remux(self.a, remuxed, lambda line: None)
+        for clips, extension in (([tagged, self.a2], '.mkv'), ([self.a2, tagged], '.mkv'),
+                                 ([remuxed, self.a2], '.mp4')):
+            with self.subTest(clips=[clip.name for clip in clips], extension=extension):
+                output, text, failed = self.join(clips, extension)
+                self.assertIsNone(failed, text)
+                self.assertEqual(frames(output), 2 * frames(self.a))
+                # Stated in the file's tags or inside its video, the details are the clips' own.
+                self.assertEqual(worker.hdr_key(held(output).values()) or worker.hdr_key(
+                    worker.in_stream_hdr(output, video_of(output))), worker.hdr_key(self.items))
+
+    def test_tagged_and_untagged_clips_with_different_details_are_refused_before_any_work_206(self):
+        tagged = self.folder / 'mixed-tagged-b.mkv'
+        shutil.copy(self.a, tagged)
+        worker.write_mkv_hdr(tagged, {1: worker.in_stream_hdr(self.a, video_of(self.a))}, lambda line: None)
+        for function in (worker.run_join_check, worker.run_join_job):
+            with self.subTest(function=function.__name__), \
+                    patch.object(worker, 'build_join', side_effect=AssertionError('the join was started')):
+                output = self.target('.mkv')
+                text, failed = self.run_job(function, {'sources': [str(tagged), str(self.b)],
+                                                       'destination': str(output)})
+                self.assertIn('state different HDR10 details.', failed or '', text)
+                self.assertFalse(output.exists())
 
     def test_details_that_change_during_a_file_are_not_written_as_its_own(self):
         for extension in ('.mkv', '.mp4', '.mov'):

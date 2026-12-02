@@ -1698,6 +1698,39 @@ def hdr_changes(sets):
 # as the file's own for each video track slot, and whether remux must not write any (the parts differ, or a part's
 # details change during it). Parts whose containers state different details are refused: the joined file could state
 # only one set, and the first clip's would be written for all of them.
+# A clip's HDR10 details as they count in a join: what its file's tags state, otherwise what its video states inside
+# (first picture). Two clips whose counted details really differ cannot share one file when at least one states them in
+# its tags: the file can state only one set (D-097, #206). Clips that state them only inside the video are handled by
+# join_hdr, which writes none and says so.
+def refuse_conflicting_hdr(held, inside, label):
+    if not any(held):
+        return
+    effective = [tags or video for tags, video in zip(held, inside)]
+    differing = [number for number, other in enumerate(effective, 1) if other != effective[0]]
+    if differing:
+        raise ValueError(f'The {label} of clip 1 and of clip {differing[0]} state different HDR10 details. A joined '
+                         'file can state only one set, so nothing was joined. Join clips that state the same details, '
+                         'or remove them from one first.')
+
+
+# The same check before anything is built, from the clips as they are (D-097, #206).
+def check_join_hdr(sources, movies):
+    for slot, track in enumerate(movies[0]['streams']):
+        if not is_motion_video(track) or track.get('codec_name') not in {'hevc', 'h264'}:
+            continue
+        streams = [movie['streams'][slot] if slot < len(movie['streams']) else None for movie in movies]
+        if any(stream is None or not is_motion_video(stream) for stream in streams):
+            return
+        held = [hdr_key(item for item in stream.get('side_data_list', [])
+                        if item.get('side_data_type') in HDR_STREAM_ITEMS) for stream in streams]
+        if not any(held):
+            continue
+        # Only a clip whose tags state nothing needs its video read.
+        inside = [{} if tags else hdr_key(in_stream_hdr(source, stream))
+                  for source, stream, tags in zip(sources, streams, held)]
+        refuse_conflicting_hdr(held, inside, f'video track {slot + 1}')
+
+
 def join_hdr(parts, movies, report):
     writes, skip = {}, False
     for slot, track in enumerate(movies[0]['streams']):
@@ -1713,11 +1746,7 @@ def join_hdr(parts, movies, report):
             if found and hdr_changes(stream_hdr_sets(part, stream)) > 1:
                 changing.append(number)
         label = f'video track {slot + 1}'
-        if any(other != held[0] for other in held[1:]):
-            differing = [number for number, other in enumerate(held, 1) if other != held[0]]
-            raise ValueError(f'The {label} of clip 1 and of clip {differing[0]} state different HDR10 details in '
-                             'their files. A joined file can state only one set, so nothing was joined. Join clips '
-                             'that state the same details, or remove them from one first.')
+        refuse_conflicting_hdr(held, inside, label)
         if changing:
             report(f'The HDR10 details inside the {label} of clip {changing[0]} change during the clip, so none is '
                    'written as the file\'s own. The video keeps its own.')
@@ -13640,6 +13669,7 @@ def run_join_check(job):
         trims = join_job_trims(job, len(sources))
         movies = read_join_inputs(sources)
         refuse_sound_mp4_cannot_hold(sources, movies, Path(job.get('destination') or 'x.mkv').suffix.lower(), job)
+        check_join_hdr(sources, movies)
         if shape_only_differences(movies):
             refuse_shape_join_for(Path(job.get('destination') or 'x.mkv').suffix.lower())
             refuse_unmeasured_shape_join(sources, movies)
@@ -14050,6 +14080,7 @@ def run_join_job(job, nested=False):
             LOG.info(note)
         movies = read_join_inputs(sources)
         refuse_sound_mp4_cannot_hold(sources, movies, extension, job)
+        check_join_hdr(sources, movies)
         if shape_only_differences(movies):
             # The clips differ only in picture shape: MP4 and MOV keep each shape as its own description (D-087,
             # D-101), and the join is the ordinary one in every other way.
