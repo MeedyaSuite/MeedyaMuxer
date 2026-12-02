@@ -1670,7 +1670,13 @@ def movie_search_terms(value):
 class StayOnServer(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
-        if new.scheme != 'https' or new.hostname != old.hostname:
+        try:
+            # The same port, and no user name or password in the address: https://evil\@host is read differently by
+            # different programs (#197).
+            same_port = (new.port or 443) == (old.port or 443)
+        except ValueError:
+            same_port = False
+        if new.scheme != 'https' or new.hostname != old.hostname or '@' in new.netloc or not same_port:
             raise urllib.error.HTTPError(req.full_url, code, 'The catalog server redirected to another address, '
                                          'which is refused so that no key goes with it.', headers, fp)
         return super().redirect_request(req, fp, code, msg, headers, newurl)

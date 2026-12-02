@@ -170,5 +170,27 @@ class SoundHoleTests(unittest.TestCase):
                     self.assertIn('Joined and verified 2 clip(s)', self.join(clips, extension)[1])
 
 
+class CatalogRedirectTests(unittest.TestCase):
+    START = 'https://api.themoviedb.org/3/search'
+
+    def follow(self, target):
+        request = urllib.request.Request(self.START, headers={'Authorization': 'Bearer secret'})  # noqa: S310
+        return library_metadata.StayOnServer().redirect_request(request, None, 302, 'Found', {}, target)
+
+    def test_197_a_redirect_with_a_user_name_or_a_backslash_before_an_at_sign_is_refused(self):
+        for target in ('https://evil.example\\@api.themoviedb.org/x', 'https://user:pw@api.themoviedb.org/x',
+                       'https://api.themoviedb.org@evil.example/x'):
+            with self.subTest(target=target), self.assertRaises(urllib.error.HTTPError):
+                self.follow(target)
+
+    def test_197_a_redirect_to_another_port_is_refused_and_the_same_port_is_followed(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            self.follow('https://api.themoviedb.org:8443/x')
+        with self.assertRaises(urllib.error.HTTPError):
+            self.follow('https://api.themoviedb.org:notaport/x')
+        self.assertEqual(self.follow('https://api.themoviedb.org:443/x').full_url, 'https://api.themoviedb.org:443/x')
+        self.assertEqual(self.follow('https://api.themoviedb.org/other').full_url, 'https://api.themoviedb.org/other')
+
+
 if __name__ == '__main__':
     unittest.main()
