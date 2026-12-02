@@ -1431,6 +1431,20 @@ def track_times(path, generate=False):
 INVENTORY_ADVICE = 'Choose another format that can hold them, or agree to go on without them.'
 
 
+# The start time code a track states, such as 01:02:03:04, whatever the capitals of its tag.
+def timecode_of(stream):
+    return next((value for key, value in stream.get('tags', {}).items() if key.lower() == 'timecode'), None)
+
+
+# QuickTime time code tracks whose time code the video track also states as its tag. Only those can be left out
+# of the copy without losing the time code.
+def timecode_track_indices(movie):
+    stated = {timecode_of(stream) for stream in movie['streams'] if stream['codec_type'] == 'video'} - {None}
+    return {stream['index'] for stream in movie['streams']
+            if stream['codec_type'] == 'data' and stream.get('codec_tag_string') == 'tmcd'
+            and timecode_of(stream) in stated}
+
+
 # The SEI messages and parameter sets of one video track, read with FFmpeg.
 def video_units(path, stream):
     return inventory.unit_digests(run_bytes, run, tool('ffmpeg'), path, stream['index'], stream['codec_name'])
@@ -1716,6 +1730,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     excluded = {stream['index'] for stream in before['streams']
                 if exclude_subtitles and (stream['codec_type'] == 'subtitle'
                                           or stream.get('codec_tag_string') in {'c608', 'c708'})}
+    # A time code track is not copied as a track: its start time is the video's own TIMECODE tag, which MKV keeps as
+    # a tag and MP4 and MOV turn back into the track (F3, #77, P26).
+    excluded |= timecode_track_indices(before)
     iamf_tracks = iamf_track_indices(before)
     preserved_captions = [stream for stream in before['streams']
                           if not exclude_subtitles and extension in QUICKTIME_EXTENSIONS and any(same_container(before, ext) for ext in QUICKTIME_EXTENSIONS)
@@ -2376,6 +2393,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if stream.get('codec_name') == 'hevc':
                     command.extend((f'-bsf:{stream["index"]}', removal))
         cover_pictures = []
+        if extension in QUICKTIME_EXTENSIONS:
+            # FFmpeg writes a time code track again for each video track that carries a TIMECODE tag.
+            for stream in list(expected['streams']):
+                if stream['codec_type'] == 'video' and (code := timecode_of(stream)):
+                    quiet = {name: 0 for name in stream.get('disposition', {})}
+                    expected['streams'].append({'index': len(expected['streams']), 'codec_type': 'data',
+                                                'codec_tag_string': 'tmcd', 'disposition': quiet,
+                                                'tags': {'timecode': code}})
         for number, stream in enumerate(covers):
             # They come last in the output, after every mapped track.
             index = len(expected['streams'])
