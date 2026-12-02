@@ -10,7 +10,7 @@ MeedyaMuxer (repository name MacRemuxHelper) is a Mac app that copies, remuxes, 
 
 1. `docs/HANDOFF.md`: where the work is now.
 2. `docs/plans/run-plan.md`: the whole run, package by package, and the release procedure (section 7).
-3. `docs/plans/issues-187-196.md`: the current design, bundle by bundle (B1 to B8).
+3. `docs/plans/issues-187-196.md`: the current design, bundle by bundle (B1 to B8), and `docs/plans/chapter-editor-and-release-items.md` for the next block of work.
 4. `docs/decisions/README.md`: every recorded decision, one file each. Search it before asking the owner anything.
 5. `docs/plans/history/`: finished plans, for background only.
 6. `docs/USER_GUIDE.md` and `docs/PROJECT_PLAN.md` (last section): what users are told and what was built.

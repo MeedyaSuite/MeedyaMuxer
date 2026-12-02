@@ -830,9 +830,10 @@ The findings and their triage go in the run's scan report, and anything left bec
 ## 7. Release build (P41)
 
 1. **Before starting:** R9 and P40 are clean, the tree is clean, and HEAD is pushed to `feature/audio-formats`.
-2. **Version:** 0.20.0 (D-004: new functionality raises the minor version), with `CFBundleVersion` the next build number after 64. Set both in `BuildApp.command` and commit "release candidate v0.20.0 build N (no tag)".
+2. **Version:** 0.20.0 (D-004: new functionality raises the minor version), with `CFBundleVersion` the next build number after 64. The version for the next candidate is 0.21.0 (D-004). Set both in `BuildApp.command` and commit "release candidate v0.20.0 build N (no tag)".
 3. **Build** in this worktree, by the README section "Build and publish a GitHub release":
    - MediaInfo is reused from `build/MeedyaMuxer.app`, or `MEEDYA_MEDIAINFO_BUILD` is set;
+   - MKVToolNix is taken from the official DMG named by `MEEDYA_MKVTOOLNIX_BUILD` at the pinned version (104.0 after Q1);
    - `dovi_tool`, `hdr10plus_tool` and `librsvg` must be present;
    - run `./BuildApp.command --release`. This writes `build/release/MeedyaMuxer.app` and `build/release/MeedyaMuxer-macOS-arm64.zip` **in this worktree**.
 4. **Checks** (README, "Before publication"):
@@ -840,6 +841,9 @@ The findings and their triage go in the run's scan report, and anything left bec
    - `codesign --verify --deep --strict`, and the version and build ID with PlistBuddy;
    - confirm that the FDK encoder is not in the archive;
    - run `--setup-tools` and the README smoke test (two generated clips joined into MP4) from the extracted app;
+   - the smoke-test MP4 is fast start (`movie_layout`);
+   - the build log shows the Qt symbol check passed;
+   - the Qt Core version is recorded in the notarisation record file;
    - record the signing identity, and record that the build is not notarised.
 5. **Into the main checkout's `build/release/`** (`../MacRemuxHelper/build/release/`, git-ignored):
    - list what is there, with size, SHA-256, and the app's version and build ID. On 1 December it held `MeedyaMuxer-macOS-arm64.zip` (26 November) and `MeedyaMuxer.app` (1 December 00:34);
@@ -878,3 +882,5 @@ These join the queue; the orchestrating session orders them.
 Picture-shape and active-format signals (D-105, #213, #215). Measured 2 December 2026 on generated MPEG-2, H.264 and HEVC files: copying into MKV, MP4 or MOV keeps every in-stream shape change and every AFD byte for byte, and FFmpeg's decoder reports them per frame even from MKV; the MKV container still declares one shape. Gaps to fix, in order: (1) find shape changes in MKV, MP4 and MOV sources from the raw stream, not from ffprobe's per-frame value, which shows the container's; (2) carry each sample description's shape and setup data when an MP4 or MOV input is saved again; (3) give lossless HEVC runs the shape of their own source pictures; (4) compare per-frame shape and AFD in every copy check; (5) re-write AFD and per-section shape after any step that re-encodes, then verify, else say so. Re-writing was proved on a generated H.264 file with pictures unchanged. Not verified: real recordings; players other than Apple's reader and FFmpeg.
 
 Access-unit delimiters (H.264 type 9, HEVC type 35) and filler data (types 12 and 38) dropped by mkvmerge are not a functional loss for playback (D-108); FFmpeg's transport-stream writer puts delimiters back but nothing makes filler again, so a constant-bit-rate file is no longer constant and not byte-identical (D-111, review R19-A); B2's passthrough retry keeps packets byte-identical where feasible.
+
+- **Chapter editor and release items (2 December 2026).** Plan, packages and acceptance checks in `docs/plans/chapter-editor-and-release-items.md`; order as in its section 7; it follows the existing queue, except Q1. Issues #225 to #234.
