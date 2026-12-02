@@ -32,6 +32,15 @@ If these addresses stop working, write to the MeedyaMuxer project (the address
 is on its GitHub page) and the source code will be sent for at least three years
 after the release that carries the programs. Each release must keep this offer.
 
+Who signed these files, and where the checksums come from
+----------------------------------------------------------
+The programs and Qt Core are taken from the official MKVToolNix app for macOS (https://mkvtoolnix.download/),
+which is signed with the Developer ID of its maintainer. The team identifier of that signature is
+H4MM26UAYB (read on 2 December 2026 with codesign -dv --verbose=4 from the official 103.0 app, and kept in the
+file TEAM_ID beside this one). The build checks it before it copies anything, and stops if another signer made
+the files. The checksums in SHA256SUMS were taken from the same official 103.0 download. The app then signs its
+own copies again, with its own certificate and the hardened runtime.
+
 A copy you installed yourself
 -----------------------------
 If you installed MKVToolNix yourself and it is newer than this copy, the app

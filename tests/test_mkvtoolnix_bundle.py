@@ -130,6 +130,23 @@ class BuildScriptTests(unittest.TestCase):
         for name, digest in pinned.items():
             self.assertEqual(hashlib.sha256((official / name).read_bytes()).hexdigest(), digest, name)
 
+    def test_the_team_identifier_is_recorded_and_the_official_app_meets_it_when_installed(self):
+        import subprocess
+        notes = ROOT / 'third_party' / 'mkvtoolnix'
+        team = (notes / 'TEAM_ID').read_text().strip()
+        self.assertRegex(team, r'^[A-Z0-9]{10}$')
+        self.assertIn(team, (notes / 'NOTICE.txt').read_text())
+        self.assertIn('-R="$mkv_requirement"', (ROOT / 'BuildApp.command').read_text())
+        official = Path('/Applications/MKVToolNix.app/Contents/MacOS/mkvmerge')
+        if not official.exists():
+            self.skipTest('the official MKVToolNix app is not installed')
+        rule = f'anchor apple generic and certificate leaf[subject.OU] = "{team}"'
+        self.assertEqual(subprocess.run(('/usr/bin/codesign', '--verify', '--strict', f'-R={rule}', str(official)),
+                                        capture_output=True).returncode, 0)
+        wrong = rule.replace(team, 'AAAAAAAAAA')
+        self.assertNotEqual(subprocess.run(('/usr/bin/codesign', '--verify', '--strict', f'-R={wrong}', str(official)),
+                                           capture_output=True).returncode, 0)
+
     def test_the_build_script_is_valid_zsh(self):
         import subprocess
         self.assertEqual(subprocess.run(('/bin/zsh', '-n', str(ROOT / 'BuildApp.command'))).returncode, 0)

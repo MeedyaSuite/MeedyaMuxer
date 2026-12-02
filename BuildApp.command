@@ -136,11 +136,23 @@ if [[ -z "$mkv_core" || ! -f "$mkv_core" ]]; then
     exit 1
 fi
 # The programs must be the ones the project signed, and must match the pinned checksums, before they are re-signed.
+# They must also be signed by the MKVToolNix project's own Developer ID (its team identifier is recorded in
+# third_party/mkvtoolnix/TEAM_ID and NOTICE.txt), so a copy signed by anyone else stops the build (#183, D-106).
+mkv_team=$(<"$mkv_notes/TEAM_ID")
+mkv_requirement="anchor apple generic and certificate leaf[subject.OU] = \"$mkv_team\""
 for mkv_file in mkvmerge mkvpropedit mkvextract; do
     /usr/bin/codesign --verify --strict "$mkv_stage/$mkv_file"
+    if ! /usr/bin/codesign --verify --strict -R="$mkv_requirement" "$mkv_stage/$mkv_file"; then
+        print -u2 "$mkv_file was not signed by the MKVToolNix project (team $mkv_team). Use the official $mkv_pin download."
+        exit 1
+    fi
     /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$mkv_stage/$mkv_file"
 done
 /usr/bin/codesign --verify --strict "$mkv_core"
+if ! /usr/bin/codesign --verify --strict -R="$mkv_requirement" "$mkv_core"; then
+    print -u2 "Qt Core was not signed by the MKVToolNix project (team $mkv_team). Use the official $mkv_pin download."
+    exit 1
+fi
 mkv_sums=$(/usr/bin/awk '{ print $1 "  " $2 }' "$mkv_notes/SHA256SUMS")
 mkv_seen=$( ( cd "$mkv_stage" && /usr/bin/shasum -a 256 mkvmerge mkvpropedit mkvextract "libs/${mkv_core:t}" ) | /usr/bin/awk '{ print $1 "  " $2 }' )
 if [[ "$mkv_seen" != "$mkv_sums" ]]; then
