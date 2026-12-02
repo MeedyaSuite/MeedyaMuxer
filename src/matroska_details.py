@@ -479,3 +479,49 @@ def blocks(path):
                     found.setdefault(parts.get('track'), Counter()).update(held)
             file.seek(data + size)
     return found
+
+
+def codec_private_place(path, number):
+    """(CodecID, where the track's CodecPrivate data begins in the file, its length, whether the track has any
+    ContentEncoding) for the track with this TrackNumber, or ValueError when it is not there. Nothing is changed."""
+    wanted = {'TrackNumber': IDS['TrackNumber'], 'CodecID': IDS['CodecID'], 'CodecPrivate': IDS['CodecPrivate'],
+              'ContentEncodings': IDS['ContentEncodings']}
+    with open(path, 'rb') as file:
+        length = file.seek(0, 2)
+        start, end = _segment(file, length)
+        file.seek(start)
+        while header := _next(file, end, length):
+            identity, size, data = header
+            if size is None:
+                raise ValueError('A Matroska element has no size.')
+            if identity != TRACKS:
+                file.seek(data + size)
+                continue
+            while entry := _header(file, data + size):
+                kind, entry_size, entry_data = entry
+                if entry_size is None:
+                    raise ValueError('A Matroska element has no size.')
+                if kind != IDS['TrackEntry']:
+                    file.seek(entry_data + entry_size)
+                    continue
+                found = {}
+                while child := _header(file, entry_data + entry_size):
+                    name, child_size, child_data = child
+                    if child_size is None:
+                        raise ValueError('A Matroska element has no size.')
+                    if name in wanted.values():
+                        found[name] = (child_data, child_size)
+                    file.seek(child_data + child_size)
+                if IDS['TrackNumber'] in found:
+                    at, count = found[IDS['TrackNumber']]
+                    file.seek(at)
+                    if int.from_bytes(file.read(count), 'big') == number:
+                        codec = ''
+                        if IDS['CodecID'] in found:
+                            file.seek(found[IDS['CodecID']][0])
+                            codec = file.read(found[IDS['CodecID']][1]).split(b'\0', 1)[0].decode('ascii', 'replace')
+                        place = found.get(IDS['CodecPrivate'], (0, 0))
+                        return codec, place[0], place[1], IDS['ContentEncodings'] in found
+                file.seek(entry_data + entry_size)
+            break
+    raise ValueError(f'Track {number} is not in the file.')

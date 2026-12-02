@@ -135,3 +135,5 @@ machine-detectable:
 | [D-090](090-first-chapter-later-than-zero-moves-to-the-start-in-mp4-and-mov.md) | 2026-12-02 | In MP4 and MOV, a first chapter that starts later than zero is moved to the start and the Run Log says so | in force |
 | [D-091](091-run-log-names-a-moved-first-chapter-only-over-a-tenth-of-a-second.md) | 2026-12-02 | The Run Log names a moved first chapter only when it moved by more than a tenth of a second | in force |
 | [D-092](092-parsers-are-fuzzed-offline-and-stop-with-a-plain-error.md) | 2026-12-02 | The file parsers are fuzzed offline, and a damaged file stops with a plain ValueError | in force |
+| [D-093](093-join-hashes-only-what-is-copied-and-mkvtoolnix-is-retried-unchanged.md) | 2026-12-02 | A join hashes only the packets it copies, and MKVToolNix is run again told to copy packets unchanged before FFmpeg is tried | in force |
+| [D-094](094-opus-cuts-keep-80-ms-of-pre-roll-in-mkv.md) | 2026-12-02 | Opus cuts keep 80 ms of pre-roll in MKV, and the Run Log gives the true late start of other sound | in force |

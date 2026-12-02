@@ -843,3 +843,11 @@ What is left, as issues: the open issues carrying a `status:` label. The ones ad
 ## Parser fuzzing (#190, D-092, 2 December 2026)
 
 Bundle B1 of [plans/issues-187-196.md](plans/issues-187-196.md). `tests/test_fuzz_parsers.py` damages small generated files at random and feeds them to the MP4, Matroska and transport-stream parsers, offline and bounded; the fixes are in D-092 and the scan report ("Fuzzing", "Known faults in the bundled tools"). Not yet independently reviewed. Real damaged recordings were not used.
+
+## Join speed (#188, D-093, 2 December 2026)
+
+Bundle B2. Sections are planned on a packet table read without hashes, only the copied packets are hashed (by window), sections are cut by seeking where the times allow it, the first clip's parameter sets are read from its section, and MKVToolNix is retried with its passthrough when it strips delimiter or filler units from the video. Measured on two generated 1.9 GB files: 16.9 s before, 11.2 s after (the plan's target of under 5 s was not reached; the profile is in D-093). Not yet independently reviewed.
+
+## Opus pre-roll in cuts and joins (#187, D-094, 2 December 2026)
+
+Bundle B3. Opus sections of an MKV keep 80 ms of pre-roll, their start skip is set so the sound starts at the cut, later join points play the pre-roll while the earlier picture is held, and the Run Log gives the true late start of other sound. Opus in MP4 and MOV joins of two or more sections stays refused. Tested on generated clips with FFmpeg and MKVToolNix only. Not yet independently reviewed; not listened to in other players (#189).

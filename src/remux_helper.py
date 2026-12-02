@@ -1702,16 +1702,24 @@ def inventory_check(source, output, pairs, before, after, names=False, skip_unit
 # here: a join cuts and re-places it, so its start delay legitimately differs from the first clip's (measured: 1024
 # became 1136 to 2176 samples in trimmed joins), and check_join_sound checks it. SEI messages are not compared,
 # because a cut may remove them with the pictures they belong to; the parameter sets must all still be there.
-def join_inventory_check(source, first, output):
+# part and part_movie, when given, are the first clip as it was joined (its cut section, or the clip itself): its
+# parameter sets are read from there instead of from the whole source, which is the same packets as were copied but
+# a far smaller read (#188).
+def join_inventory_check(source, first, output, part=None, part_movie=None):
     after = probe(output)
     old = [s for s in first['streams'] if s['codec_type'] == 'video' and not is_attached(s)]
     new = [s for s in after['streams'] if s['codec_type'] == 'video' and not is_attached(s)]
     if len(old) != len(new):
         return [f'{len(old)} video track(s) of the first clip became {len(new)} in the joined file']
     lost = inventory.losses([(a, b, a['index'] + 1) for a, b in zip(old, new)], first, after)
-    for a, b in zip(old, new):
+    held = [s for s in part_movie['streams'] if s['codec_type'] == 'video' and not is_attached(s)] \
+        if part is not None and part_movie is not None else None
+    if held is not None and len(held) != len(old):
+        held, part = None, None
+    for position, (a, b) in enumerate(zip(old, new)):
         if a.get('codec_name') in inventory.UNIT_TYPES:
-            wanted, found = video_units(source, a), video_units(output, b)
+            wanted, found = (video_units(part, held[position]) if held is not None else video_units(source, a),
+                             video_units(output, b))
             lost += [f'video track {a["index"] + 1}: {item}'
                      for item in inventory.unit_losses((found[0], wanted[1]), found)]
     return lost
@@ -9345,6 +9353,15 @@ def join_probe(path):
         movie['streams'] = [track for track in movie['streams'] if track['index'] not in hidden]
         movie['chapter_tracks'] = sorted(hidden)
     for track in movie['streams']:
+        if track.get('codec_name') == 'opus':
+            # A cut section carries its own start skip in its OpusHead (D-094), so two sections of one kind of Opus
+            # differ there and nowhere else: the two bytes are left out of what is compared.
+            head = ffprobe_bytes(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(track['index']),
+                                     '-show_data', '-show_entries', 'stream=extradata', '-of', 'default=nw=1',
+                                     str(path)))
+            if head[:8] == b'OpusHead' and len(head) >= 12:
+                track['join_setup_hash'] = 'opus:' + hashlib.sha256(head[:10] + head[12:]).hexdigest()
+            continue
         if track.get('codec_name') not in {'mpeg2video', 'hevc'}:
             continue
         select = ('-v', 'error', '-select_streams', str(track['index']), '-show_data')
@@ -9585,8 +9602,41 @@ def packet_drop_expression(kept):
     return '+'.join([f'lt(n\\,{first})', f'gt(n\\,{last})', *(f'eq(n\\,{i})' for i in missing)])
 
 
-# Collect what is needed to cut a clip and to prove the cut afterwards.
-def read_clip_packets(path):
+# The stretch of a source (seconds) that a quick cut reads, or None when a track's kept packets cannot be named by
+# their times alone: then the cut reads the whole file and drops by packet number, as it always did (#188). For each
+# track, the packets whose own times lie between its first and last kept packet must be exactly the kept ones.
+def seek_window(packets, kept, skipped=()):
+    times = []
+    for index, chosen in kept.items():
+        if index in skipped or not chosen:
+            continue
+        table = packets[index]
+        stamps = [table[i].get('ts') for i in chosen]
+        if None in stamps:
+            return None
+        low, high = min(stamps), max(stamps)
+        if {i for i, packet in enumerate(table) if packet.get('ts') is not None and low <= packet['ts'] <= high} != set(chosen) \
+                or any(packet.get('ts') is None for packet in table):
+            return None
+        times += [table[i]['pts'] for i in chosen] + [table[i]['pts'] + table[i]['duration'] for i in chosen]
+    if not times:
+        return None
+    return max(Fraction(0), min(times) - HASH_MARGIN_BEFORE), max(times) + HASH_MARGIN_AFTER
+
+
+# Drop every packet of a track except those from the first to the last chosen, by their own times. FFmpeg's
+# noise filter reads them as whole numbers in the stream's clock.
+def time_drop_expression(table, kept):
+    if not kept:
+        return '1'
+    stamps = [table[i]['ts'] for i in kept]
+    return f'not(between(pts\\,{min(stamps)}\\,{max(stamps)}))'
+
+
+# Collect what is needed to cut a clip and to prove the cut afterwards. hashed=False reads only the times, sizes and
+# marks (no 'hash': None), which takes a fraction of the time on a large file (#188); hash_kept adds the hashes of the
+# packets that are copied.
+def read_clip_packets(path, hashed=True):
     packets = {}
 
     def record(index, packet):
@@ -9594,13 +9644,63 @@ def read_clip_packets(path):
         packets.setdefault(index, []).append({
             'pts': Fraction(packet['pts_time']),
             'duration': Fraction(duration) if duration not in (None, 'N/A') else Fraction(0),
-            'key': 'K' in packet.get('flags', ''), 'hash': packet['data_hash'],
+            'key': 'K' in packet.get('flags', ''), 'hash': packet.get('data_hash'),
             'skip': int(packet.get('skip_samples', 0)), 'padding': int(packet.get('discard_padding', 0)),
-            'size': int(packet.get('size', 0))})
+            'size': int(packet.get('size', 0)),
+            'ts': int(packet['pts']) if str(packet.get('pts', '')).lstrip('-').isdigit() else None})
 
-    scan_join_packets(path, record)
+    scan_join_packets(path, record, hashed)
     fill_missing_durations(packets, [track['index'] for track in probe(path)['streams'] if is_motion_video(track)])
     return packets
+
+
+# Margin read around the packets that are copied when only their stretch of the file is hashed.
+HASH_MARGIN_BEFORE, HASH_MARGIN_AFTER = Fraction(2), Fraction(1)
+
+
+# Fill in the hash of every packet chosen in `kept` ({track: [packet numbers]}) of a table made without hashes. Only
+# those packets are compared later, so only their stretch of the file is read. Each is matched by (track, time in the
+# stream's own clock, size); a packet that matches none or more than one, or any doubt, reads the whole file as before.
+def hash_kept(source, table, kept):
+    needed = {(index, i) for index, chosen in kept.items() for i in chosen if table[index][i].get('hash') is None}
+    if not needed:
+        return
+    times = [table[index][i]['pts'] for index, i in needed]
+    ends = [table[index][i]['pts'] + table[index][i]['duration'] for index, i in needed]
+    wanted = {}
+    for index, i in needed:
+        packet = table[index][i]
+        if packet.get('ts') is None:
+            wanted = None
+            break
+        wanted.setdefault((index, packet['ts'], packet['size']), []).append((index, i))
+    found = {}
+    if wanted is not None and not any(len(places) > 1 for places in wanted.values()):
+        def take(index, fields):
+            key = (index, int(fields['pts']) if str(fields.get('pts', '')).lstrip('-').isdigit() else None,
+                   int(fields.get('size', 0)))
+            if key in wanted:
+                found.setdefault(key, []).append(fields['data_hash'])
+
+        try:
+            scan_join_packets(source, take, True, (max(Fraction(0), min(times) - HASH_MARGIN_BEFORE),
+                                                   max(ends) + HASH_MARGIN_AFTER))
+        except (ValueError, RuntimeError, subprocess.CalledProcessError):
+            found = {}
+        if len(found) == len(wanted) and all(len(values) == 1 for values in found.values()):
+            for key, places in wanted.items():
+                index, i = places[0]
+                table[index][i]['hash'] = found[key][0]
+            return
+    # Any doubt: the whole file, hashed, as before.
+    whole = read_clip_packets(source)
+    for index, chosen in kept.items():
+        if len(whole.get(index, [])) != len(table[index]):
+            raise ValueError(f'{source.name} could not be read the same way twice.')
+        for i in chosen:
+            if whole[index][i]['pts'] != table[index][i]['pts']:
+                raise ValueError(f'{source.name} could not be read the same way twice.')
+            table[index][i]['hash'] = whole[index][i]['hash']
 
 
 # Some containers record no duration for a picture. The trim player then uses the usual spacing between pictures
@@ -9701,6 +9801,92 @@ def early_start_line(video, start, from_time):
             f'keyframe {first}.')
 
 
+# Opus: a decoder needs the packets before the first one it plays, to warm up (#187, D-094). The Opus and Matroska
+# specifications give 80 ms. Packets are counted by their duration, never by number: Opus packets may be 2.5 to 60 ms.
+OPUS_PRE_ROLL = Fraction(80, 1000)
+# Opus counts its start skip at 48 kHz whatever the stated sample rate, in two bytes of its setup data.
+OPUS_RATE, OPUS_SKIP_LIMIT = 48000, 65535
+
+
+def opus_pre_roll(table, kept, cut=None, needed=OPUS_PRE_ROLL):
+    """The chosen packet numbers with enough earlier packets in front to cover `needed` seconds before the cut (the
+    time of the section's first picture, in the clip's own times), or, with no cut given, `needed` seconds of packets;
+    fewer where the clip begins first. A section that starts at the clip's first packet needs none."""
+    if not kept or kept[0] == 0:
+        return list(kept)
+    first, covered = kept[0], Fraction(0)
+    while first > 0 and (cut - table[first]['pts'] < needed if cut is not None else covered < needed):
+        first -= 1
+        covered += table[first]['duration'] or Fraction(20, 1000)
+    return list(range(first, kept[0])) + list(kept)
+
+
+def set_opus_pre_skip(path, track_number, samples):
+    """Write the start skip (in samples at 48 kHz) into the OpusHead setup data of one track of an MKV file, in place.
+    Refuses, changing nothing, unless the track is plain Opus and the setup data is the OpusHead of version 1."""
+    refusal = ('The Opus sound could not be prepared for the cut, so nothing was joined. Choose a start at the '
+               'beginning of the clip, or report this.')
+    try:
+        codec, at, size, encoded = matroska_details.codec_private_place(path, track_number)
+    except ValueError as error:
+        raise ValueError(refusal) from error
+    if codec != 'A_OPUS' or encoded or size < 19 or not 0 < samples <= OPUS_SKIP_LIMIT:
+        raise ValueError(refusal)
+    with open(path, 'r+b') as file:
+        file.seek(at)
+        head = file.read(size)
+        if head[:8] != b'OpusHead' or head[8] != 1:
+            raise ValueError(refusal)
+        file.seek(at + 10)
+        file.write(struct.pack('<H', samples))
+
+
+NO_MKVTOOLNIX_FOR_OPUS = ('This join cuts Opus sound partway through a clip, which needs MKVToolNix to keep the sound '
+                          'clean at the cut. Nothing was joined. Install MKVToolNix, or start the clip at its beginning.')
+
+
+def prepare_opus_section(section, source, tracks, positions, skips, video_index, packets, kept):
+    """Make a cut section's Opus tracks start exactly at the cut: the start skip in each OpusHead is set to the length
+    of the pre-roll kept, and the file is passed through MKVToolNix, which sets the track's codec delay and places
+    its blocks to agree with it (#187). skips is {track index: samples}. The video packets are compared with the
+    source's afterwards; if MKVToolNix changed them, it is run again told to copy packets unchanged and the codec
+    delays it then does not write are set from the skips."""
+    mkvmerge = mkv_tool_path('mkvmerge')
+    if not mkvmerge:
+        raise ValueError(NO_MKVTOOLNIX_FOR_OPUS)
+    for index, samples in skips.items():
+        set_opus_pre_skip(section, positions[index] + 1, samples)
+    editor = mkv_tool_path('mkvpropedit')
+    staged = section.with_name(section.stem + '-opus.mkv')
+    old = {track['id']: track['properties'].get('codec_delay') or 0
+           for track in json.loads(run(mkvmerge, '-J', str(section)))['tracks'] if track['type'] == 'audio'}
+    new = {index: round(Fraction(samples * 10 ** 9, OPUS_RATE)) for index, samples in skips.items()}
+    # A block's time is its first sound's time plus the track's codec delay. The delay grows from what FFmpeg wrote
+    # to the new start skip, so the track's blocks move later by the same amount, and every sound then stays where
+    # the pictures say it is. MKVToolNix would otherwise move the pictures instead, and the sound would lead them.
+    moves = [option for index, delay in new.items()
+             for option in ('--sync', f'{positions[index]}:{round((delay - old.get(positions[index], 0)) / 10 ** 6)}')]
+    for passthrough in (False, True):
+        staged.unlink(missing_ok=True)
+        run(mkvmerge, '--quiet', '--no-date', *(('--engage', 'force_passthrough_packetizer') if passthrough else ()),
+            '-o', str(staged), *moves, str(section))
+        if passthrough:
+            if not editor:
+                raise ValueError(NO_MKVTOOLNIX_FOR_OPUS)
+            order = [track['index'] for track in tracks if track['codec_type'] == 'audio']
+            for number, index in enumerate(order, 1):
+                delay = new.get(index, old.get(positions[index]))
+                if delay:
+                    run(editor, str(staged), '--edit', f'track:a{number}', '--set', f'codec-delay={delay}')
+        written = read_clip_packets(staged)
+        if [p['hash'] for p in written.get(positions[video_index], [])] == [
+                packets[video_index][i]['hash'] for i in kept[video_index]]:
+            break
+    else:
+        raise ValueError('MKVToolNix changed the video of a cut section, so its Opus sound could not be prepared.')
+    os.replace(staged, section)
+
+
 # Write the chosen section of one clip to a staged MKV. Nothing is re-encoded, except that a start by lossless
 # re-compression encodes the pictures from the chosen one to the next keyframe again, identically. choice, which
 # both exact methods need, is what exact_starts.choose_start_method decided from the whole video table.
@@ -9718,7 +9904,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
     if any(track.get('codec_name') in {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'} for track in tracks):
         raise ValueError(f'{source.name} has picture subtitles. Cutting a section from it is not supported yet.')
     # A file used for several sections is read once.
-    packets = dict(read_clip_packets(source) if packets is None else packets)
+    packets = dict(read_clip_packets(source, hashed=False) if packets is None else packets)
     video_index = next(track['index'] for track in tracks if is_motion_video(track))
     for track in tracks:
         packets.setdefault(track['index'], [])
@@ -9775,7 +9961,27 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
             progress(f'{source.name}: {line}')
     if any(track['codec_type'] == 'audio' and not kept[track['index']] for track in tracks):
         raise ValueError(f'{source.name} has no audio in the chosen section.')
+    # Opus sound that starts after its clip's first packet keeps 80 ms of packets from before the cut, which its start
+    # skip then discards, so that the first sound heard is the sound at the cut (#187, D-094).
+    opus_skips, opus_rolled = {}, {}
+    # MP4 and MOV keep how Opus cuts have always been made: their writers state a start offset that a raised start skip
+    # would change, and Apple's reader was not measured with one (D-094; tracked in the issues).
+    if not recompress and not quicktime:
+        for track in tracks:
+            index = track['index']
+            if track.get('codec_name') != 'opus' or not kept[index] or kept[index][0] == 0:
+                continue
+            kept[index] = opus_pre_roll(packets[index], kept[index], origin + shown_from)
+            samples = round((origin + shown_from - packets[index][kept[index][0]]['pts']) * OPUS_RATE)
+            if not 0 < samples <= OPUS_SKIP_LIMIT:
+                raise ValueError(f'{source.name}: the Opus sound could not be prepared for the cut, so nothing was '
+                                 'joined. Choose a start at the beginning of the clip, or report this.')
+            opus_skips[index] = samples
+            opus_rolled[index] = origin + shown_from - packets[index][kept[index][0]]['pts']
+    # Only the packets that are copied are compared afterwards, so only they are hashed (#188).
+    hash_kept(source, packets, kept)
     zero = origin + from_time
+    positions = {track['index']: number for number, track in enumerate(tracks)}
     # The first picture a viewer sees, which is later than zero where pictures are hidden before it.
     seen = origin + shown_from
     folder.mkdir()
@@ -9799,8 +10005,8 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
             raise ValueError('MKVToolNix is not installed')
         made = exact_sections.assemble_section(host, mkvmerge, source, movie, packets, planned, folder)
     else:
-        command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-copyts', '-i', str(source)]
-        mapping, filters, text_options = [], [], []
+        mapping, text_options = [], []
+        text_inputs = []
         for number, track in enumerate(tracks):
             if track.get('codec_name') == 'mov_text':
                 # FFmpeg's own conversion moves cues when sound is kept from before the cut, so the cues of the
@@ -9815,39 +10021,77 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
                     listing.write_text('WEBVTT\n\n', encoding='utf-8')
                 wanted_text[track['index']] = (listing, cues)
                 text_input = len(wanted_text)
-                command.extend(('-i', str(listing)))
+                text_inputs.extend(('-i', str(listing)))
                 mapping.extend(('-map', f'{text_input}:0'))
                 flags = '+'.join(key for key, on in track.get('disposition', {}).items() if on)
                 text_options.extend((f'-c:{number}', 'srt', f'-disposition:{number}', flags or '0'))
                 for key in ('language', 'title'):
                     text_options.extend((f'-metadata:s:{number}', f'{key}={user_tags(track).get(key, "")}'))
-                filters.extend((f'-bsf:{number}', 'null'))
                 continue
             mapping.extend(('-map', f'0:{track["index"]}'))
-            drop = packet_drop_expression(kept[track['index']])
-            filters.extend((f'-bsf:{number}', f'noise=drop={drop},'
-                            f'setts=pts=PTS-({float(zero)})/TB:dts=DTS-({float(zero)})/TB'))
-        run(*command, *mapping, '-c', 'copy', *text_options, '-map_chapters', '-1',
-            '-avoid_negative_ts', 'disabled', *filters, *stale_statistic_options(tracks), str(output))
-    if chapters:
-        # Times count from the first picture, which is at 0. Sound kept from before the cut is before it, so
-        # the rewrite must not move the timeline to start at that sound.
-        restore_join_chapters(output, [(chapter, Fraction(0)) for chapter in chapters], keep_times=True)
-    positions = {track['index']: number for number, track in enumerate(tracks)}
+        window = seek_window(packets, kept, {track['index'] for track in tracks if track.get('codec_name') == 'mov_text'})
+
+        def write_section(fast):
+            """Cut the section. fast reads only the stretch of the source it needs and drops packets by their own
+            times; otherwise the whole file is read and packets are dropped by number, as before (#188)."""
+            output.unlink(missing_ok=True)
+            command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-copyts',
+                       *(('-ss', f'{float(window[0]):.6f}', '-t', f'{float(window[1] - window[0]):.6f}') if fast else ()),
+                       '-i', str(source), *text_inputs]
+            filters = []
+            for number, track in enumerate(tracks):
+                if track.get('codec_name') == 'mov_text':
+                    filters.extend((f'-bsf:{number}', 'null'))
+                    continue
+                drop = (time_drop_expression(packets[track['index']], kept[track['index']]) if fast
+                        else packet_drop_expression(kept[track['index']]))
+                filters.extend((f'-bsf:{number}', f'noise=drop={drop},'
+                                f'setts=pts=PTS-({float(zero)})/TB:dts=DTS-({float(zero)})/TB'))
+            run(*command, *mapping, '-c', 'copy', *text_options, '-map_chapters', '-1',
+                '-avoid_negative_ts', 'disabled', *filters, *stale_statistic_options(tracks), str(output))
+            if opus_skips:
+                prepare_opus_section(output, source, tracks, positions, opus_skips, video_index, packets, kept)
+            if chapters:
+                # Times count from the first picture, which is at 0. Sound kept from before the cut is before it,
+                # so the rewrite must not move the timeline to start at that sound.
+                restore_join_chapters(output, [(chapter, Fraction(0)) for chapter in chapters], keep_times=True)
     if recompress:
+        if chapters:
+            restore_join_chapters(output, [(chapter, Fraction(0)) for chapter in chapters], keep_times=True)
         # Every picture, packet and time of the finished section is compared with the source's (4.3.7).
         written = exact_sections.verify_section(host, source, movie, packets, planned, made)
         shutil.rmtree(made['parts'])
         progress(f'{source.name}: the re-compressed pictures match the original pictures exactly.')
     else:
-        written = read_clip_packets(output)
         converted = {track['index'] for track in tracks if track.get('codec_name') == 'mov_text'}
-        verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()
-                               if index not in converted}, output, positions, written)
+
+        def written_and_checked():
+            table = read_clip_packets(output)
+            verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()
+                                   if index not in converted}, output, positions, table)
+            return table
+
+        # The quick cut is proved by the same hash comparison as the whole-file cut; if it fails for any reason the
+        # section is cut again the whole-file way, and only a second failure stops the join (#188).
+        quick = window is not None
+        try:
+            write_section(quick)
+            written = written_and_checked()
+        except (ValueError, RuntimeError, subprocess.CalledProcessError):
+            if not quick:
+                raise
+            LOG.warning('The quick cut of a section did not verify; cutting it again from the whole file.', exc_info=True)
+            write_section(False)
+            written = written_and_checked()
         for index, (_, cues) in wanted_text.items():
             verify_converted_text(source.name, cues, output, positions[index])
     for track in tracks:
         index = track['index']
+        if index in opus_skips:
+            # The pre-roll is discarded by the start skip written into the section, so sound starts at the cut.
+            if written[positions[index]][0]['skip'] != opus_skips[index]:
+                raise ValueError(f'{source.name}: the chosen section lost the start skip of Opus track {index + 1}.')
+            continue
         # Only a section that starts after the track's first packet is affected.
         if not skips.get(index) or not kept[index] or packets[index][kept[index][0]] is packets[index][0]:
             continue
@@ -9855,15 +10099,20 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
             if written[positions[index]][0]['skip'] != skips[index]:
                 raise ValueError(f'{source.name}: the chosen section lost the start-up setting of track {index + 1}.')
         elif not (several and index in led):
-            late = skips[index] * 1000 / int(track['sample_rate'])
-            progress(f'{source.name}: track {index + 1}: sound may start up to {late:.0f} ms late at this cut '
-                     f'({codecs[index]}).')
+            # Sound starts where its first kept packet is, plus the start skip the decoder throws away.
+            late = ((packets[index][kept[index][0]]['pts'] - seen) + Fraction(skips[index], int(track['sample_rate']))
+                    ) * 1000
+            progress(f'{source.name}: track {index + 1}: sound starts {float(late):.0f} ms after the first picture '
+                     f'at this cut ({codecs[index]}).')
     result = join_probe(output)
     if [join_track_signature(t) for t in result['streams']] != [join_track_signature(t) for t in tracks]:
         raise ValueError(f'{source.name}: the chosen section has different track parameters.')
     for old, new in zip(tracks, result['streams']):
         new.update({key: old[key] for key in AURO_FACTS if key in old})
     result['kept_chapter_ids'] = kept_ids
+    if opus_rolled:
+        # Joins into FFmpeg's own append cannot carry this pre-roll cleanly (see build_join).
+        result['opus_pre_roll'] = {index: float(length) for index, length in opus_rolled.items()}
     result['trim_window'] = (zero, until - from_time)
     # Re-compressed pictures come before the copied ones.
     shown = sorted([*(planned['recompress'] if recompress else ()),
@@ -10417,7 +10666,7 @@ def mark_slots(movie):
 
 
 # What is known about a clip and must follow it through each staged copy.
-CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_in', 'run')
+CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_in', 'run', 'opus_pre_roll')
 
 
 # Write one clip with its tracks in the output order, adding silence and empty subtitle tracks.
@@ -11005,12 +11254,13 @@ def packet_fields(line):
     return fields
 
 
-# Read timing, payload hashes and padding used to verify a join.
-def scan_join_packets(path, consume):
-    command = (tool('ffprobe'), '-v', 'error', '-show_packets', '-show_data_hash', 'sha256',
-               '-show_entries', 'packet=stream_index,pts_time,duration_time,size,data_hash,flags:'
-                                'packet_side_data=skip_samples,discard_padding',
-               '-of', 'compact=p=0', str(path))
+# Read timing, payload hashes and padding used to verify a join. hashed=False leaves the hashes out, which is much
+# faster because every byte of the file is then not read (#188). window=(from, to), in seconds, reads only that stretch.
+def scan_join_packets(path, consume, hashed=True, window=None):
+    command = [tool('ffprobe'), '-v', 'error', '-show_packets', *(('-show_data_hash', 'sha256') if hashed else ()),
+               *(('-read_intervals', f'{float(window[0]):.6f}%{float(window[1]):.6f}') if window else ()),
+               '-show_entries', 'packet=stream_index,pts,pts_time,duration_time,size,' + ('data_hash,' if hashed else '')
+               + 'flags:packet_side_data=skip_samples,discard_padding', '-of', 'compact=p=0', str(path)]
     with tempfile.TemporaryFile(mode='w+t') as errors:
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
             try:
@@ -11018,7 +11268,7 @@ def scan_join_packets(path, consume):
                     fields = packet_fields(line)
                     if 'stream_index' not in fields:
                         continue
-                    if 'data_hash' not in fields or fields.get('pts_time') in (None, 'N/A'):
+                    if (hashed and 'data_hash' not in fields) or fields.get('pts_time') in (None, 'N/A'):
                         raise ValueError(f'{path.name} contains a packet without a hash or presentation time.')
                     consume(int(fields['stream_index']), fields)
             except BaseException:
@@ -11108,7 +11358,8 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             if dropped and primed is not None:
                 primed[segment, slot] = skip
             if packet['data_hash'] != digest:
-                raise ValueError(f'Joining changed packet content or order in {sources[segment].name}, track {slot + 1}.')
+                raise PacketsChanged(f'Joining changed packet content or order in {sources[segment].name}, track {slot + 1}.',
+                                     segment, slot)
             delta = Fraction(packet['pts_time']) - Fraction(pts)
             if abs(delta - offsets.setdefault(segment, delta)) > tolerance:
                 raise ValueError(f'Joining changed timing or sync in {sources[segment].name}, track {slot + 1}.')
@@ -11740,24 +11991,45 @@ def correct_join_timing(parts, output, mkvmerge, movies, recorded):
 
 
 # Stage a copy-only Matroska append before checking the joined output.
-def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sync=None):
+def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sync=None, passthrough=False):
     """Write the clips one after another. `recorded` is the date the joined file should carry, if any.
     video_sync lists, for MKVToolNix, how many milliseconds later each clip's pictures are to be placed.
+    passthrough tells MKVToolNix to copy every packet as it is: its own packet handling takes the delimiter and
+    filler units out of H.264 and HEVC packets (#188).
     """
     first_tracks = movies[0]['streams']
     if mkvmerge:
         # Left alone, MKVToolNix dates the file with the time of the join, which reads as a recording date.
         dating = ('--date', recorded) if recorded else ('--no-date',)
         inputs = []
+        delays = [opus_delays(mkvmerge, source, movie) for source, movie in zip(sources, movies)]
         for number, source in enumerate(sources):
+            moves = Counter()
             if video_sync and video_sync[number]:
                 # MKVToolNix numbers a file's tracks in its own way.
                 video = next(track['id'] for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']
                              if track['type'] == 'video')
-                inputs.extend((*(('+',) if number else ()), '--sync', f'{video}:{video_sync[number]}', str(source)))
+                moves[video] += video_sync[number]
+            if number and delays[number]:
+                # A later section's Opus blocks are placed for the codec delay of the first section's track, which
+                # the joined file states for every section: the block times move by the difference. A section that
+                # keeps pre-roll starts as much later, every track together, as the pre-roll is long, so that its
+                # sound from before the cut plays while the earlier picture is held and overlaps nothing (D-094).
+                held = round(max(delays[number].values()) / 10 ** 6) if movies[number].get('opus_pre_roll') else 0
+                if held:
+                    moves.update({track['id']: held for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']})
+                for track, delay in delays[number].items():
+                    if track in delays[0]:
+                        moves[track] += round((delays[0][track] - delay) / 10 ** 6)
+            options = [option for track, shift in sorted(moves.items()) if shift for option in ('--sync', f'{track}:{shift}')]
+            if options:
+                inputs.extend((*(('+',) if number else ()), *options, str(source)))
             else:
                 inputs.append(f'+{source}' if number else str(source))
-        command = (mkvmerge, '--gui-mode', '--append-mode', 'file', '-o', str(output), *dating, *inputs)
+        command = (mkvmerge, '--gui-mode', '--append-mode', 'file',
+                   *(('--engage', 'force_passthrough_packetizer') if passthrough else ()), '-o', str(output), *dating,
+                   *inputs)
+        warnings = []
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
             for line in process.stdout:
                 line = line.strip()
@@ -11765,8 +12037,16 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
                     print(f'MEEDYA_PROGRESS={int(match[1]) * 0.006:.3f}', flush=True)
                 elif line:
                     progress(line)
-            if status := process.wait():
-                raise RuntimeError(f'MKVToolNix reported warnings or errors (exit {status}).')
+                    if line.startswith('#GUI#warning'):
+                        warnings.append(line)
+            status = process.wait()
+        # Cut Opus sections differ in the start skip written in their setup data, which MKVToolNix warns about and
+        # handles (D-094). That warning alone, for a join that holds Opus, is not a failure.
+        opus_only = (status == 1 and warnings and any(
+            track.get('codec_name') == 'opus' for movie in movies for track in movie['streams'])
+            and all("codec's private data does not match" in line for line in warnings))
+        if status and not opus_only:
+            raise RuntimeError(f'MKVToolNix reported warnings or errors (exit {status}).')
         return
 
     ffmpeg = tool('ffmpeg')
@@ -11796,6 +12076,15 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
     run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-f', 'concat', '-safe', '1',
         '-auto_convert', '0', '-i', str(concat_list), '-map', '0', '-c', 'copy',
         *dispositions, *stale_tags, *dating, str(output))
+
+
+# The codec delay (nanoseconds) of each Opus track of a clip, by MKVToolNix's number for the track.
+def opus_delays(mkvmerge, source, movie):
+    if not any(track.get('codec_name') == 'opus' for track in movie['streams']):
+        return {}
+    return {track['id']: track['properties'].get('codec_delay') or 0
+            for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']
+            if track['type'] == 'audio' and track['codec'] == 'Opus'}
 
 
 # The date a file says it was made, in the form MKVToolNix takes. None when it has none or disagrees with itself.
@@ -12351,6 +12640,55 @@ def verify_join_output(sources, output, movies, baseline, scratch, restore_chapt
 # The joined file's chapters are not the clips' chapters (a kind of ValueError that a join does not retry with FFmpeg).
 class ChapterMismatch(ValueError):
     pass
+
+
+# MKVToolNix changed the packets of a track (segment is the clip, slot the track, both counted from 0).
+class PacketsChanged(ValueError):
+    def __init__(self, message, segment, slot):
+        super().__init__(message)
+        self.segment, self.slot = segment, slot
+
+
+# The units a video packet may carry that are not picture data: access unit delimiters (type 9 in H.264, 35 in HEVC)
+# and filler data (12 and 38). The bytes of just those units, over the first packets of a track, say whether a file has
+# any (#188). FFmpeg's filter_units reads packets in the container's own form, so no conversion adds its own.
+UNIT_KINDS = {'h264': {'delimiters': 9, 'filler': 12}, 'hevc': {'delimiters': 35, 'filler': 38}}
+
+
+def non_picture_unit_bytes(path, index, codec, kind, packets=60):
+    number = UNIT_KINDS[codec][kind]
+    return len(run_bytes(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{index}', '-c', 'copy',
+                         '-frames:v', str(packets), '-bsf:v', f'filter_units=pass_types={number}', '-f', 'data',
+                         'pipe:1'))
+
+
+# MKVToolNix's passthrough handling does not carry a sound track's codec delay (the start-up samples an AAC or Opus
+# track declares), so it is written back from the first clip after the join. The join is then checked as any other,
+# and any difference still sends it to FFmpeg (#188).
+def restore_codec_delays(first, output, mkvmerge):
+    editor = mkv_tool_path('mkvpropedit')
+    if not editor:
+        raise RuntimeError('MKVToolNix\'s property editor is not installed.')
+    delays = [track['properties'].get('codec_delay') for track in json.loads(run(mkvmerge, '-J', str(first)))['tracks']
+              if track['type'] == 'audio']
+    for number, delay in enumerate(delays, 1):
+        if delay:
+            run(editor, str(output), '--edit', f'track:a{number}', '--set', f'codec-delay={delay}')
+
+
+# What MKVToolNix took out of the video's packets, in words, or '' when it cannot be told.
+def mkvtoolnix_removed(part, part_stream, output, output_index):
+    codec = part_stream.get('codec_name')
+    if codec not in UNIT_KINDS:
+        return ''
+    try:
+        for kind in ('delimiters', 'filler'):
+            if (non_picture_unit_bytes(part, part_stream['index'], codec, kind)
+                    and not non_picture_unit_bytes(output, output_index, codec, kind)):
+                return kind
+    except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError):
+        pass
+    return ''
 
 
 # A one-based picture number in display order.
@@ -13172,7 +13510,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
         if (start, end) != (None, None):
             repeated = sources.count(sources[i]) > 1
             if repeated and sources[i] not in tables:
-                tables[sources[i]] = read_clip_packets(sources[i])
+                tables[sources[i]] = read_clip_packets(sources[i], hashed=False)
 
             def cut(movie, folder, method):
                 return trim_join_clip(
@@ -13272,13 +13610,37 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     video = next(track for track in part_movies[i]['streams'] if is_motion_video(track))
                     check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
                 progress('Appending with MKVToolNix…')
-                append_join_clips(parts, output, mkvmerge, part_movies, recorded)
-                if exact_starts.RECOMPRESS in methods:
-                    correct_join_timing(parts, output, mkvmerge, part_movies, recorded)
-                primed, ended = {}, {}
-                verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
-                                              check_chapters=not layered, primed=primed, facts=facts, ended=ended,
-                                              lined_up=lined_up)
+                passthrough = False
+                while True:
+                    append_join_clips(parts, output, mkvmerge, part_movies, recorded, **({'passthrough': True} if passthrough else {}))
+                    if passthrough:
+                        restore_codec_delays(parts[0], output, mkvmerge)
+                    if exact_starts.RECOMPRESS in methods:
+                        correct_join_timing(parts, output, mkvmerge, part_movies, recorded)
+                    primed, ended = {}, {}
+                    try:
+                        verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
+                                                      check_chapters=not layered, primed=primed, facts=facts,
+                                                      ended=ended, lined_up=lined_up)
+                        break
+                    except PacketsChanged as changed:
+                        # MKVToolNix's own packet handling can take non-picture units out of the video. It is run
+                        # once more told to copy packets unchanged, before FFmpeg is tried (#188, D-044).
+                        if passthrough or part_movies[0]['streams'][changed.slot]['codec_type'] != 'video':
+                            raise
+                        found = mkvtoolnix_removed(parts[changed.segment],
+                                                   part_movies[changed.segment]['streams'][changed.slot], output,
+                                                   changed.slot)
+                        progress({
+                            'delimiters': 'MKVToolNix removed the access unit delimiters inside the video, so it was '
+                                          'run again told to copy packets unchanged.',
+                            'filler': 'MKVToolNix removed the filler data inside the video, so it was run again '
+                                      'told to copy packets unchanged.'}.get(
+                            found, 'MKVToolNix changed the video packets; it was run again told to copy them '
+                                   'unchanged.'))
+                        output.unlink(missing_ok=True)
+                        facts.clear()
+                        passthrough = True
                 # Later checks compare the output with the parts it was made from.
                 staged, movies = parts, part_movies
                 if extension == '.mkv':
@@ -13301,6 +13663,12 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     '' if exact_starts.RECOMPRESS in methods else ' Trying FFmpeg stream copy.'))
                 output.unlink(missing_ok=True)
         if not output.exists():
+            if any(movie.get('opus_pre_roll') for movie in movies):
+                # FFmpeg's append was not measured with a raised start skip, so it is not used for such a join.
+                raise CannotJoin(NO_MKVTOOLNIX_FOR_OPUS if not mkvmerge or reordered else (
+                    'This join cuts Opus sound partway through a clip, and MKVToolNix could not append it with the '
+                    f'video and sound unchanged ({failure}). Nothing was joined. Start the clip at its beginning, or '
+                    'choose clips whose video has no delimiter or filler units.')) from failure
             try:
                 refuse_ffmpeg_join(methods)
             except ExactJoinFailed as refused:
@@ -13459,11 +13827,13 @@ def run_join_job(job, nested=False):
             plan = {'extension': extension, 'layout': layout, 'reference': reference, 'speakers': speakers,
                     'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at}
             early = []
+            joined_parts = []
 
             # Make the whole join once, in a new folder, up to the file that is ready to publish.
             def attempt(number):
                 folder = scratch / f'attempt-{number}'
                 made = build_join(sources, deepcopy(original_movies), trims, methods, folder, plan, early)
+                joined_parts[:] = [made['staged'][0], made['movies'][0]]
                 with falling_back(methods):
                     return finish(made, folder)
 
@@ -13570,7 +13940,7 @@ def run_join_job(job, nested=False):
             hidden = (sum(track['hidden'] for track in picture_edits(output) or ())
                       if extension in QUICKTIME_EXTENSIONS else 0)
             at('Checking what the joined file holds')
-            agree_to_losses(join_inventory_check(sources[0], original_movies[0], output),
+            agree_to_losses(join_inventory_check(sources[0], original_movies[0], output, *joined_parts),
                             progress, INVENTORY_ADVICE, inventory=True)
             library.publish_file(output, destination)
         print('MEEDYA_PROGRESS=1.000', flush=True)
