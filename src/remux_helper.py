@@ -1771,21 +1771,28 @@ def copy_programmes(source, destination, report, listing, chosen, **options):
            'its own tracks and its own channel name: ' + ', '.join(f'{item["name"]} to {target.name}'
                                                                      for item, target in zip(chosen, targets)) + '.')
     published = []
+    keep = options.pop('data_sidecar', True)
     with job_control.staging('.meedya-programmes-', destination.parent) as folder:
         staged = [Path(folder, f'{number}{suffix}') for number in range(len(chosen))]
+        # The data the copies cannot hold is kept once, from the whole recording, beside the first file (#181).
+        side = keep_data_sidecar(source, destination, probe(source), keep, report, folder)
         for number, (item, stage) in enumerate(zip(chosen, staged), 1):
             report(f'Programme {number} of {len(chosen)}: {item["name"]}…')
-            copy_plain(source, stage, report, splice=False, only=item, **options)
+            copy_plain(source, stage, report, splice=False, only=item, data_sidecar=None, **options)
         try:
             with job_control.unstoppable():
                 for stage, target in zip(staged, targets):
                     library.publish_file(stage, target)
                     published.append(target)
+                if side and side[0]:
+                    library.publish_file(side[0], side[1])
+                    published.append(side[1])
         except BaseException:
             for target in published:
                 target.unlink()
             raise
-    return f'Saved and verified {len(chosen)} programme(s).\n' + '\n'.join(str(target) for target in targets)
+    return (f'Saved and verified {len(chosen)} programme(s).\n' + '\n'.join(str(target) for target in targets)
+            + (f'\nData the files cannot hold is kept in {side[1]}' if side else ''))
 
 
 # A recording that changes picture shape (4:3 to 16:9 and back) inside one stream (E.1 step 10, P32, D-049, D-087).
@@ -1836,39 +1843,119 @@ def keep_picture_shapes(source, partial, extension, tracks, before, choice, repo
     return extra
 
 
+# The programme guide is carried on this PID. Its content goes into the new file's tags, so it is not kept as data.
+GUIDE_PID = 0x12
+
+
+# The packets of a transport stream, raw as they are in the file (188 bytes, or 192 with the 4-byte time stamp a Blu-ray
+# file puts in front), as (pid, bytes, offset of the sync byte), in file order. Reads the file in pieces.
+def raw_packets(path):
+    with open(path, 'rb') as stream:
+        head = stream.read(4096)
+        layout = ts_segments.packet_layout(head)
+        if layout is None:
+            raise RuntimeError(f'{Path(path).name} is not laid out as a transport stream.')
+        size, offset = layout
+        stream.seek(0)
+        while chunk := stream.read(size * 8192):
+            for at in range(0, len(chunk) - size + 1, size):
+                if chunk[at + offset] == ts_segments.SYNC:
+                    yield (chunk[at + offset + 1] & 0x1F) << 8 | chunk[at + offset + 2], chunk[at:at + size], offset
+
+
+# The PIDs that carry the programme maps, from the first PAT in the file.
+def pmt_pids(path):
+    for count, (pid, packet, offset) in enumerate(raw_packets(path)):
+        if count >= 200000:
+            break
+        if pid == 0:
+            body = packet[offset + 4:]
+            if packet[offset + 1] & 0x40:
+                body = body[1 + body[0]:]
+            length = (body[1] & 0x0F) << 8 | body[2]
+            entries = body[8:3 + length - 4]
+            return {(entries[at + 2] & 0x1F) << 8 | entries[at + 3] for at in range(0, len(entries) - 3, 4)
+                    if entries[at] << 8 | entries[at + 1]}
+    return set()
+
+
+# What the packets of some PIDs of a file add up to: {pid: (packets, sha256 of them in order)}.
+def packet_sums(path, pids):
+    sums = {pid: [0, hashlib.sha256()] for pid in pids}
+    for pid, packet, _ in raw_packets(path):
+        if pid in sums:
+            sums[pid][0] += 1
+            sums[pid][1].update(packet)
+    return {pid: (count, digest.hexdigest()) for pid, (count, digest) in sums.items()}
+
+
 # Teletext, ad markers (SCTE-35), timed ID3, KLV and other data tracks that MKV, MP4 and MOV cannot hold are kept in a
-# transport stream file beside the new file, named "<name> - data.ts", with each track on the PID it had (E.1 step 12,
-# P35, F13). With the setting off they are left out, and the log says so. Returns (staged file, final name) or None.
+# transport stream file beside the new file, named "<name> - data.ts" (E.1 step 12, P35, F13, #181). The packets of those
+# PIDs are copied raw from the source, with the tables that describe them (PAT and PMT), so they are the source's own
+# bytes and each keeps its PID. The programme guide (PID 0x12) is not kept this way: its details are written as tags.
+# With the setting off the data is left out, and the log says so. A data track with no readable PID is left out too,
+# and said. Returns (staged file, final name) or None; the staged file is None when an identical file is already there
+# (the same recording saved in another format in the same folder).
 def keep_data_sidecar(source, destination, before, keep, report, stage):
     data = [stream for stream in before['streams'] if stream['codec_type'] == 'data']
     if not data:
         return None
     names = ', '.join(f'{stream["index"] + 1} ({stream.get("codec_name", "data")})' for stream in data)
+    if keep is None:
+        # Another part of the job keeps the data of the whole recording.
+        return None
     if not keep:
         report(f'Data tracks left out, as set: {names}.')
         return None
-    target = destination.with_name(f'{destination.stem} - data.ts')
-    if os.path.lexists(target):
-        raise RuntimeError(f'{target.name} already exists, and the data that the copy cannot hold would be kept '
-                           'there. Choose a new name.')
-    staged = Path(stage, 'data.ts')
-    pids = []
-    for number, stream in enumerate(data):
+    pids, unreadable = {}, []
+    for stream in data:
         try:
-            pids += ['-streamid', f'{number}:{int(str(stream.get("id")), 0)}']
+            pid = int(str(stream.get('id')), 0)
         except ValueError:
-            pass
-    run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source),
-        *(arg for stream in data for arg in ('-map', f'0:{stream["index"]}')), '-c', 'copy', *pids,
-        '-f', 'mpegts', str(staged))
-    kept = probe(staged)['streams']
-    old = [track_digest(source, stream) for stream in data]
-    new = [track_digest(staged, stream) for stream in sorted(kept, key=lambda item: item['index'])]
-    if old != new:
-        raise RuntimeError('The data tracks in the file beside the copy do not hold the same data as the original, '
+            unreadable.append(stream)
+            continue
+        if pid == GUIDE_PID:
+            report('The programme guide (PID 0x12) is not kept as data: what it says about the programme is written '
+                   'as tags where the new file can hold them.')
+        else:
+            pids[pid] = stream
+    if unreadable:
+        report('Left out, because the track has no readable PID to copy it by: '
+               + ', '.join(f'{stream["index"] + 1} ({stream.get("codec_name", "data")})' for stream in unreadable) + '.')
+    if not pids:
+        return None
+    with open(source, 'rb') as probe_file:
+        suffix = '.m2ts' if ts_segments.packet_layout(probe_file.read(4096)) == (192, 4) else '.ts'
+    target = destination.with_name(f'{destination.stem} - data{suffix}')
+    staged = Path(stage, f'data{suffix}')
+    wanted = set(pids) | {0} | pmt_pids(source)
+    with open(staged, 'wb') as out:
+        for pid, packet, _ in raw_packets(source):
+            if pid in wanted:
+                out.write(packet)
+    if packet_sums(source, wanted) != packet_sums(staged, wanted):
+        raise RuntimeError('The data tracks in the file beside the copy do not hold the same packets as the original, '
                            'so nothing was saved.')
-    report(f'Data the new file cannot hold ({names}) is kept, packet for packet, in {target.name}.')
+    if os.path.lexists(target):
+        if target.is_file() and digest_of_file(target) == digest_of_file(staged):
+            report(f'The data this copy cannot hold is already kept in {target.name}, from another copy of the '
+                   'same recording.')
+            return None, target
+        raise RuntimeError(f'{target.name} already exists, with other contents, and the data that the copy cannot '
+                           'hold would be kept there. Choose a new name.')
+    report(f'Data tracks the new file cannot hold ({", ".join(str(stream["index"] + 1) for stream in pids.values())}) '
+           f'are kept in {target.name}: the source\'s own packets, each on the PID it had, with the tables that '
+           'describe them. They are not decoded or played.')
     return staged, target
+
+
+# The SHA-256 of a file's bytes.
+def digest_of_file(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        while chunk := stream.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 # Television recordings (transport streams) in Joining (P37, D-045): each is first copied, without re-encoding and
@@ -1903,7 +1990,7 @@ def stage_television_clips(sources, stack, folder, report):
 
 
 # A transport stream that holds several recordings: copy each part, checked, then join the parts (E.1 step 8, C.1).
-def copy_spliced(source, destination, report, found, picture_shape=None):
+def copy_spliced(source, destination, report, found, picture_shape=None, data_sidecar=True):
     size, _, cuts, _ = found
     needed = 4 * source.stat().st_size
     if shutil.disk_usage(destination.parent).free < needed:
@@ -1922,26 +2009,29 @@ def copy_spliced(source, destination, report, found, picture_shape=None):
         report(f'This file holds {len(parts)} recordings one after another ('
                + '; '.join(f'part {number + 2} starts where {reason}' for number, (_, reason) in enumerate(cuts))
                + '). Every packet is kept once. Each recording is copied and checked on its own, then they are joined.')
+        # The data the copies cannot hold is kept once, from the whole recording, and put in place after the copy (#181).
+        side = keep_data_sidecar(source, destination, probe(source), data_sidecar, report, folder)
         if shapes_differ:
-            return copy_spliced_shapes(source, destination, report, parts, folder, picture_shape)
+            return copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side)
         copies = []
         for number, part in enumerate(parts, 1):
             report(f'Recording {number} of {len(parts)}…')
             copies.append(Path(folder, f'{source.stem}-part{number:02d}.mkv'))
-            copy_plain(part, copies[-1], report, splice=False)
+            copy_plain(part, copies[-1], report, splice=False, data_sidecar=None, tags_from=source)
             part.unlink()
         try:
             run_join_job({'sources': [str(path) for path in copies], 'destination': str(destination),
                           'trims': [{} for _ in copies]}, nested=True)
         except SystemExit:
             raise RuntimeError('The recordings were copied, but joining them failed. The reason is above.') from None
-    return f'Saved and verified {len(parts)} joined recordings.\n{destination}'
+        note = publish_data_sidecar(side)
+    return f'Saved and verified {len(parts)} joined recordings.\n{destination}{note}'
 
 
 # Recordings of one kind of track that differ in picture shape (4:3 then 16:9): the parts are put end to end, with
 # every packet kept once, as one stream, which then goes through the ordinary copy, where each shape is kept in MP4 and
 # MOV or declared in MKV (P30, P32, D-049, D-087). The join of the parts cannot be used, because it needs equal shapes.
-def copy_spliced_shapes(source, destination, report, parts, folder, picture_shape):
+def copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side=None):
     listing = Path(folder, 'parts.txt')
     listing.write_text(''.join(f"file '{part.name}'\n" for part in parts), encoding='utf-8')
     staged = Path(folder, f'{source.stem}-continuous.ts')
@@ -1955,8 +2045,27 @@ def copy_spliced_shapes(source, destination, report, parts, folder, picture_shap
     for part in parts:
         part.unlink()
     report('The recordings are one stream now, with every packet present once. It is copied and checked next.')
-    copy_plain(staged, destination, report, splice=False, picture_shape=picture_shape)
-    return f'Saved and verified {len(parts)} recordings joined, with their picture shapes kept.\n{destination}'
+    # The channel names and the guide are the original recording's, not the placeholders of the temporary stream.
+    copy_plain(staged, destination, report, splice=False, picture_shape=picture_shape, data_sidecar=None,
+               tags_from=source)
+    note = publish_data_sidecar(side)
+    return f'Saved and verified {len(parts)} recordings joined, with their picture shapes kept.\n{destination}{note}'
+
+
+# Put the prepared data sidecar in place after the file it belongs to is saved. Returns a line to add to the result.
+# A failure here is said plainly: the saved file is complete, but the data is not kept.
+def publish_data_sidecar(side):
+    if not side:
+        return ''
+    if side[0] is None:
+        return f'\nData the file cannot hold is already kept in {side[1]}'
+    try:
+        with job_control.unstoppable():
+            library.publish_file(side[0], side[1])
+    except OSError as error:
+        raise RuntimeError(f'The file is saved, but the data it cannot hold could NOT be kept in {side[1].name}: '
+                           f'{error}. Do not delete the original.') from None
+    return f'\nData the file cannot hold is kept in {side[1]}'
 
 
 # The number of packets of each track of a file, in track order.
@@ -1968,11 +2077,13 @@ def packet_counts(path):
 
 # Copy a file without the full workflow into MKV, MP4, MOV or WebM, and prove each track unchanged.
 def copy_plain(source, destination, report, update_progress=None, splice=True, programmes=None, only=None,
-               picture_shape=None, data_sidecar=True):
+               picture_shape=None, data_sidecar=True, tags_from=None):
     source, destination = Path(source).resolve(), Path(destination)
     extension = destination.suffix.lower()
     if os.path.lexists(destination):
         raise RuntimeError('That output already exists. Choose a new name.')
+    # The recording whose channel names and guide are written (a temporary stream made from it has FFmpeg's own).
+    tag_source = Path(tags_from).resolve() if tags_from else source
     before = probe(source)
     library.refuse_apac(before)
     whole_file = only is None
@@ -1996,7 +2107,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
     if whole_file and splice and plain_copy.is_transport_stream(before) and extension in {'.mkv', '.mp4', '.mov'}:
         found = ts_segments.find_cuts(source)
         if found and found[2]:
-            return copy_spliced(source, destination, report, found, picture_shape)
+            return copy_spliced(source, destination, report, found, picture_shape, data_sidecar)
     tracks, subtitles, left_out = plain_copy.plan(before, extension)
     tolerant = plain_copy.is_transport_stream(before)
     repairs = plan_timing_repairs(source, before, tracks, report)
@@ -2012,7 +2123,9 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
     # A Matroska file copied into MKV keeps everything it holds, its attached files included.
     matroska = extension == '.mkv' and same_container(before, '.mkv')
     if left_out:
-        report(f'Left out of {extension[1:].upper()}: {", ".join(left_out)}.')
+        later = ' Data tracks are kept in a file beside the new one, as set.' if data_sidecar else ''
+        report(f'Left out of {extension[1:].upper()}: {", ".join(left_out)}.'
+               + (later if any(item.startswith('data track') for item in left_out) else ''))
     with job_control.staging('.meedya-copy-', destination.parent) as stage:
         origin, working = source, before
         if source.suffix.lower() in plain_copy.RAW_VIDEO:
@@ -2032,10 +2145,10 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
                 report(f'Track {track["index"] + 1} is disc PCM ({track["codec_name"]}), which {extension[1:].upper()} '
                        f'cannot hold as it is. Its samples are written as plain {plain_copy.disc_pcm_codec(track)} '
                        'and checked to decode to the same samples.')
-        programme_tags = recording_details.program_tags(source) if only is None else only['tags']
+        programme_tags = recording_details.program_tags(tag_source) if only is None else only['tags']
         guide = {}
         if tolerant:
-            guide = recording_details.guide_tags(source, programme_tags, None if only is None else only['number'])
+            guide = recording_details.guide_tags(tag_source, programme_tags, None if only is None else only['number'])
             if guide:
                 report('Added from the broadcast guide: ' + ', '.join(guide) + '.')
         command = recording_details.with_program_tags(
@@ -2098,7 +2211,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
             plain_copy.is_transport_stream(before)) else None
         with job_control.unstoppable():
             library.publish_file(partial, destination)
-            if side:
+            if side and side[0]:
                 try:
                     library.publish_file(side[0], side[1])
                 except BaseException:
@@ -8428,6 +8541,7 @@ def run_native_job(job, batch=False):
 
     stage_name = 'Preparing the remux job'
     conversion = ExitStack()
+    pgs_sidecar = None
     try:
         source = Path(job['source']).absolute()
         destination = Path(job['destination']).resolve()
@@ -8485,10 +8599,12 @@ def run_native_job(job, batch=False):
                                    'file for each programme.')
             progress('This transport stream has PGS pictures, so it goes through the full workflow. It is first '
                      'copied without re-encoding into a temporary MKV, and the copy is verified.')
-            staged = Path(conversion.enter_context(job_control.staging('.meedya-ts-', destination.parent)),
-                          f'{source.stem}.mkv')
+            folder = conversion.enter_context(job_control.staging('.meedya-ts-', destination.parent))
+            staged = Path(folder, f'{source.stem}.mkv')
+            # The data the copy cannot hold is kept from the original, and put in place once the result is saved.
+            pgs_sidecar = keep_data_sidecar(source, destination, movie, job.get('dataSidecar', True), progress, folder)
             try:
-                progress(copy_plain(source, staged, progress))
+                progress(copy_plain(source, staged, progress, data_sidecar=None))
             except RuntimeError as error:
                 if 'laid out as' in str(error):
                     raise RuntimeError(str(error).split(' Choose MP4')[0] + ' A recording with picture subtitles goes '
@@ -8765,6 +8881,13 @@ def run_native_job(job, batch=False):
                 progress(f'Replaced {source.name}. The original is in Trash.')
             else:
                 progress(message)
+            if pgs_sidecar:
+                try:
+                    progress(publish_data_sidecar(pgs_sidecar).strip())
+                except RuntimeError as error:
+                    # The original is not moved to the Trash when the data it holds was not kept.
+                    trash_after_export = False
+                    progress(str(error))
             if trash_after_export:
                 try:
                     if not destination.is_file() or destination.samefile(original):

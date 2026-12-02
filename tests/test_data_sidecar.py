@@ -57,7 +57,7 @@ class SidecarTests(unittest.TestCase):
                 original = packets(self.folder / 'data.ts', 0x102)
                 self.assertTrue(original)
                 self.assertEqual(packets(folder / 'result - data.ts', 0x102), original)
-                self.assertTrue(any('kept, packet for packet' in line for line in lines))
+                self.assertTrue(any("the source's own packets" in line for line in lines))
 
     def test_with_the_setting_off_it_is_left_out_and_the_log_says_so(self):
         folder, lines = self.copy('data.ts', '.mkv', data_sidecar=False)
