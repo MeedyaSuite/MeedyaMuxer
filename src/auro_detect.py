@@ -20,7 +20,7 @@ This module is the only place that knows the method, so that MediaInfo's detecti
 MediaInfo release has it (D-066).
 
 A track is reported as DETECTED, NOT_FOUND or NOT_CHECKED. NOT_FOUND means every planned part was read and held
-no blocks. It is not proof that a track is not Auro-3D, and no real Auro-3D material has been tried.
+no blocks. It is not proof that a track is not Auro-3D. It has been tried on one real Auro-3D film (2 December 2026), where both of its Auro-3D tracks were detected and its Atmos track was not.
 
 A part counts as read only when FFmpeg reported no error, gave lossless samples, and gave as much sound as the file
 holds there. Otherwise the track is NOT_CHECKED, unless blocks were found.
@@ -61,8 +61,9 @@ SHORT_BY = 0.1
 STATED_SHORT_BY = 1.0
 # A DTS-HD MA decoder that is not yet in step after a seek may give this much of the lossy core first, in seconds.
 LOSSY_AT_START = 0.5
-# FFmpeg says this at error level of healthy TrueHD in MKV after a seek.
-HARMLESS_ERRORS = ('File is broken, keyframes not correctly marked!',)
+# FFmpeg says the first of these at error level of healthy TrueHD in MKV after a seek, and the second of an MP4 or M4A
+# whose chapter list points at a track the file does not hold (#216). Neither says anything about the sound.
+HARMLESS_ERRORS = ('File is broken, keyframes not correctly marked!', 'Referenced QT chapter track not found')
 _ERROR = re.compile(r'^(?:\[[^\]]*\] )*\[(?:error|fatal|panic)\] (.*)')
 _FRAME = re.compile(r'ashowinfo[^\]]*\] \[info\] n:.*? fmt:(\w+) .*?rate:(\d+) nb_samples:(\d+)')
 

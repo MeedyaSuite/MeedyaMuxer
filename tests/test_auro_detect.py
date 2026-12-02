@@ -299,6 +299,23 @@ class DecodedTrackTests(unittest.TestCase):
                 worker.auro_detection_list(self.folder / 'whatever.mkv')
         self.assertLess(time.monotonic() - started, 10)
 
+    def test_lossless_sound_in_an_mp4_with_chapters_is_checked_and_a_dangling_chapter_link_does_not_spoil_it(self):
+        chapters = self.folder / 'chapters.txt'
+        chapters.write_text(';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=4000\ntitle=One\n')
+        for name, raw, expected in (('carried', self.carried, detect.DETECTED), ('plain', self.plain, detect.NOT_FOUND)):
+            path = self.folder / f'{name}-chapters.m4a'
+            media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 's32le', '-ar', 48000, '-channel_layout', '5.1',
+                      '-i', raw, '-i', chapters, '-map_metadata', '1', '-map_chapters', '1', '-c:a', 'alac', path)
+            self.assertEqual(self.check(path), (expected, None), name)
+            # The same file with its chapter link pointing at a track that is not there.
+            data = bytearray(path.read_bytes())
+            at = data.find(b'chap')
+            if at > 0:
+                data[at + 4:at + 8] = (99).to_bytes(4, 'big')
+                broken = self.folder / f'{name}-dangling.m4a'
+                broken.write_bytes(bytes(data))
+                self.assertEqual(self.check(broken), (expected, None), name + ' with a dangling link')
+
     def test_the_app_can_ask_what_a_file_holds(self):
         path = self.make('asked.mkv', self.carried, '-c:a', 'flac')
         before = sorted(self.folder.iterdir())
@@ -326,6 +343,13 @@ class DecodeLogTests(unittest.TestCase):
     def test_the_message_ffmpeg_gives_of_healthy_truehd_is_ignored(self):
         line = '[in#0/matroska,webm @ 0x1] [error] File is broken, keyframes not correctly marked!\n'
         self.assertIsNone(detect._decode_problem([line, frame('s32')]))
+
+    def test_a_dangling_chapter_reference_is_ignored(self):
+        # #216: FFmpeg's message about an MP4 chapter track that is not there says nothing about the sound.
+        log = [frame('s32'), '[in#0 @ 0x1] [error] Referenced QT chapter track not found']
+        self.assertIsNone(detect._decode_problem(log))
+        self.assertEqual(detect._decode_problem([frame('s32'), '[x @ 0x1] [error] Invalid data']),
+                         'FFmpeg reported errors while decoding it')
 
     def test_lossy_sound_in_place_of_lossless_is_not_accepted(self):
         for fmt in ('s16', 's16p', 's32', 's32p'):
