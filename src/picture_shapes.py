@@ -219,8 +219,12 @@ STREAM_FORMS = {'mpeg2video': ('mpeg2video', 'mpegvideo'), 'h264': ('h264', 'h26
 
 
 OPEN_GOP_HINT = ('This is usual for H.264 whose key pictures lean on the pictures before them (open GOP), which cannot '
-                 'be given a description of their own; save the clips as MKV, or make them again with closed groups of '
-                 'pictures.')
+                 'be given a description of their own; make the clips again with closed groups of pictures. ')
+
+
+# The hint is only true of H.264 (R20): it says nothing useful for HEVC or MPEG-2, and a join cannot be helped by MKV.
+def open_gop_hint(codec):
+    return OPEN_GOP_HINT if codec == 'h264' else ''
 
 
 def lift_entry(ffmpeg, ffprobe, source, stream, codec, extension, run, work):
@@ -241,7 +245,7 @@ def lift_entry(ffmpeg, ffprobe, source, stream, codec, extension, run, work):
                   if frame.get('pkt_pos', 'N/A') != 'N/A'
                   and (frame['width'], frame['height'], ratio(frame.get('sample_aspect_ratio'))) == run['shape']), None)
     if where is None:
-        raise RuntimeError('The first picture of a new shape could not be found in the source. ' + OPEN_GOP_HINT)
+        raise RuntimeError('The first picture of a new shape could not be found in the source. ' + open_gop_hint(codec))
     stream_file = Path(work, 'picture.' + reader)
     stream_file.write_bytes(window.read_bytes()[where:])
     target = Path(work, 'lifted' + extension)
@@ -254,7 +258,7 @@ def lift_entry(ffmpeg, ffprobe, source, stream, codec, extension, run, work):
     window.unlink()
     stream_file.unlink()
     if made.returncode or not target.is_file():
-        raise RuntimeError('The setup data of a new picture shape could not be read. ' + (OPEN_GOP_HINT if codec == 'h264' else '')
+        raise RuntimeError('The setup data of a new picture shape could not be read. ' + open_gop_hint(codec)
                            + 'FFmpeg said: ' + made.stderr.strip()[-200:])
     with open(target, 'rb') as file:
         _, _, movie = library.mp4_movie_index(file)
