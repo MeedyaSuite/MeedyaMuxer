@@ -299,6 +299,19 @@ class DecodedTrackTests(unittest.TestCase):
                 worker.auro_detection_list(self.folder / 'whatever.mkv')
         self.assertLess(time.monotonic() - started, 10)
 
+    def test_the_track_list_and_the_inspection_also_end_when_a_file_will_not_list_in_time(self):  # #218 item 11
+        slow = self.folder / 'slow-ffprobe-2'
+        slow.write_text('#!/bin/sh\nexec /bin/sleep 30\n')
+        slow.chmod(0o755)
+        for option in ('--auro-tracks', '--inspect', '--queue-inspect'):
+            started = time.monotonic()
+            with self.subTest(option=option), patch.object(worker, 'AURO_LIST_SECONDS', 1), \
+                    patch.object(worker, 'tool', return_value=str(slow)), \
+                    patch.object(sys, 'argv', ['remux_helper.py', option, str(self.folder / 'whatever.mkv')]):
+                with self.assertRaisesRegex(RuntimeError, 'could not be listed within 1 seconds'):
+                    worker.dispatch()
+            self.assertLess(time.monotonic() - started, 10)
+
     def test_lossless_sound_in_an_mp4_with_chapters_is_checked_and_a_dangling_chapter_link_does_not_spoil_it(self):
         chapters = self.folder / 'chapters.txt'
         chapters.write_text(';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=4000\ntitle=One\n')

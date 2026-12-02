@@ -10826,8 +10826,14 @@ def detect_auro(label, path, movie, tracks, report=None):
 AURO_LIST_SECONDS = 60
 
 
+def listed_in_time(path):
+    """The file listed by FFprobe, or a plain error after AURO_LIST_SECONDS: the app's reading calls (the Auro-3D list and
+    the inspection) must not wait for ever on a cloud file that has to download first (#218 item 11)."""
+    return probe(path, timeout=AURO_LIST_SECONDS)
+
+
 def auro_detection_list(path):
-    movie = probe(path, timeout=AURO_LIST_SECONDS)
+    movie = listed_in_time(path)
     results = examine_auro_tracks(path, movie, [t for t in movie['streams'] if t.get('codec_type') == 'audio'])
     return [{'index': index, 'state': state} for index, (state, _) in results.items()]
 
@@ -15135,11 +15141,11 @@ def dispatch():
     elif len(sys.argv) == 3 and sys.argv[1] == '--join-check':
         run_join_check(json.loads(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == '--auro-tracks':
-        print(json.dumps(auro_track_list(probe(sys.argv[2]))))
+        print(json.dumps(auro_track_list(listed_in_time(sys.argv[2]))))
     elif len(sys.argv) == 3 and sys.argv[1] == '--auro-detect':
         print(json.dumps(auro_detection_list(Path(sys.argv[2]))))
     elif len(sys.argv) == 3 and sys.argv[1] in ('--inspect', '--queue-inspect'):
-        info = queue_inspection(probe(sys.argv[2]), sys.argv[2])
+        info = queue_inspection(listed_in_time(sys.argv[2]), sys.argv[2])
         print(json.dumps(info if sys.argv[1] == '--queue-inspect' else info['capabilities']))
     else:
         main(sys.argv[1] if len(sys.argv) > 1 else None)
