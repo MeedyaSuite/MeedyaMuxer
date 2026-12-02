@@ -28,7 +28,7 @@ next. Last refreshed 2 December 2026 (plan for the chapter editor and release it
   P3-C of the design. (5) Build 66 with notarisation (P41). (6) Plan
   [plans/chapter-editor-and-release-items.md](plans/chapter-editor-and-release-items.md):
   owner answers of 2 December 2026: Q1 = move to MKVToolNix 104.0 (D-118),
-  Q2 = no FDK offer (D-117, K1 and K2 not built). Order: Q1, then F1-F3
+  Q2 = no FDK offer (D-117, K1 and K2 not built). Q1 is built (pin 104.0, Qt 6.11.2, Qt symbols check; not yet reviewed). Order: F1-F3
   (web-optimised MP4/MOV, D-116), C0-C8 (chapter editor, D-119), R-final,
   then P42 (v0.21.0). Issues #225 to #234. No tag, upload, PR or merge
   without the owner.

@@ -114,7 +114,7 @@ class BuildScriptTests(unittest.TestCase):
         self.assertRegex(version, r'^\d+\.\d+$')
         sums = (notes / 'SHA256SUMS').read_text().split('\n')
         self.assertEqual(sorted(line.split()[1] for line in sums if line),
-                         sorted(['mkvmerge', 'mkvpropedit', 'mkvextract', 'libs/libQt6Core.6.11.1.dylib']))
+                         sorted(['mkvmerge', 'mkvpropedit', 'mkvextract', 'libs/libQt6Core.6.11.2.dylib']))
         self.assertIn(f'version {version}', (notes / 'NOTICE.txt').read_text())
         self.assertIn('GNU GENERAL PUBLIC LICENSE', (notes / 'COPYING').read_text())
 
@@ -150,6 +150,58 @@ class BuildScriptTests(unittest.TestCase):
     def test_the_build_script_is_valid_zsh(self):
         import subprocess
         self.assertEqual(subprocess.run(('/bin/zsh', '-n', str(ROOT / 'BuildApp.command'))).returncode, 0)
+
+
+class QtImportCheckTests(unittest.TestCase):
+    """The build refuses programs that import Qt's JSON, CBOR, XML or DOM readers (D-118)."""
+    CHECK = ROOT / 'tools' / 'audit-checks' / 'check_mkvtoolnix_qt_imports.py'
+
+    def object_file(self, symbols):
+        import shutil
+        import subprocess
+        clang = shutil.which('clang')
+        if clang is None:
+            self.skipTest('no C compiler')
+        folder = Path(tempfile.mkdtemp(prefix='qt-imports-'))
+        source = folder / 'stand_in.c'
+        source.write_text(''.join(f'extern void {name}(void);\n' for name in symbols)
+                          + 'void f(void) {' + ''.join(f'{name}();' for name in symbols) + '}\n')
+        out = folder / 'stand_in.o'
+        subprocess.run((clang, '-c', str(source), '-o', str(out)), check=True, capture_output=True)
+        return out
+
+    def run_check(self, *paths):
+        import subprocess
+        return subprocess.run((sys.executable, '-I', str(self.CHECK), *map(str, paths)), capture_output=True, text=True)
+
+    def test_a_program_that_imports_only_other_qt_code_passes(self):
+        made = self.object_file(['_ZN7QString8fromUtf8E', '_ZNK10QByteArray4sizeEv'])
+        self.assertEqual(self.run_check(made).returncode, 0)
+
+    def test_each_forbidden_family_stops_the_build(self):
+        for symbol in ('_ZN13QJsonDocument8fromJsonERK10QByteArrayP15QJsonParseError',
+                       '_ZN10QCborValue8fromCborERK10QByteArrayP16QCborParserError',
+                       '_ZN16QXmlStreamReader15readElementTextENS_15ReadElementTextE',
+                       '_ZN11QDomDocument10setContentERK10QByteArray'):
+            made = self.object_file(['_ZN7QString8fromUtf8E', symbol])
+            result = self.run_check(made)
+            self.assertEqual(result.returncode, 1, symbol)
+            self.assertIn('FAIL', result.stderr)
+
+    def test_an_unreadable_file_fails_instead_of_passing(self):
+        self.assertEqual(self.run_check('/nonexistent/program').returncode, 1)
+        self.assertEqual(self.run_check().returncode, 2)
+
+    def test_the_build_script_runs_the_check_before_copying(self):
+        script = (ROOT / 'BuildApp.command').read_text()
+        self.assertLess(script.index('check_mkvtoolnix_qt_imports.py'), script.index('cp -L "$mkv_stage/$mkv_file"'))
+
+    def test_the_official_app_passes_when_it_is_installed(self):
+        official = Path('/Applications/MKVToolNix.app/Contents/MacOS')
+        if not (official / 'mkvmerge').exists():
+            self.skipTest('the official MKVToolNix app is not installed')
+        result = self.run_check(*(official / name for name in ('mkvmerge', 'mkvpropedit', 'mkvextract')))
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == '__main__':

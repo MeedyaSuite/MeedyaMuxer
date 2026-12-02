@@ -172,6 +172,12 @@ for mkv_file in "$mkv_stage/mkvmerge" "$mkv_stage/mkvpropedit" "$mkv_stage/mkvex
         exit 1
     fi
 done
+# The programs must not import Qt's JSON, CBOR or XML reader code, which is where the Qt faults fixed after the
+# bundled Qt Core were (D-118). The check reads symbol names only and runs nothing.
+if ! /usr/bin/python3 -I "$sources/../tools/audit-checks/check_mkvtoolnix_qt_imports.py" "$mkv_stage/mkvmerge" "$mkv_stage/mkvpropedit" "$mkv_stage/mkvextract"; then
+    print -u2 "A MKVToolNix program imports Qt JSON, CBOR or XML reader code (D-118). Use an official release that does not."
+    exit 1
+fi
 for mkv_file in mkvmerge mkvpropedit mkvextract; do
     cp -L "$mkv_stage/$mkv_file" "$mkv_target/$mkv_file"
 done
