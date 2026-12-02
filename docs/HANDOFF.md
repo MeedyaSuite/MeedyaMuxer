@@ -27,15 +27,14 @@ next. Last refreshed 2 December 2026 (plan for the chapter editor and release it
   B6 to B8. (3) Left of #215 and Auro-3D (#153, #216). (4) P3-B, P3-A, P1-B,
   P3-C of the design. (5) Build 66 with notarisation (P41). (6) Plan
   [plans/chapter-editor-and-release-items.md](plans/chapter-editor-and-release-items.md):
-  Q1 (MKVToolNix 104.0, may run now), then F1-F3 (web-optimised MP4/MOV),
-  K1-K2 (FDK build, after the owner's Q2), C0-C8 (chapter editor), R-final,
+  owner answers of 2 December 2026: Q1 = move to MKVToolNix 104.0 (D-118),
+  Q2 = no FDK offer (D-117, K1 and K2 not built). Order: Q1, then F1-F3
+  (web-optimised MP4/MOV, D-116), C0-C8 (chapter editor, D-119), R-final,
   then P42 (v0.21.0). Issues #225 to #234. No tag, upload, PR or merge
   without the owner.
-- **Waits on the owner:** Q1 (#234) Qt 6.11.3 is in no MKVToolNix release (keep
-  D-106 and move to 104.0?); Q2 (#226) should the app build FDK AAC on users'
-  Macs?; the Auro-3D sample path; listening in other players (#189); a real
+- **Waits on the owner:** the Auro-3D sample path; listening in other players (#189); a real
   spatial file (#194); checks in #196; questions #126, #147, #179, #180;
-  the MKVToolNix signer pin (D-106); merging PR #61 and the branch; worktree
+  merging PR #61 and the branch; worktree
   cleanup proposals.
 - **Tracker:** the issues are the record; nothing is closed until the owner
   closes at release. Open: #207 to #234. Cross-repository issues: MeedyaSuite-specs

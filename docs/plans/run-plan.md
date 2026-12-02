@@ -883,4 +883,4 @@ Picture-shape and active-format signals (D-105, #213, #215). Measured 2 December
 
 Access-unit delimiters (H.264 type 9, HEVC type 35) and filler data (types 12 and 38) dropped by mkvmerge are not a functional loss for playback (D-108); FFmpeg's transport-stream writer puts delimiters back but nothing makes filler again, so a constant-bit-rate file is no longer constant and not byte-identical (D-111, review R19-A); B2's passthrough retry keeps packets byte-identical where feasible.
 
-- **Chapter editor and release items (2 December 2026).** Plan, packages and acceptance checks in `docs/plans/chapter-editor-and-release-items.md`; order as in its section 7; it follows the existing queue, except Q1. Issues #225 to #234.
+- **Chapter editor and release items (2 December 2026).** Plan, packages and acceptance checks in `docs/plans/chapter-editor-and-release-items.md`; order as in its section 7; it follows the existing queue, except Q1. Issues #225 to #234. **Owner answers of 2 December 2026:** Q1 move to MKVToolNix 104.0 (D-118), Q2 no FDK offer (D-117; K1 and K2 are not built); D-116 and D-119 recorded.
