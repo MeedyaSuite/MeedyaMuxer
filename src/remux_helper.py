@@ -11765,6 +11765,53 @@ def matroska_chapter_tools():
     return found if all(found) else None
 
 
+def chapter_clock_seconds(text):
+    hours, minutes, rest = (text or '0:0:0').split(':')
+    return int(hours) * 3600 + int(minutes) * 60 + Fraction(rest)
+
+
+# FFmpeg's reader drops a chapter that is stored before one already read, or that starts at the same time as the
+# one before it (#185, #127, #197). mkvextract reads them all. Say, in plain words, what FFmpeg would lose from a
+# file whose chapters mkvextract gave as `root`, or None when it would lose nothing. `ffmpeg_count` is how many
+# chapters FFmpeg lists; it reads the top level of the first chapter set. `plain` is a copy that is made from the
+# main chapter set instead (the user agreed to leave the others out), where only equal starts can lose one.
+def matroska_chapter_loss(name, root, ffmpeg_count, plain=False):
+    if root is None:
+        return None
+    for parent in root.iter():
+        starts = [chapter_clock_seconds(atom.findtext('ChapterTimeStart')) for atom in parent.findall('ChapterAtom')]
+        if starts != sorted(starts):
+            return f'The chapters in {name} are stored out of order, and a copy would quietly lose some of them.'
+    if plain:
+        starts = [chapter_clock_seconds(atom.findtext('ChapterTimeStart'))
+                  for atom in main_edition(root).findall('ChapterAtom')]
+        if len(set(starts)) != len(starts):
+            return f'{name} has chapters that start at the same time, and a copy would quietly lose some of them.'
+        return None
+    editions = root.findall('EditionEntry')
+    stored = len(editions[0].findall('ChapterAtom')) if editions else 0
+    if stored != ffmpeg_count:
+        return (f'{name} stores {stored} chapter(s) but FFmpeg can read only {ffmpeg_count}, so a copy would '
+                'quietly lose the others.')
+    return None
+
+
+# The chapters of an MKV as mkvextract gives them, for the checks above. An MKV that has chapters, when MKVToolNix is
+# missing or cannot read them, is refused: nothing could say whether FFmpeg would lose any.
+def readable_matroska_chapters(source, ffmpeg_count):
+    extract = mkv_tool_path('mkvextract')
+    try:
+        if extract:
+            return read_matroska_chapters(source, extract)
+    except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError):
+        pass
+    if ffmpeg_count:
+        raise ValueError(f'{source.name} has chapters, but MKVToolNix is not installed or could not read them, so '
+                         'this app cannot tell whether a copy would lose some. Install MKVToolNix, or choose MKV '
+                         'output.')
+    return None
+
+
 # FFmpeg's reader drops a chapter that is stored before one already read, so a copy made from its list would lose it
 # without a word (#185, #127). mkvextract reads them all: refuse when a file stores any group of chapters out of order.
 def require_sorted_matroska_chapters(source):
@@ -11833,16 +11880,20 @@ def unjoinable_chapters(root):
     return found
 
 
-# Read each MKV clip's own chapter document, refusing structures a join cannot carry.
-def check_joinable_chapters(sources):
+# Read each MKV clip's own chapter document, refusing structures a join cannot carry and chapters that FFmpeg would
+# lose from a clip (stored out of order, or fewer listed than stored; #197). movies are the clips as FFmpeg reads them.
+def check_joinable_chapters(sources, movies):
     if not (tools := matroska_chapter_tools()):
         return [None] * len(sources)
     trees = []
-    for source in sources:
+    for source, movie in zip(sources, movies):
         tree = read_matroska_chapters(source, tools[0]) if source.suffix.lower() == '.mkv' else None
         if found := unjoinable_chapters(tree):
             raise ValueError(f'{source.name} has {" and ".join(found)}, which Joining cannot keep. '
                              'Nothing was written.')
+        if reason := matroska_chapter_loss(source.name, tree, len(movie.get('chapters', []))):
+            raise ValueError(reason + ' Nothing was written. Put the chapters in order, with none at the same time '
+                             'as another, and join again.')
         trees.append(tree)
     return trees
 
@@ -12264,8 +12315,13 @@ def verify_join_output(sources, output, movies, baseline, scratch, restore_chapt
         return verify_join_output(sources, output, movies, baseline, scratch, restore_chapters - 1, primed=primed,
                                   facts=facts, ended=ended, lined_up=lined_up)
     if not matches:
-        raise ValueError('Joining changed or lost source chapter metadata or chapter times.')
+        raise ChapterMismatch('Joining changed or lost source chapter metadata or chapter times.')
     return expected
+
+
+# The joined file's chapters are not the clips' chapters (a kind of ValueError that a join does not retry with FFmpeg).
+class ChapterMismatch(ValueError):
+    pass
 
 
 # A one-based picture number in display order.
@@ -12939,7 +12995,7 @@ def run_join_check(job):
             if start is None:
                 video = next(track for track in movie['streams'] if is_motion_video(track))
                 check_leading_pictures(position + 1, source, source, video['index'], position == 0)
-        trees = check_joinable_chapters(sources)
+        trees = check_joinable_chapters(sources, movies)
         mark_auro_clips(job, sources, movies)
         mark_found_auro(job, movies)
         notices = join_chapter_notices(job, sources, trees) + join_detail_losses(job, sources)[0]
@@ -13200,6 +13256,16 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     report_played_priming(primed, movies, ended)
             except CannotJoin:
                 raise
+            except ChapterMismatch as error:
+                # FFmpeg's own chapter list is already short, so it would check the join against the wrong list and
+                # publish it with chapters missing (#197). Say which clip, and keep nothing.
+                output.unlink(missing_ok=True)
+                for source, movie in zip(sources, movies):
+                    tree = read_matroska_chapters(source, matroska_chapter_tools()[0]) \
+                        if source.suffix.lower() == '.mkv' and matroska_chapter_tools() else None
+                    if reason := matroska_chapter_loss(source.name, tree, len(movie.get('chapters', []))):
+                        raise ValueError(reason + ' Nothing was written.') from error
+                raise ValueError(f'{error} Nothing was written.') from error
             except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
                 failure = error
                 progress(f'MKVToolNix join could not be verified: {error}' + (
@@ -13292,7 +13358,7 @@ def run_join_job(job, nested=False):
                 note_source_times(source, movie)
         # The joined file keeps the first clip's date, and gains none when that clip has none.
         recorded = recorded_date(movies[0])
-        trees = check_joinable_chapters(sources)
+        trees = check_joinable_chapters(sources, movies)
         layered = any(map(has_chapter_structure, trees))
         if layered:
             if join_chapter_notices(job, sources, trees) and not job.get('allowPlainChapters'):
