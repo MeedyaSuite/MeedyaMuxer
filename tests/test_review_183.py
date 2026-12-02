@@ -71,6 +71,29 @@ class ReviewTests(unittest.TestCase):
                                             capture_output=True, text=True).stdout)['streams']
         self.assertEqual([s['codec_type'] for s in streams], ['video', 'audio'])
 
+    def test_s2_clips_of_another_size_are_not_joined_as_a_change_of_shape(self):
+        first = clip(self.folder / 's2-small.mp4', '1/1', size='1280x720')
+        second = clip(self.folder / 's2-large.mp4', '1/1', size='1920x1080')
+        self.assertIsNone(worker.shape_only_differences(worker.read_join_inputs([first, second])))
+        text, failed = self.job([first, second], 's2-size.mp4')
+        self.assertNotIn('picture shapes kept', text)
+        self.assertFalse((self.folder / 's2-size.mp4').exists())
+
+    def test_s2_turned_clips_are_not_joined_across_shapes_with_their_turn_dropped(self):
+        turned = []
+        for sar in ('16/15', '64/45'):
+            plain = clip(self.folder / f's2-plain-{sar[:2]}.mov', sar)
+            path = self.folder / f's2-turned-{sar[:2]}.mov'
+            ffmpeg('-display_rotation:v:0', '90', '-i', plain, '-c', 'copy', path)
+            turned.append(path)
+        self.assertIsNone(worker.shape_only_differences(worker.read_join_inputs(turned)))
+        text, failed = self.job(turned, 's2-turned.mov')
+        self.assertNotIn('picture shapes kept', text)
+
+    def test_s2_a_change_of_aspect_alone_is_still_the_shape_route(self):
+        first, second = (clip(self.folder / f's2-same-{n}.mp4', sar) for n, sar in ((43, '16/15'), (169, '64/45')))
+        self.assertTrue(worker.shape_only_differences(worker.read_join_inputs([first, second])))
+
 
 if __name__ == '__main__':
     unittest.main()

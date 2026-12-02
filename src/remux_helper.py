@@ -2102,7 +2102,15 @@ def shape_only_differences(movies):
                 return None
             if any(first[key] != then[key] for key in first if key not in SHAPE_FIELDS):
                 return None
+            # Only a change of the pictures' shape on screen: the stored size is the same (#183 S2). Clips of
+            # another size go to the ordinary join, which refuses or joins them as before.
+            if (first['width'], first['height']) != (then['width'], then['height']):
+                return None
             found = True
+    # A turned picture (a portrait phone clip) keeps its turn in the container, which this route does not carry.
+    if found and any(item.get('rotation') for movie in movies for track in movie['streams']
+                     for item in track.get('side_data_list', ())):
+        return None
     return found or None
 
 
