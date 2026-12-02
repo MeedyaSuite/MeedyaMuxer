@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import broadcast_fixtures as fixtures
 import remux_helper as worker
 
 READY = bool(shutil.which('ffmpeg') and shutil.which('ffprobe') and shutil.which('mkvmerge'))
@@ -111,6 +112,23 @@ class ReviewTests(unittest.TestCase):
         text, failed = self.job(clips, 's2d-x.mov', function=worker.run_join_check)
         line = next(line for line in text.splitlines() if line.startswith('MEEDYA_JOIN_CHECK='))
         self.assertTrue(json.loads(line.split('=', 1)[1])['notices'])
+
+    def test_s3_a_recording_that_changes_shape_is_not_joined_into_mp4_or_mov_in_one_shape(self):
+        changing = self.folder / 's3-changing.ts'
+        fixtures.make_continuous(changing, seconds=2)
+        steady = self.folder / 's3-steady.ts'
+        fixtures.make_recording(steady, seconds=2, aspect='4:3')
+        for extension in ('.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                text, failed = self.job([changing, steady], f's3-joined{extension}')
+                self.assertTrue(failed and 'changes its picture shape partway' in failed, (failed, text))
+                self.assertFalse((self.folder / f's3-joined{extension}').exists())
+        other = self.folder / 's3-other.ts'
+        fixtures.make_recording(other, seconds=2, aspect='4:3', frequency=300)
+        text, failed = self.job([steady, other], 's3-checked.mp4', function=worker.run_join_check)
+        self.assertIsNone(failed, text)
+        text, failed = self.job([changing, steady], 's3-checked-changing.mov', function=worker.run_join_check)
+        self.assertTrue(failed and 'changes its picture shape partway' in failed, (failed, text))
 
 
 if __name__ == '__main__':

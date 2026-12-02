@@ -1964,7 +1964,7 @@ def digest_of_file(path):
 # those of MKV clips. Returns the list of clips to join, with the temporary copies in place of the recordings. The
 # stack closes the temporary folders. The recording itself is never touched. A recording with several programmes
 # (channels) is refused: only one could be joined, and the others would be left out without a word.
-def stage_television_clips(sources, stack, folder, report):
+def stage_television_clips(sources, stack, folder, report, extension=None):
     chosen = [number for number, source in enumerate(sources) if source.suffix.lower() in plain_copy.TELEVISION]
     if not chosen:
         return list(sources)
@@ -1981,6 +1981,22 @@ def stage_television_clips(sources, stack, folder, report):
             raise ValueError(f'Clip {number + 1} ({source.name}) holds several programmes (channels). Joining can '
                              'take only one, so nothing was joined. Save the recording as MKV first, which writes one '
                              'file for each programme, and join the file you want.')
+        if extension in QUICKTIME_EXTENSIONS:
+            # The temporary MKV declares one picture shape, so a recording that changes shape partway would be shown
+            # in the wrong shape in MP4 or MOV (#183 S3).
+            video = next((track for track in movie['streams'] if track['codec_type'] == 'video'
+                          and not is_attached(track)), None)
+            if video is not None:
+                shown = picture_shapes.distinct(picture_shapes.runs_of(
+                    tool('ffprobe'), source, video['index'],
+                    Fraction(movie['format'].get('start_time') or 0) + Fraction(movie['format'].get('duration') or 0)))
+                if len(shown) > 1:
+                    raise ValueError(f'Clip {number + 1} ({source.name}) changes its picture shape partway ('
+                                     + ' then '.join(picture_shapes.name_shape(item['shape']) for item in shown)
+                                     + '). A joined '
+                                     f'{extension[1:].upper()} would show every part in one shape, so nothing was '
+                                     'joined. Save the recording on its own as MP4 or MOV, which keeps each shape, '
+                                     'or choose MKV for the join.')
         report(f'Clip {number + 1} ({source.name}) is a television recording. It is first copied, without '
                're-encoding, into a temporary MKV, and the copy is checked.')
         target = Path(stack.enter_context(job_control.staging('.meedya-tv-', folder)), f'{source.stem}.mkv')
@@ -12755,7 +12771,8 @@ def run_join_check(job):
         check_clip_order(sources)
         # Television recordings are checked as the temporary MKV copies that the join will use.
         sources = stage_television_clips(sources, television, Path(job['destination']).absolute().parent
-                                         if job.get('destination') else sources[0].parent, progress)
+                                         if job.get('destination') else sources[0].parent, progress,
+                                         Path(job['destination']).suffix.lower() if job.get('destination') else None)
         trims = join_job_trims(job, len(sources))
         movies = read_join_inputs(sources)
         if shape_only_differences(movies):
@@ -13096,7 +13113,7 @@ def run_join_job(job, nested=False):
         check_clip_order(sources)
         originals = sources
         revisions = [file_revision(source) for source in originals]
-        sources = stage_television_clips(originals, television, destination.parent, progress)
+        sources = stage_television_clips(originals, television, destination.parent, progress, extension)
         details, given_up = join_detail_losses(job, sources)
         if details and not job.get('acceptDetailLoss'):
             raise ValueError('Some recording details would not be kept. Approve that or choose MOV or MP4. '
