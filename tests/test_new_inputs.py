@@ -98,9 +98,21 @@ class NewInputTests(unittest.TestCase):
     def test_wave_family_audio_copies_to_mkv_and_mov_and_is_refused_for_mp4(self):
         self.check({name: (OK, NO, OK) for name in ('x.w64', 'x.rf64', 'x.bwf')})
 
-    def test_nut_copies_to_mkv(self):
-        message, out = self.copy('x.nut', '.mkv')
-        self.assertIn('Saved and verified', message)
+    def test_nut_with_flac_copies_to_mkv_and_mp4_with_every_byte_of_sound(self):
+        """F12 (#86): writing MP4 straight from NUT dropped the last piece of sound and failed the check."""
+        def sound_bytes(path):
+            text = subprocess.run(('ffprobe', '-v', 'error', '-select_streams', 'a', '-show_entries', 'packet=size',
+                                   '-of', 'csv=p=0', str(path)), capture_output=True, text=True).stdout
+            return sum(int(line) for line in text.split())
+
+        for extension in ('.mkv', '.mp4'):
+            with self.subTest(extension=extension):
+                message, out = self.copy('x.nut', extension)
+                self.assertIn('Saved and verified', message)
+                self.assertEqual(sound_bytes(out), sound_bytes(self.folder / 'x.nut'))
+        with self.assertRaises(RuntimeError) as caught:
+            self.copy('x.nut', '.mov')
+        self.assertIn('without re-encoding', str(caught.exception))
 
     def test_every_new_name_is_accepted_and_listed_for_the_app(self):
         added = {'.m2t', '.tp', '.trp', '.evo', '.evob', '.mod', '.tod', '.vro', '.wtv', '.f4v', '.divx', '.dv',

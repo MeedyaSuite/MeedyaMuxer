@@ -2141,6 +2141,19 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
             working = probe(origin)
             report('A raw video stream carries no times. They follow the frame rate it declares, or 25 per second '
                    'when it declares none. Check the speed of the result.')
+        if 'nut' in before.get('format', {}).get('format_name', '').split(',') and extension in {'.mp4', '.mov'}:
+            # NUT ends its sound with an empty packet, which makes FFmpeg's MP4 writer drop the last real packet (F12,
+            # #86). Through a temporary MKV every packet arrives: the temporary copy is proved equal to the source by
+            # the digest of every track before it is used.
+            origin = Path(stage, 'from-nut.mkv')
+            run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source), '-map', '0', '-c', 'copy', str(origin))
+            working = probe(origin)
+            for old_track, new_track in zip(plain_copy.media_tracks(before), plain_copy.media_tracks(working)):
+                if track_digest(source, old_track) != track_digest(origin, new_track):
+                    raise RuntimeError('The NUT file could not be copied into a temporary MKV without a change, so '
+                                       'nothing was saved.')
+            report('This NUT file is first copied into a temporary MKV, because writing MP4 straight from NUT drops '
+                   'the last piece of sound.')
         partial = Path(stage, f'copy{extension}')
         report('Copying every track without re-encoding…')
         for track in tracks:
