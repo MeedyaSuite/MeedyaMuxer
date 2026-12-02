@@ -125,10 +125,12 @@ def name_losses(old, new, tags):
     held, written = tags(old), tags(new)
     for field in ('language', 'title'):
         value = held.get(field)
-        # An unset language ('und') is the same as none. MP4 and MOV keep a title as the handler's name too.
+        # An unset language ('und') is the same as none. MP4 and MOV keep a title as the handler's name or as the
+        # 'name' entry that FFmpeg reads back, and the track's name is therefore never lost there (D-114).
         if value in (None, '', 'und'):
             continue
-        if written.get(field) != value and not (field == 'title' and written.get('handler_name') == value):
+        if written.get(field) != value and not (field == 'title' and value in (written.get('handler_name'),
+                                                                               written.get('name'))):
             found.append(f'{field} ({value})')
     return found
 

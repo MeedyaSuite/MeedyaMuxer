@@ -13,6 +13,7 @@ import unittest.mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inventory
+import loss_items
 import remux_helper as worker
 
 FFMPEG = shutil.which('ffmpeg') and shutil.which('ffprobe')
@@ -56,19 +57,17 @@ class ApprovedInventoryLosses(unittest.TestCase):
         for extension in ('.mp4', '.mov'):
             self.copy('old.avi', extension)
         self.assertNotIn('file tag', ' '.join(self.inspect('old.avi').get('MP4', [])))
-        output, _ = self.copy('dl.webm', '.mp4', self.inspect('dl.webm')['MP4'])
+        output, _ = self.copy('dl.webm', '.mp4', self.inspect('dl.webm').get('MP4', []))
         self.assertTrue(output.exists())
 
-    def test_a_titled_track_is_predicted_and_the_offered_approval_carries_the_copy(self):
-        predicted = self.inspect('dl.webm')['MP4']
-        self.assertIn('audio track 2: title', predicted)
-        self.assertIn(worker.INVENTORY_CLASS, predicted)
-        with self.assertRaises(RuntimeError) as caught:
-            self.copy('dl.webm', '.mp4')
-        self.assertIn('Nothing was saved', str(caught.exception))
-        output, lines = self.copy('dl.webm', '.mp4', predicted)
-        self.assertTrue(output.exists())
-        self.assertTrue(any('Not kept, as agreed' in line and 'title' in line for line in lines), lines)
+    def test_a_titled_track_is_not_a_loss_in_mp4_and_mov_so_nothing_is_offered_or_needed(self):
+        # D-114: MP4 and MOV keep a track's name (as the handler name and the name entry), so it is never predicted
+        # and the copy needs no approval.
+        self.assertEqual(self.inspect('dl.webm').get('MP4', []), [])
+        for extension in ('.mp4',):
+            output, lines = self.copy('dl.webm', extension)
+            self.assertTrue(output.exists())
+            self.assertFalse(any('Not kept' in line for line in lines), lines)
 
     def test_a_file_with_two_programmes_is_split_with_nothing_to_approve(self):
         # P31 replaced the mixed copy: each programme is its own file, so no loss is named.
@@ -79,9 +78,11 @@ class ApprovedInventoryLosses(unittest.TestCase):
                 output, _ = self.copy('multi.ts', f'.{container.lower()}')
                 self.assertTrue(output.exists())
 
-    def test_the_class_never_approves_a_loss_of_the_videos_own_messages(self):
-        worker.detail_approval.update(accepted={worker.INVENTORY_CLASS}, confirm=None)
-        worker.agree_to_losses(['audio track 2: title (x)'], lambda line: None, 'advice', inventory=True)
+    def test_the_old_class_approves_nothing_and_the_videos_own_messages_are_never_approved_by_an_id(self):
+        worker.detail_approval.update(accepted={loss_items.LEGACY_CLASS}, confirm=None)
+        with self.assertRaises(worker.UnagreedLosses):
+            worker.agree_to_losses(['audio track 2: title (x)'], lambda line: None, 'advice', inventory=True)
+        worker.detail_approval.update(accepted={'video track 1: the SEI messages inside the video'}, confirm=None)
         with self.assertRaises(RuntimeError):
             worker.agree_to_losses(['video track 1: the SEI messages inside the video (such as captions)'],
                                    lambda line: None, 'advice', inventory=True)

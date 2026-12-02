@@ -46,6 +46,7 @@ import inventory
 import exact_sections
 import exact_starts
 import lead_in_checks
+import loss_items
 import lossless
 import hdr_metadata
 import job_control
@@ -92,6 +93,10 @@ def close_run_log(handler):
 
 # Keep the traceback in the run log and expose the failing stage to the caller.
 def report_failure(stage, error):
+    if isinstance(error, UnagreedLosses):
+        # The app reads this line and offers the details to the user, who can then run the job again (D-113).
+        print('MEEDYA_UNAGREED_LOSSES=' + json.dumps(loss_items.items_from_phrases(
+            error.names, detail_approval.get('movie'), detail_approval.get('container') or '')), flush=True)
     LOG.error('%s failed', stage, exc_info=(type(error), error, error.__traceback__))
     print(f'{stage} failed: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
     traceback.print_exception(type(error), error, error.__traceback__)
@@ -1126,7 +1131,7 @@ def apple_audio_copy():
 
 UNREADABLE_DETAILS = 'recording details that could not be read'
 # Recording details the user agreed may be left behind, and how to ask in the interactive workflow.
-detail_approval = {'accepted': set(), 'confirm': None}
+detail_approval = {'accepted': set(), 'confirm': None, 'shown': False, 'named': False, 'movie': None}
 
 
 # The title a library package deliberately put in place of the source's own, or None when it kept it.
@@ -1187,25 +1192,37 @@ def keep_recording_details(source, output, report, also_lost=(), title=None, cov
 
 
 # A loss named without the detail in brackets at its end, which is how a prediction names it (#195).
-def predicted_name(name):
-    return re.sub(r'\s*\([^()]*\)\s*$', '', name)
+predicted_name = loss_items.predicted_name
 
 
-# Go on without some details only when the user has agreed to lose each of them.
+class UnagreedLosses(RuntimeError):
+    """The copy would not keep details that were not on the list the user agreed to. Nothing was saved (D-113)."""
+
+    def __init__(self, message, names):
+        super().__init__(message)
+        self.names = list(names)
+
+
+# Go on without some details only when the user has agreed to lose each of them. What was shown is exactly what is
+# approved (D-113): a loss is approved when its id is on the approved list, where the id is the phrase without the
+# detail in brackets at its end. There is no approval by class. A loss of the video's own messages or setup data is
+# never approved by an id. A join sent without the new list is still approved by the forecast of the old way.
 def agree_to_losses(lost, report, advice, inventory=False):
-    # A join's approval covers exactly the losses that were predicted and shown when it was given (#176, #195). The
-    # predicted names carry no detail in brackets, so a loss is matched without its bracket. Any other loss stops the job.
+    accepted = detail_approval['accepted']
     forecast = detail_approval.get('predicted')
-    # The class the inspection offered (#177): approves what the copy then names about tracks, tags and programmes,
-    # but never a loss of the video's own messages or parameter sets, which stay a refusal.
-    by_class = inventory and INVENTORY_CLASS in detail_approval['accepted']
-    unapproved = [name for name in lost if name not in detail_approval['accepted']
-                  and not (inventory and forecast is not None and predicted_name(name) in forecast)
-                  and not (by_class and 'inside the video' not in name)]
+    # The video's own messages and setup data are named only by their full phrase, which no list the app builds holds.
+    unapproved = [name for name in lost
+                  if not (name in accepted
+                          or not loss_items.never_approved(name)
+                          and (predicted_name(name) in accepted
+                               or inventory and forecast is not None and predicted_name(name) in forecast))]
     if unapproved and not (detail_approval['confirm'] and detail_approval['confirm'](unapproved)):
-        extra = ' These were not among the details you agreed to leave out.' if forecast is not None else ''
-        raise RuntimeError(f'This output would not keep: {", ".join(unapproved)}. Nothing was saved.{extra} {advice}')
+        shown = forecast is not None or detail_approval.get('shown')
+        extra = ' These were not among the details you agreed to leave out.' if shown else ''
+        raise UnagreedLosses(f'This output would not keep: {", ".join(unapproved)}. Nothing was saved.{extra} {advice}',
+                             unapproved)
     if lost:
+        detail_approval['named'] = True
         report(f'Not kept, as agreed: {", ".join(lost)}.')
 
 
@@ -1602,12 +1619,10 @@ def track_times(path, generate=False):
     return {index: tuple(entry) for index, entry in times.items()}
 
 
-# Offered with the exact phrases the inspection can predict, so that "Continue Without Them" also covers what the
-# comparison after a copy names (the phrases may differ in wording, such as a file tag's name).
-INVENTORY_CLASS = 'other details of the tracks and the file that this format cannot hold, named in the run log'
+# What to say when the check after a copy names a detail that was not on the list the user agreed to (D-113).
 INVENTORY_ADVICE = 'Choose another format that can hold them, or agree to go on without them.'
-# A join has no way yet to agree to go on without them, so the only way forward is another output (#218 item 1).
-JOIN_INVENTORY_ADVICE = 'Choose MKV as the output, which can hold them. A join cannot go on without them.'
+# A join's refusal points to the output that can hold them. It does not offer to go on without them (#218 item 1).
+JOIN_INVENTORY_ADVICE = 'Choose MKV as the output, which can hold them.'
 
 
 HDR_STREAM_ITEMS = ('Mastering display metadata', 'Content light level metadata')
@@ -8964,8 +8979,36 @@ def embedded_caption_capability(path, movie):
     return 'cea-scan-unavailable'
 
 
-# What a copy into each format is likely to name in the after-copy comparison, from the source alone (#177).
-def predicted_inventory_loss(path, errors):
+# Chroma location (where the colour samples sit against the brightness samples) is written into the video's own setup
+# data by the MP4 and MOV remux only once P1-B is built (D-114). Until then a wrapper's value that differs from the
+# video's own statement is a loss.
+def chroma_written_back(codec, own):
+    return False
+
+
+# What the video itself states about its chroma location: the first picture is copied as a raw stream and read by
+# FFprobe. FFprobe reports "left" for a video that states nothing. None when it cannot be read.
+def video_own_chroma(path, stream):
+    form = {'hevc': ('hevc_mp4toannexb', 'hevc'), 'h264': ('h264_mp4toannexb', 'h264')}.get(stream.get('codec_name'))
+    if not form:
+        return None
+    try:
+        data = run_bytes(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{stream["index"]}',
+                         '-c', 'copy', '-frames:v', '1', '-bsf:v', form[0], '-f', form[1], 'pipe:1')
+        found = subprocess.run((tool('ffprobe'), '-v', 'error', '-show_entries', 'stream=chroma_location', '-of',
+                                'csv=p=0', '-'), input=data, capture_output=True, timeout=60)
+        return found.stdout.decode(errors='replace').strip() or None if not found.returncode else None
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        LOG.warning('The chroma location of the video itself could not be read.', exc_info=True)
+        return None
+
+
+# What a copy into each format is likely to name in the after-copy comparison, from the source alone (#177, D-113).
+# Every phrase here is a loss the check after the copy will name, so that what is shown is exactly what is approved:
+# names of tracks are never predicted for MP4 and MOV (they keep them), the regional language only where the path
+# cannot write it back (a join), and the chroma location only when the wrapper's value differs from the video's own
+# statement and cannot be written back. `for_join` says the prediction is for a join, which writes back less.
+def predicted_inventory_loss(path, errors, for_join=False):
     try:
         movie = probe(path)
     except (RuntimeError, ValueError, OSError):
@@ -8977,18 +9020,27 @@ def predicted_inventory_loss(path, errors):
         if extension not in plain_copy.CONTAINERS or (blockers and 'omit' in blockers):
             continue
         found = []
-        if extension in {'.mp4', '.mov'}:
-            found += [f'{stream.get("codec_type")} track {stream["index"] + 1}: {field}'
-                      for stream in plain_copy.media_tracks(movie) for field in ('language', 'title')
-                      if user_tags(stream).get(field) not in (None, '', 'und')
-                      and (field == 'title' or '-' in user_tags(stream)[field])]
+        if for_join and extension in {'.mp4', '.mov'}:
+            try:
+                regional = source_title_languages(path, movie)
+            except (OSError, RuntimeError, ValueError, KeyError, IndexError, struct.error, subprocess.SubprocessError):
+                LOG.warning('Regional languages could not be read for the prediction.', exc_info=True)
+                regional = {}
+            found += [f'the regional language of {stream["codec_type"]} track {stream["index"] + 1}'
+                      for stream in plain_copy.media_tracks(movie)
+                      if '-' in regional.get(stream['index'], '') and stream['codec_type'] in {'audio', 'video', 'subtitle'}]
         if matroska and extension in {'.mp4', '.mov'}:
-            found += [f'video track {stream["index"] + 1}: chroma location'
-                      for stream in plain_copy.media_tracks(movie) if stream['codec_type'] == 'video'
-                      and stream.get('chroma_location') not in inventory.UNKNOWN]
+            for stream in plain_copy.media_tracks(movie):
+                wrapper = stream.get('chroma_location')
+                if stream['codec_type'] != 'video' or wrapper in inventory.UNKNOWN:
+                    continue
+                own = video_own_chroma(path, stream)
+                if own is None and wrapper == 'left' or own == wrapper or chroma_written_back(stream.get('codec_name'), own):
+                    continue
+                found.append(f'video track {stream["index"] + 1}: chroma location')
         found += timecode_losses(movie, extension)
         if found:
-            result[container] = [*found, INVENTORY_CLASS]
+            result[container] = found
     return result
 
 
@@ -8997,6 +9049,19 @@ def predicted_detail_loss(path, errors):
     if path is None:
         return {}
     return merge_losses(predicted_recording_loss(path, errors), predicted_inventory_loss(path, errors))
+
+
+# The same, as items with a value, an effect and a severity (D-113), and the plain names the app has read until it
+# shows items (`detailLoss`).
+def loss_fields(path, errors):
+    phrases = predicted_detail_loss(path, errors)
+    try:
+        movie = probe(path) if path is not None else None
+    except (RuntimeError, ValueError, OSError):
+        movie = None
+    return {'detailLoss': phrases,
+            'lossItems': {container: loss_items.items_from_phrases(names, movie, container)
+                          for container, names in phrases.items() if names}}
 
 
 def merge_losses(first, second):
@@ -9053,7 +9118,7 @@ def plain_inspection(movie, path):
             errors[container] = dict.fromkeys(('keep', 'omit'), str(error))
     return {'capabilities': sorted({stream['codec_type'] for stream in movie['streams']}),
             'formatErrors': errors, 'alacSourceGroups': [], 'container': '', 'leftOut': left_out, 'appleCopy': [],
-            'plainFormats': copies, 'detailLoss': predicted_detail_loss(path, errors), 'copyNote': 'This kind of file is copied as it is. For track options, save it '
+            'plainFormats': copies, **loss_fields(path, errors), 'copyNote': 'This kind of file is copied as it is. For track options, save it '
             'as MKV first and then remux that file.',
             'tracks': [f'{stream["index"] + 1}. {stream["codec_type"]} · {stream.get("codec_name", "unknown")}'
                        for stream in movie['streams']], 'videoHdr': [],
@@ -9167,7 +9232,7 @@ def queue_inspection(movie, path=None):
                          if apple_copy
                          else 'WebM is written as a plain copy of the tracks.'),
             'plainFormats': ['WEBM'] if not errors['WEBM'] else [],
-            'detailLoss': predicted_detail_loss(path, errors),
+            **loss_fields(path, errors),
             'container': '' if apple_copy else next(
                 (ext[1:].upper() for ext in MEDIA_MUXERS if same_container(movie, ext)
                  and (path is None or Path(path).suffix.lower() == ext)), ''),
@@ -9328,6 +9393,15 @@ def choose_queued_alac_sources(movie, candidates, overrides, report, languages=N
     return selected
 
 
+# The items for the ids a job was sent with. An item the app sent back is used as it is, for the run log; an id sent
+# without its item (an older app) is described from the file, so that the log always names every detail agreed.
+def agreed_items(ids, given, movie, container, file=''):
+    sent = {item.get('id'): item for item in given or () if isinstance(item, dict)}
+    items = [sent[name] if name in sent and sent[name].get('text') else loss_items.make_item(name, movie, container, file)
+             for name in sorted(ids) if name != loss_items.LEGACY_CLASS]
+    return loss_items.sort_items(items)
+
+
 # Execute one saved queue job, publish verified output and report progress to Swift.
 def run_native_job(job, batch=False):
     log_path, handler = start_run_log()
@@ -9365,7 +9439,13 @@ def run_native_job(job, batch=False):
         if overwrite:
             destination = source
             progress('Replacing the source after verification. Selected track and sidecar options still apply.')
-        detail_approval.update(accepted=set(job.get('accept_metadata_loss') or ()), confirm=None)
+        detail_approval.update(accepted=set(job.get('accept_metadata_loss') or ()), confirm=None, predicted=None,
+                               shown='accept_metadata_loss' in job, named=False, movie=movie,
+                               container=extension[1:].upper())
+        # The details agreed before the copy started are written first in the run log (D-113).
+        agreed = agreed_items(detail_approval['accepted'], job.get('accept_losses'), movie, extension[1:].upper())
+        for line in loss_items.block(agreed):
+            progress(line)
         note_shown_auro(source, job.get('auro_detected'), job.get('auro_unchecked'), job.get('auro_unexamined'))
         # Once a new output exists, or the original is replaced, stopping is too late.
         job_control.watch(None if overwrite or os.path.lexists(destination) else destination)
@@ -9700,11 +9780,14 @@ def run_native_job(job, batch=False):
                 except (OSError, RuntimeError) as error:
                     LOG.warning('The output was published, but moving the source to Trash failed.', exc_info=True)
                     progress(f'Output saved. Could not move the source to Trash: {error}')
+        if agreed and not detail_approval.get('named'):
+            progress('Checked after the copy: the new file is missing only the details agreed above.')
         fraction(1)
     except Exception as error:
         report_failure(stage_name, error)
         raise SystemExit(1)
     finally:
+        detail_approval.update(movie=None, container=None, named=False, shown=False)
         conversion.close()
         close_run_log(handler)
 
@@ -12192,16 +12275,21 @@ def track_length(track):
 
 
 def join_longer_sound_notices(sources, movies, extension):
+    return [notice for _, notice in join_longer_sound_pairs(sources, movies, extension)]
+
+
+# The clips whose later sound track runs longer than their first, each with its notice.
+def join_longer_sound_pairs(sources, movies, extension):
     if extension not in QUICKTIME_EXTENSIONS or len(sources) < 2:
         return []
     found = []
     for source, movie in list(zip(sources, movies))[:-1]:
         lengths = [track_length(track) for track in movie['streams'] if track['codec_type'] == 'audio']
         if len(lengths) > 1 and max(lengths[1:]) > lengths[0] + Fraction(1, 50):
-            found.append(f'{source.name}: a later sound track runs longer than the first. In the joined '
+            found.append((source, f'{source.name}: a later sound track runs longer than the first. In the joined '
                          f'{extension[1:].upper()} it is lined up with edit lists, which Apple\'s players keep in step, but '
                          'FFmpeg-based players can lose about the first fiftieth of a second of that track after each '
-                         'join. Choose MKV if you use such a player.')
+                         'join. Choose MKV if you use such a player.'))
     return found
 
 
@@ -13548,8 +13636,42 @@ def join_chapter_notices(job, sources, trees):
             for source, tree in zip(sources, trees) if (lines := left_out_of_plain_list(tree))]
 
 
+# Everything a join to this output would not keep, as items to show and approve (D-113): the recording details, what
+# the first clip is predicted to lose in this format (which was the fault of #218), the chapters MP4 and MOV leave out
+# and the sound that runs longer. Each item's id is what the job's approval is matched on.
+def join_loss_items(job, sources, movies, trees):
+    extension = Path(job.get('destination') or '').suffix.lower() or '.mkv'
+    container = extension[1:].upper()
+    items = []
+    pairs = []
+    join_detail_losses(job, sources, pairs=pairs)
+    for name, detail in pairs:
+        items.append(loss_items.make_item(detail, movies[0] if movies else None, container, name))
+    try:
+        predicted = predicted_inventory_loss(sources[0], {container: None}, for_join=True).get(container, [])
+    except (OSError, KeyError, IndexError, ValueError, RuntimeError, subprocess.CalledProcessError):
+        LOG.warning('Losses could not be predicted for the join.', exc_info=True)
+        predicted = []
+    items += [loss_items.make_item(phrase, movies[0] if movies else None, container, sources[0].name)
+              for phrase in predicted]
+    if extension in QUICKTIME_EXTENSIONS:
+        for source, tree in zip(sources, trees):
+            if lines := left_out_of_plain_list(tree):
+                items.append(loss_items.make_item(f'chapters of {source.name}', None, container, source.name,
+                                                  value=', '.join(lines)))
+        for source, _ in join_longer_sound_pairs(sources, movies, extension):
+            items.append(loss_items.make_item(f'a later sound track runs longer than the first in {source.name}', None,
+                                              container, source.name))
+    seen, unique = set(), []
+    for item in items:
+        if (item['id'], item['file']) not in seen:
+            seen.add((item['id'], item['file']))
+            unique.append(item)
+    return loss_items.sort_items(unique)
+
+
 # What a joined file would not keep from its clips' recording details.
-def join_detail_losses(job, sources, across_shapes=False):
+def join_detail_losses(job, sources, across_shapes=False, pairs=None):
     """Return the notices to show, and the names of everything they ask the user to give up. A join across a change
     of picture shape writes a new file from transport streams, which receives none of a clip's details (#183 S2)."""
     extension = Path(job.get('destination') or '').suffix.lower()
@@ -13567,6 +13689,7 @@ def join_detail_losses(job, sources, across_shapes=False):
                     notices.append(f'{source.name}: the joined {extension[1:].upper()} will not keep '
                                    f'{", ".join(lost)}.')
                     names.update(lost)
+                    pairs is None or pairs.extend((source.name, name) for name in lost)
                 continue
             mine = recording_details.all_names(source)
             if position == 0:
@@ -13583,15 +13706,18 @@ def join_detail_losses(job, sources, across_shapes=False):
                 notices.append(f'{source.name}: the joined file keeps the first clip\'s details, not this clip\'s '
                                f'{", ".join(different)}.')
                 names.update(different)
+                pairs is None or pairs.extend((source.name, name) for name in different)
         except (OSError, KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError):
             LOG.warning('Recording details could not be read.', exc_info=True)
             notices.append(f'{source.name}: its recording details could not be read and may not be kept.')
             names.add(UNREADABLE_DETAILS)
+            pairs is None or pairs.append((source.name, UNREADABLE_DETAILS))
     for source in dict.fromkeys(sources):
         if has_mov_text(source):
             notices.append(f'{source.name}: its MP4 text subtitles are joined as plain text. Bold, italic and underline '
                            'are kept; fonts, sizes, colours, positions, highlights and links are not.')
             names.add(TEXT_STYLING)
+            pairs is None or pairs.append((source.name, TEXT_STYLING))
     return notices, names
 
 
@@ -14012,6 +14138,8 @@ def run_join_check(job):
             if seen:
                 result.update(seen)
         result['notices'] = notices
+        # The same details as items, which the app shows and sends back as acceptedLosses (D-113).
+        result['losses'] = join_loss_items(job, sources, movies, trees)
         if SHAPE_JOIN and result.get('ready'):
             result['information'] = [*result.get('information', []), SHAPE_JOIN_INFORMATION]
         result['starts'] = starts
@@ -14410,25 +14538,42 @@ def run_join_job(job, nested=False):
         revisions = [file_revision(source) for source in originals]
         sources = stage_television_clips(originals, television, destination.parent, progress, extension)
         details, given_up = join_detail_losses(job, sources)
-        if details and not job.get('acceptDetailLoss'):
-            raise ValueError('Some recording details would not be kept. Approve that or choose MOV or MP4. '
-                             + ' '.join(details))
-        # The approval covers the losses shown when it was given and the ones the first clip is predicted to lose in
-        # this format; any other loss named at the end stops the job (#195, D-102).
-        forecast = None
-        if job.get('acceptDetailLoss'):
-            try:
-                predicted = predicted_inventory_loss(sources[0], {extension[1:].upper(): None}).get(extension[1:].upper(), [])
-            except (OSError, KeyError, IndexError, ValueError, RuntimeError, subprocess.CalledProcessError):
-                LOG.warning('Losses could not be predicted for the join.', exc_info=True)
-                predicted = []
-            forecast = {predicted_name(name) for name in predicted if name != INVENTORY_CLASS}
-        detail_approval.update(accepted=given_up if job.get('acceptDetailLoss') else set(), confirm=None,
-                               predicted=forecast)
+        # An app that sends the ids it showed (acceptedLosses) approves exactly those ids and nothing else. An older
+        # app sends only acceptDetailLoss, and the join then forecasts the first clip's losses itself (D-102).
+        shown = job.get('acceptedLosses') if isinstance(job.get('acceptedLosses'), list) else None
+        if shown is not None:
+            agreed = set(shown)
+            if missing := sorted({predicted_name(name) for name in given_up} - agreed):
+                raise ValueError('Some recording details would not be kept, and they were not among the details '
+                                 f'you agreed to leave out: {", ".join(missing)}. Choose MKV, which can hold them. '
+                                 + ' '.join(details))
+            forecast = None
+        else:
+            if details and not job.get('acceptDetailLoss'):
+                raise ValueError('Some recording details would not be kept. Approve that or choose MKV. '
+                                 + ' '.join(details))
+            # The approval covers the losses shown when it was given and the ones the first clip is predicted to lose
+            # in this format; any other loss named at the end stops the job (#195, D-102).
+            forecast = None
+            if job.get('acceptDetailLoss'):
+                try:
+                    predicted = predicted_inventory_loss(sources[0], {extension[1:].upper(): None},
+                                                         for_join=True).get(extension[1:].upper(), [])
+                except (OSError, KeyError, IndexError, ValueError, RuntimeError, subprocess.CalledProcessError):
+                    LOG.warning('Losses could not be predicted for the join.', exc_info=True)
+                    predicted = []
+                forecast = {predicted_name(name) for name in predicted}
+        detail_approval.update(accepted=agreed if shown is not None else given_up if job.get('acceptDetailLoss') else set(),
+                               confirm=None, predicted=forecast, shown=shown is not None, named=False,
+                               container=extension[1:].upper())
         trims = join_job_trims(job, len(sources))
         if note := trimmed_detail_note(sources[0], trims[0][0]):
             LOG.info(note)
         movies = read_join_inputs(sources)
+        detail_approval['movie'] = movies[0]
+        for line in loss_items.block(agreed_items(detail_approval['accepted'], job.get('acceptedLossItems'), movies[0],
+                                                  extension[1:].upper(), sources[0].name) if shown is not None else ()):
+            progress(line)
         refuse_sound_mp4_cannot_hold(sources, movies, extension, job)
         check_join_hdr(sources, movies)
         if shape_only_differences(movies):
@@ -14446,7 +14591,10 @@ def run_join_job(job, nested=False):
         trees = check_joinable_chapters(sources, movies)
         layered = any(map(has_chapter_structure, trees))
         if layered:
-            if join_chapter_notices(job, sources, trees) and not job.get('allowPlainChapters'):
+            noticed = join_chapter_notices(job, sources, trees)
+            wanted = {f'chapters of {source.name}' for source, tree in zip(sources, trees)
+                      if left_out_of_plain_list(tree)}
+            if noticed and not (job.get('allowPlainChapters') if shown is None else wanted <= set(shown)):
                 raise ValueError('MP4 and MOV would leave out chapter information. Approve that or choose MKV.')
             for source, movie, tree in zip(sources, movies, trees):
                 if tree is None and movie.get('chapters'):
@@ -14660,7 +14808,7 @@ def run_join_job(job, nested=False):
             detail_approval.update(outer)
             job_control.watch(outer_watch)
         else:
-            detail_approval['predicted'] = None
+            detail_approval.update(predicted=None, movie=None, container=None, shown=False, named=False)
             close_run_log(handler)
 
 

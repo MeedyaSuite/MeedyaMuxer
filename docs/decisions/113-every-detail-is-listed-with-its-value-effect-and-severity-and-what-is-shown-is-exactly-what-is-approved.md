@@ -1,0 +1,12 @@
+# D-113 · Every detail is listed with its value, effect and severity, and what is shown is exactly what is approved
+
+**Date:** 2026-12-02
+**Status:** in force
+
+**Question:** The loss dialog named details by short phrases, a remux was also approved by one class standing for "other details of the tracks and the file" (#177), and a join forecast its own approval. A person could not see what each lost detail was, what it would change or how serious it was, and could approve things never shown. How should lost details be listed and approved? (#217, #218, #176)
+**Answer:** applied from the owner's principles ("never lose data quietly"; "when unsure change nothing"), not asked. The worker builds one list of loss items, each with an id, the file, the track and its heading, the kind, the plain name of the detail, its value, one line on what changes for a person, and a severity (cannot be recovered, affects playback or quality, or cosmetic). The same list drives the inspection (`lossItems`), the job's approval, the run log and the join check (`losses`). What is shown is exactly what is approved: a remux or join is approved by the ids it was sent and by nothing else, so the class approval of #177 ends for remuxes. A loss the check after the copy finds that was not shown stops the job with nothing saved and prints `MEEDYA_UNAGREED_LOSSES` with the items; the queue goes on to the next job. A loss of the video's own messages or setup data is never approved by an id. A join's check also lists what the first clip is predicted to lose in the chosen format (the main fault of #218). The run log opens with "Details this copy will not keep, agreed before it started (N):" and one line per item. An older app that sends only the plain names still runs.
+**Rules out:** one approval standing for a class of unlisted details in a remux; a join approving a forecast the person never saw; an approval that names details not on the list; saving a file that lost a detail nobody was shown.
+**Where:** `src/loss_items.py`; `agree_to_losses`, `UnagreedLosses`, `predicted_inventory_loss`, `loss_fields`, `join_loss_items`, `run_native_job` and `run_join_job` in `src/remux_helper.py`; `tests/test_loss_items.py`. The dialog that shows the items is P1-C.
+**Supersedes:** D-102 in part (the wording of its answer: the approval of a join is now exactly the ids shown, not a forecast made by the join).
+
+**Issue:** [#217](https://github.com/MeedyaSuite/MacRemuxHelper/issues/217)
