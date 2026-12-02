@@ -73,3 +73,31 @@ class SharedPlexMatchTests(unittest.TestCase):
         self.publish(self.out, 2)
         self.assertEqual((self.out / '.plexmatch').read_bytes(), original)
         self.assertIn('ep: 2: Show S01E02.mkv', (self.out / 'Show S01E02.plexmatch').read_text())
+
+
+import media_fixtures as media
+from unittest.mock import patch
+
+
+@unittest.skipUnless(media.FFMPEG and media.has_encoder('libx264'), 'needs FFmpeg with x264')
+class SplicedPartNamesTests(unittest.TestCase):
+    def test_quote_and_backslash_in_the_source_name_still_join(self):
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base)
+        folder = base / 'work'
+        folder.mkdir()
+        source = base / "Gardeners' World \\ Special.ts"
+        parts = []
+        for number in (1, 2):
+            clip = media.make_clip(folder / f'{source.stem}-part{number:02d}.ts', number=number, seconds=1, sound=False)
+            parts.append(clip)
+        seen = {}
+
+        def keep(staged, destination, *args, **kwargs):
+            seen['packets'] = worker.packet_counts(staged)
+            seen['staged'] = staged.name
+
+        with patch.object(worker, 'copy_plain', keep), patch.object(worker, 'publish_data_sidecar', lambda side: ''):
+            worker.copy_spliced_shapes(source, base / 'out.mkv', lambda text: None, parts, folder, None)
+        self.assertTrue(seen['packets'])
+        self.assertTrue(seen['staged'].endswith('-continuous.ts'))

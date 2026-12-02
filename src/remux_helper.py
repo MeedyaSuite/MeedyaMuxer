@@ -2594,6 +2594,9 @@ def copy_spliced(source, destination, report, found, picture_shape=None, data_si
 # every packet kept once, as one stream, which then goes through the ordinary copy, where each shape is kept in MP4 and
 # MOV or declared in MKV (P30, P32, D-049, D-087). The join of the parts cannot be used, because it needs equal shapes.
 def copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side=None, join_name=False):
+    # The parts are renamed first: their names hold the source's name, and a quote or backslash in it would break the
+    # concat list's quoting for good (R9).
+    parts = [part.rename(Path(folder, f'part{number:02d}.ts')) for number, part in enumerate(parts, 1)]
     listing = Path(folder, 'parts.txt')
     listing.write_text(''.join(f"file '{part.name}'\n" for part in parts), encoding='utf-8')
     staged = Path(folder, f'{source.stem}-continuous.ts')
