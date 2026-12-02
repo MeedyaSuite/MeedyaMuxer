@@ -1,15 +1,19 @@
 # Fixes found by the triage of the open fault issues (docs/plans/triage-fixes.md). One test group per issue.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Real FFmpeg and MKVToolNix on small generated clips, in a temporary folder. Nothing is played."""
+from fractions import Fraction
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import library_metadata as library
 import media_fixtures as media
+import mp4_edits
 import remux_helper as worker
 
 READY = bool(media.FFMPEG) and media.has_encoder('libx264') and bool(worker.shutil.which('mkvmerge'))
@@ -35,6 +39,36 @@ class TriageTests(unittest.TestCase):
                 self.assertEqual([worker.user_tags(c).get('title') for c in chapters], ['One', 'Two'])
                 self.assertEqual(float(chapters[0]['start_time']), 0.0)
                 self.assertTrue(any('first chapter' in line and '1.500' in line for line in log), log)
+
+    def split_sound(self, source, name):
+        """A copy whose sound plays as two edits that carry straight on (the file #160 describes)."""
+        output = self.folder / name
+        shutil.copyfile(source, output)
+        with open(output, 'r+b') as file:
+            offset, at_end, movie = library.mp4_movie_index(file)
+            self.assertTrue(at_end)
+            scale = mp4_edits._timed(dict(movie)[b'mvhd'])[0]
+            position, _, boxes = next(entry for entry in mp4_edits._tracks(movie) if entry[1] == b'soun')
+            media_scale = mp4_edits._timed(mp4_edits._children(boxes[b'mdia'])[b'mdhd'])[0]
+            duration, start, rate = mp4_edits.edit_entries(boxes)[-1]
+            first = duration // 2
+            entries = [(first, start, rate), (duration - first, start + int(first * Fraction(media_scale, scale)), rate)]
+            movie[position] = b'trak', b''.join(
+                mp4_edits._full_edit_box(entries) if kind == b'edts' else library.box(kind, value)
+                for kind, value in library.atoms(movie[position][1]))
+            file.seek(offset)
+            file.write(library.box(b'moov', library.encode_boxes(movie)))
+            file.truncate()
+        return output
+
+    def test_164_audio_export_of_sound_in_several_stretches_gives_a_plain_reason(self):
+        source = self.split_sound(self.base, 'stretches.mp4')
+        output = self.folder / 'stretches.m4a'
+        with self.assertRaises(RuntimeError) as caught:
+            worker.export_audio(source, output, lambda _: None)
+        self.assertIn('several separate stretches', str(caught.exception))
+        self.assertNotIn('ffmpeg exited', str(caught.exception))
+        self.assertFalse(output.exists())
 
 
 if __name__ == '__main__':

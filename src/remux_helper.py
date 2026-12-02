@@ -2311,6 +2311,13 @@ def export_audio(source, destination, report, update_progress=None):
     before = probe(source)
     source_type = source.suffix.lower()
     kept, left_out = audio_export.plan(before, extension, source_type)
+    # Sound that plays several stretches or at another speed is not copied as the file plays it (#164, #160).
+    if not audio_export.has_apac(before):
+        kept_indices = {stream['index'] for stream in kept}
+        if any(track['kind'] == 'sound' and track['track'] in kept_indices for track in uneven_edits(source)):
+            raise RuntimeError(f'{source.name} plays its sound in several separate stretches or at another speed, '
+                               'and this app cannot yet save that sound on its own. Remux the file to MP4 or MOV '
+                               'instead, which keeps it playing as it does now. Nothing was saved.')
     if left_out:
         report(f'{extension[1:].upper()} keeps {len(kept)} audio track(s). Left out: {", ".join(left_out)}.')
     with job_control.staging('.meedya-audio-', destination.parent) as stage:
