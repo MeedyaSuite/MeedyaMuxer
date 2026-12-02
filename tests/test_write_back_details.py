@@ -110,6 +110,16 @@ class WriteBackTests(unittest.TestCase):
                 self.assertEqual(decoded(output), wanted)
                 self.assertEqual(hashes(output, 'audio'), hashes(self.base, 'audio'))
 
+    def test_a_start_skip_that_cannot_be_checked_is_said_in_the_run_log(self):
+        said = []
+        error = ValueError('AAC edit repair requires a staged tail movie index.')
+        with patch.object(worker.library, 'write_aac_start_skips', side_effect=error):
+            worker.remux(self.mkv, self.folder / 'unchecked.mp4', said.append)
+        lines = [line for line in said if 'start-up setting of AAC track' in line]
+        self.assertEqual(len(lines), 1, said)
+        self.assertIn('could not be checked in the written file, because the file\'s index is at the front', lines[0])
+        self.assertIn('the sound is as FFmpeg wrote it', lines[0])
+
     def test_an_m4a_from_an_mkv_keeps_its_tags_and_original_mark(self):
         output = self.folder / 'rich.m4a'
         worker.export_audio(self.mkv, output, lambda _: None)

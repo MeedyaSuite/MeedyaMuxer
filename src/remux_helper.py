@@ -5835,9 +5835,26 @@ def aac_end_facts(source, track):
     return sound_frame_length(source, track), int(found[1]) if found else 0
 
 
+AAC_REPAIR_REASONS = (
+    ('staged tail movie index', 'the file\'s index is at the front of the file'),
+    ('sample table is not one', 'its timing steps are longer than one frame'),
+    ('differs too much', 'its length differs too much from the source'),
+    ('edit list', 'its edit list is not a plain one'),
+)
+
+
+def aac_repair_reason(error):
+    text = str(error)
+    return next((plain for key, plain in AAC_REPAIR_REASONS if key in text), 'its timing is not of a kind that can be checked')
+
+
+def plain_list(numbers):
+    return ', '.join(str(n) for n in numbers)
+
+
 def repair_aac_start_skips(source, path, planned, report):
     staged = probe(path)['streams']
-    fixes = {}
+    fixes, numbers = {}, []
     for position, (original, codec, _) in enumerate(planned):
         if codec or original.get('codec_name') != 'aac' or position >= len(staged):
             continue
@@ -5845,6 +5862,7 @@ def repair_aac_start_skips(source, path, planned, report):
         written = declared_skip(staged[position], first_packet(path, staged[position]))
         if wanted and written and wanted != written:
             fixes[int(staged[position]['id'], 0)] = (wanted, *aac_end_facts(source, original))
+            numbers.append(position + 1)
     if not fixes:
         return
     report(f'Setting the start skip of {len(fixes)} AAC track(s) to what the source declared…')
@@ -5853,6 +5871,8 @@ def repair_aac_start_skips(source, path, planned, report):
     except ValueError as error:
         # An edit list that is not a plain one is left as FFmpeg wrote it, and the later checks decide.
         LOG.info('AAC start skip not repaired: %s', error)
+        report(f'The start-up setting of AAC track {plain_list(numbers)} could not be checked '
+               f'in the written file, because {aac_repair_reason(error)}; the sound is as FFmpeg wrote it.')
         return
     staged = probe(path)['streams']
     for position, (original, codec, _) in enumerate(planned):
