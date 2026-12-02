@@ -12361,8 +12361,9 @@ def join_chapter_notices(job, sources, trees):
 
 
 # What a joined file would not keep from its clips' recording details.
-def join_detail_losses(job, sources):
-    """Return the notices to show, and the names of everything they ask the user to give up."""
+def join_detail_losses(job, sources, across_shapes=False):
+    """Return the notices to show, and the names of everything they ask the user to give up. A join across a change
+    of picture shape writes a new file from transport streams, which receives none of a clip's details (#183 S2)."""
     extension = Path(job.get('destination') or '').suffix.lower()
     if not extension:
         return [], set()
@@ -12372,7 +12373,7 @@ def join_detail_losses(job, sources):
             continue
         listed.add(source)
         try:
-            if extension not in recording_details.EXACT_OUTPUTS:
+            if across_shapes or extension not in recording_details.EXACT_OUTPUTS:
                 # Joining writes a new file of this type, which receives none of a clip's details.
                 if lost := recording_details.all_names(source):
                     notices.append(f'{source.name}: the joined {extension[1:].upper()} will not keep '
@@ -12764,7 +12765,8 @@ def run_join_check(job):
                 raise ValueError('These clips differ in picture shape, and joining across the change keeps the whole '
                                  'of each clip, so start and end times cannot be used with it yet.')
             print('MEEDYA_JOIN_CHECK=' + json.dumps({
-                'ready': True, 'differences': [], 'options': [], 'notices': [], 'starts': [],
+                'ready': True, 'differences': [], 'options': [],
+                'notices': join_detail_losses(job, sources, across_shapes=True)[0], 'starts': [],
                 'information': ['These clips differ in picture shape. MP4 and MOV keep each shape, so each clip is '
                                 'shown in its own shape.']}), flush=True)
             return
@@ -13110,6 +13112,11 @@ def run_join_job(job, nested=False):
                 raise ValueError('MKV can declare only one picture shape, so these clips, which differ in picture shape, cannot be joined into it without showing one of them in the wrong shape. Choose MP4 or MOV, which keep each shape.')
             # The clips differ only in picture shape: MP4 and MOV keep each shape (P38, E.1 step 14).
             stage_name = 'Joining clips of different picture shapes'
+            shape_details, shape_given = join_detail_losses(job, sources, across_shapes=True)
+            if shape_details and not job.get('acceptDetailLoss'):
+                raise ValueError('Some recording details would not be kept. Approve that or join clips of the same '
+                                 'picture shape. ' + ' '.join(shape_details))
+            detail_approval.update(accepted=shape_given if job.get('acceptDetailLoss') else set())
             message = join_across_shapes(sources, destination, progress, trims)
             if any(file_revision(source) != revision for source, revision in zip(originals, revisions)):
                 raise RuntimeError('A clip changed while it was being joined. Nothing was kept.')

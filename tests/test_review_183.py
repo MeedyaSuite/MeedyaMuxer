@@ -25,7 +25,7 @@ def ffmpeg(*arguments):
 
 def clip(path, sar, audio=('-c:a', 'aac'), size='720x576', extra=()):
     ffmpeg('-f', 'lavfi', '-i', f'testsrc=s={size}:r=25:d=2', '-f', 'lavfi', '-i', 'sine=f=440:d=2:r=48000',
-           '-c:v', 'libx264', '-bf', '2', '-vf', f'setsar={sar}', *audio, *extra, path)
+           '-c:v', 'libx264', '-bf', '2', '-vf', f'setsar={sar}', *audio, *extra, '-fflags', '+bitexact', path)
     return path
 
 
@@ -84,7 +84,7 @@ class ReviewTests(unittest.TestCase):
         for sar in ('16/15', '64/45'):
             plain = clip(self.folder / f's2-plain-{sar[:2]}.mov', sar)
             path = self.folder / f's2-turned-{sar[:2]}.mov'
-            ffmpeg('-display_rotation:v:0', '90', '-i', plain, '-c', 'copy', path)
+            ffmpeg('-display_rotation:v:0', '90', '-i', plain, '-c', 'copy', '-fflags', '+bitexact', path)
             turned.append(path)
         self.assertIsNone(worker.shape_only_differences(worker.read_join_inputs(turned)))
         text, failed = self.job(turned, 's2-turned.mov')
@@ -93,6 +93,24 @@ class ReviewTests(unittest.TestCase):
     def test_s2_a_change_of_aspect_alone_is_still_the_shape_route(self):
         first, second = (clip(self.folder / f's2-same-{n}.mp4', sar) for n, sar in ((43, '16/15'), (169, '64/45')))
         self.assertTrue(worker.shape_only_differences(worker.read_join_inputs([first, second])))
+
+    def test_s2_recording_details_lost_across_shapes_need_approval(self):
+        details = ('-metadata', 'title=Holiday', '-metadata', 'creation_time=2026-05-06T10:00:00Z',
+                   '-metadata', 'location=+51.5000-000.1200/', '-movflags', 'use_metadata_tags')
+        clips = []
+        for sar, number in (('16/15', 43), ('64/45', 169)):
+            plain = clip(self.folder / f's2d-{number}-plain.mov', sar)
+            path = self.folder / f's2d-{number}.mov'
+            ffmpeg('-i', plain, '-c', 'copy', *details, '-fflags', '+bitexact', path)
+            clips.append(path)
+        text, failed = self.job(clips, 's2d-refused.mov')
+        self.assertTrue(failed and 'recording details would not be kept' in failed, (failed, text))
+        self.assertFalse((self.folder / 's2d-refused.mov').exists())
+        text, failed = self.job(clips, 's2d-approved.mov', acceptDetailLoss=True)
+        self.assertIsNone(failed, text)
+        text, failed = self.job(clips, 's2d-x.mov', function=worker.run_join_check)
+        line = next(line for line in text.splitlines() if line.startswith('MEEDYA_JOIN_CHECK='))
+        self.assertTrue(json.loads(line.split('=', 1)[1])['notices'])
 
 
 if __name__ == '__main__':
