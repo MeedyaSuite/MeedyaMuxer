@@ -9,8 +9,10 @@ from fractions import Fraction
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
+import tempfile
 
 import library_metadata as library
 from damaged_input import plain_damage
@@ -320,6 +322,17 @@ def _rebuilt(stbl, entries, switches, offsets, sizes):
 
 
 def write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, stream, runs, starts, work):
+    """Give the video track of an MP4 or MOV one sample description for each shape (see _write_entries). The work files
+    live in a folder of their own with a name made for this call, so that no output a user names can collide with
+    them (R19-A M4)."""
+    scratch = tempfile.mkdtemp(prefix='.meedya-shape-work-', dir=work)
+    try:
+        return _write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, stream, runs, starts, scratch)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, stream, runs, starts, work):
     """Give the video track of an MP4 or MOV one sample description for each shape, switching at the run starts.
     The samples are not touched. Raises, with the file left as it was, when anything does not match."""
     with open(path, 'rb') as file:
