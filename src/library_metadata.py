@@ -23,6 +23,8 @@ import urllib.request
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+import safe_xml
+
 
 # Build an ISO media box with its enclosing length and four-byte type.
 def box(kind, data):
@@ -1398,7 +1400,7 @@ def matroska_tag_level(tag):
 # Read Matroska XML tags for native metadata and verification.
 def matroska_tags(path, extract):
     result = subprocess.run([extract, str(path), 'tags'], check=True, capture_output=True)
-    return ET.fromstring(result.stdout) if result.stdout.strip() else ET.Element('Tags')
+    return safe_xml.fromstring(result.stdout) if result.stdout.strip() else ET.Element('Tags')
 
 
 # A tag entry with no language of its own and nothing inside it, which a saved field may replace.

@@ -16,6 +16,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 import matroska_details as mkv
+import safe_xml
 from video_preservation import normalized_hevc_configuration
 
 # Elements that describe how a file was written, not what it holds.
@@ -268,7 +269,7 @@ def restore(source, written, tracks, tools, scratch, run, renamed=None):
         run(extract, str(source), kind, str(target))
         if not target.is_file() or not target.stat().st_size:
             return None
-        return ElementTree.parse(target).getroot()
+        return safe_xml.parse(target).getroot()
 
     chapters = exported('chapters')
     chapter_file = ''
@@ -293,7 +294,7 @@ def restore(source, written, tracks, tools, scratch, run, renamed=None):
         target.unlink(missing_ok=True)
         run(extract, str(written), 'tags', str(target))
         if target.is_file() and target.stat().st_size:
-            for tag in ElementTree.parse(target).getroot().findall('Tag'):
+            for tag in safe_xml.parse(target).getroot().findall('Tag'):
                 named = [int(node.text) for node in tag.findall('Targets/TrackUID')]
                 if named and set(named) <= made:
                     document.append(tag)

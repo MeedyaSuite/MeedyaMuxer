@@ -55,6 +55,7 @@ import matroska_keep
 import mp4_edits
 import picture_shapes
 import plain_copy
+import safe_xml
 import ts_segments
 import recording_details
 import trickplay
@@ -11747,7 +11748,7 @@ def read_matroska_chapters(path, extract):
     if result.returncode:
         raise command_failure(extract, result.returncode, result.stderr.decode(errors='replace'))
     text = result.stdout.removeprefix(b'\xef\xbb\xbf').strip()
-    return ElementTree.fromstring(text) if text else None
+    return safe_xml.fromstring(text) if text else None
 
 
 # Reduce a chapter document to the fields a copy must keep.
@@ -12079,7 +12080,7 @@ def read_matroska_tags(path, extract, target):
     run(extract, str(path), 'tags', str(target))
     if not target.is_file() or not target.stat().st_size:
         return None
-    return ElementTree.parse(target).getroot()
+    return safe_xml.parse(target).getroot()
 
 
 def chapter_clock(value):
