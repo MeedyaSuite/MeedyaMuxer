@@ -143,7 +143,11 @@ class SoundHoleTests(unittest.TestCase):
                     with self.assertRaises(AssertionError) as caught:
                         sections_joined([(c, None, None) for c in clips], output)
                     self.assertFalse(output.exists())
-                    self.assertIn('Choose MKV output', str(caught.exception))
+                    if codec == 'mp2' and extension == 'mp4':
+                        # MP4 cannot hold MP2 at all, which is said first (D-099).
+                        self.assertIn('MP2 sound, which MP4 cannot keep', str(caught.exception))
+                    else:
+                        self.assertIn('Choose MKV output', str(caught.exception))
                     self.assertIn(f'{codec}0.mkv', str(caught.exception))
 
     def test_197_a_hole_does_not_stop_an_mkv_join(self):
