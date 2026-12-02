@@ -197,6 +197,9 @@ class SettingTests(unittest.TestCase):
         swift = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text()
         self.assertIn('When a recording changes picture shape (MKV)', swift)
         self.assertIn('let pictureShape: String', swift)
+        self.assertIn('let dataSidecar: Bool', swift)
+        self.assertIn('Keep data a copy cannot hold in a file beside it', swift)
+        self.assertIn("job.get('dataSidecar', True)", (Path(worker.__file__)).read_text())
         self.assertIn('job.get(\'pictureShape\')', (Path(worker.__file__)).read_text())
 
 

@@ -102,13 +102,24 @@ private struct AudioSettings: View {
 /// Stores opt-in defaults for source handling after a verified export.
 private struct RemuxSettings: View {
     static let trashSourceKey = "trashSourceAfterExportByDefault"
+    /// Keep the data a copy cannot hold (teletext, ad markers, timed ID3) in a file beside it. On unless switched off.
+    static let dataSidecarKey = "keepDataSidecar"
+    static var keepsDataSidecar: Bool { UserDefaults.standard.object(forKey: dataSidecarKey) as? Bool ?? true }
     @AppStorage(Self.trashSourceKey) private var trashSource = false
     @AppStorage(PictureShapeChoice.key) private var pictureShape = "longest"
+    @AppStorage(Self.dataSidecarKey) private var dataSidecar = true
 
     var body: some View {
         Form {
             Toggle("Move Source to Trash After Export", isOn: $trashSource)
             Text("Applies to new batches. The app moves the source to Trash after it publishes a verified export. Same-format replacement has its own option.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Keep data a copy cannot hold in a file beside it", isOn: $dataSidecar)
+            Text("Teletext, ad markers and other data tracks of a TV recording cannot go into MKV, MP4 or MOV. They "
+                 + "are saved packet for packet in a transport stream file named after the copy, ending in \"- data\". "
+                 + "Switch this off to leave them out; the Run Log says so.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -231,6 +242,8 @@ private struct RemuxJob: Encodable {
     let programmes: [Int]?
     /// Which picture shape an MKV declares for a recording that changes shape: "longest", "first" or "choose:N".
     let pictureShape: String
+    /// Keep data tracks the output cannot hold in a transport stream file beside it.
+    let dataSidecar: Bool
 }
 
 /// Identifies the video stream and the exact HDR operations planned for it.
@@ -2286,7 +2299,8 @@ final class Workflow: ObservableObject {
                                programmes: Self.chosenProgrammes(selected, info),
                                pictureShape: shapeChoices[source] ?? PictureShapeChoice.forWorker(
                                    selected.pictureShape ?? PictureShapeChoice.setting(),
-                                   shapes: info.pictureShapes?.count ?? 0))
+                                   shapes: info.pictureShapes?.count ?? 0),
+                               dataSidecar: RemuxSettings.keepsDataSidecar)
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 return nil
             }

@@ -886,4 +886,6 @@ P33, picture shape setting and chooser (#70, #71, D-049). Built 2 December 2026,
 
 P34, broadcast guide details as tags ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71), [#70](https://github.com/MeedyaSuite/MacRemuxHelper/issues/70), D-046). Built 2 December 2026, not reviewed: title, description, kind and date from the guide tables of a transport stream (`src/broadcast_guide.py`).
 
+P35, sidecar for data a copy cannot hold ([#87](https://github.com/MeedyaSuite/MacRemuxHelper/issues/87)). Built 2 December 2026, not reviewed: data tracks of a transport stream are kept packet for packet in `<name> - data.ts` beside the copy, unless the setting is off.
+
 P29, disc sound and PGS in transport streams ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Built 2 December 2026, not reviewed: Blu-ray and DVD PCM is reformatted with a decoded-sample check; transport streams with PGS go through the full workflow by way of a verified staged MKV.

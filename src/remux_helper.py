@@ -1769,6 +1769,41 @@ def keep_picture_shapes(source, partial, extension, tracks, before, choice, repo
     return extra
 
 
+# Teletext, ad markers (SCTE-35), timed ID3, KLV and other data tracks that MKV, MP4 and MOV cannot hold are kept in a
+# transport stream file beside the new file, named "<name> - data.ts", with each track on the PID it had (E.1 step 12,
+# P35, F13). With the setting off they are left out, and the log says so. Returns (staged file, final name) or None.
+def keep_data_sidecar(source, destination, before, keep, report, stage):
+    data = [stream for stream in before['streams'] if stream['codec_type'] == 'data']
+    if not data:
+        return None
+    names = ', '.join(f'{stream["index"] + 1} ({stream.get("codec_name", "data")})' for stream in data)
+    if not keep:
+        report(f'Data tracks left out, as set: {names}.')
+        return None
+    target = destination.with_name(f'{destination.stem} - data.ts')
+    if os.path.lexists(target):
+        raise RuntimeError(f'{target.name} already exists, and the data that the copy cannot hold would be kept '
+                           'there. Choose a new name.')
+    staged = Path(stage, 'data.ts')
+    pids = []
+    for number, stream in enumerate(data):
+        try:
+            pids += ['-streamid', f'{number}:{int(str(stream.get("id")), 0)}']
+        except ValueError:
+            pass
+    run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source),
+        *(arg for stream in data for arg in ('-map', f'0:{stream["index"]}')), '-c', 'copy', *pids,
+        '-f', 'mpegts', str(staged))
+    kept = probe(staged)['streams']
+    old = [track_digest(source, stream) for stream in data]
+    new = [track_digest(staged, stream) for stream in sorted(kept, key=lambda item: item['index'])]
+    if old != new:
+        raise RuntimeError('The data tracks in the file beside the copy do not hold the same data as the original, '
+                           'so nothing was saved.')
+    report(f'Data the new file cannot hold ({names}) is kept, packet for packet, in {target.name}.')
+    return staged, target
+
+
 # A transport stream that holds several recordings: copy each part, checked, then join the parts (E.1 step 8, C.1).
 def copy_spliced(source, destination, report, found, picture_shape=None):
     size, _, cuts, _ = found
@@ -1835,7 +1870,7 @@ def packet_counts(path):
 
 # Copy a file without the full workflow into MKV, MP4, MOV or WebM, and prove each track unchanged.
 def copy_plain(source, destination, report, update_progress=None, splice=True, programmes=None, only=None,
-               picture_shape=None):
+               picture_shape=None, data_sidecar=True):
     source, destination = Path(source).resolve(), Path(destination)
     extension = destination.suffix.lower()
     if os.path.lexists(destination):
@@ -1854,7 +1889,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
             if not chosen:
                 raise RuntimeError('None of the chosen programmes is in this file.')
             return copy_programmes(source, destination, report, listing, chosen, update_progress=update_progress,
-                                   picture_shape=picture_shape)
+                                   picture_shape=picture_shape, data_sidecar=data_sidecar)
         # Programmes listed with no tracks do not count: what is left is one programme, or none (#178 S1).
         before['format'] = dict(before['format'], nb_programs=len(listing))
         if listing:
@@ -1961,9 +1996,18 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
                                                     if track['codec_type'] == 'video'])
             if carry:
                 verify_hidden_pictures(source, partial, carried)
+        side = keep_data_sidecar(source, destination, before, data_sidecar, report, stage) if (
+            plain_copy.is_transport_stream(before)) else None
         with job_control.unstoppable():
             library.publish_file(partial, destination)
-    return f'Saved and verified {len(tracks)} track(s) and {len(subtitles)} subtitle track(s).\n{destination}'
+            if side:
+                try:
+                    library.publish_file(side[0], side[1])
+                except BaseException:
+                    destination.unlink()
+                    raise
+    return (f'Saved and verified {len(tracks)} track(s) and {len(subtitles)} subtitle track(s).\n{destination}'
+            + (f'\nData the file cannot hold is kept in {side[1]}' if side else ''))
 
 
 # Copy the audio into an M4A, MP3 or OGG file and verify it before publishing.
@@ -8354,7 +8398,8 @@ def run_native_job(job, batch=False):
                 raise RuntimeError('A plain copy cannot replace its source. Save a new file.')
             progress(copy_plain(source, destination, progress,
                                 lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True),
-                                programmes=job.get('programmes'), picture_shape=job.get('pictureShape')))
+                                programmes=job.get('programmes'), picture_shape=job.get('pictureShape'),
+                                data_sidecar=job.get('dataSidecar', True)))
             print('MEEDYA_PROGRESS=1.000', flush=True)
             return
         subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']

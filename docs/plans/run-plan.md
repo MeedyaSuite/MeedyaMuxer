@@ -678,6 +678,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R7.
 - **After:** P30.
 - **Ships alone:** yes.
+- **State (2 December 2026):** built, not reviewed (R7). A transport stream's data tracks (codec type data: teletext, SCTE-35, timed ID3, KLV, other private data) are written to `<name> - data.ts` beside the new file by `keep_data_sidecar` in `copy_plain`, each on its source PID (`-streamid`), and checked by comparing the hash of each track's packets with the original before anything is published; a name already taken stops the job before publishing; the main file is removed again if the sidecar cannot be put in place. Setting: Settings → Remuxing "Keep data a copy cannot hold in a file beside it" (default on; job key `dataSidecar`); off leaves the data out and says so, as the owner's principle in metadata-and-formats E.2 settled (setting, default keep). Tested on a generated recording with a private data track (`tests/test_data_sidecar.py`); Swift type-checked, not launched. Not tested: real teletext, SCTE-35, timed ID3 or KLV tracks (FFmpeg names and handles them differently); picture subtitle tracks (DVB, PGS) are not sidecar data and keep their own routes; data in program streams and M2TS from discs; the sidecar of each programme of a multi-programme file (built, not tested).
 
 **R7: Opus review of P30 to P35.**
 

@@ -369,6 +369,10 @@ A television recording can switch between 4:3 and 16:9 partway through, with no 
 
 A digital television recording carries a programme guide beside the pictures. When a transport stream holds one, the app reads the programme that was on when the recording began and writes its name as the title, its description, its kind (such as News / Current affairs) and its start date and time into the new file, together with the channel name it already wrote. The Run Log lists what was added. A title the file already has is never replaced. If the format cannot hold one of these, the Run Log says so. Texts in the older ISO 6937 character set are read as Latin-1, so a few accented capitals may look wrong.
 
+### Data a copy cannot hold
+
+A television recording may carry data tracks, such as teletext, ad markers and timed ID3 or KLV data, that MKV, MP4 and MOV cannot hold. When you copy such a recording, the app saves those tracks, packet for packet and on the same stream numbers, in a transport stream file beside the new file, named like it and ending in "- data". The app checks the saved packets against the original before it saves anything, and refuses if that name is already taken. In Settings under Remuxing, **Keep data a copy cannot hold in a file beside it** can be switched off; the data is then left out and the Run Log names it.
+
 ### Names and track flags
 
 When copying other file types, the app writes the channel name of a TV recording and each track's flags (such as audio description) into the new file. If something cannot be written in the chosen format, the app names it and asks before saving without it.
