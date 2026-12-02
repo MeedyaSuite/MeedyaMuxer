@@ -2680,7 +2680,8 @@ def refuse_container_only_shapes(sources, movies):
         if not form:
             continue
         result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source), '-map', f'0:{video["index"]}',
-                                 '-c', 'copy', '-frames:v', '1', '-f', form[0], '-'), capture_output=True)
+                                 '-c', 'copy', '-frames:v', '1', *picture_shapes.stream_conversion(video['codec_name']),
+                                 '-f', form[0], '-'), capture_output=True)
         if result.returncode or not result.stdout:
             continue
         probed = subprocess.run((tool('ffprobe'), '-v', 'error', '-f', form[0], '-show_entries', 'stream=sample_aspect_ratio',

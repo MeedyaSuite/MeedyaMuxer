@@ -33,12 +33,19 @@ def ratio(text):
     return value if value > 0 else None
 
 
+def stream_conversion(codec):
+    """The step that turns H.264 or HEVC from an MP4, MOV or MKV into a plain stream. Without it FFmpeg's raw writer
+    guesses from the first packet alone, and a first unit of 256 to 511 bytes (its length then looks like a start
+    code) leaves the stream unconverted and unreadable (R19-A S2)."""
+    return ('-bsf:v', f'{codec}_mp4toannexb') if codec in ('h264', 'hevc') else ()
+
+
 def raw_key_shapes(ffmpeg, codec, ffprobe, path, stream):
     """The (width, height, pixel shape) of each key picture as the video itself states it, in order. FFprobe shows only
     the container's value for every picture of an MKV, MP4 or MOV, so the video is read out as a raw stream first."""
     writer, reader = STREAM_FORMS[codec]
     sender = subprocess.Popen((ffmpeg, '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{stream}', '-c', 'copy',
-                               '-f', writer, '-'), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                               *stream_conversion(codec), '-f', writer, '-'), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
         result = subprocess.run((ffprobe, '-v', 'error', '-f', reader, '-skip_frame', 'nokey', '-show_entries',
                                  'frame=width,height,sample_aspect_ratio', '-of', 'json', '-i', '-'),
@@ -216,8 +223,8 @@ def lift_entry(ffmpeg, ffprobe, source, stream, codec, extension, run, work):
     window = Path(work, 'window.' + reader)
     start = max(Fraction(0), run['start'] - 3)
     cut = subprocess.run((ffmpeg, '-v', 'error', '-y', '-nostdin', '-seek_timestamp', '1', '-ss', f'{float(start):.3f}',
-                          '-t', '8', '-i', str(source), '-map', f'0:{stream}', '-c', 'copy', '-f', writer,
-                          str(window)), capture_output=True, text=True)
+                          '-t', '8', '-i', str(source), '-map', f'0:{stream}', '-c', 'copy',
+                          *stream_conversion(codec), '-f', writer, str(window)), capture_output=True, text=True)
     if cut.returncode or not window.is_file():
         raise RuntimeError('The pictures at a change of shape could not be read: ' + cut.stderr.strip()[-200:])
     listing = subprocess.run((ffprobe, '-v', 'error', '-skip_frame', 'nokey', '-show_entries',
