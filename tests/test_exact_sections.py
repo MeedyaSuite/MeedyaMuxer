@@ -440,10 +440,11 @@ class JoinTests(unittest.TestCase):
         self.exact(text, 3)
         self.check(output, chosen, text)
 
-    def test_transport_streams_are_not_joined(self):
+    def test_other_formats_are_not_joined(self):
+        # Transport streams are joined since P37 (they are copied into a temporary MKV first); an AVI is not.
         base = self.folder / 'ts'
         base.mkdir()
-        source = copy(make(base / '0.mp4', 0), base / '0.ts')
+        source = copy(make(base / '0.mp4', 0), base / '0.avi')
         with self.assertRaisesRegex(AssertionError, 'Choose one or more MKV, MP4, M4V or MOV clips'):
             sections_joined([(source, 13, None)], base / 'joined.mkv')
 
