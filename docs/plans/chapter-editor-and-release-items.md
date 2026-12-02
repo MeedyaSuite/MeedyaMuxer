@@ -330,7 +330,21 @@ Package Q1 does this without changing anything in `/Applications`. It uses the o
     - For a chapter: Start and End (each with **Set from Player**, and typed `h:mm:ss.mmm`, or a frame number when the Joining unit is frames); Enabled; Hidden; UID (read-only, with **New UID**); Segment UID and Segment edition UID (read-only); and the **Names** table (Name, Language) with **+** and **−**.
     - For a set: Default, Hidden, Ordered (read-only), UID, and the set names where MKVToolNix supports them (section 6.6, C0).
   - **Bottom:** the player (section 6.3) and the list of problems (section 6.5).
-- **Add actions:** **Add Before**, **Add After**, **Add at Start**, **Add at End**, **Add Sub-chapter**, **Add Chapter at Player Position** (N), **Add Chapter Set**, **Remove**, **Move Up / Move Down** (between sets), **Import…**, **Export…**, **Save**, **Revert to File**.
+- **Editions and nesting (D-120).** The person can create editions (several chapter lists in one file) and nested chapters (chapters inside chapters), as MKVToolNix's chapter editor does. Ordered, linked and command-carrying sets (D-119) stay read-only.
+- **Right-click menu on the tree** (the actions come from the owner's MKVToolNix chapter editor screenshot, used as design ideas; the wording is ours):
+  - **Add New Edition Before / After**;
+  - **Add New Chapter Before / After**;
+  - **Add New Sub-chapter Inside**;
+  - **Generate Sub-chapters…**: automatic sub-chapters inside the selected chapter at a regular step (for example every 5 minutes) or as a stated number of equal parts, named from a pattern;
+  - **Duplicate Selected Edition or Chapter** (with all its names and sub-chapters; new UIDs);
+  - **Copy to Another File…**: copies the selected edition or chapter into the chapter list of another file open in the editor (the editor can hold several files, one per tab);
+  - **Remove Selected Edition or Chapter**;
+  - **Renumber Sub-chapters…**: enabled only when the selected chapter has sub-chapters; renames them by a pattern such as "Chapter {n}";
+  - **Additional Modifications…** (bulk actions on the selection or the whole list): shift all times by an offset; multiply or stretch times (by a factor, or to fit a new length); set one language on all names; rename by a pattern; sort by start time;
+  - **Expand All** and **Collapse All**.
+  - Items that MP4 and MOV cannot hold are marked in the tree (a small badge: "left out of MP4 and MOV") on every edition after the first, on every nested chapter, on hidden or disabled chapters and on names in other languages (when C0 shows they are not kept), so the person sees the loss before saving, and the loss items in section 6.2 list them.
+- **Other actions** (menu bar and buttons): **Add Chapter at Player Position** (N), **Add at Start**, **Add at End**, **Move Up / Move Down** (editions among editions, chapters among their siblings), **Import…**, **Export…**, **Save**, **Revert to File**.
+- **Edition entry** shows its flags (Default; also Hidden and Ordered, Ordered read-only). **Chapter pane:** Start and End (each with **Set from Player**), Enabled and Hidden, UID, Segment UID and Segment edition UID (read-only), and the **Names** list (name and language, with add and remove).
 - **Undo:** every change goes through the window's `UndoManager`, so Edit → Undo and Redo (⌘Z, ⇧⌘Z) work back to the file's own chapters. After **Save**, the earlier file is in the Trash, which is how the person goes back further.
 - **Sorting:** chapters within one parent are kept in time order automatically. FFmpeg loses chapters stored out of order (#185, #197), so the editor never writes them out of order.
 
@@ -340,8 +354,8 @@ This is the expected table. Work package C0 measures each cell with FFmpeg 9.1 a
 
 | Feature | MKV | WebM | MP4, M4A, MOV | MP3 | OGG, FLAC |
 |---|---|---|---|---|---|
-| Several chapter sets | yes | to measure | main set only | main set only | main set only |
-| Sub-chapters | yes | to measure | top level only | top level only | top level only |
+| Several chapter sets (editions) | yes | to measure | first edition only (D-120) | first edition only | first edition only |
+| Sub-chapters (nested) | yes | to measure | top level of the first edition only (D-120) | top level only | top level only |
 | Own end time (gaps) | yes | yes | no: ends at next start (D-056) | yes (ID3 `CHAP`) | no |
 | First chapter later than 0 | yes | yes | no: moved to 0 (D-090) | to measure | to measure |
 | Names in several languages | yes | yes | one language, unless C0 shows Apple reads one chapter track per language | one | one |
@@ -353,8 +367,8 @@ Everything a target cannot hold is listed as a loss item before the save, with t
 
 | Kind | Name shown | Severity |
 |---|---|---|
-| `chapter-sets` | other chapter sets | affects playback |
-| `chapter-nesting` | sub-chapters | affects playback |
+| `chapter-sets` | other chapter sets (one item for each edition left out, named) | affects playback |
+| `chapter-nesting` | sub-chapters (one item for each chapter whose sub-chapters are left out, with their number) | affects playback |
 | `chapter-languages` | chapter names in other languages | cosmetic |
 | `chapter-hidden` | hidden or disabled chapters | cosmetic |
 | `chapter-ids` | chapter IDs | cosmetic |
@@ -397,7 +411,7 @@ Each item's wording follows `docs/plans/ux-design-217-219.md` section 1.3. A gap
    - the durations of `mdhd` and `tkhd`, and the language;
    - a new Nero `chpl` inside `moov/udta` when there are 255 chapters or fewer; otherwise `chpl` is removed and the Run Log says so.
    - The existing chapter track keeps its track ID, so every `tref/chap` still points to it. A file without chapters gets a new chapter track (the next track ID from `mvhd`) and a `chap` reference from the first enabled video track, or the first sound track for sound-only files, as Apple's page requires.
-   - Languages: per C0's measurement (D-120).
+   - Languages: per C0's measurement (the language decision, numbered after C0; D-120 is the editions decision).
 4. Write the chapter samples as a new small `mdat` box **at the end** of the copy. The index still comes before all media data, so a fast-start file stays fast start.
 5. Write the new index:
    - **Index at the front, and the new index fits in the old index plus the `free` space right after it:** write it over that space in the copy, and fill the rest with a new `free` box (0 bytes or at least 8, never 1 to 7). Nothing else moves. This is the cheap case, and it is why section 3 leaves a reserve.
@@ -442,7 +456,9 @@ Errors block **Save**; warnings do not. Each has a **Fix** button where one is s
 | A chapter shorter than one frame (video) or 1 ms (sound-only) | error | none |
 | Two chapters in the same parent start at the same time | error (FFmpeg loses one) | none |
 | A chapter runs past the next one's start | error for MP4, MOV and M4A outputs (#126); warning for MKV | **End Where the Next Starts** |
-| A sub-chapter outside its parent's times | warning | **Fit Inside Parent** |
+| A sub-chapter that starts or ends outside its parent's times, or whose siblings overlap (D-120) | error (Matroska expects nested chapters inside their parent) | **Fit Inside Parent** |
+| An edition left empty | error | **Remove Edition** |
+| An edition or nested chapter in a file whose output is MP4, M4A or MOV | warning: listed as a loss item and marked in the tree | none |
 | A chapter with no name | error | **Name It "Chapter NN"** |
 | Two names in the same language on one chapter | error | none |
 | A language not in the app's list | error | the language picker offers only valid codes |
@@ -455,7 +471,8 @@ Errors block **Save**; warnings do not. Each has a **Fix** button where one is s
 
 - **Languages:** each name has an IETF BCP 47 tag (`ChapLanguageIETF`) chosen from the app's own list (`src/language-names.txt`). The ISO 639-2 code (`ChapLanguage`) is written beside it where one exists. This matches what `chapter_text_values` checks today.
 - **UIDs:** new chapters and sets get random non-zero 64-bit UIDs that do not clash with any other in the file. Existing UIDs are kept.
-- **Sub-chapters:** fully supported in MKV, at any depth. There is a limit of 8 levels in the interface; the reason is shown, not hidden.
+- **Editions and sub-chapters (D-120):** fully supported in MKV, at any depth (the interface limit is 8 levels; the reason is shown, not hidden). Several editions are written as several `EditionEntry` elements, with exactly one marked default, and nested chapters as nested `ChapterAtom` elements, all in the Matroska chapter XML that `mkvpropedit --chapters` replaces in place on the staged copy (section 6.4). For a new Remuxing output, the same XML goes to `mkvmerge --chapters` or to `mkvpropedit` after the mux. Unique `ChapterUID` and `EditionUID` values are kept or made, and times inside a parent are checked before saving (section 6.5).
+- **MP4, M4A and MOV (D-120):** only the first edition and only its top-level chapters are written. Each other edition and each group of nested chapters left out is a loss item shown before the save (section 6.2). Nothing is written in a changed form.
 - **Ordered sets, segment links and chapter commands (`ChapProcess`):** shown, kept byte for byte, and the set is read-only with this message: "This chapter set plays parts of the file, or of other files, in a set order. The editor keeps it exactly as it is, but cannot change it yet." The other sets in the file stay editable. This follows D-013 and D-058, and an issue tracks full support.
 - **Set names (`EditionDisplay`):** shown and edited only if C0 shows that `mkvpropedit` 104.0 writes them back intact. Otherwise they are kept unchanged and are read-only.
 
@@ -512,7 +529,8 @@ Also update:
 - **Import and export:**
   - each format, including a byte-order mark, CRLF line endings, a CUE with 75ths of a second, bad input refused, and fuzzing.
 - **MKV save:**
-  - add before, after, at the start and at the end; edit a time; add a second language; add a sub-chapter; add a set; delete all chapters;
+  - add before, after, at the start and at the end; edit a time; add a second language; add a sub-chapter; add an edition; duplicate an edition and a chapter; generate sub-chapters; renumber sub-chapters; shift and stretch times; delete all chapters;
+  - editions and nested chapters round-trip exactly (`mkvextract chapters` equals the intended XML), exactly one edition is default, nested times are inside their parent, and a sub-chapter outside its parent blocks the save;
   - the file's packets are unchanged, the chapters equal the intended ones, and tags and attachments are unchanged;
   - the original is in a test "Trash" folder (the existing test double);
   - an ordered set stays byte-identical while another set is edited.
@@ -528,6 +546,7 @@ Also update:
   - a fragmented file refused;
   - a simulated full disk refused before writing;
   - Stop during the save leaves the original untouched and no staged folder behind.
+- **MP4/MOV first-edition rule (D-120):** a file with two editions and nested chapters saved to MP4 and MOV holds only the first edition's top-level chapters; one `chapter-sets` item for each omitted edition and one `chapter-nesting` item for each parent whose sub-chapters are omitted are listed; nothing nested or extra is written (read back with FFprobe).
 - **Into outputs:**
   - an edited list into each output format;
   - loss items exactly as in section 6.2;
@@ -573,15 +592,15 @@ These packages come **after** the queue already in HANDOFF "Next": the R9 re-che
 | F3 | Guide, README (drop `qt-faststart` from the dependencies), D-116, PROJECT_PLAN section | Haiku medium | docs | F2 | no |
 | K1 | FDK build flow in the worker: `--setup-fdk`, `--remove-fdk`, the pinned sources, build record, `fdk_ffmpeg()` search order | Sonnet medium | `src/remux_helper.py`, `src/build_fdk_ffmpeg.zsh`, `third_party/fdk-build/SOURCES`, tests (mocked downloads; one real build gated by `MEEDYA_FDK_BUILD_TEST=1`) | owner Q2 | yes (downloads and runs code) |
 | K2 | Settings → Audio: status, Set Up, Rebuild and Remove; Set Up Tools entry; guide; README FDK section; D-117 | Sonnet medium, then Haiku for docs | Swift, docs | K1 | with K1 |
-| C0 | Measurements: the format table in 6.2; several chapter-track languages in MP4/MOV read by AVFoundation (`availableChapterLocales`, `chapterMetadataGroups(bestMatchingPreferredLanguages:)`) and FFprobe; `mkvpropedit` chapter replace (bytes moved, file growth) on FFmpeg-made and mkvmerge-made files; `EditionDisplay` round trip | Sonnet medium to measure with throwaway scripts in the scratch folder; Opus high to decide | this plan (facts appended), D-119, D-120 | none | the decision is Opus's |
-| C1 | `src/chapters.py`: model, read from each format, XML in and out, checks, UIDs, frame to exact time; worker commands `--read-chapters` and `--check-chapters` (JSON) | Sonnet medium | `src/chapters.py`, `src/remux_helper.py`, tests | C0 | with C3 |
+| C0 | Measurements: the format table in 6.2; several chapter-track languages in MP4/MOV read by AVFoundation (`availableChapterLocales`, `chapterMetadataGroups(bestMatchingPreferredLanguages:)`) and FFprobe; `mkvpropedit` chapter replace (bytes moved, file growth) on FFmpeg-made and mkvmerge-made files; `EditionDisplay` round trip | Sonnet medium to measure with throwaway scripts in the scratch folder; Opus high to decide | this plan (facts appended), the language decision | none | the decision is Opus's |
+| C1 | `src/chapters.py`: model (editions with flags and UIDs, nested chapters to any depth, names in several languages; D-120), read from each format, XML in and out, checks, UIDs, frame to exact time; worker commands `--read-chapters` and `--check-chapters` (JSON) | Sonnet medium | `src/chapters.py`, `src/remux_helper.py`, tests | C0 | with C3 |
 | C2 | Import and export parsers, plus fuzzing | Sonnet medium | `src/chapters.py`, `tests/test_fuzz_parsers.py`, tests | C1 | with C3 |
-| C3 | MKV/WebM save without a remux (`--save-chapters`) | Sonnet medium | `src/remux_helper.py`, tests | C1 | **yes** (replaces files) |
-| C4 | MP4/MOV/M4A save without a remux, as in 6.4 | Sonnet medium | `src/mp4_edits.py`, `src/remux_helper.py`, tests | C1, F1, C0 (D-120) | **yes, on its own** (writes indexes) |
-| C5 | MP3/OGG/FLAC save (full rewrite); chapters into new outputs; the new loss kinds | Sonnet medium | `src/remux_helper.py`, `src/loss_items.py`, tests | C3, C4 | yes |
-| C6 | Swift editor window, tree, details, names table, checks list, Undo, Import/Export, Metadata and Remuxing entry points | Sonnet medium | new `src/ChapterEditor.swift`, `src/MacRemuxHelperApp.swift`, `BuildApp.command` (add the file to the `swiftc` lines) | C1–C5 contracts | yes |
+| C3 | MKV/WebM save without a remux (`--save-chapters`), writing editions and nested chapters as Matroska XML through `mkvpropedit` (D-120) | Sonnet medium | `src/remux_helper.py`, tests | C1 | **yes** (replaces files) |
+| C4 | MP4/MOV/M4A save without a remux, as in 6.4: first edition, top level only (D-120) | Sonnet medium | `src/mp4_edits.py`, `src/remux_helper.py`, tests | C1, F1, C0 (language decision) | **yes, on its own** (writes indexes) |
+| C5 | MP3/OGG/FLAC save (full rewrite); chapters into new outputs; the new loss kinds, with one item for each edition and each nested group left out of MP4, M4A and MOV (D-120) | Sonnet medium | `src/remux_helper.py`, `src/loss_items.py`, tests | C3, C4 | yes |
+| C6 | Swift editor window, tree with the right-click menu of section 6.1 (add edition, add sub-chapter, generate, duplicate, copy to another file, renumber, bulk modifications, expand and collapse), loss badges, details, names table, checks list, Undo, Import/Export, Metadata and Remuxing entry points | Sonnet medium | new `src/ChapterEditor.swift`, `src/MacRemuxHelperApp.swift`, `BuildApp.command` (add the file to the `swiftc` lines) | C1–C5 contracts | yes |
 | C7 | `ChapterPlayerView` (reuses `TrimModel`/`ClipTimeline`), `SoundTimeline` for sound-only files, slider marks, keys | Sonnet medium | `src/ChapterEditor.swift` (or `src/ChapterPlayer.swift`), not `TrimPlayer.swift` beyond making `TrimModel` members it needs non-private | C6 | with C6 |
-| C8 | Guide topic, Settings and shortcut lines, README, PROJECT_PLAN section, D-119 and D-120 files, issue comments | Haiku medium | docs | C7 | no |
+| C8 | Guide topic, Settings and shortcut lines, README, PROJECT_PLAN section, the language decision file, issue comments | Haiku medium | docs | C7 | no |
 | R-final | Whole-feature review of F, K and C together, plus the release-step checks in section 8 | Opus high | read-only | all | is the review |
 | P42 | Release candidate v0.21.0 (next build number), by run-plan section 7 | Sonnet medium | `BuildApp.command` | R-final clean | Opus checks the record |
 
@@ -612,7 +631,7 @@ These packages come **after** the queue already in HANDOFF "Next": the R9 re-che
   - no `sudo` and no writes outside Homebrew and the app's folder (asserted with a mocked `subprocess`).
 - **C0:**
   - each table cell in 6.2 is measured, or marked "not measurable here" with the reason;
-  - D-120 says yes or no to several languages in MP4/MOV, from the AVFoundation result.
+  - A new decision (next free number after D-120) says yes or no to several languages in MP4/MOV, from the AVFoundation result.
 - **C3 and C4:** every test in 6.10 for their format. The original file's bytes are unchanged until the final rename, checked by hashing it before and after a run stopped at each stage.
 - **C6 and C7:**
   - Swift type-check and a normal `./BuildApp.command` build;
@@ -658,8 +677,8 @@ Make these when the lead files the issues. HANDOFF is overwritten, so these are 
 - D-116 (F3);
 - D-117 (K2, after Q2);
 - D-118 (Q1, after the owner's answer);
-- D-119 (C0: the chapter editor's scope, read-only playlist sets, hidden chapters left out of plain lists, edits through a staged copy);
-- D-120 (C0: several languages in MP4/MOV or not).
+- D-119 (recorded 2 December 2026: the chapter editor's scope, read-only playlist sets, edits through a staged copy);
+- D-120 (recorded 2 December 2026: editions and nested chapters are creatable; MP4 and MOV keep only the first edition's top-level chapters, each loss listed). The question of several chapter languages in MP4 and MOV, once planned as D-120, will take the next free number after C0 measures it.
 - Each gets a README row, and `MINIMUM_ROWS` is raised.
 
 ---
