@@ -24,5 +24,14 @@ class FailedReadsFailClosed(unittest.TestCase):
             self.assertFalse(worker.has_mov_text(Path('clip.mp4')))
 
 
+class ToolErrorsKeepTheToolsOwnText(unittest.TestCase):
+    def test_a_failed_ffmpeg_shows_its_own_message_not_a_guess_about_subtitles(self):  # item 5
+        error = worker.command_failure('/x/ffmpeg', 183, 'Invalid data found when processing input\n')
+        text = str(error)
+        self.assertIn('exited with status 183', text)
+        self.assertIn('Invalid data found when processing input', text)
+        self.assertNotIn('subtitle', text.lower())
+
+
 if __name__ == '__main__':
     unittest.main()
