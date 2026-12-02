@@ -13361,8 +13361,11 @@ def has_mov_text(source):
     try:
         found = run(tool('ffprobe'), '-v', 'error', '-select_streams', 's', '-show_entries', 'stream=codec_name',
                     '-of', 'csv=p=0', str(source))
-    except (OSError, RuntimeError):
-        return False
+    except (OSError, RuntimeError) as error:
+        # A failed read is never taken as "no text subtitles": the join would then drop their styling unsaid (#195).
+        LOG.warning('Subtitle tracks could not be listed for %s', source, exc_info=True)
+        raise ValueError(f'The subtitle tracks of {source.name} could not be read, so it cannot be checked for text '
+                         'subtitles that a join would change. Nothing was joined.') from error
     return 'mov_text' in found.split()
 
 
