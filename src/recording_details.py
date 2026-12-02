@@ -255,7 +255,12 @@ def _created(header):
 # QuickTime may record a Macintosh language number where MP4 records three letters.
 MAC_LANGUAGES = {0: 'eng', 1: 'fra', 2: 'deu', 3: 'ita', 4: 'nld', 5: 'swe', 6: 'spa', 7: 'dan', 8: 'por', 9: 'nor',
                  11: 'jpn', 12: 'ara', 19: 'zho', 23: 'kor', 32: 'rus', 0x7FFF: 'und'}
-SAME_LANGUAGE = {'fre': 'fra', 'ger': 'deu', 'dut': 'nld', 'chi': 'zho'}
+# ISO 639-2 gives 20 languages two three-letter codes: the bibliographic one (what mkvmerge and Matroska write) and
+# the terminologic one (what FFmpeg and MP4 write). This is the one list of them; remux_helper derives from it.
+SAME_LANGUAGE = dict(zip(
+    'alb arm baq bur chi cze dut fre geo ger gre ice mac mao may per rum slo tib wel'.split(),
+    'sqi hye eus mya zho ces nld fra kat deu ell isl mkd mri msa fas ron slk bod cym'.split(),
+))
 
 
 def _language(packed):

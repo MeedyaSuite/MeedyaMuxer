@@ -10262,7 +10262,7 @@ def join_track_signature(track):
     item = dovi_side_data(track) if signature['codec_type'] == 'video' else None
     signature['dolby_vision'] = (None if item is None else
                                  (item.get('dv_profile'), item.get('dv_level'), item.get('dv_bl_signal_compatibility_id')))
-    # FFmpeg writes 'fra' where mkvmerge writes 'fre' (and ger/deu, dut/nld, chi/zho): the same language (R9).
+    # FFmpeg writes 'fra' where mkvmerge writes 'fre' (and 19 more pairs of ISO 639-2 codes): the same language (R9).
     language = user_tags(track).get('language', 'und')
     signature['language'] = recording_details.SAME_LANGUAGE.get(language, language)
     signature['roles'] = tuple(role for role in
@@ -15374,10 +15374,7 @@ def track_editor_state(path, movie, tracks):
 
 
 # Matroska can report the ISO 639-2 bibliographic spelling for a legacy field.
-ISO_639_TERMINOLOGIC = dict(zip(
-    'alb arm baq bur chi cze dut fre geo ger gre ice mac mao may per rum slo tib wel'.split(),
-    'sqi hye eus mya zho ces nld fra kat deu ell isl mkd mri msa fas ron slk bod cym'.split(),
-))
+ISO_639_TERMINOLOGIC = dict(recording_details.SAME_LANGUAGE)
 
 
 # Validate a language tag and derive the ISO code needed for native headers.
