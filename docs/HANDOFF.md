@@ -2,7 +2,7 @@
 
 Current state only, overwritten each time. Written for any model or tool
 picking the project up cold: read [plans/resume-guide.md](plans/resume-guide.md)
-next. Last refreshed 3 December 2026 (after the R9 fixes).
+next. Last refreshed 3 December 2026 (after the R9 re-check fixes).
 
 - **Branch:** `feature/audio-formats`, worktree `../MacRemuxHelper-apac`,
   pushed; HEAD is the newest commit of `git log`. `main` is at `5327eff` and
@@ -23,10 +23,13 @@ next. Last refreshed 3 December 2026 (after the R9 fixes).
   match; FLAC from MKVToolNix joins; unstated MKV colour saves as MP4;
   keeps-all runs each format's refusals; run token for the stopped-job line;
   clearer refusals. Tests: `tests/test_review_r9a.py`.
-- **Tests:** part A, full suite 1161 tests OK at `1b85977`. After part B the
-  full suite is run once more (result in the final report). Swift is only
+- **R9 re-check fixes (#224):** all 20 two-code languages (`9dc0891`); no MKV
+  offered for clips of two shapes (`ac3312f`); U+2028/2029/0085 escaped and
+  failure text cleaned (`d43ac63`). Tests: `tests/test_review_r9c.py`.
+- **Tests:** part A, full suite 1161 tests OK at `1b85977`. After the re-check
+  fixes the full suite is run once (result in the final report). Swift is only
   type-checked; no app launch, no playback.
-- **Next:** (1) Opus review of the R9 fixes. (2) Opus review of R19-A and
+- **Next:** (1) Opus review of the R9 re-check fixes. (2) Opus review of R19-A and
   B6 to B8. (3) Left of #215 and Auro-3D (#153, #216). (4) P3-B, P3-A, P1-B,
   P3-C of the design. (5) Build 66 with notarisation (P41). No tag, upload,
   PR or merge without the owner.
