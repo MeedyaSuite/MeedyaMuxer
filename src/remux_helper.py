@@ -2486,7 +2486,10 @@ def shape_only_differences(movies):
             # another size go to the ordinary join, which refuses or joins them as before.
             if (first['width'], first['height']) != (then['width'], then['height']):
                 return None
-            found = True
+            # Setup data that differs while the shape is the same (for example different HDR10 or encoder messages
+            # inside it) is not a change of picture shape (#204): the ordinary join decides what to do with it.
+            if any(first[key] != then[key] for key in SHAPE_FIELDS if key != 'extradata_hash'):
+                found = True
     # A turned picture (a portrait phone clip) keeps its turn in the container, which this route does not carry.
     if found and any(item.get('rotation') for movie in movies for track in movie['streams']
                      for item in track.get('side_data_list', ())):
@@ -11443,8 +11446,11 @@ def align_join_tracks(source, movie, baseline, quiet=False):
         if not matches:
             closest = min(signatures, key=lambda actual: sum(
                 actual[field] != value for field, value in expected.items()))
-            differences = ', '.join(f'{field.replace("_", " ")} ({value} → {closest[field]})'
-                                    for field, value in expected.items() if closest[field] != value)
+            differences = ', '.join(
+                'setup data (the codec\'s own settings at the start of the track, which can carry HDR10 or encoder '
+                'messages) differs, though the picture size and shape are the same' if field == 'extradata_hash'
+                else f'{field.replace("_", " ")} ({value} → {closest[field]})'
+                for field, value in expected.items() if closest[field] != value)
             raise ValueError(f'{source.name} has no match for track {slot} of the first clip: {differences}.')
         if len(matches) != 1:
             raise ValueError(f'{source.name} has multiple matches for track {slot}. '
@@ -13543,6 +13549,19 @@ def forecast_starts(job, sources, movies, trims):
     return result
 
 
+# MP4, as this app writes it, cannot hold MP2 sound: FFmpeg's MP4 writer stores it as plain MPEG audio, so the finished
+# file's track would be a different codec from the clip's, and the join would stop at its last check (#203). Said at
+# the start instead, with what to choose. Sound that is being converted is not the MP2 that was read, so it is left to
+# the conversion's own checks.
+def refuse_sound_mp4_cannot_hold(sources, movies, extension, job):
+    if extension != '.mp4' or job.get('convertAudioTo') is not None:
+        return
+    for source, movie in zip(sources, movies):
+        if any(track.get('codec_type') == 'audio' and track.get('codec_name') == 'mp2' for track in movie['streams']):
+            raise ValueError(f'{source.name} has MP2 sound, which MP4 cannot keep as it is. Choose MKV or MOV, which '
+                             'hold it unchanged, or convert the sound. Nothing was joined.')
+
+
 # Report whether the clips can be joined as they are, without writing any media.
 def run_join_check(job):
     log_path, handler = start_run_log()
@@ -13558,6 +13577,7 @@ def run_join_check(job):
                                          Path(job['destination']).suffix.lower() if job.get('destination') else None)
         trims = join_job_trims(job, len(sources))
         movies = read_join_inputs(sources)
+        refuse_sound_mp4_cannot_hold(sources, movies, Path(job.get('destination') or 'x.mkv').suffix.lower(), job)
         if shape_only_differences(movies):
             if Path(job.get('destination') or 'x.mkv').suffix.lower() not in QUICKTIME_EXTENSIONS:
                 raise ValueError('MKV can declare only one picture shape, so these clips, which differ in picture shape, cannot be joined into it without showing one of them in the wrong shape. Choose MP4 or MOV, which keep each shape.')
@@ -13947,6 +13967,7 @@ def run_join_job(job, nested=False):
         if note := trimmed_detail_note(sources[0], trims[0][0]):
             LOG.info(note)
         movies = read_join_inputs(sources)
+        refuse_sound_mp4_cannot_hold(sources, movies, extension, job)
         if shape_only_differences(movies):
             if extension not in QUICKTIME_EXTENSIONS:
                 raise ValueError('MKV can declare only one picture shape, so these clips, which differ in picture shape, cannot be joined into it without showing one of them in the wrong shape. Choose MP4 or MOV, which keep each shape.')
