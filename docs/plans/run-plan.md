@@ -743,7 +743,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **After:** R8.
 - **Ships alone:** yes.
 
-**P40: security and code-validity scans, with fixes until clean.** Section 5. Opus triages the findings, Sonnet fixes them, and only the fixed checks are re-run, for at most three rounds.
+**P40: security and code-validity scans, with fixes until clean.** Section 5. Opus triages the findings, Sonnet fixes them, and only the fixed checks are re-run, for at most three rounds. **Done 2 December 2026, not reviewed:** three real findings fixed (XML entities `5d8a7c2`, asserts that carried work `a2f475f`, catalog redirects `6c95902`), the rest triaged as false positive or style (#184). Report: [security-scan-report.md](security-scan-report.md).
 
 **R9: final Opus review** of the whole run (`2d8c902..HEAD`), with the full tests and a normal build. It looks at joins end to end, everything that writes or replaces files on disk, and every subprocess call that takes a user's path.
 

@@ -4,6 +4,8 @@ The [project outline](PROJECT_OUTLINE.md) defines the scope and acceptance crite
 
 For each package, use a capable lower-cost model at medium effort to gather facts and implement. Use the strongest tier at high effort for design and independent review. Keep one active planning agent at a time. Run the checks for real before reporting that a workflow passed.
 
+P40 (security and code-validity scans) is done and not yet reviewed: see [the scan report](plans/security-scan-report.md).
+
 ## Next acceptance pass
 
 1. Confirm the branch and source baseline against the [handoff](HANDOFF.md). Gather facts and prepare fixtures at medium effort with a lower-cost model. Use a strong model at high effort for design and independent review, and a lower-cost implementation tier at medium effort. Keep verification tied to the tested build and tool versions.
