@@ -143,3 +143,4 @@ machine-detectable:
 | [D-098](098-only-a-missing-profile-message-means-notarisation-is-not-configured.md) | 2026-12-02 | Only notarytool's "no Keychain item for profile" message means notarisation is not configured; any other failure stops the release build | in force |
 | [D-099](099-mp2-sound-is-refused-for-mp4-joins-at-the-start.md) | 2026-12-02 | A join that would put MP2 sound into MP4 is refused at the start, with the reason | in force |
 | [D-100](100-clips-that-differ-only-in-setup-data-are-not-a-picture-shape-change.md) | 2026-12-02 | Clips that differ only in their setup data are not a change of picture shape, and are refused with that reason | in force |
+| [D-101](101-joins-across-picture-shapes-use-the-ordinary-join-with-one-description-per-section.md) | 2026-12-02 | Joins across picture shapes use the ordinary join, with one sample description for each section whose shape differs | in force |

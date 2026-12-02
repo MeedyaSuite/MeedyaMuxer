@@ -2522,10 +2522,6 @@ def refuse_shape_join_for(extension):
         raise ValueError('MKV can declare only one picture shape, so these clips, which differ in picture shape, cannot be joined into it without showing one of them in the wrong shape. Choose MP4 or MOV, which keep each shape.')
 
 
-def refuse_unmeasured_shape_join(sources, movies):
-    return
-
-
 # Whether the clips differ only in picture shape (some video fields) and in nothing else a join compares. Returns
 # True when they do, or None when they differ in anything else or not at all.
 def shape_only_differences(movies):
@@ -13687,7 +13683,6 @@ def run_join_check(job):
         check_join_hdr(sources, movies)
         if shape_only_differences(movies):
             refuse_shape_join_for(Path(job.get('destination') or 'x.mkv').suffix.lower())
-            refuse_unmeasured_shape_join(sources, movies)
             set_shape_join(True)
         # Said now for a clip that is used from its start; one with a later start is checked by the join itself.
         for position, (source, movie, (start, _)) in enumerate(zip(sources, movies, trims)):
@@ -14100,7 +14095,6 @@ def run_join_job(job, nested=False):
             # The clips differ only in picture shape: MP4 and MOV keep each shape as its own description (D-087,
             # D-101), and the join is the ordinary one in every other way.
             refuse_shape_join_for(extension)
-            refuse_unmeasured_shape_join(sources, movies)
             set_shape_join(True)
             progress(SHAPE_JOIN_INFORMATION)
         if extension in QUICKTIME_EXTENSIONS:

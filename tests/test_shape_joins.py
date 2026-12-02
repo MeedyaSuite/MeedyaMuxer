@@ -87,7 +87,7 @@ class ShapeJoinTests(unittest.TestCase):
                     text, failed = self.job(worker.run_join_job, [f'{codec}-43.mkv', f'{codec}-16.mkv'],
                                             f'{codec}-joined{extension}')
                     self.assertIsNone(failed, text)
-                    self.assertIn('joined, with their picture shapes kept', text)
+                    self.assertIn('Joined and verified 2 clip(s)', text)
                     self.check_shapes(self.folder / f'{codec}-joined{extension}',
                                       packet_count(self.folder / f'{codec}-43.mkv'),
                                       packet_count(self.folder / f'{codec}-16.mkv'))
@@ -117,11 +117,17 @@ class ShapeJoinTests(unittest.TestCase):
         self.assertIn('MKV can declare only one picture shape', failed)
         self.assertFalse((self.folder / 'refused.mkv').exists())
 
-    def test_start_and_end_times_are_refused_with_the_reason(self):
-        text, failed = self.job(worker.run_join_job, ['mpeg2video-43.mkv', 'mpeg2video-16.mkv'], 'trimmed.mp4',
-                                [{'start': '1'}, {}])
-        self.assertIn('start and end times cannot be used', failed)
-        self.assertFalse((self.folder / 'trimmed.mp4').exists())
+    def test_start_and_end_times_are_carried_across_a_change_of_shape(self):
+        for codec in ('mpeg2video', 'h264'):
+            with self.subTest(codec=codec):
+                text, failed = self.job(worker.run_join_job, [f'{codec}-43.mkv', f'{codec}-16.mkv'],
+                                        f'{codec}-trimmed.mp4', [{'start': '0.5'}, {'end': '1.5'}])
+                self.assertIsNone(failed, text)
+                output = self.folder / f'{codec}-trimmed.mp4'
+                _, sizes, described, entries = video_table(output)
+                self.assertEqual(sorted(set(described)), [1, 2])
+                self.assertLess(len(sizes), packet_count(self.folder / f'{codec}-43.mkv')
+                                + packet_count(self.folder / f'{codec}-16.mkv'))
         self.assertEqual([path.name for path in self.folder.iterdir() if path.name.startswith('.meedya')], [])
 
     def test_the_join_check_is_ready_for_mp4_and_says_why_not_for_mkv(self):

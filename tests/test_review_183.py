@@ -51,7 +51,9 @@ class ReviewTests(unittest.TestCase):
                 failed = str(report.call_args.args[1])
         return out.getvalue(), failed
 
-    def test_s1_sound_a_transport_stream_cannot_hold_is_refused_not_dropped(self):
+    def test_s1_sound_the_old_route_could_not_hold_is_joined_or_refused_in_plain_words(self):
+        # B6: the ordinary join carries PCM across a change of shape; ALAC and FLAC are refused by its own sound
+        # rules, with a reason that does not mention a transport stream, and nothing is saved.
         for label, extension, audio in (('pcm', '.mov', ('-c:a', 'pcm_s16le')), ('alac', '.mov', ('-c:a', 'alac')),
                                         ('flac', '.mkv', ('-c:a', 'flac'))):
             first = clip(self.folder / f's1-{label}-43{extension}', '16/15', audio)
@@ -60,8 +62,15 @@ class ReviewTests(unittest.TestCase):
                 with self.subTest(sound=label, output=output):
                     name = f's1-{label}{output}'
                     text, failed = self.job([first, second], name)
-                    self.assertTrue(failed and 'transport stream' in failed, (failed, text))
-                    self.assertFalse((self.folder / name).exists())
+                    if label == 'pcm':
+                        self.assertIsNone(failed, text)
+                        codecs = [s['codec_name'] for s in json.loads(subprocess.run(
+                            ['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name', '-of', 'json',
+                             str(self.folder / name)], capture_output=True, text=True).stdout)['streams']]
+                        self.assertEqual(codecs, ['h264', 'pcm_s16le'])
+                    else:
+                        self.assertTrue(failed and 'transport stream' not in failed, (failed, text))
+                        self.assertFalse((self.folder / name).exists())
         self.assertEqual([p.name for p in self.folder.iterdir() if p.name.startswith('.meedya')], [])
 
     def test_s1_sound_a_transport_stream_holds_still_joins(self):
@@ -96,14 +105,16 @@ class ReviewTests(unittest.TestCase):
         first, second = (clip(self.folder / f's2-same-{n}.mp4', sar) for n, sar in ((43, '16/15'), (169, '64/45')))
         self.assertTrue(worker.shape_only_differences(worker.read_join_inputs([first, second])))
 
-    def test_s2_recording_details_lost_across_shapes_need_approval(self):
-        details = ('-metadata', 'title=Holiday', '-metadata', 'creation_time=2026-05-06T10:00:00Z',
-                   '-metadata', 'location=+51.5000-000.1200/', '-movflags', 'use_metadata_tags')
+    def test_s2_details_of_a_later_clip_that_differ_need_approval_across_shapes(self):
+        # The ordinary join keeps the first clip's recording details; a later clip's different ones are lost, so the
+        # join asks first (as it does for clips of one shape).
         clips = []
-        for sar, number in (('16/15', 43), ('64/45', 169)):
+        for sar, number, title in (('16/15', 43, 'Holiday'), ('64/45', 169, 'Garden')):
             plain = clip(self.folder / f's2d-{number}-plain.mov', sar)
             path = self.folder / f's2d-{number}.mov'
-            ffmpeg('-i', plain, '-c', 'copy', *details, '-fflags', '+bitexact', path)
+            ffmpeg('-i', plain, '-c', 'copy', '-metadata', f'title={title}',
+                   '-metadata', 'creation_time=2026-05-06T10:00:00Z', '-movflags', 'use_metadata_tags',
+                   '-fflags', '+bitexact', path)
             clips.append(path)
         text, failed = self.job(clips, 's2d-refused.mov')
         self.assertTrue(failed and 'recording details would not be kept' in failed, (failed, text))
