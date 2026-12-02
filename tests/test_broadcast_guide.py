@@ -142,5 +142,43 @@ class RecordingTests(unittest.TestCase):
         self.assertNotIn('service_name', added)
 
 
+@unittest.skipUnless(FFMPEG, 'FFmpeg is not installed')
+class OtherTablesAndSeveralChannelsTests(unittest.TestCase):
+    """#195 item 14: tables for other transport streams, and a service table that lists several channels."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.holder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.holder.name)
+        fixtures.make_recording(cls.folder / 'plain.ts', seconds=2)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.holder.cleanup()
+
+    def tags(self, path):
+        data = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format_tags', '-of', 'json',
+                                          str(path)], capture_output=True, text=True).stdout)
+        return {key.lower(): value for key, value in data['format'].get('tags', {}).items()}
+
+    def test_event_tables_for_other_streams_and_their_service_table_are_read(self):
+        for table in (0x4F, 0x60, 0x6F):
+            with self.subTest(table=table):
+                name = f'other-{table}.ts'
+                fixtures.add_guide(self.folder / 'plain.ts', self.folder / name, service=7, events=[event()], table=table,
+                                   services=dict(service=7, provider='Other Provider', name='Other Channel', table=0x46))
+                found = guide.read_file(self.folder / name, 7)
+                self.assertEqual(found['title'], 'The Evening News')
+                self.assertEqual(found['service_name'], 'Other Channel')
+
+    def test_a_one_programme_recording_whose_service_table_lists_several_channels_gets_its_guide(self):
+        fixtures.add_guide(self.folder / 'plain.ts', self.folder / 'several.ts', events=[event()],
+                           services=dict(service=1, provider='P', name='First', others=((2, 'P', 'Second'),)))
+        self.assertEqual(guide.read_file(self.folder / 'several.ts'), {})
+        out = Path(tempfile.mkdtemp(dir=self.folder)) / 'result.mkv'
+        worker.copy_plain(self.folder / 'several.ts', out, lambda line: None)
+        self.assertEqual(self.tags(out).get('title'), 'The Evening News')
+
+
 if __name__ == '__main__':
     unittest.main()

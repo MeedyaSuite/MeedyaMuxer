@@ -2013,6 +2013,15 @@ def usable_programmes(path, movie):
                                                          for index in item['streams'])]
 
 
+# The programme number of a transport stream that holds exactly one programme with tracks, else None.
+def only_programme_number(path, movie):
+    try:
+        listing = usable_programmes(path, movie)
+    except (OSError, RuntimeError, ValueError, KeyError):
+        return None
+    return listing[0]['number'] if len(listing) == 1 and isinstance(listing[0]['number'], int) else None
+
+
 # Every programme of a file that holds several, each into its own file (E.1 step 9, F19). The first one chosen is
 # written to the destination itself, the others beside it as "name - programme name". Every file is made and checked
 # in a staging folder first and put in place at the end, so a failure leaves none of them (#178 S1).
@@ -2664,7 +2673,10 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         programme_tags = recording_details.program_tags(tag_source) if only is None else only['tags']
         guide = {}
         if tolerant:
-            guide = recording_details.guide_tags(tag_source, programme_tags, None if only is None else only['number'])
+            # A recording of one programme names it, so that a service table listing several channels still gives its
+            # guide (#195).
+            number = only['number'] if only is not None else only_programme_number(tag_source, before)
+            guide = recording_details.guide_tags(tag_source, programme_tags, number)
             if guide:
                 report('Added from the broadcast guide: ' + ', '.join(guide) + '.')
         command = recording_details.with_program_tags(

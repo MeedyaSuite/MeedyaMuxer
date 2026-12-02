@@ -369,11 +369,14 @@ def eit_section(service, events, table=0x4E, number=0):
     return section(table, body)
 
 
-def sdt_section(service, provider, name):
-    inner = descriptor(0x48, bytes([1, len(provider)]) + provider.encode() + bytes([len(name)]) + name.encode())
-    body = (bytes([0, 1, 0xC1, 0, 0, 0, 1, 0xFF]) + bytes([service >> 8, service & 255, 0xFC])
-            + bytes([0x80 | len(inner) >> 8, len(inner) & 255]) + inner)
-    return section(0x42, body)
+def sdt_section(service, provider, name, table=0x42, others=()):
+    """A service description table. table 0x46 is the one for other transport streams. others is more services as
+    (id, provider, name), so that one table can list several channels."""
+    body = bytes([0, 1, 0xC1, 0, 0, 0, 1, 0xFF])
+    for number, who, what in ((service, provider, name), *others):
+        inner = descriptor(0x48, bytes([1, len(who)]) + who.encode() + bytes([len(what)]) + what.encode())
+        body += bytes([number >> 8, number & 255, 0xFC]) + bytes([0x80 | len(inner) >> 8, len(inner) & 255]) + inner
+    return section(table, body)
 
 
 def tdt_section(when):
@@ -399,11 +402,15 @@ def packets_of(pid, data, counter=0):
     return out
 
 
-def add_guide(source, path, service=1, when=None, events=None):
-    """The recording with an event table and a clock put in front of it. `events` as eit_section takes them."""
+def add_guide(source, path, service=1, when=None, events=None, table=0x4E, services=None):
+    """The recording with an event table and a clock put in front of it. `events` as eit_section takes them. table
+    0x4F or 0x60 to 0x6F makes the event table for other transport streams. `services` is a service description
+    table to put in front too: a dictionary of the keyword arguments of sdt_section."""
     from datetime import datetime, timezone
     when = when or datetime(2026, 5, 6, 20, 30, 0, tzinfo=timezone.utc)
-    sections = [(0x12, eit_section(service, events)), (0x14, tdt_section(when)), (0x14, tot_section(when))]
+    sections = [(0x12, eit_section(service, events, table)), (0x14, tdt_section(when)), (0x14, tot_section(when))]
+    if services:
+        sections.insert(0, (0x11, sdt_section(**services)))
     packets, counters = [], {}
     for pid, data in sections:
         made = packets_of(pid, data, counters.get(pid, 0))
