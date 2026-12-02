@@ -177,6 +177,22 @@ class ReviewTests(unittest.TestCase):
         self.assertNotIn('six', note)
         self.assertIn('five-channel', note)
 
+    def test_minor_the_newest_installed_copy_is_used_not_the_first_folder_with_one(self):
+        folders = []
+        for name, version in (('old', '95.0'), ('new', '103.0')):
+            folder = self.folder / f'tools-{name}'
+            folder.mkdir()
+            program = folder / 'mkvmerge'
+            program.write_text(f'#!/bin/sh\necho "mkvmerge v{version} (\'fake\') 64-bit"\n')
+            program.chmod(0o755)
+            folders.append(str(folder))
+        worker.mkv_tool_version.cache_clear()
+        with patch.object(worker, 'MKV_INSTALLED_DIRECTORIES', tuple(folders)), \
+                patch.object(worker, 'bundled_mkv_directory', return_value=self.folder / 'nothing-bundled'):
+            path, kind, version = worker.choose_mkv_tool('mkvmerge')
+        self.assertEqual((Path(path).parent.name, kind, version), ('tools-new', 'installed', (103, 0)))
+        worker.mkv_tool_version.cache_clear()
+
 
 if __name__ == '__main__':
     unittest.main()

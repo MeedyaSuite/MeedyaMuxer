@@ -154,7 +154,10 @@ def mkv_tool_version(path):
 # version) or None when neither exists.
 def choose_mkv_tool(name):
     bundled = find_tool(name, (str(bundled_mkv_directory()),))
-    installed = find_tool(name, MKV_INSTALLED_DIRECTORIES)
+    # Every folder that has the program is asked, and the newest copy wins; on a tie the earlier folder does (#183).
+    found = [path for directory in MKV_INSTALLED_DIRECTORIES if (path := find_tool(name, (directory,)))]
+    installed = max(found, key=lambda path: mkv_tool_version(path) or (), default=None) if len(found) > 1 else (
+        found[0] if found else None)
     if bundled and installed:
         # The same file reached twice is not a newer copy.
         if Path(bundled).resolve() == Path(installed).resolve():
