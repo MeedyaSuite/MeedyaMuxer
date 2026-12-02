@@ -71,6 +71,36 @@ class ChapterTests(unittest.TestCase):
         self.assertIn('unsorted.mkv', str(caught.exception))
         self.assertNotIn('Appending with FFmpeg', str(caught.exception))
 
+    def test_197_remux_to_mp4_and_mov_refuses_chapters_that_start_together_before_writing(self):
+        for extension in ('mp4', 'mov'):
+            with self.subTest(extension=extension):
+                output = self.folder / f'same.{extension}'
+                seen = []
+                with self.assertRaisesRegex(ValueError, 'start at the same time|stores 3 chapter'):
+                    worker.remux(self.same, output, seen.append)
+                self.assertFalse(output.exists())
+                self.assertFalse(any(self.folder.glob(f'*{output.name}*partial*')))
+
+    def test_197_remux_checks_the_chapters_before_anything_is_written(self):
+        # Every step that goes on to write is after check_native_video_compatibility.
+        with patch.object(worker, 'check_native_video_compatibility', side_effect=AssertionError('went on')):
+            with self.assertRaisesRegex(ValueError, 'out of order'):
+                worker.remux(self.unsorted, self.folder / 'early.mp4', lambda _: None)
+
+    def test_197_remux_refuses_mp4_when_mkvtoolnix_is_missing_and_the_mkv_has_chapters(self):
+        with patch.object(worker, 'mkv_tool_path', lambda name: None):
+            output = self.folder / 'missing-tools.mp4'
+            with self.assertRaisesRegex(ValueError, 'MKVToolNix'):
+                worker.remux(self.good, output, lambda _: None)
+            self.assertFalse(output.exists())
+
+    def test_197_remux_without_chapters_does_not_need_mkvtoolnix(self):
+        plain = media.add_text(self.base[1], self.folder / 'plain.mkv')
+        output = self.folder / 'plain.mp4'
+        with patch.object(worker, 'mkv_tool_path', lambda name: None):
+            worker.remux(plain, output, lambda _: None)
+        self.assertTrue(output.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

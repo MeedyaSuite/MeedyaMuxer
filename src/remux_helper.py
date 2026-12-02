@@ -2573,9 +2573,15 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     gapped = True
             refuse_matroska_for_hidden(source.name, hiding + written_uneven, extension, gapped)
     plain_chapters = None
-    if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv') and (tools := matroska_chapter_tools()):
-        tree = read_matroska_chapters(source, tools[0])
-        if lines := left_out_of_plain_list(tree):
+    if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv'):
+        # Said before anything is written (#197): FFmpeg would lose a chapter stored out of order or at the same time
+        # as another, and a file whose chapters cannot be read by MKVToolNix cannot be checked.
+        listed = len(before.get('chapters', []))
+        tree = readable_matroska_chapters(source, listed)
+        lines = left_out_of_plain_list(tree)
+        if reason := matroska_chapter_loss(source.name, tree, listed, plain=bool(lines)):
+            raise ValueError(reason + ' Choose MKV output, or put the chapters in order first.')
+        if lines:
             if not confirm_plain_chapters(lines, extension):
                 raise RuntimeError('Cancelled. MP4 and MOV would leave out ' + ', '.join(lines)
                                    + '. Choose MKV to keep them.')
@@ -3389,8 +3395,6 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 keep_matroska_details(source, output, matroska_plan, before, stage, report, renamed)
 
             keep_matroska(partial)
-        if extension in QUICKTIME_EXTENSIONS:
-            require_sorted_matroska_chapters(source)
         first_chapter_moved = None
         if extension in QUICKTIME_EXTENSIONS and expected.get('chapters'):
             # MP4 and MOV chapters begin at zero. A first chapter starting later is moved there (#127), and a move
@@ -11810,24 +11814,6 @@ def readable_matroska_chapters(source, ffmpeg_count):
                          'this app cannot tell whether a copy would lose some. Install MKVToolNix, or choose MKV '
                          'output.')
     return None
-
-
-# FFmpeg's reader drops a chapter that is stored before one already read, so a copy made from its list would lose it
-# without a word (#185, #127). mkvextract reads them all: refuse when a file stores any group of chapters out of order.
-def require_sorted_matroska_chapters(source):
-    tools = matroska_chapter_tools()
-    root = read_matroska_chapters(source, tools[0]) if tools and source.suffix.lower() == '.mkv' else None
-    if root is None:
-        return
-
-    def seconds(text):
-        hours, minutes, rest = (text or '0:0:0').split(':')
-        return int(hours) * 3600 + int(minutes) * 60 + Fraction(rest)
-    for parent in root.iter():
-        starts = [seconds(atom.findtext('ChapterTimeStart')) for atom in parent.findall('ChapterAtom')]
-        if starts != sorted(starts):
-            raise ValueError(f'The chapters in {source.name} are stored out of order, and an MP4 or MOV copy would '
-                             'quietly lose some of them. Choose MKV output, or put the chapters in order first.')
 
 
 def read_matroska_chapters(path, extract):
