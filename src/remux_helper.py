@@ -9381,6 +9381,20 @@ def companion_encoder(codec, target):
 
 
 MOV_FLAC_REASON = 'MOV cannot hold FLAC. Choose MP4 or MKV, or change the setting.'
+# The layouts FLAC in MP4 reads back as they were written (measured with FFmpeg: other layouts of the same channel count
+# read back as the first one listed for that count, so the check after the copy would stop the job). MKV keeps any layout.
+FLAC_MP4_LAYOUTS = {1: ('mono',), 2: ('stereo',), 3: ('3.0',), 4: ('quad',), 5: ('5.0(side)',), 6: ('5.1(side)',),
+                    7: ('6.1',), 8: ('7.1',)}
+
+
+def flac_mp4_reason(track):
+    """Why FLAC cannot hold this track's speakers in MP4 (None when it can)."""
+    layout, channels = track.get('channel_layout'), track.get('channels') or 0
+    holds = FLAC_MP4_LAYOUTS.get(channels)
+    if holds is None or layout in holds:
+        return None
+    return (f'FLAC in MP4 cannot record the {layout} speaker layout: players would read it as {holds[0]}, so the copy '
+            'would not match the original. Choose MKV for a FLAC copy.')
 
 
 # Whether the one change a target makes is exactly what the speaker setting allows (D-109): the 7.1 wide relabel
@@ -9406,6 +9420,8 @@ def plan_track_companions(track, movie, wanted, extension, speaker_fallback, lay
     def attempt(codec):
         if codec not in layouts:
             return skipped.append((codec, f'The {codec.upper()} encoder is not available.'))
+        if codec == 'flac' and extension == '.mp4' and (reason := flac_mp4_reason(track)):
+            return skipped.append((codec, reason))
         target, reason = companion_parameters(track, codec, layouts[codec], speaker_fallback)
         if reason:
             return skipped.append((codec, reason))
