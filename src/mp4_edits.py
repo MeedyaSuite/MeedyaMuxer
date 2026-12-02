@@ -1326,6 +1326,28 @@ def _top_boxes(file):
     return list(library.find_boxes(file, 0, file.seek(0, 2)))
 
 
+def _web_optimised(boxes, reserve):
+    """True when the index is in front of the media data, a free box of at least reserve follows it, and no other
+    empty box (such as an old index an in-place edit left behind) sits in front of the media data."""
+    kinds = [item[0] for item in boxes]
+    index_at, first_data = kinds.index(b'moov'), kinds.index(b'mdat')
+    if index_at > first_data:
+        return False
+    if any(kind in {b'free', b'skip'} for number, kind in enumerate(kinds[:first_data]) if number != index_at + 1):
+        return False
+    following = boxes[index_at + 1][2] if index_at + 1 < len(boxes) and kinds[index_at + 1] == b'free' else 0
+    return following >= reserve
+
+
+def already_web_optimised(path, reserve):
+    with open(path, 'rb') as file:
+        boxes = _top_boxes(file)
+    kinds = [item[0] for item in boxes]
+    if kinds.count(b'moov') != 1 or b'mdat' not in kinds:
+        return False
+    return _web_optimised(boxes, reserve)
+
+
 def reserve_after_index(path):
     """The bytes of a free box right behind the movie index, 0 when there is none (or the index is not first)."""
     with open(path, 'rb') as file:
@@ -1425,11 +1447,13 @@ def make_fast_start(source, target, reserve=RESERVE_VIDEO, update_progress=None)
         body = file.read(moov_size - moov_header)
         if b'cmov' in dict(library.atoms(body)):
             raise ValueError('A compressed movie index cannot be made web-optimised.')
-        following = boxes[index_at + 1] if index_at + 1 < len(boxes) and boxes[index_at + 1][0] == b'free' else None
-        if index_at < first_data and (following[2] if following else 0) >= reserve:
+        if _web_optimised(boxes, reserve):
             return False
-        # What stays in front of the media data, what is left out (the index and its own reserve), what follows.
+        following = boxes[index_at + 1] if index_at + 1 < len(boxes) and boxes[index_at + 1][0] == b'free' else None
+        # What stays in front of the media data, what is left out (the index, its own reserve and any other empty
+        # box, such as the space an in-place edit left where an old index was), what follows.
         left_out = {index_at} | ({index_at + 1} if following else set())
+        left_out |= {number for number, item in enumerate(boxes[:first_data]) if item[0] in {b'free', b'skip'}}
         head = [item for number, item in enumerate(boxes[:first_data]) if number not in left_out]
         tail = [item for number, item in enumerate(boxes) if number >= first_data and number not in left_out]
         head_size = sum(item[2] for item in head)

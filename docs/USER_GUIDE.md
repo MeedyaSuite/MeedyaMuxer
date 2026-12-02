@@ -90,6 +90,16 @@ The setting **When ALAC cannot hold the speakers** is in **Settings**, under **A
 
 Before anything runs, the file's line in the list says what each lossless track will get, for example **Lossless: track 2 → FLAC 7.1 + ALAC 7.1 wide**, or **No lossless copy for track 2 (see Edit Options)**. **Edit Options…**, under **Lossless copies**, lists each track with what it gets and the most the copy can take (for example "up to 4.1 GB"), and the reason for anything that is skipped. The app only shows what the worker planned; it does not work this out itself. Sound with other eight-channel layouts, or more than eight channels, gets a FLAC copy only where FLAC can hold it, and no ALAC copy.
 
+### Web-optimised MP4 and MOV files
+
+A web-optimised file has its index (the part that says where every picture and sound packet is) at the front. A player that reads the file over a network can then start at once, without first fetching the end of it. Every new MP4, M4A or MOV file the app writes is made this way, whichever tab or job wrote it, and a small empty reserve is left behind the index so that a later tag edit can grow it in place. The app does this as its last step, then checks that every picture and sound packet and the rest of the index are unchanged.
+
+- **Setting.** **Settings → Remuxing → Make MP4 and MOV files web-optimised** is on by default. Switch it off and new files keep whatever layout they were written with, usually the index at the end.
+- **The step needs room.** It writes a second copy of the file for a moment, so it needs about the file's size, plus 2 percent and 256 MB, free on the same drive. If there is not enough, the file is saved with its index at the end and the Run Log says so, for example "Not web-optimised: needs 41.2 GB free, 12.0 GB free". The job does not fail.
+- **Editing an existing file.** Saving changes in Metadata keeps a web-optimised file web-optimised. A file whose index is at the end stays as it is. The app never changes the layout of a file you only edited.
+- **MKV.** MKV needs no such step. Its seek head near the start names the cues (its index) and every MKV the app writes has them.
+- **Tried.** On generated files, for every MP4, M4A and MOV output path. Not tried: a streaming server, real over-the-network playback, files over 4 GB written by the app (the 64-bit offset step was tried on a generated sparse file only), and any player.
+
 ### Auro-3D when remuxing
 
 The app examines lossless 24-bit sound for Auro-3D when a file is added, and a line under the file says **Auro-3D detected** or **Auro-3D not checked**. The limits are those described under Joining. It has been tried on one real Auro-3D film.
@@ -517,7 +527,7 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 
 ## Settings
 
-- **Remuxing**: whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**).
+- **Remuxing**: whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**), and **Make MP4 and MOV files web-optimised** (on by default; see **Web-optimised MP4 and MOV files** under Remuxing).
 - **Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV (see **Starting a section on any frame** under Joining).
 - **Track Titles**: which kinds of track are renamed by default.
 - **Subtitles**: whether subtitles are kept, and whether captions are created.

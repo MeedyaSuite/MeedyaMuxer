@@ -227,7 +227,7 @@ class CoverArtTests(GeneratedFileTests):
                 worker.remux(source, output, lambda _: None)
                 self.check(output, pictures)
 
-    @unittest.skipUnless(shutil.which('qt-faststart'), 'qt-faststart is not installed')
+    
     def test_cover_art_returns_from_mp4(self):
         source, pictures = self.source()
         middle = self.folder / 'middle.mp4'
@@ -282,7 +282,7 @@ class CoverPackageTests(GeneratedFileTests):
         folder = work / 'package'
         artwork = dict(artwork or {})
         worker.library.package(target, folder, record, worker.probe, artwork, matroska_tools=tools,
-                               faststart=None if tools else worker.tool('qt-faststart'))
+                               faststart=None if tools else worker.layout_step(True))
         packaged = folder / target.name
         worker.keep_recording_details(source, packaged, lambda _: None, title=worker.new_title(source, record),
                                       cover=artwork.get('poster.jpg') or artwork.get('poster.png'))
@@ -317,7 +317,7 @@ class CoverPackageTests(GeneratedFileTests):
         worker.export_audio(source, output, lambda _: None)
         self.check_record_stays_out_of_tags(output)
 
-    @unittest.skipUnless(shutil.which('qt-faststart'), 'qt-faststart is not installed')
+    
     def test_named_covers_pass_through_a_library_package(self):
         extensions = ['.mp4', '.mov']
         if all(map(shutil.which, ('mkvmerge', 'mkvextract', 'mkvpropedit'))):
@@ -331,7 +331,7 @@ class CoverPackageTests(GeneratedFileTests):
                                      (pictures, ['cover.jpg', 'small_cover.png'][:count]))
                     self.check_record_stays_out_of_tags(packaged)
 
-    @unittest.skipUnless(shutil.which('qt-faststart'), 'qt-faststart is not installed')
+    
     def test_a_supplied_poster_goes_in_front_and_every_earlier_picture_stays(self):
         source, pictures = self.source(2)
         movie = source.with_suffix('.mkv')
@@ -481,7 +481,7 @@ class MetadataTitleTests(GeneratedFileTests):
                 record = worker.library.from_embedded(source, worker.probe)
                 record['title'] = 'New title'
                 folder = self.folder / f'package-{name}'
-                worker.library.package(target, folder, record, worker.probe, faststart=worker.tool('qt-faststart'))
+                worker.library.package(target, folder, record, worker.probe, faststart=worker.layout_step(True))
                 packaged = folder / target.name
                 worker.keep_recording_details(source, packaged, lambda _: None,
                                               title=worker.new_title(source, record))
@@ -749,7 +749,7 @@ class OrdinaryTagTests(GeneratedFileTests):
         worker.copy_plain(self.tagged('tagged.mp4'), output, lambda _: None)
         self.check(output)
 
-    @unittest.skipUnless(shutil.which('qt-faststart'), 'qt-faststart is not installed')
+    
     def test_a_tagged_file_can_be_packaged_and_copied_again(self):
         source = self.tagged('tagged.mp4')
         record = worker.library.from_embedded(source, worker.probe)
@@ -765,7 +765,7 @@ class OrdinaryTagTests(GeneratedFileTests):
                 folder = self.folder / f'package-{extension[1:]}'
                 resolution = worker.library.package(
                     target, folder, chosen, worker.probe, matroska_tools=tools,
-                    faststart=None if tools else worker.tool('qt-faststart'))
+                    faststart=None if tools else worker.layout_step(True))
                 packaged = folder / target.name
                 worker.keep_recording_details(source, packaged, lambda _: None,
                                               title=worker.new_title(source, chosen), packaged=(chosen, resolution))

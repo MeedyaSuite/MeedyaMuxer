@@ -1,0 +1,66 @@
+# Put the movie index of a new MP4, M4A or MOV file in front of its media data, when the setting is on (D-116, #225).
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""One step, run last on every output path, after every in-place index edit and before the file is published.
+
+The setting "Make MP4 and MOV files web-optimised" reaches the worker as MEEDYA_WEB_OPTIMISED=1 or 0 (default 1).
+The rewrite goes to a hidden file beside the file, is checked by `mp4_edits.make_fast_start`, and then replaces the
+file with one rename. When the volume has no room for it, or the file cannot be rewritten, the file is kept as it is,
+the Run Log says why, and the job does not fail: the optimisation is a convenience, never a reason to lose a copy.
+"""
+import os
+from pathlib import Path
+import shutil
+
+import library_metadata as library
+import mp4_edits
+
+# Room needed on the volume besides the file itself: 2 % of its size and 256 MB.
+EXTRA_FRACTION = 0.02
+EXTRA_BYTES = 256 * 1024 * 1024
+
+
+def enabled():
+    return os.environ.get('MEEDYA_WEB_OPTIMISED', '1') != '0'
+
+
+def gigabytes(size):
+    return f'{size / 1e9:.1f} GB'
+
+
+def needed_space(path):
+    size = Path(path).stat().st_size
+    return int(size * (1 + EXTRA_FRACTION)) + EXTRA_BYTES
+
+
+def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None):
+    """Make the file at path web-optimised. Returns one of 'done', 'already', 'off', 'no room' or 'kept'."""
+    say = say or (lambda text: None)
+    if not (enabled() if setting is None else setting):
+        return 'off'
+    path = Path(path)
+    try:
+        reserve = mp4_edits.reserve_for(path)
+        if mp4_edits.already_web_optimised(path, reserve):
+            return 'already'
+    except (ValueError, OSError) as error:
+        say(f'Not web-optimised: {error}')
+        return 'kept'
+    needed = needed_space(path)
+    free = free_bytes if free_bytes is not None else shutil.disk_usage(path.parent).free
+    if free < needed:
+        say(f'Not web-optimised: needs {gigabytes(needed)} free, {gigabytes(free)} free. '
+            'The file was saved with its index at the end.')
+        return 'no room'
+    temporary = path.with_name(f'.{path.name}.web-optimised')
+    temporary.unlink(missing_ok=True)
+    try:
+        if not mp4_edits.make_fast_start(path, temporary, reserve, update_progress):
+            return 'already'
+        os.replace(temporary, path)
+    except (ValueError, OSError) as error:
+        say(f'Not web-optimised: {error}. The file was saved with its index at the end.')
+        return 'kept'
+    finally:
+        temporary.unlink(missing_ok=True)
+    return 'done'

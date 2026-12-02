@@ -2418,13 +2418,10 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
             if track_selectors:
                 write_mp4_track_names(target, track_selectors, relocate=True)
             write_mp4_track_properties(target, property_selectors)
-            if faststart and not movie_layout(target)['fast_start']:
-                optimized = Path(scratch) / 'optimized.mp4'
-                copy_with_progress([faststart, str(target), str(optimized)], target, optimized,
-                                   (lambda value: update_progress(0.91 + 0.07 * value)) if update_progress else None)
-                if not movie_layout(optimized)['fast_start']:
-                    raise ValueError('Fast-start verification failed.')
-                optimized.replace(target)
+            if faststart:
+                # faststart is the worker's fast-start step: it checks every sample and keeps the file as it is, with
+                # a note in the Run Log, when there is no room or the file cannot be rewritten (D-116).
+                faststart(target, (lambda value: update_progress(0.91 + 0.07 * value)) if update_progress else None)
             verify_media_boxes(source, target)
             if transform:
                 transform(target)

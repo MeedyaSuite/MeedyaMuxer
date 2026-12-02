@@ -56,6 +56,7 @@ import matroska_keep
 import mp4_edits
 import picture_shapes
 import plain_copy
+import web_optimised
 import safe_xml
 import ts_segments
 import recording_details
@@ -676,6 +677,26 @@ def verify_video_offset(source_path, source, output_path, output):
 
 
 QUICKTIME_EXTENSIONS = {'.mp4', '.mov'}
+WEB_OPTIMISED_EXTENSIONS = {'.mp4', '.m4v', '.mov', '.m4a'}
+
+
+def optimise_layout(path, report, update_progress=None):
+    """The one fast-start step (D-116): last on every MP4, M4V, MOV and M4A output, after every in-place index edit.
+    With the setting off, or for another file type, it does nothing."""
+    if Path(path).suffix.lower() not in WEB_OPTIMISED_EXTENSIONS:
+        return 'off'
+    return web_optimised.optimise(path, say=report, update_progress=update_progress)
+
+
+def layout_step(keep_fast_start=False):
+    """The fast-start step a library package runs on its tagged copy: the function takes (path, update_progress).
+    With keep_fast_start (the file being edited already was fast start) it runs whatever the setting says, so an
+    edit never turns a fast-start file into another layout (D-116)."""
+    def step(path, update_progress=None):
+        return web_optimised.optimise(path, say=progress, update_progress=update_progress,
+                                      setting=True if keep_fast_start else None)
+    return step
+
 MEDIA_MUXERS = {'.mkv': 'matroska', '.mp4': 'mp4', '.mov': 'mov'}
 # Video files with the full workflow. M4V is MP4 under Apple's name for video.
 VIDEO_INPUTS = plain_copy.FULL_INPUTS
@@ -1615,6 +1636,7 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
         keep_recording_details(source, partial, report)
         agree_to_losses(apple_copy_losses(source, before, partial, probe(partial)), report,
                         'Choose another output, or agree to leave these out.')
+        optimise_layout(partial, report)
         if update_progress:
             update_progress(0.6)
         report('Verifying every track, link and packet…')
@@ -2942,6 +2964,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
             keep_matroska_details(source, partial, matroska_plan, before, stage, report)
         keep_recording_details(source, partial, report,
                                plain_copy.lost_roles(working, probe(partial), extension))
+        optimise_layout(partial, report)
         if update_progress:
             update_progress(0.6)
         report('Verifying every track…')
@@ -3028,6 +3051,7 @@ def export_audio(source, destination, report, update_progress=None):
             f'{role.replace("_", " ")} flag on audio track {number}'
             for number, (old, new) in enumerate(zip(kept, written_roles), 1)
             for role in sorted(plain_copy.roles(old) - plain_copy.roles(new) - {'default'})])
+        optimise_layout(partial, report)
         if update_progress:
             update_progress(0.7)
         report('Verifying the copied audio…')
@@ -3853,8 +3877,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             # Edit lists are written into an index at the end of the file, which is moved to the front afterwards.
             rewrite_index = (rewrite_fallbacks or track_characteristics or track_metadata or restore_stereo
                              or audio_start_edits or restore_dovi or covers or carry)
-            faststart = tool('qt-faststart') if rewrite_index else None
-            command.extend(('-movflags', '+use_metadata_tags' if rewrite_index else '+faststart+use_metadata_tags'))
+            # The index is moved to the front, with a reserve, by optimise_layout after the last edit (D-116).
+            command.extend(('-movflags', '+use_metadata_tags'))
             if before.get('chapters') and same_container(before, '.mkv'):
                 # Avoid FFmpeg's automatic timescale overflowing signed chapter
                 # sample deltas when audio and video use different clocks.
@@ -4031,7 +4055,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             library.write_mp4_covers(partial, *map(list, zip(*cover_pictures)))
         if extension in QUICKTIME_EXTENSIONS and rewrite_index:
             report(f'Writing {len(links)} {extension[1:].upper()} fallback links and track characteristics…')
-            finish_mp4_fallbacks(partial, links, faststart, track_characteristics,
+            finish_mp4_fallbacks(partial, links, track_characteristics,
                                  (lambda value: update_progress(0.75 + 0.05 * value)) if update_progress else None,
                                  track_metadata=track_metadata, commentary=[
                                      stream['index'] for stream in expected['streams']
@@ -4063,8 +4087,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             positioned = {len(planned) + i: subtitle_positions[stream['index']]
                           for i, (_, stream) in enumerate(reviewed_inputs)
                           if stream['index'] in subtitle_positions}
-            width, height = position_reviewed_subtitles(partial, positioned, tool('qt-faststart'),
-                                                        subtitle_crop, colors, top_positions)
+            width, height = position_reviewed_subtitles(partial, positioned, subtitle_crop, colors, top_positions)
             for index in positioned.keys() | top_positions.keys():
                 expected['streams'][index].update(width=width, height=height)
         # Put the recording's own details and times back before checking, since the muxer rewrites them.
@@ -4316,6 +4339,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         keep_recording_details(source, partial, report)
         if matroska_copy:
             verify_matroska_details(source, partial, matroska_plan, left_out, report, renamed)
+        # Last of all the edits to the file: the index goes to the front, with a reserve (D-116).
+        optimise_layout(partial, report, (lambda value: update_progress(0.95 + 0.04 * value)) if update_progress else None)
         if pgs_tracks or text_sidecars:
             sidecars = Path(stage) / 'subtitles'
             sidecars.mkdir()
@@ -4578,7 +4603,7 @@ def verify_timed_text_preview(source, cues, stage, muxer, video_size, positions,
         if positions or colors or top:
             if video_size is None:
                 raise ValueError('Styled or positioned timed text requires a video track.')
-            position_reviewed_subtitles(preview, positions, tool('qt-faststart'), crop,
+            position_reviewed_subtitles(preview, positions, crop,
                                         {0: colors} if colors else {}, {0: top} if top else {}, video_size)
         written = subtitle_cues(preview, 0)
         expected = TOP_SUBTITLE_CUE.sub(r'\1', cues) if top else cues
@@ -4731,7 +4756,7 @@ def reviewed_text_colors(cues):
 
 
 # Write reviewed cue positions and colors and check the resulting samples.
-def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=None, top_positions=None,
+def position_reviewed_subtitles(path, positions, crop=None, colors=None, top_positions=None,
                                 video_size=None):
     movie = probe(path)
     if video_size is None:
@@ -4782,10 +4807,8 @@ def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=No
         default_box = (height - top_box[2], 0, height, width) if index in top_positions else None
         tracks[int(movie['streams'][index]['id'], 0)] = *dimensions, samples, default_box
     caption_tracks.position_timed_text(path, tracks)
-    optimized = path.with_name('positioned-faststart.mp4')
-    run(faststart, str(path), str(optimized))
-    if not library.movie_layout(optimized)['fast_start']:
-        raise RuntimeError('Fast Start could not be restored after positioning subtitles.')
+    # The layout is set once, last, by optimise_layout (D-116).
+    optimized = path
     for index, records in expected.items():
         actual = []
         for _, start, end, text, boxes in timed_text_packets(optimized, index):
@@ -4799,7 +4822,6 @@ def position_reviewed_subtitles(path, positions, faststart, crop=None, colors=No
                                              if key != b'tbox' and (not rgb or key != b'styl')], rectangle))
         if actual != records:
             raise RuntimeError('Positioned subtitle text, timing, style or coordinates changed.')
-    optimized.replace(path)
     return width, height
 
 
@@ -6125,13 +6147,8 @@ def put_back_regional_languages(path, extension, planned, regional, report):
             held = dict(found[track_id]['language_boxes']).get(b'elng')
             if held is None or held[4:].split(b'\0', 1)[0].decode('ascii') != change['language'][0]:
                 raise ValueError('A regional language did not read back after it was written.')
-        # Writing the language box can move the index (moov) to the end. Put it at the front again (#173 point 3).
-        if not library.movie_layout(path)['fast_start']:
-            optimized = Path(path).parent / 'regional-faststart.mp4'
-            run(tool('qt-faststart'), str(path), str(optimized))
-            if not library.movie_layout(optimized)['fast_start']:
-                raise RuntimeError('The index could not be put back at the front after writing a regional language.')
-            optimized.replace(path)
+        # Writing the language box can move the index (moov) to the end. optimise_layout puts it at the front once,
+        # after the last edit (D-116, #173 point 3).
     elif extension == '.mkv':
         edit = tool('mkvpropedit')
         identified = json.loads(run(tool('mkvmerge'), '-J', str(path)))['tracks']
@@ -6200,7 +6217,7 @@ def repair_aac_start_skips(source, path, planned, report):
                 raise ValueError('The AAC start skip did not read back after it was written.')
 
 
-def finish_mp4_fallbacks(partial, links, faststart, track_characteristics, update_progress=None,
+def finish_mp4_fallbacks(partial, links, track_characteristics, update_progress=None,
                          track_metadata=None, commentary=(), languages=None):
     staged = probe(partial)
     ids = {stream['index']: int(stream['id'], 0) for stream in staged['streams'] if stream.get('id')}
@@ -6224,21 +6241,17 @@ def finish_mp4_fallbacks(partial, links, faststart, track_characteristics, updat
         ids[index]: {'language': (subtitle_language_aliases().get(code, code), code)}
         for index, code in (languages or {}).items()
         if re.fullmatch(r'[a-z]{3}', code) and code != 'und' and written.get(index) != code})
-    optimized = partial.parent / 'fallback-faststart.mp4'
+    # The layout is set once, last, by optimise_layout (D-116).
+    optimized = partial
     if update_progress:
-        library.copy_with_progress([faststart, str(partial), str(optimized)], partial, optimized, update_progress)
-    else:
-        run(faststart, str(partial), str(optimized))
+        update_progress(1.0)
     if library.mp4_characteristic_ids(optimized, *characteristics) != characteristics:
         raise RuntimeError('MP4 track characteristic tags could not be verified.')
     actual, groups = library.mp4_fallbacks(optimized)
     if actual != expected or any(not groups.get(owner) or groups[owner] != groups.get(target)
                                  for owner, target in expected.items()):
         raise RuntimeError('MP4 fallback references or alternate groups could not be verified.')
-    if not library.movie_layout(optimized)['fast_start']:
-        raise RuntimeError('MP4 fast-start verification failed after writing fallback references.')
     LOG.info('Verified MP4 fallback track IDs: %s.', actual)
-    optimized.replace(partial)
 
 
 # Pick the highest-priority audio track within the original language and role.
@@ -7201,20 +7214,11 @@ def remove_verified_flac(target, track_id):
     staged.replace(target)
 
 
-# Check that Fast Start retains both caption and audio fallback relationships.
+# Put a captioned copy in place of the file it was made from. The layout is set once, last, by optimise_layout (D-116),
+# which checks that every sample is unchanged.
 def finish_caption_faststart(captioned, destination):
-    with tempfile.TemporaryDirectory(dir=destination.parent) as workspace:
-        optimized = Path(workspace) / 'faststart.mp4'
-        run(tool('qt-faststart'), str(captioned), str(optimized))
-        with captioned.open('rb') as original, optimized.open('rb') as optimized_file:
-            _, original_index, _ = caption_tracks.movie_index(original)
-            _, optimized_index, _ = caption_tracks.movie_index(optimized_file)
-        if (not library.movie_layout(optimized)['fast_start']
-                or packet_hashes(optimized) != packet_hashes(captioned)
-                or caption_tracks.linked_captions(original_index) != caption_tracks.linked_captions(optimized_index)
-                or library.mp4_fallbacks(captioned) != library.mp4_fallbacks(optimized)):
-            raise RuntimeError('Captioned MP4 failed Fast Start verification.')
-        optimized.replace(destination)
+    if Path(captioned) != Path(destination):
+        Path(captioned).replace(destination)
 
 
 # Reattach preserved caption samples and map native references to the new track IDs.
@@ -7413,6 +7417,7 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
         caption_groups = {groups[track_id] for track_id in new_ids}
         if len(caption_groups) != 1 or 0 in caption_groups:
             raise RuntimeError('The new caption tracks did not retain their alternate group.')
+        optimise_layout(output, progress)
         library.publish_file(output, destination)
         if subtitle_origins is not None:
             subtitle_origins.update({track_id: caption_roles[path]
@@ -8224,25 +8229,11 @@ def library_ui(source, log_path, *, metadata_only=False):
                 return
             if choice == 'Remove FLAC':
                 transform = lambda target: remove_verified_flac(target, flac['id'])
+    # The setting "Make MP4 and MOV files web-optimised" decides; there is no question here any more (D-116). A file
+    # that already is fast start stays so, and so does one whose index a FLAC removal rewrites.
     faststart = None
     if matroska_tools is None:
-        optimize = 'Keep Layout'
-        if not metadata_only:
-            optimize = dialog('return button returned of (display dialog "Make this file web optimised?" '
-                              'buttons {"Cancel", "Keep Layout", "Fast Start"} default button "Fast Start" '
-                              'cancel button "Cancel")')
-            if optimize is None:
-                return
-        if optimize == 'Fast Start' or transform or library.movie_layout(source)['fast_start']:
-            try:
-                faststart = tool('qt-faststart')
-            except RuntimeError:
-                if dialog('return button returned of (display dialog (item 1 of argv) '
-                          'buttons {"Cancel", "Keep Layout"} default button "Keep Layout" cancel button "Cancel")',
-                          'qt-faststart is unavailable. Continue with all audio tracks? '
-                          'The movie index may move to the end to fit the new tags.') is None:
-                    return
-                transform = None
+        faststart = layout_step(keep_fast_start=bool(transform) or library.movie_layout(source)['fast_start'])
     previews = 'Skip'
     if not metadata_only:
         previews = dialog('return button returned of (display dialog "Generate Jellyfin seek previews? '
@@ -10117,7 +10108,7 @@ def run_native_job(job, batch=False):
                 statistics(stage_name)
                 resolution = library.package(target, output, record, probe, artwork,
                                 preview=queued_preview if job.get('trickplay') else None,
-                                faststart=tool('qt-faststart') if quicktime else None,
+                                faststart=layout_step() if quicktime else None,
                                 matroska_tools=matroska_tools,
                                 subtitle_sidecars=target.with_name(target.name + '.subtitles'),
                                 update_progress=fraction)
@@ -15268,6 +15259,7 @@ def run_join_job(job, nested=False):
             agree_to_losses(join_inventory_check(sources[0], original_movies[0], output, *joined_parts),
                             progress, JOIN_INVENTORY_ADVICE if extension != '.mkv' else JOIN_INVENTORY_ADVICE_FOR_MKV,
                             inventory=True)
+            optimise_layout(output, progress)
             library.publish_file(output, destination)
         print('MEEDYA_PROGRESS=1.000', flush=True)
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
@@ -15657,7 +15649,7 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
         raise ValueError('This file is not eligible for replacement. Save a tagged copy instead.')
     faststart = None
     if not matroska_tools and library.movie_layout(source)['fast_start']:
-        faststart = tool('qt-faststart')
+        faststart = layout_step(keep_fast_start=True)
     revision = tuple(document['revision'])
     if file_revision(source) != revision:
         raise ValueError('The source changed while editing. Close the editor and reopen the file.')

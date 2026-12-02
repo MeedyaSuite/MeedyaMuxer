@@ -118,6 +118,10 @@ private struct RemuxSettings: View {
     /// Keep the data a copy cannot hold (teletext, ad markers, timed ID3) in a file beside it. On unless switched off.
     static let dataSidecarKey = "keepDataSidecar"
     static var keepsDataSidecar: Bool { UserDefaults.standard.object(forKey: dataSidecarKey) as? Bool ?? true }
+    /// Put the index of every new MP4, M4A and MOV file in front of its media data (D-116). On unless switched off.
+    static let webOptimisedKey = "webOptimisedQuickTime"
+    static var makesWebOptimised: Bool { UserDefaults.standard.object(forKey: webOptimisedKey) as? Bool ?? true }
+    @AppStorage(Self.webOptimisedKey) private var webOptimised = true
     @AppStorage(Self.trashSourceKey) private var trashSource = false
     @AppStorage(PictureShapeChoice.key) private var pictureShape = "longest"
     @AppStorage(Self.dataSidecarKey) private var dataSidecar = true
@@ -140,6 +144,14 @@ private struct RemuxSettings: View {
                 .fixedSize(horizontal: false, vertical: true)
             Toggle("Move Source to Trash After Export", isOn: $trashSource)
             Text("Applies to new batches. The app moves the source to Trash after it publishes a verified export. Same-format replacement has its own option.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Make MP4 and MOV files web-optimised", isOn: $webOptimised)
+            Text("Puts the index of every new MP4, M4A and MOV file at the front, so a player reading it over a network "
+                 + "can start at once. It takes one extra pass over the file and needs about the file's size in free "
+                 + "space; without room, the file is saved as it is and the Run Log says why. Editing an existing file "
+                 + "keeps its layout. MKV files need no such step.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -3243,6 +3255,7 @@ final class Workflow: ObservableObject {
         environment["MEEDYA_CEA_DEFAULTS"] = SubtitleDefaults.captionFormats.map(String.init).joined(separator: ",")
         environment["MEEDYA_APP_VERSION"] = appVersion
         environment["MEEDYA_PROTECT_UNCHECKED_AURO"] = AudioSettings.protectsUnchecked ? "1" : "0"
+        environment["MEEDYA_WEB_OPTIMISED"] = RemuxSettings.makesWebOptimised ? "1" : "0"
         worker.environment = environment
         worker.currentDirectoryURL = script.deletingLastPathComponent()
         worker.standardInput = settingsPipe
