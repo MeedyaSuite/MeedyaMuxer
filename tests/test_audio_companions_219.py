@@ -426,8 +426,8 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         with patch('shutil.disk_usage', return_value=free):
             output, text, status = self.job(self.plain, 'mp4', ['alac'])
         self.assertTrue(status)
-        self.assertRegex(text, r'Not enough free space beside the destination: about \d+ GB is needed \(the copy plus '
-                               r'up to \d+\.\d GB of lossless sound\); \d+ GB is free\.')
+        self.assertRegex(text, r'Not enough free space beside the destination: about [\d.]+ (GB|MB) is needed \(the copy plus '
+                               r'up to [\d.]+ (GB|MB) of lossless sound\); [\d.]+ (GB|MB) is free\.')
         self.assertFalse(output.exists())
         # Files with no lossless copy are not checked at all.
         with patch('shutil.disk_usage', return_value=free):

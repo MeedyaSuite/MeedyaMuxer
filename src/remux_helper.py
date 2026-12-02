@@ -1223,13 +1223,20 @@ def agree_to_losses(lost, report, advice, inventory=False):
                           or predicted_name(name) in accepted
                           or inventory and forecast is not None and predicted_name(name) in forecast)]
     if unapproved and not (detail_approval['confirm'] and detail_approval['confirm'](unapproved)):
+        # A join's own copy checks must not offer to go on without them either: the answer for a join is MKV (#218).
+        if detail_approval.get('join') and advice == INVENTORY_ADVICE:
+            advice = JOIN_INVENTORY_ADVICE if detail_approval.get('container') != 'MKV' else JOIN_INVENTORY_ADVICE_FOR_MKV
         shown = forecast is not None or detail_approval.get('shown')
         extra = ' These were not among the details you agreed to leave out.' if shown else ''
         raise UnagreedLosses(f'This output would not keep: {", ".join(unapproved)}. Nothing was saved.{extra} {advice}',
                              unapproved)
     if lost:
         detail_approval['named'] = True
-        report(f'Not kept, as agreed: {", ".join(lost)}.')
+        line = f'Not kept, as agreed: {", ".join(lost)}.'
+        # A join checks the clips it copies and then the joined file: the same line is said once.
+        if detail_approval.get('last_line') != line:
+            report(line)
+        detail_approval['last_line'] = line
 
 
 def is_attached(stream):
@@ -5523,7 +5530,7 @@ def source_title_languages(path, movie):
                             if field == b'elng' and value[:4] == b'\0\0\0\0':
                                 languages[indices[track_id]] = value[4:].split(b'\0', 1)[0].decode('ascii')
             return languages
-    except (OSError, RuntimeError, ValueError, KeyError) as error:
+    except (OSError, RuntimeError, ValueError, KeyError, IndexError, struct.error) as error:
         LOG.info('Using FFprobe language tags: %s', error)
     return {}
 
@@ -6419,6 +6426,11 @@ WIDE_CHANGE = ('Speaker labels: 7.1 → 7.1 wide. Every channel is kept; side su
                'players.')
 
 
+# A size in words that never rounds a small file down to nothing: gigabytes from 1 GB, else megabytes.
+def size_words(count):
+    return f'{count / 1e9:.1f} GB' if count >= 1e9 else f'{max(1, round(count / 1e6))} MB'
+
+
 # Refuse before writing when the free space beside the destination is below the copy plus the most its lossless
 # companions can take, plus 5% (#219, D-109). Only files that get a lossless companion are checked.
 def refuse_without_space_for_companions(source, destination, movie, planned, targets):
@@ -6429,8 +6441,8 @@ def refuse_without_space_for_companions(source, destination, movie, planned, tar
     needed = int((Path(source).stat().st_size + extra) * 1.05)
     free = shutil.disk_usage(Path(destination).parent).free
     if free < needed:
-        raise RuntimeError(f'Not enough free space beside the destination: about {needed / 1e9:.0f} GB is needed '
-                           f'(the copy plus up to {extra / 1e9:.1f} GB of lossless sound); {free / 1e9:.0f} GB is free.')
+        raise RuntimeError(f'Not enough free space beside the destination: about {size_words(needed)} is needed '
+                           f'(the copy plus up to {size_words(extra)} of lossless sound); {size_words(free)} is free.')
 
 
 # Plan companion rate, layout and depth and identify changes requiring approval. speaker_fallback names what an ALAC
@@ -6513,7 +6525,10 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
         # Apple's encoder drops the rear pair of eight channels, so it is never used above six (D-109).
         if (20 <= source_depth < 24 or source_depth >= 32) and channels <= 6 and has_ffmpeg_decoder('alac_at'):
             apple_encoder = find_tool('afconvert', ('/usr/bin',))
-        depth = (32 if source_depth >= 32 else 20) if apple_encoder else (24 if source_depth >= 24 else 16)
+        # A 20-bit 7.1 source goes to the wide layout as 24-bit, which holds every sample (#220); reducing it to 16 bits
+        # would need an approval the queue never gives.
+        depth = ((32 if source_depth >= 32 else 20) if apple_encoder
+                 else (24 if source_depth >= 24 or wide and source_depth > 16 else 16))
         if depth < source_depth:
             changes.append(f'Bit depth: {source_depth} → {depth} bits. Sample precision is reduced.')
             if depth == 20:
@@ -9732,7 +9747,7 @@ def run_native_job(job, batch=False):
             progress('Replacing the source after verification. Selected track and sidecar options still apply.')
         detail_approval.update(accepted=set(job.get('accept_metadata_loss') or ()), confirm=None, predicted=None,
                                shown='accept_metadata_loss' in job, named=False, movie=movie,
-                               container=extension[1:].upper())
+                               container=extension[1:].upper(), join=False, last_line=None)
         # The details agreed before the copy started are written first in the run log (D-113).
         agreed = agreed_items(detail_approval['accepted'], job.get('accept_losses'), movie, extension[1:].upper())
         for line in loss_items.block(agreed):
@@ -10085,7 +10100,7 @@ def run_native_job(job, batch=False):
         report_failure(stage_name, error)
         raise SystemExit(1)
     finally:
-        detail_approval.update(movie=None, container=None, named=False, shown=False)
+        detail_approval.update(movie=None, container=None, named=False, shown=False, join=False, last_line=None)
         conversion.close()
         close_run_log(handler)
 
@@ -14895,7 +14910,7 @@ def run_join_job(job, nested=False):
                 forecast = {predicted_name(name) for name in predicted}
         detail_approval.update(accepted=agreed if shown is not None else given_up if job.get('acceptDetailLoss') else set(),
                                confirm=None, predicted=forecast, shown=shown is not None, named=False,
-                               container=extension[1:].upper())
+                               container=extension[1:].upper(), join=True, last_line=None)
         trims = join_job_trims(job, len(sources))
         if note := trimmed_detail_note(sources[0], trims[0][0]):
             LOG.info(note)
@@ -15139,7 +15154,8 @@ def run_join_job(job, nested=False):
             detail_approval.update(outer)
             job_control.watch(outer_watch)
         else:
-            detail_approval.update(predicted=None, movie=None, container=None, shown=False, named=False)
+            detail_approval.update(predicted=None, movie=None, container=None, shown=False, named=False, join=False,
+                                   last_line=None)
             close_run_log(handler)
 
 

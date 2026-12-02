@@ -146,5 +146,60 @@ class FlacInMp4(unittest.TestCase):
         self.assertEqual(sum(t['codec_name'] == 'flac' for t in worker.probe(output)['streams']), 0)
 
 
+class Minors(unittest.TestCase):
+    def test_a_join_refusal_from_the_inner_copy_check_says_choose_mkv(self):
+        worker.detail_approval.update(accepted=set(), confirm=None, predicted=None, shown=True, named=False,
+                                      movie=None, container='MP4', join=True, last_line=None)
+        try:
+            with self.assertRaises(worker.UnagreedLosses) as raised:
+                worker.agree_to_losses(['video track 1: field order (top first became progressive)'],
+                                       lambda text: None, worker.INVENTORY_ADVICE)
+        finally:
+            worker.detail_approval.update(join=False)
+        self.assertIn('Choose MKV', str(raised.exception))
+        self.assertNotIn('agree to go on without them', str(raised.exception))
+
+    def test_the_same_not_kept_line_is_said_once(self):
+        said = []
+        worker.detail_approval.update(accepted={'video track 1: field order'}, confirm=None, predicted=None, shown=True,
+                                      named=False, movie=None, container='MP4', join=True, last_line=None)
+        try:
+            for _ in range(2):
+                worker.agree_to_losses(['video track 1: field order (top first became progressive)'], said.append, '')
+        finally:
+            worker.detail_approval.update(join=False, last_line=None)
+        self.assertEqual(len([line for line in said if line.startswith('Not kept, as agreed')]), 1)
+
+    def test_a_small_size_is_never_said_as_zero_gigabytes(self):
+        self.assertEqual(worker.size_words(2_300_000), '2 MB')
+        self.assertEqual(worker.size_words(72_400_000_000), '72.4 GB')
+
+
+@unittest.skipUnless(media.FFMPEG and shutil.which('ffprobe'), 'FFmpeg is required')
+class OnGeneratedSound(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        holder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(holder.cleanup)
+        cls.folder = Path(holder.name).resolve()
+        wav = cls.folder / 'seven.wav'
+        companions.make_wav(wav)
+        cls.clip = cls.folder / 'seven.mov'
+        companions.make_clip(cls.clip, wav, 'pcm_s24le')
+
+    def test_a_damaged_movie_index_does_not_stop_the_inspection(self):
+        import struct
+        movie = worker.probe(self.clip)
+        with patch.object(worker.library, 'mp4_movie_index', side_effect=struct.error('unpack requires a buffer')):
+            self.assertEqual(worker.source_title_languages(self.clip, movie), {})
+
+    def test_the_wide_copy_of_a_20_bit_7_1_source_is_planned_as_24_bit_with_only_the_relabelling(self):
+        # FFmpeg writes this clip's FLAC as 24-bit, so the 20 bits a disc source states are put on the probed track.
+        track = dict(worker.probe(self.clip)['streams'][1], bits_per_raw_sample='20')
+        target, reason = worker.companion_parameters(track, 'alac', worker.encoder_layouts('alac'), 'flac-and-alac-wide')
+        self.assertIsNone(reason)
+        self.assertEqual((target['depth'], target['changes']), (24, (worker.WIDE_CHANGE,)))
+
+
 if __name__ == '__main__':
     unittest.main()
