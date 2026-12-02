@@ -882,4 +882,6 @@ P31, several programmes ([#93](https://github.com/MeedyaSuite/MacRemuxHelper/iss
 
 P32, recordings that change picture shape ([#95](https://github.com/MeedyaSuite/MacRemuxHelper/issues/95), [#70](https://github.com/MeedyaSuite/MacRemuxHelper/issues/70), D-049, D-087). Built 2 December 2026, worker only, not reviewed: MP4 and MOV get one sample description per shape (measured with Apple's reader); MKV declares the shape the job chooses. `src/picture_shapes.py`, tests in `tests/test_picture_shapes.py`.
 
+P33, picture shape setting and chooser (#70, #71, D-049). Built 2 December 2026, not reviewed: Settings, the per-file sheet and an ask dialog for MKV; MP4 and MOV keep every shape.
+
 P29, disc sound and PGS in transport streams ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Built 2 December 2026, not reviewed: Blu-ray and DVD PCM is reformatted with a decoded-sample check; transport streams with PGS go through the full workflow by way of a verified staged MKV.

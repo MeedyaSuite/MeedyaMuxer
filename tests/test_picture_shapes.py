@@ -167,6 +167,65 @@ class ContinuousTests(unittest.TestCase):
                 self.assertEqual(len(video_table(out)[3]), 1)
 
 
+@unittest.skipUnless(SWIFTC, 'swiftc is not installed')
+class SettingTests(unittest.TestCase):
+    """The app's picture shape setting: Longest-running when nothing valid is stored, and what the worker is told."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.program = Path(folder.name, 'picture-shape-check')
+        root = Path(__file__).resolve().parents[1]
+        subprocess.run(['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
+                        str(root / 'src/TrimPlayer.swift'), str(root / 'tests/picture_shape_check.swift'),
+                        '-o', str(cls.program)], check=True, capture_output=True, timeout=300)
+
+    def lines(self, mode):
+        out = subprocess.run([str(self.program), mode], capture_output=True, text=True, timeout=60, check=True).stdout
+        return [line.split('\t') for line in out.splitlines()]
+
+    def test_no_stored_value_and_unknown_values_mean_longest(self):
+        self.assertEqual(self.lines('setting'), [['none', 'longest'], ['longest', 'longest'], ['first', 'first'],
+                                                 ['ask', 'ask'], ['newest', 'longest'], ['', 'longest']])
+
+    def test_the_worker_is_told_a_shape_it_understands(self):
+        self.assertEqual([row[2] for row in self.lines('worker')],
+                         ['longest', 'first', 'longest', 'choose:2', 'longest', 'longest', 'longest'])
+
+    def test_the_setting_is_offered_and_sent_by_the_app(self):
+        swift = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text()
+        self.assertIn('When a recording changes picture shape (MKV)', swift)
+        self.assertIn('let pictureShape: String', swift)
+        self.assertIn('job.get(\'pictureShape\')', (Path(worker.__file__)).read_text())
+
+
+@unittest.skipUnless(FFMPEG, 'FFmpeg is not installed')
+class InspectionTests(unittest.TestCase):
+    def test_the_inspection_lists_the_shapes_with_their_times(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, 'cont.ts')
+            fixtures.make_continuous(path, codec='h264')
+            fixtures.make_recording(Path(folder, 'one.ts'), seconds=2)
+            listed = worker.queue_inspection(worker.probe(path), path)['pictureShapes']
+            self.assertEqual([item['number'] for item in listed], [1, 2])
+            self.assertIn('4:3', listed[0]['name'])
+            self.assertIn('16:9', listed[1]['name'])
+            self.assertIn('1.4 s to 3.4 s', listed[0]['times'])
+            self.assertEqual(worker.queue_inspection(worker.probe(Path(folder, 'one.ts')),
+                                                     Path(folder, 'one.ts'))['pictureShapes'], [])
+
+    def test_a_large_file_is_not_scanned_when_it_is_added(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, 'cont.ts')
+            fixtures.make_continuous(path, codec='h264')
+            worker.SHAPE_SCAN_LIMIT, kept = 10, worker.SHAPE_SCAN_LIMIT
+            try:
+                self.assertEqual(worker.inspection_shapes(worker.probe(path), path), [])
+            finally:
+                worker.SHAPE_SCAN_LIMIT = kept
+
+
 def struct_pair(box):
     import struct
     return struct.unpack('>II', box)

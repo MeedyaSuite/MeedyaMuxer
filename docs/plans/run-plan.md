@@ -657,6 +657,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R7.
 - **After:** P32.
 - **Ships alone:** with P32.
+- **State (2 December 2026):** built, not reviewed (R7). Settings → Remuxing has "When a recording changes picture shape (MKV)": Longest-running part (default; a missing or unknown stored value means this), First part, Ask for each file (`PictureShapeChoice` in `src/TrimPlayer.swift`). The per-file sheet has a Picture shape picker listing the shapes with their times (the worker's inspection key `pictureShapes`, not read for files over 4 GB, `SHAPE_SCAN_LIMIT`); "ask" shows a pop-up list when the file is queued for MKV or WebM; the job carries `pictureShape` (`longest`, `first`, `choose:N`). Type-checked with the BuildApp.command flags; the setting's default, migration and the value sent to the worker are checked by a compiled Swift program (`tests/picture_shape_check.swift`, `tests/test_picture_shapes.py`). Not done: the "join check" listing, because joining clips of different shapes is not built (E.1 step 14); no offscreen render of the sheet; not launched or clicked.
 
 **P34: broadcast guide details as tags**
 - **Issues:** #71, #70; D-046.

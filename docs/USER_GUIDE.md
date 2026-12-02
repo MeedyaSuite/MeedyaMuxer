@@ -363,7 +363,7 @@ A transport stream with PGS picture subtitles gets the full options: it is first
 
 ### Recordings that change picture shape
 
-A television recording can switch between 4:3 and 16:9 partway through, with no break. MP4 and MOV keep the change: the app writes one description of the picture for each shape, so players that follow it show each part in its own shape, and the pictures themselves are not touched. MKV can state only one shape for the whole file. The Run Log names the shapes and the times each is shown. The file states the shape that is shown longest, unless you choose the first one or a numbered one. If a change cannot be kept in MP4 or MOV, nothing is saved and the Run Log says why; MKV can be used instead.
+A television recording can switch between 4:3 and 16:9 partway through, with no break. MP4 and MOV keep the change: the app writes one description of the picture for each shape, so players that follow it show each part in its own shape, and the pictures themselves are not touched. MKV can state only one shape for the whole file. The Run Log names the shapes and the times each is shown. The file states the shape that is shown longest, unless you choose otherwise. In Settings under Remuxing, **When a recording changes picture shape (MKV)** offers the longest-running part (the default), the first part, or to ask for each file. For one file, open **Options for This File** and use **Picture shape** to pick the first part or one of the listed shapes. The list is read when the file is added, and not for a file larger than 4 GB, which is still saved with every shape kept and the longest-running shape stated in MKV. Joining clips of different shapes is not built yet. If a change cannot be kept in MP4 or MOV, nothing is saved and the Run Log says why; MKV can be used instead.
 
 ### Names and track flags
 
@@ -409,7 +409,7 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 
 ## Settings
 
-- **Remuxing**: whether new batches move sources to the Trash after export.
+- **Remuxing**: whether new batches move sources to the Trash after export, and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept).
 - **Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV (see **Starting a section on any frame** under Joining).
 - **Track Titles**: which kinds of track are renamed by default.
 - **Subtitles**: whether subtitles are kept, and whether captions are created.
