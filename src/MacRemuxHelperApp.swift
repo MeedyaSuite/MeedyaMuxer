@@ -289,6 +289,11 @@ private func dolbyVisionRemovalLabel(for videos: [VideoHDRInspection], alsoRemov
 private enum MediaTypes {
     /// Video files with every workflow: Remuxing with options, Joining and Metadata.
     static let video = ["mkv", "mp4", "m4v", "mov"]
+    /// Television recordings (transport streams). Joining, Metadata and the trim player take these as well:
+    /// Joining copies each into a temporary MKV first, and Metadata shows what they hold without changing them.
+    static let television = ["ts", "m2ts", "mts", "m2t", "tp", "trp"]
+    /// What Joining, Metadata and Properties open.
+    static let fileTabs = video + television
     /// Further video files and raw video streams, which Remuxing copies as they are.
     static let otherVideo = ["mk3d", "webm", "ogv", "mpg", "mpeg", "vob", "ts", "m2ts", "mts", "avi", "wmv", "asf",
                              "flv", "3gp", "3g2", "mxf", "m2t", "tp", "trp", "evo", "evob", "mod", "tod", "vro", "wtv", "f4v",
@@ -984,6 +989,8 @@ private struct MetadataDocument: Decodable, Identifiable {
     let revision: [UInt64]
     /// Reflects the worker’s file eligibility check before the user confirms replacement.
     let replaceAllowed: Bool
+    /// Set for a file that is shown but not changed, such as a television recording; says why.
+    let readOnlyReason: String?
     let kind: String
     let fields: [Field]
     let tracks: [Track]
@@ -1413,9 +1420,11 @@ final class Workflow: ObservableObject {
     }
 
     /// Open a native picker and remember the last directory containing an accepted file.
-    private func selectMedia(multiple: Bool, types: [String] = MediaTypes.video) -> [URL] {
+    private func selectMedia(multiple: Bool, types: [String] = MediaTypes.fileTabs) -> [URL] {
         let picker = NSOpenPanel()
-        picker.title = types == MediaTypes.video ? "Choose MKV, MP4, M4V or MOV files" : "Choose video or audio files"
+        picker.title = types == MediaTypes.video ? "Choose MKV, MP4, M4V or MOV files"
+            : types == MediaTypes.fileTabs ? "Choose MKV, MP4, M4V, MOV or television recording files"
+            : "Choose video or audio files"
         picker.canChooseDirectories = false
         picker.allowsMultipleSelection = multiple
         let defaults = UserDefaults.standard
@@ -1488,7 +1497,7 @@ final class Workflow: ObservableObject {
             } else if target == .metadata {
                 guard !self.running, !self.inspecting, !self.joining, !self.metadataDraft.editing else { return }
                 guard let source = dropped.first, self.isSupportedMedia(source) else {
-                    self.metadataStatus = "Drop a single MKV, MP4, M4V or MOV file."
+                    self.metadataStatus = "Drop a single MKV, MP4, M4V, MOV or television recording (TS, M2TS, MTS) file."
                     return
                 }
                 self.setMetadataSource(source)
@@ -1573,7 +1582,7 @@ final class Workflow: ObservableObject {
     }
 
     /// Accept a regular file of one of these types. Remuxing takes video and audio; other tabs take video.
-    private func isSupportedMedia(_ url: URL, _ types: [String] = MediaTypes.video) -> Bool {
+    private func isSupportedMedia(_ url: URL, _ types: [String] = MediaTypes.fileTabs) -> Bool {
         url.isFileURL && types.contains(url.pathExtension.lowercased()) &&
             (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true
     }
@@ -1763,9 +1772,9 @@ final class Workflow: ObservableObject {
     /// Open the interactive worker for one selected input.
     func advanced() {
         guard !running, let script = engine else { return }
-        let selected = sources.count == 1 ? sources : selectMedia(multiple: false)
+        let selected = sources.count == 1 ? sources : selectMedia(multiple: false, types: MediaTypes.video)
         guard let source = selected.first else { return }
-        guard isSupportedMedia(source) else {
+        guard isSupportedMedia(source, MediaTypes.video) else {
             status = "Advanced works with MKV, MP4 and MOV files."
             return
         }
@@ -3512,8 +3521,13 @@ private struct MetadataEditor: View {
                 } else {
                     Button("Choose File…", action: workflow.chooseMetadataSource)
                     Button("Look Up & Tag…", action: workflow.searchAndTag)
+                        .disabled(document.readOnlyReason != nil)
                     Spacer()
+                    if let reason = document.readOnlyReason {
+                        Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                    }
                     Button("Edit") { draft.editing = true }.keyboardShortcut(.defaultAction)
+                        .disabled(document.readOnlyReason != nil)
                 }
             }
             .disabled(workflow.running)
@@ -3877,7 +3891,7 @@ struct MacRemuxHelperApp: App {
     private func fileMenu(_ source: URL) -> some View {
         Button("Show Properties") { workflow.showProperties(of: source) }
         Button("View Metadata") { workflow.showMetadata(of: source) }
-            .disabled(workflow.metadataDraft.editing || !MediaTypes.video.contains(source.pathExtension.lowercased()))
+            .disabled(workflow.metadataDraft.editing || !MediaTypes.fileTabs.contains(source.pathExtension.lowercased()))
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) }
     }
 
@@ -4251,7 +4265,7 @@ struct MacRemuxHelperApp: App {
             }
             .overlay {
                 if workflow.joinSources.isEmpty {
-                    Text("Drop MKV, MP4, M4V or MOV clips here, or click Add Clips.")
+                    Text("Drop MKV, MP4, M4V or MOV clips, or television recordings (TS, M2TS, MTS), here, or click Add Clips.")
                         .foregroundStyle(.secondary)
                         .allowsHitTesting(false)
                 }
@@ -4452,7 +4466,7 @@ struct MacRemuxHelperApp: App {
 
     private var metadataFilePane: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Drop one MKV, MP4, M4V or MOV file here to view, edit or look up metadata.")
+            Text("Drop one MKV, MP4, M4V or MOV file, or a television recording (TS, M2TS, MTS), here to view metadata. Only MKV, MP4, M4V and MOV files can be edited.")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
                 .background(workflow.dropTargeted ? Color.accentColor.opacity(0.15) : Color.clear)

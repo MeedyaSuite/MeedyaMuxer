@@ -615,6 +615,8 @@ QUICKTIME_EXTENSIONS = {'.mp4', '.mov'}
 MEDIA_MUXERS = {'.mkv': 'matroska', '.mp4': 'mp4', '.mov': 'mov'}
 # Video files with the full workflow. M4V is MP4 under Apple's name for video.
 VIDEO_INPUTS = plain_copy.FULL_INPUTS
+# What Joining takes: those, and television recordings, which it copies into a temporary MKV first (P37).
+JOIN_INPUTS = plain_copy.FULL_INPUTS | plain_copy.TELEVISION
 # Audio-only inputs the queue also accepts.
 AUDIO_INPUTS = plain_copy.AUDIO_FILES
 
@@ -1867,6 +1869,37 @@ def keep_data_sidecar(source, destination, before, keep, report, stage):
                            'so nothing was saved.')
     report(f'Data the new file cannot hold ({names}) is kept, packet for packet, in {target.name}.')
     return staged, target
+
+
+# Television recordings (transport streams) in Joining (P37, D-045): each is first copied, without re-encoding and
+# checked, into a temporary MKV with its own name, and the join then works on that copy, so cutting and appending are
+# those of MKV clips. Returns the list of clips to join, with the temporary copies in place of the recordings. The
+# stack closes the temporary folders. The recording itself is never touched. A recording with several programmes
+# (channels) is refused: only one could be joined, and the others would be left out without a word.
+def stage_television_clips(sources, stack, folder, report):
+    chosen = [number for number, source in enumerate(sources) if source.suffix.lower() in plain_copy.TELEVISION]
+    if not chosen:
+        return list(sources)
+    needed = sum(sources[number].stat().st_size for number in chosen)
+    if shutil.disk_usage(folder).free < needed * 1.1:
+        raise RuntimeError('Not enough free space beside the destination to copy the television recordings into '
+                           f'temporary MKV files first. About {needed // 1_000_000_000 + 1} GB is needed for them '
+                           'alone, before the join itself.')
+    staged = list(sources)
+    for number in chosen:
+        source = sources[number]
+        movie = probe(source)
+        if plain_copy.is_transport_stream(movie) and len(usable_programmes(source, movie)) > 1:
+            raise ValueError(f'Clip {number + 1} ({source.name}) holds several programmes (channels). Joining can '
+                             'take only one, so nothing was joined. Save the recording as MKV first, which writes one '
+                             'file for each programme, and join the file you want.')
+        report(f'Clip {number + 1} ({source.name}) is a television recording. It is first copied, without '
+               're-encoding, into a temporary MKV, and the copy is checked.')
+        target = Path(stack.enter_context(job_control.staging('.meedya-tv-', folder)), f'{source.stem}.mkv')
+        # Data tracks (teletext, ad markers) cannot go into a join; copy_plain says which are left out.
+        report(copy_plain(source, target, report, data_sidecar=False).split('\n')[0])
+        staged[number] = target
+    return staged
 
 
 # A transport stream that holds several recordings: copy each part, checked, then join the parts (E.1 step 8, C.1).
@@ -12464,9 +12497,15 @@ def forecast_starts(job, sources, movies, trims):
 # Report whether the clips can be joined as they are, without writing any media.
 def run_join_check(job):
     log_path, handler = start_run_log()
+    television = ExitStack()
     try:
         sources = [Path(path).resolve(strict=True) for path in job['sources']]
+        if not sources or any(path.suffix.lower() not in JOIN_INPUTS for path in sources):
+            raise ValueError('Choose one or more MKV, MP4, M4V or MOV clips, or television recordings (TS, M2TS, MTS).')
         check_clip_order(sources)
+        # Television recordings are checked as the temporary MKV copies that the join will use.
+        sources = stage_television_clips(sources, television, Path(job['destination']).absolute().parent
+                                         if job.get('destination') else sources[0].parent, progress)
         trims = join_job_trims(job, len(sources))
         movies = read_join_inputs(sources)
         # Said now for a clip that is used from its start; one with a later start is checked by the join itself.
@@ -12517,6 +12556,7 @@ def run_join_check(job):
         report_failure('Checking join inputs', error)
         raise SystemExit(1)
     finally:
+        television.close()
         close_run_log(handler)
 
 
@@ -12775,6 +12815,7 @@ def run_join_job(job, nested=False):
         log_path, handler = start_run_log()
         progress(f'Run log: {log_path}')
     stage_name = 'Checking join inputs'
+    television = ExitStack()
 
     # The part of the job now running, which a failure report names.
     def at(name):
@@ -12784,14 +12825,16 @@ def run_join_job(job, nested=False):
     try:
         sources = [Path(path).resolve(strict=True) for path in job['sources']]
         destination = Path(job['destination']).absolute()
-        if not sources or any(path.suffix.lower() not in VIDEO_INPUTS for path in sources):
-            raise ValueError('Choose one or more MKV, MP4, M4V or MOV clips.')
+        if not sources or any(path.suffix.lower() not in JOIN_INPUTS for path in sources):
+            raise ValueError('Choose one or more MKV, MP4, M4V or MOV clips, or television recordings (TS, M2TS, MTS).')
         extension = destination.suffix.lower()
         if extension not in MEDIA_MUXERS or os.path.lexists(destination):
             raise ValueError('Choose an unused MKV, MP4 or MOV output path.')
         job_control.watch(destination)
         check_clip_order(sources)
-        revisions = [file_revision(source) for source in sources]
+        originals = sources
+        revisions = [file_revision(source) for source in originals]
+        sources = stage_television_clips(originals, television, destination.parent, progress)
         details, given_up = join_detail_losses(job, sources)
         if details and not job.get('acceptDetailLoss'):
             raise ValueError('Some recording details would not be kept. Approve that or choose MOV or MP4. '
@@ -12979,7 +13022,7 @@ def run_join_job(job, nested=False):
                     progress('Joining again with ' + (
                         'those sections starting with a hidden lead-in or at their keyframes…'
                         if exact_starts.LEAD_IN in methods else 'those sections starting at their keyframes…'))
-            if any(file_revision(source) != revision for source, revision in zip(sources, revisions)):
+            if any(file_revision(source) != revision for source, revision in zip(originals, revisions)):
                 raise ValueError('An input changed during the join. No output was published.')
             hidden = (sum(track['hidden'] for track in picture_edits(output) or ())
                       if extension in QUICKTIME_EXTENSIONS else 0)
@@ -12997,6 +13040,7 @@ def run_join_job(job, nested=False):
         report_failure(stage_name, error)
         raise SystemExit(1)
     finally:
+        television.close()
         if nested:
             detail_approval.clear()
             detail_approval.update(outer)
@@ -13280,7 +13324,7 @@ def metadata_editor_document(source, movie, record):
         resolution = library.dimensions(movie)
         automatic = library.video_quality_code({}, resolution)
         current = record.get('video_quality_tag', 'automatic')
-        if source.suffix.lower() != '.mkv':
+        if source.suffix.lower() not in ({'.mkv'} | plain_copy.TELEVISION):
             native = library.read_apple_tags(source).get(b'hdvd')
             if type(native) is int and 0 <= native <= 255:
                 current = record['video_quality_tag'] = native
@@ -13299,7 +13343,8 @@ def metadata_editor_document(source, movie, record):
         caption = stream.get('codec_tag_string') in {'c608', 'c708'}
         cover = bool(stream.get('disposition', {}).get('attached_pic'))
         chapter = stream['index'] in chapters
-        editable = not (cover or chapter) and (kind in {'video', 'audio', 'subtitle'} or caption)
+        editable = (not (cover or chapter) and (kind in {'video', 'audio', 'subtitle'} or caption)
+                    and source.suffix.lower() not in plain_copy.TELEVISION)
         tags = user_tags(stream)
         name = (tags.get('title') or tags.get('filename') if source.suffix.lower() == '.mkv'
                 else tags.get('name') or tags.get('handler_name'))
@@ -13308,7 +13353,15 @@ def metadata_editor_document(source, movie, record):
                        'mediaKind': 'subtitle' if caption else kind, 'options': [], 'editable': editable,
                        'label': f'Track {stream["index"] + 1} · {label} · '
                                 f'{stream.get("codec_name", "unknown")} · {tags.get("language", "und")}'})
-    return {'revision': list(file_revision(source)), 'kind': record['type'], 'fields': fields, 'tracks': tracks}
+    document = {'revision': list(file_revision(source)), 'kind': record['type'], 'fields': fields, 'tracks': tracks}
+    if source.suffix.lower() in plain_copy.TELEVISION:
+        document['readOnlyReason'] = TELEVISION_READ_ONLY
+    return document
+
+
+# Why Metadata shows a television recording and does not change it (P37, D-045).
+TELEVISION_READ_ONLY = ('A television recording (a transport stream) is shown as it is and cannot be edited or tagged '
+                        'in place. Save it as MKV, MP4 or MOV from Remuxing, then open that file here.')
 
 
 # Verify descriptive and track edits before packaging or replacing the source.
@@ -13403,8 +13456,10 @@ def run_metadata_job(path, mode="--metadata", edits=None):
     try:
         progress(f'Run log: {log_path}')
         source = Path(path).expanduser().absolute()
-        if source.suffix.lower() not in VIDEO_INPUTS or not source.is_file():
-            raise ValueError('Choose an existing MKV, MP4, M4V or MOV file.')
+        if source.suffix.lower() not in JOIN_INPUTS or not source.is_file():
+            raise ValueError('Choose an existing MKV, MP4, M4V or MOV file, or a television recording (TS, M2TS, MTS).')
+        if source.suffix.lower() in plain_copy.TELEVISION and mode != '--metadata-inspect':
+            raise ValueError(TELEVISION_READ_ONLY)
         progress(f'Reading metadata: {source.name}')
         if mode == '--metadata':
             library_ui(source, log_path, metadata_only=True)
@@ -13419,8 +13474,9 @@ def run_metadata_job(path, mode="--metadata", edits=None):
             if record['type'] == 'episode':
                 apply_filename_episode(record, library.episode_from_filename(source))
             document = metadata_editor_document(source, movie, record)
-            document['replaceAllowed'] = replace_allowed
-            state = track_editor_state(source, movie, document['tracks'])
+            document['replaceAllowed'] = replace_allowed and 'readOnlyReason' not in document
+            # A television recording has no editable tracks, so there is nothing to read the state of.
+            state = None if 'readOnlyReason' in document else track_editor_state(source, movie, document['tracks'])
             if mode == '--metadata-inspect':
                 print('MEEDYA_METADATA=' + json.dumps(document), flush=True)
             else:

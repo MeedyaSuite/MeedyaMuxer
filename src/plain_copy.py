@@ -19,6 +19,9 @@ OTHER_VIDEO = {'.mk3d', '.webm', '.ogv', '.mpg', '.mpeg', '.vob', '.evo', '.ts',
                # P36: more names of transport and program streams, and other containers FFmpeg reads.
                '.m2t', '.tp', '.trp', '.evob', '.mod', '.tod', '.vro', '.wtv', '.f4v', '.divx', '.dv', '.nut',
                '.ivf', '.obu', '.av1'}
+# Television recordings: transport streams. Joining, Metadata and the trim player take these (P37, D-045): Joining
+# copies each into a temporary MKV first.
+TELEVISION = {'.ts', '.m2ts', '.mts', '.m2t', '.tp', '.trp'}
 RAW_VIDEO = {'.h264', '.264', '.avc', '.h265', '.265', '.hevc', '.m2v', '.m1v'}
 AUDIO_FILES = {'.m4a', '.m4b', '.qta', '.mka', '.weba', '.mp3', '.mp2', '.mpa', '.aac', '.ac3', '.eac3', '.ec3',
                '.ac4', '.dts', '.dtshd', '.thd', '.truehd', '.mlp', '.flac', '.wav', '.aif', '.aiff', '.caf',

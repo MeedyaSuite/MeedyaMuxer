@@ -1555,12 +1555,16 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
     return replaced, retitle
 
 
+TELEVISION_SUFFIXES = {'.ts', '.m2ts', '.mts', '.m2t', '.tp', '.trp'}
+
+
 # Build the editable library record from the source container’s embedded tags.
 def from_embedded(path, probe=None, matroska_extract=None):
     path = Path(path)
     if path.suffix.lower() == '.mkv':
         return from_matroska(path, probe, matroska_extract)
-    tags = read_apple_tags(path)
+    # A television recording (transport stream) has no Apple tags: what its stream tags say is all there is (P37).
+    tags = {} if path.suffix.lower() in TELEVISION_SUFFIXES else read_apple_tags(path)
     embedded = tags.get('org.meedyasuite.metadata:Library Metadata')
     existing = json.loads(embedded) if embedded else {}
     native = {key.casefold(): value for key, value in probe(path)['format'].get('tags', {}).items()} if probe else {}
