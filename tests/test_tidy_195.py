@@ -235,5 +235,30 @@ class FormatCharactersInGuideText(unittest.TestCase):
         self.assertEqual(broadcast_guide.clean_text(text), 'a\u200db\u200cc\u200ed\u200fefghi')
 
 
+@unittest.skipUnless(media.FFMPEG, 'FFmpeg is needed')
+class LongerSoundNoticeInTheJoinCheck(unittest.TestCase):
+    def test_the_check_names_a_later_sound_track_that_runs_longer(self):  # item 21
+        import io
+        import json
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            clips = []
+            for number in range(2):
+                path = folder / f'long{number}.mkv'
+                media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x120:r=25:d=3',
+                          '-f', 'lavfi', '-i', 'sine=d=3:r=48000', '-f', 'lavfi', '-i', 'sine=f=300:d=3.5:r=48000',
+                          '-map', '0', '-map', '1', '-map', '2', '-c:v', 'libx264', '-c:a:0', 'aac', '-c:a:1', 'ac3', path)
+                clips.append(path)
+            for extension, expected in (('mp4', True), ('mkv', False)):
+                out = io.StringIO()
+                job = {'sources': [str(c) for c in clips], 'destination': str(folder / f'x.{extension}')}
+                with patch.object(worker, 'start_run_log', return_value=(folder / 'log', None)), \
+                        patch.object(worker, 'close_run_log'), patch('sys.stdout', out):
+                    worker.run_join_check(job)
+                line = next(l for l in out.getvalue().splitlines() if l.startswith('MEEDYA_JOIN_CHECK='))
+                notices = json.loads(line.split('=', 1)[1])['notices']
+                self.assertEqual(any('runs longer than the first' in n for n in notices), expected, (extension, notices))
+
+
 if __name__ == '__main__':
     unittest.main()

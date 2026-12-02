@@ -12069,6 +12069,32 @@ def check_lead_ins(parts, exported, output, plan, sections):
         raise
 
 
+# Notice J of the join (#139), given before the join from the tracks' own lengths: a later sound track that runs longer
+# than the first is lined up with edit lists in an MP4 or MOV join, and FFmpeg-based players can lose about the first
+# fiftieth of a second of it after each join. The join's own Run Log line says it exactly; this says it may happen.
+def track_length(track):
+    """A track's length in seconds: its own, or the DURATION tag that Matroska files carry, or 0."""
+    if track.get('duration') not in (None, 'N/A'):
+        return Fraction(track['duration'])
+    text = next((value for key, value in track.get('tags', {}).items() if key.lower() == 'duration'), '')
+    found = re.fullmatch(r'(\d+):(\d\d):(\d\d(?:\.\d+)?)', text)
+    return (int(found[1]) * 3600 + int(found[2]) * 60 + Fraction(found[3])) if found else Fraction(0)
+
+
+def join_longer_sound_notices(sources, movies, extension):
+    if extension not in QUICKTIME_EXTENSIONS or len(sources) < 2:
+        return []
+    found = []
+    for source, movie in list(zip(sources, movies))[:-1]:
+        lengths = [track_length(track) for track in movie['streams'] if track['codec_type'] == 'audio']
+        if len(lengths) > 1 and max(lengths[1:]) > lengths[0] + Fraction(1, 50):
+            found.append(f'{source.name}: a later sound track runs longer than the first. In the joined '
+                         f'{extension[1:].upper()} it is lined up with edit lists, which Apple\'s players keep in step, but '
+                         'FFmpeg-based players can lose about the first fiftieth of a second of that track after each '
+                         'join. Choose MKV if you use such a player.')
+    return found
+
+
 # Checks 1 to 3 of exact-starts 4.11 for an MP4 or MOV join with re-compressed starts: what FFmpeg and Apple's
 # decoder show at each run, and that every keyframe carries its setup data. The new file is removed when one fails.
 def check_recompressions(parts, exported, output, plan, runs):
@@ -13842,6 +13868,7 @@ def run_join_check(job):
         mark_auro_clips(job, sources, movies)
         mark_found_auro(job, movies)
         notices = join_chapter_notices(job, sources, trees) + join_detail_losses(job, sources)[0]
+        notices += join_longer_sound_notices(sources, movies, Path(job.get('destination') or 'x.mkv').suffix.lower())
         durations = []
         for movie, (start, end) in zip(movies, trims):
             length = Fraction(movie['format'].get('duration') or 0)
