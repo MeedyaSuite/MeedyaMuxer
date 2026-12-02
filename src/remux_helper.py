@@ -6704,6 +6704,28 @@ def choose_aac(source, output_extension='.mp4', approved_audio_changes=None):
 
 
 # Pass dialog text as arguments so filenames and metadata are never interpolated into AppleScript.
+# A job that was killed or crashed can leave its hidden working folder beside the destination, and that folder may hold
+# the only verified copy. It is only named, never deleted: the owner decides (R9).
+def report_old_job_folders(parent, report, now=None, age=24 * 3600):
+    now = time.time() if now is None else now
+    try:
+        entries = sorted(os.scandir(parent), key=lambda entry: entry.name)
+    except OSError:
+        return []
+    found = []
+    for entry in entries:
+        try:
+            if (entry.name.startswith('.meedya-job-') and entry.is_dir(follow_symlinks=False)
+                    and now - entry.stat(follow_symlinks=False).st_mtime > age):
+                found.append(entry.path)
+        except OSError:
+            continue
+    for path in found:
+        report(f'Found an old working folder from an interrupted job: {path}. It may hold a verified copy; '
+               'delete it yourself when you are sure.')
+    return found
+
+
 def dialog(script, *values):
     # '--' ends osascript's own options: without it a first value that starts with -e (a file name can) is read as more
     # script and runs (R9). The values then arrive only as `item N of argv`.
@@ -9915,6 +9937,7 @@ def run_native_job(job, batch=False):
             print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)
         stage_name = 'Preparing tracks and staging files'
         statistics(stage_name)
+        report_old_job_folders(destination.parent, progress)
         with job_control.staging('.meedya-job-', destination.parent) as folder:
             stage = Path(folder)
             drafts, positions = {}, {}

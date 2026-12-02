@@ -149,3 +149,28 @@ class QpfilePathTests(unittest.TestCase):
             expected = self.frames(source)[32:32 + len(plan['recompress'])]
             self.assertEqual(self.frames(run), expected)
             self.assertGreater(len(expected), 0)
+
+
+class OldJobFolderTests(unittest.TestCase):
+    def test_old_working_folders_are_named_and_never_deleted(self):
+        import os
+        import time
+        with tempfile.TemporaryDirectory() as parent:
+            old, new, other = (Path(parent, name) for name in ('.meedya-job-old1', '.meedya-job-new1', '.keepme'))
+            for folder in (old, new, other):
+                folder.mkdir()
+                Path(folder, 'verified.mkv').write_bytes(b'x')
+            then = time.time() - 25 * 3600
+            os.utime(old, (then, then))
+            os.utime(other, (then, then))
+            lines = []
+            found = worker.report_old_job_folders(parent, lines.append)
+            self.assertEqual(found, [str(old)])
+            self.assertEqual(lines, [f'Found an old working folder from an interrupted job: {old}. It may hold a '
+                                     'verified copy; delete it yourself when you are sure.'])
+            self.assertTrue(all(Path(folder, 'verified.mkv').exists() for folder in (old, new, other)))
+
+    def test_the_job_checks_before_it_makes_its_own_folder(self):
+        text = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+        self.assertLess(text.index('report_old_job_folders(destination.parent, progress)'),
+                        text.index("job_control.staging('.meedya-job-', destination.parent)"))
