@@ -3006,7 +3006,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, sort_tracks=False,
           confirm_text_sidecars=None, confirm_standard_placement=None,
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
-          remove_added_sei=False, sound_placed_later=False, stream_hdr=None):
+          remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -3211,10 +3211,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             raise ValueError('This spatial audio needs a rendered mix before a companion can be created.')
         if action != 'replace':
             planned.append((stream, None, False))
-        for codec, selected in (('aac', action), ('alac', add_alac), ('flac', add_flac)):
+        # FLAC goes before ALAC, so a track's exact copy sits before its relabelled one (D-109).
+        for codec, selected in (('aac', action), ('flac', add_flac), ('alac', add_alac)):
             if not selected:
                 continue
-            target, reason = companion_parameters(stream, codec, layouts[codec])
+            target, reason = companion_parameters(stream, codec, layouts[codec], speaker_fallback)
             if reason:
                 raise ValueError(f'Track {stream_index + 1}: {reason}')
             if holds_auro(stream) and (blocker := auro_copy_blocker(stream, codec, target)):
@@ -3249,6 +3250,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                       key=lambda item: subtitle_priority(item[0], original_language, title_languages))
             for index, item in zip(indices, sorted_subtitles):
                 planned[index] = item
+    # Lossless copies can be large. Nothing is written when the destination cannot hold the file and them (#219).
+    refuse_without_space_for_companions(source, destination, before, planned, targets)
     hdr_conversions = {index: ops for index, ops in (hdr_conversions or {}).items() if hdr_metadata.ops_active(ops)}
     hdr_analysis, hdr_tools = {}, {}
     if hdr_conversions:
@@ -3603,6 +3606,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     title = ('Dolby Digital' if codec == 'ac3' else 'AAC') + ' with Dolby Pro Logic II'
                 elif target['channels'] < stream['channels']:
                     title += ' Downmix'
+                if not replace and (plain := companion_title(encoded_from, codec, target,
+                                                             title_languages.get(stream['index']))):
+                    title = plain
                 tags = predicted['tags'] = source_tags.copy()
                 tags['title'] = title
                 if not replace:
@@ -3647,6 +3653,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 donor = source_streams.get(alac_replacements.get(stream['index']))
                 if renamed and codec and donor and keeps_auro_name(donor, codec) and not AURO_NAME.search(renamed):
                     renamed = f'{renamed} · {AURO_LABEL}'
+                if codec and not replace and (plain := companion_title(stream, codec, targets[index],
+                                                                       title_languages.get(stream['index']))):
+                    renamed = plain
                 if codec and targets[index].get('matrix'):
                     language, _ = audio_language_and_role(stream)
                     label = language_display_name(title_languages.get(stream['index']) or language)
@@ -4084,6 +4093,13 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                         decoded_pcm_hash(partial, written['index'], pcm_codec,
                                          decoder='alac_at' if index in apple_inputs else None)):
                     raise ValueError(f'{codec.upper()} PCM differs from source track {original["index"] + 1}.')
+                how = ' through the same relabelling' if target['layout'] != original.get('channel_layout') \
+                    and target['channels'] == original.get('channels') else (
+                    ' through the same mix' if target['filter'] else '')
+                shown = '7.1 wide' if target['layout'] == '7.1(wide)' else target['layout']
+                report(f'Track {original["index"] + 1} → {codec.upper()} companion, {shown}, '
+                       f'{target["rate"] / 1000:g} kHz, {target["depth"]}-bit. Encoder: '
+                       f'{companion_encoder(codec, target)}. Decoded samples match the source{how}.')
             elif remove_added_setup and original.get('codec_name') == 'h264':
                 # The same for H.264: both sides go through the filter, and the output holds none of the units.
                 if (packet_framehashes(source, original['index'], H264_SETUP_REMOVAL)
@@ -5856,10 +5872,7 @@ def auto_track_title(source, stream, encoded_codec, extended_language=None):
         # A name that says Auro-3D is how the app, and others, recognise such a track.
         if keeps_auro_name(source, encoded_codec):
             parts.append(AURO_LABEL)
-        for role, title in (('comment', 'Commentary'), ('descriptions', 'Audio Description'),
-                            ('visual_impaired', 'Audio Description'), ('dub', 'Dub'),
-                            ('hearing_impaired', 'Hearing Impaired'), ('karaoke', 'Karaoke'),
-                            ('clean_effects', 'Clean Effects')):
+        for role, title in ROLE_TITLES:
             if role in roles and title not in parts:
                 parts.append(title)
     else:
@@ -6386,8 +6399,38 @@ def aac_rate(maximum, layout, sample_format):
     return highest_aac_rate(ffmpeg, encoder, maximum, layout, sample_format, fdk_vbr_mode())
 
 
-# Plan companion rate, layout and depth and identify changes requiring approval.
-def companion_parameters(track, codec, layouts):
+# What a lossless copy does when ALAC cannot hold a track's speakers (D-109, setting "When ALAC cannot hold the
+# speakers"). The first is the default and is used when a job does not name one.
+SPEAKER_FALLBACKS = ('flac-and-alac-wide', 'flac', 'alac-wide', 'alac-downmix', 'skip')
+DEFAULT_SPEAKER_FALLBACK = SPEAKER_FALLBACKS[0]
+# The choices that give an ALAC companion marked 7.1 wide, and the choices that add a FLAC copy with the same speakers.
+WIDE_FALLBACKS = frozenset({'flac-and-alac-wide', 'alac-wide'})
+FLAC_FALLBACKS = frozenset({'flac-and-alac-wide', 'flac'})
+# ALAC's only 8-channel layout is 7.1 wide: an extra pair at the front and no rear pair. A 7.1 mix keeps all eight
+# channels when its side surrounds take the two extra front places and its rear pair takes the back places.
+WIDE_MAP = 'channelmap=map=FL-FL|FR-FR|FC-FC|LFE-LFE|BL-BL|BR-BR|SL-FLC|SR-FRC:channel_layout=7.1(wide)'
+WIDE_CHANGE = ('Speaker labels: 7.1 → 7.1 wide. Every channel is kept; side surrounds play from the front on Apple '
+               'players.')
+
+
+# Refuse before writing when the free space beside the destination is below the copy plus the most its lossless
+# companions can take, plus 5% (#219, D-109). Only files that get a lossless companion are checked.
+def refuse_without_space_for_companions(source, destination, movie, planned, targets):
+    extra = sum(companion_upper_bytes(stream, targets[index], movie)
+                for index, (stream, codec, _) in enumerate(planned) if codec in {'alac', 'flac'})
+    if not extra:
+        return
+    needed = int((Path(source).stat().st_size + extra) * 1.05)
+    free = shutil.disk_usage(Path(destination).parent).free
+    if free < needed:
+        raise RuntimeError(f'Not enough free space beside the destination: about {needed / 1e9:.0f} GB is needed '
+                           f'(the copy plus up to {extra / 1e9:.1f} GB of lossless sound); {free / 1e9:.0f} GB is free.')
+
+
+# Plan companion rate, layout and depth and identify changes requiring approval. speaker_fallback names what an ALAC
+# companion of a 7.1 track does (D-109): the choices in WIDE_FALLBACKS keep all eight channels in ALAC's 7.1 wide
+# layout; any other value, or none, leaves today's rules (a downmix that needs approval).
+def companion_parameters(track, codec, layouts, speaker_fallback=None):
     layout = track.get('channel_layout')
     if not layout:
         return None, 'The source channel layout is unknown. A verified companion requires a known layout.'
@@ -6408,7 +6451,12 @@ def companion_parameters(track, codec, layouts):
     if audio_toolbox:
         # AudioToolbox can label the wide front pair as rear speakers.
         layouts = layouts - {'7.1(wide)'}
-    if layouts and layout not in layouts:
+    wide = (codec == 'alac' and layout == '7.1' and channels == 8 and speaker_fallback in WIDE_FALLBACKS
+            and '7.1(wide)' in layouts)
+    if wide:
+        filters.append(WIDE_MAP)
+        layout = '7.1(wide)'
+    elif layouts and layout not in layouts:
         # These pairs differ only in where the two surround channels are labelled.
         aliases = {'5.1(side)': '5.1', '5.1': '5.1(side)', '5.0(side)': '5.0', '5.0': '5.0(side)'}
         alias = aliases.get(layout)
@@ -6456,7 +6504,8 @@ def companion_parameters(track, codec, layouts):
     else:
         if source_depth < 16:
             return None, 'The source bit depth is unknown or below the ALAC encoder’s minimum of 16 bits.'
-        if (20 <= source_depth < 24 or source_depth >= 32) and has_ffmpeg_decoder('alac_at'):
+        # Apple's encoder drops the rear pair of eight channels, so it is never used above six (D-109).
+        if (20 <= source_depth < 24 or source_depth >= 32) and channels <= 6 and has_ffmpeg_decoder('alac_at'):
             apple_encoder = find_tool('afconvert', ('/usr/bin',))
         depth = (32 if source_depth >= 32 else 20) if apple_encoder else (24 if source_depth >= 24 else 16)
         if depth < source_depth:
@@ -6464,8 +6513,14 @@ def companion_parameters(track, codec, layouts):
             if depth == 20:
                 filters.append('aeval=exprs=floor(val(ch)*524288)/524288:channel_layout=same')
         sample_format = 's16p' if depth == 16 else 's32p'
+        if channels < original_channels and depth == 24 and not apple_encoder:
+            # A mix has samples finer than 24 bits, which ALAC would cut off differently from the check's own
+            # reading. Cutting them here, in the filter, makes the source and the copy decode to the same samples.
+            filters.append('aeval=exprs=floor(val(ch)*8388608)/8388608:channel_layout=same')
     if channels < original_channels:
         changes.insert(0, f'Downmix: {original_layout} ({original_channels} channels) → {layout} ({channels} channels).')
+    elif wide:
+        changes.insert(0, WIDE_CHANGE)
     elif layout != original_layout:
         changes.insert(0, f'Speaker labels: {original_layout} → {layout}. Every channel is kept.')
     return {'layout': layout, 'channels': channels, 'rate': rate, 'depth': depth, 'sample_format': sample_format,
@@ -9164,6 +9219,20 @@ def inspection_programmes(movie, path):
         return []
 
 
+# What the lossless companions of a file would be, for every output format and every speaker setting, so that the app
+# shows the outcome before anything runs and only draws it (#219, D-109). Shape: {format: {'alac': {setting:
+# [outcome]}, 'flac': [outcome]}}, where an outcome is {track, source, adds: [{codec, layout, title, encoder,
+# upToBytes}], skipped: [{codec, reason}]}. Auro-3D is known here only from a track's name; the run examines the sound.
+def companion_plans(movie, languages):
+    plans = {}
+    for container, extension in (('MKV', '.mkv'), ('MP4', '.mp4'), ('MOV', '.mov')):
+        plans[container] = {
+            'alac': {setting: plan_lossless_companions(movie, {'alac'}, extension, setting, LOG.info, languages,
+                                                       choose=True)['outcomes'] for setting in SPEAKER_FALLBACKS},
+            'flac': plan_lossless_companions(movie, {'flac'}, extension, None, LOG.info, languages)['outcomes']}
+    return plans
+
+
 # Report supported options and blockers before the user adds a file to the queue.
 def queue_inspection(movie, path=None):
     # A transport stream with PGS pictures has the full options: the job copies it to a staged MKV first (P29).
@@ -9222,12 +9291,15 @@ def queue_inspection(movie, path=None):
             and Path(path).suffix.lower() in audio_export.APPLE_SOURCES):
         apple_copy = ['MP4', 'MOV']
         errors.update({container: {} for container in apple_copy})
-    groups = []
-    if same_container(movie, '.mkv') and 'companion-alac' in capabilities:
+    groups, plans = [], {}
+    if 'companion-alac' in capabilities or 'companion-flac' in capabilities:
         languages = source_title_languages(path, movie) if path is not None else {}
-        candidates = queued_lossless_companions(movie, 'alac', LOG.info, languages)
-        groups = alac_source_groups(movie, candidates, languages)
+        plans = companion_plans(movie, languages)
+        if same_container(movie, '.mkv') and 'companion-alac' in capabilities:
+            candidates = queued_lossless_companions(movie, 'alac', LOG.info, languages, DEFAULT_SPEAKER_FALLBACK)
+            groups = alac_source_groups(movie, candidates, languages)
     return {'capabilities': sorted(capabilities), 'formatErrors': errors, 'alacSourceGroups': groups,
+            'companionPlans': plans,
             'leftOut': left_out,
             # Replacing the original is offered only for the video containers it can really replace.
             'copyNote': ('This recording has Apple spatial audio or timed data, so every track is copied as it is.'
@@ -9242,40 +9314,232 @@ def queue_inspection(movie, path=None):
             'tracks': describe(movie).splitlines(), 'videoHdr': hdr_streams}
 
 
-# Choose eligible lossless sources without rendering spatial tracks implicitly.
-def queued_lossless_companions(movie, codec, report, languages=None):
-    streams = movie['streams']
-    spatial = iamf_track_indices(movie)
-    candidates = [track for track in streams if is_lossless_source(track)
-                  and track.get('codec_name') != codec and not needs_spatial_render(track, spatial)]
-    if not candidates:
-        return set()
+# The words a lossless companion's source goes by in a plan: the format and its speakers.
+def lossless_source_name(track):
+    name = track['codec_name']
+    codec = track.get('profile') if name == 'dts' and track.get('profile') else {'truehd': 'Dolby TrueHD'}.get(
+        name, name.upper())
+    return ' '.join(part for part in (codec, track.get('channel_layout')) if part)
+
+
+# The most a lossless companion can take: its length times its rate, channels and bytes per sample (#219, space check).
+def companion_upper_bytes(track, target, movie):
     try:
-        layouts = encoder_layouts(codec)
-    except RuntimeError as error:
-        report(f'Skipping {codec.upper()} companions. {error}')
-        return set()
-    tracks = set()
-    for track in candidates:
-        target, reason = companion_parameters(track, codec, layouts)
-        if reason or target['changes']:
-            detail = reason or ' '.join(target['changes']) + ' Use Advanced to approve these changes.'
-            report(f'Skipping {codec.upper()} for track {track["index"] + 1}. {detail}')
-            continue
+        seconds = float(track.get('duration') or movie['format'].get('duration') or 0)
+    except (TypeError, ValueError):
+        return 0
+    return int(seconds * target['rate'] * target['channels'] * target['depth'] / 8) if seconds > 0 else 0
+
+
+# Atmos or DTS:X when a spatial track is a bed of that kind (read from its profile or title), else None.
+def spatial_bed_name(track):
+    tags = user_tags(track)
+    labels = ' '.join([tags.get('title', ''), tags.get('handler_name', ''), track.get('profile') or ''])
+    if re.search(r'\batmos\b', labels, re.I):
+        return 'Atmos'
+    if re.search(r'\bdts\s*:\s*x\b', labels, re.I):
+        return 'DTS:X'
+    return None
+
+
+ROLE_TITLES = (('comment', 'Commentary'), ('descriptions', 'Audio Description'),
+               ('visual_impaired', 'Audio Description'), ('dub', 'Dub'),
+               ('hearing_impaired', 'Hearing Impaired'), ('karaoke', 'Karaoke'),
+               ('clean_effects', 'Clean Effects'))
+WIDE_TITLE_NOTE = '(side surrounds play from the front on Apple players)'
+
+
+# The name of a lossless companion of a 7.1 track (D-109), or None for any other companion. It says the format and
+# the speakers plainly, that an Atmos or DTS:X bed carries none of the objects, and for 7.1 wide what Apple players do.
+def companion_title(source, codec, target, extended_language=None):
+    if codec not in {'alac', 'flac'} or source.get('channel_layout') != '7.1' or target.get('channels') != 8:
+        return None
+    language, roles = audio_language_and_role(source)
+    parts = [language_display_name(extended_language or user_tags(source).get('language_ietf') or language)]
+    wide = target['layout'] == '7.1(wide)'
+    parts.append(f'{codec.upper()} 7.1' + (' wide' if wide else ''))
+    if is_spatial_audio(source) and (bed := spatial_bed_name(source)):
+        parts.append(f'{bed} bed, no {bed}')
+    if keeps_auro_name(source, codec):
+        parts.append(AURO_LABEL)
+    parts.extend(title for role, title in ROLE_TITLES if role in roles and title not in parts)
+    return ' · '.join(parts) + (f' {WIDE_TITLE_NOTE}' if wide else '')
+
+
+# The encoder that writes a lossless companion, named in the run log and the plan.
+def companion_encoder(codec, target):
+    return 'Apple ALAC' if target.get('apple_encoder') else f'FFmpeg {codec.upper()}'
+
+
+MOV_FLAC_REASON = 'MOV cannot hold FLAC. Choose MP4 or MKV, or change the setting.'
+
+
+# Whether the one change a target makes is exactly what the speaker setting allows (D-109): the 7.1 wide relabel
+# or the downmix, and nothing else (a lowered bit depth or rate is never agreed by a setting).
+def authorised_change(codec, target, speaker_fallback):
+    changes = target['changes']
+    if codec != 'alac' or len(changes) != 1:
+        return False
+    if speaker_fallback in WIDE_FALLBACKS:
+        return changes[0] == WIDE_CHANGE and target['layout'] == '7.1(wide)'
+    return speaker_fallback == 'alac-downmix' and changes[0].startswith('Downmix:')
+
+
+# Plan the lossless companions of one track. wanted names the codecs asked for. Returns the targets by codec, the
+# reasons for what was left out, and whether the FLAC copy is there only because ALAC cannot hold the speakers.
+def plan_track_companions(track, movie, wanted, extension, speaker_fallback, layouts, languages):
+    streams = movie['streams']
+    targets, skipped = {}, []
+    number = track['index'] + 1
+    layout = track.get('channel_layout')
+
+    # One codec: its target, or the reason it cannot be made. Equivalent tracks already in the file are not doubled.
+    def attempt(codec):
+        if codec not in layouts:
+            return skipped.append((codec, f'The {codec.upper()} encoder is not available.'))
+        target, reason = companion_parameters(track, codec, layouts[codec], speaker_fallback)
+        if reason:
+            return skipped.append((codec, reason))
+        if target['changes'] and not authorised_change(codec, target, speaker_fallback):
+            return skipped.append((codec, ' '.join(target['changes']) + ' Use Advanced to approve these changes.'))
         if holds_auro(track) and (blocker := auro_copy_blocker(track, codec, target)):
-            report(f'Skipping {codec.upper()} for track {track["index"] + 1}. {blocker}')
-            continue
+            return skipped.append((codec, blocker))
         group = companion_source_group(track, languages)
         equivalents = [existing for existing in streams if existing['codec_type'] == 'audio'
                        and (codec != 'alac' or companion_source_group(existing, languages) == group)]
-        matches = set(possible_audio_matches(track, equivalents, codec))
+        # A relabelled copy is looked for under its new speaker names.
+        probe_track = dict(track, channel_layout=target['layout']) if target['layout'] != layout else track
+        matches = set(possible_audio_matches(probe_track, equivalents, codec))
         if any(str(existing['index'] + 1) in matches
                and int(existing.get('sample_rate') or 0) == target['rate']
                and int(existing.get('bits_per_raw_sample') or existing.get('bits_per_sample') or 0) == target['depth']
                for existing in streams):
+            return skipped.append((codec, f'The file already has an equivalent {codec.upper()} track.'))
+        targets[codec] = target
+        return None
+
+    flac_wanted = 'flac' in wanted and track.get('codec_name') != 'flac'
+    by_fallback = False
+    if 'alac' in wanted and track.get('codec_name') != 'alac':
+        cannot_hold = (track.get('channels') or 0) >= 7 and layout not in layouts.get('alac', ())
+        if speaker_fallback is None or not cannot_hold or speaker_fallback == 'alac-downmix':
+            attempt('alac')
+        elif speaker_fallback == 'skip':
+            skipped.append(('alac', 'Skipped: the setting "When ALAC cannot hold the speakers" is "Skip the lossless '
+                                    'copy".'))
+        elif speaker_fallback == 'flac':
+            skipped.append(('alac', f'ALAC has no layout for {layout} speakers. The setting "When ALAC cannot hold '
+                                    'the speakers" gives FLAC only.'))
+        elif layout == '7.1' and track.get('channels') == 8:
+            attempt('alac')
+        else:
+            skipped.append(('alac', f'ALAC has no layout for these speakers ({layout}).'))
+        if cannot_hold and speaker_fallback in FLAC_FALLBACKS and track.get('codec_name') != 'flac':
+            by_fallback = not flac_wanted
+            flac_wanted = True
+    if flac_wanted:
+        if extension == '.mov':
+            skipped.append(('flac', MOV_FLAC_REASON))
+        else:
+            attempt('flac')
+    ordered = {codec: targets[codec] for codec in ('flac', 'alac') if codec in targets}
+    return ordered, skipped, by_fallback and 'flac' in ordered
+
+
+# The speaker layouts an encoder offers, read once: a plan for every output format and setting asks again and again.
+@lru_cache(maxsize=8)
+def lossless_encoder_layouts(codec):
+    return frozenset(encoder_layouts(codec))
+
+
+# Plan every lossless companion of a file for one output format and speaker setting (D-109). wanted is the set of
+# codecs asked for. With choose, one source track is picked for each language and role, as the queue does; without
+# it every eligible track is listed, as the inspection does. Returns the tracks that get an ALAC and a FLAC copy,
+# the targets by (track index, codec), and one outcome per eligible track, in the shape the app shows.
+def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report, languages=None, overrides=None,
+                             choose=False):
+    streams = movie['streams']
+    spatial = iamf_track_indices(movie)
+    wanted = set(wanted)
+    sources = [track for track in streams if is_lossless_source(track) and not needs_spatial_render(track, spatial)]
+    result = {'alac': set(), 'flac': set(), 'targets': {}, 'outcomes': []}
+    layouts = {}
+    for codec in sorted(wanted | ({'flac'} if 'alac' in wanted and speaker_fallback in FLAC_FALLBACKS else set())):
+        try:
+            layouts[codec] = lossless_encoder_layouts(codec)
+        except RuntimeError as error:
+            report(f'Skipping {codec.upper()} companions. {error}')
+            wanted.discard(codec)
+    if not sources or not wanted or ('alac' in wanted and 'alac' not in layouts):
+        return result
+    plans = {}
+    for track in sources:
+        if wanted <= {track.get('codec_name')}:
             continue
-        tracks.add(track['index'])
-    return tracks
+        plans[track['index']] = plan_track_companions(track, movie, wanted, extension, speaker_fallback, layouts,
+                                                      languages)
+    by_index = {track['index']: track for track in sources}
+
+    # Without choosing, every track that can be copied is a candidate. With it, one source stands for each group.
+    def group_key(track):
+        language, roles, separate = companion_source_group(track, languages)
+        return ('track', track['index']) if separate is not None else (language, roles)
+
+    def best(tracks):
+        return min(tracks, key=lambda t: (-t['channels'], alac_source_priority(t), t['index']))
+
+    left_out = {}
+    alac = {index for index, (targets, _, _) in plans.items() if 'alac' in targets}
+    if choose and 'alac' in wanted:
+        chosen = choose_queued_alac_sources(movie, alac, overrides or {}, report, languages)
+        left_out.update({index: ('alac', 'Another track is the ALAC source for this language and role.')
+                         for index in alac - chosen})
+        alac = chosen
+    flac = {index for index, (targets, _, fallback) in plans.items() if 'flac' in targets and not fallback}
+    extra = {index for index, (_, _, fallback) in plans.items() if fallback}
+    if choose and extra:
+        groups = {}
+        for index in sorted(extra):
+            groups.setdefault(group_key(by_index[index]), []).append(by_index[index])
+        picked = set()
+        for tracks in groups.values():
+            with_alac = [track for track in tracks if track['index'] in alac]
+            picked.add((with_alac and best(with_alac) or best(tracks))['index'])
+        left_out.update({index: ('flac', 'Another track is the FLAC source for this language and role.')
+                         for index in extra - picked})
+        extra = picked
+    flac |= extra
+    for index, (targets, skipped, _) in sorted(plans.items()):
+        track = by_index[index]
+        adds, kept = [], list(skipped)
+        for codec, target in targets.items():
+            if codec == 'alac' and index not in alac or codec == 'flac' and index not in flac:
+                if index in left_out and left_out[index][0] == codec:
+                    kept.append(left_out[index])
+                continue
+            predicted = dict(track, codec_name=codec, channels=target['channels'], channel_layout=target['layout'])
+            language = (languages or {}).get(index)
+            adds.append({'codec': codec, 'layout': target['layout'],
+                         'title': (companion_title(track, codec, target, language)
+                                   or auto_track_title(track, predicted, codec, language)),
+                         'encoder': companion_encoder(codec, target), 'upToBytes': companion_upper_bytes(
+                             track, target, movie)})
+            result['targets'][(index, codec)] = target
+        result['outcomes'].append({'track': index + 1, 'source': lossless_source_name(track), 'adds': adds,
+                                   'skipped': [{'codec': codec, 'reason': reason} for codec, reason in kept]})
+    result['alac'] = {index for index in alac if (index, 'alac') in result['targets']}
+    result['flac'] = {index for index in flac if (index, 'flac') in result['targets']}
+    for outcome in result['outcomes']:
+        for item in outcome['skipped']:
+            if 'already has' not in item['reason'] and not item['reason'].startswith('Another track'):
+                report(f'Skipping {item["codec"].upper()} for track {outcome["track"]}. {item["reason"]}')
+    return result
+
+
+# Choose eligible lossless sources without rendering spatial tracks implicitly. This lists every track that can be
+# copied into the codec, with no source chosen for each language and role.
+def queued_lossless_companions(movie, codec, report, languages=None, speaker_fallback=None, extension=None):
+    return plan_lossless_companions(movie, {codec}, extension, speaker_fallback, report, languages)[codec]
 
 
 # Rank lossless candidates by source detail for one language and role.
@@ -9567,21 +9831,27 @@ def run_native_job(job, batch=False):
         audio, approved = {}, {}
         legacy_codecs = ['alac' if quicktime else 'flac'] if job.get('lossless') else []
         lossless_codecs = job.get('lossless_codecs', legacy_codecs)
-        allowed_codecs = {'alac'} if quicktime else {'alac', 'flac'}
+        # MKV and MP4 can hold FLAC; MOV cannot (D-109).
+        allowed_codecs = {'alac'} if extension == '.mov' else {'alac', 'flac'}
         if not isinstance(lossless_codecs, list) or any(
                 not isinstance(codec, str) or codec not in allowed_codecs for codec in lossless_codecs):
             raise ValueError('The requested lossless companion codec is unsupported for this container.')
+        # What a lossless copy does when ALAC cannot hold the speakers. A job from an older app names none.
+        speaker_fallback = job.get('speaker_fallback') or DEFAULT_SPEAKER_FALLBACK
+        if speaker_fallback not in SPEAKER_FALLBACKS:
+            raise ValueError('The setting for when ALAC cannot hold the speakers is not one this app knows.')
         languages = source_title_languages(source, movie) if job['aac'] or 'alac' in lossless_codecs else {}
         # What may be copied from a track depends on whether it is protected as Auro-3D.
         if job['aac'] or lossless_codecs:
             detect_auro(source.name, source, movie,
                         [track for track in movie['streams'] if track['codec_type'] == 'audio'])
-        lossless = {codec: queued_lossless_companions(movie, codec, progress, languages)
-                    for codec in dict.fromkeys(lossless_codecs)}
-        if 'alac' in lossless:
-            overrides = job.get('alac_sources', {}) if quicktime and same_container(movie, '.mkv') else {}
-            lossless['alac'] = choose_queued_alac_sources(
-                movie, lossless['alac'], overrides, progress, languages)
+        overrides = job.get('alac_sources', {}) if quicktime and same_container(movie, '.mkv') else {}
+        planned_lossless = plan_lossless_companions(movie, set(lossless_codecs), extension, speaker_fallback,
+                                                    progress, languages, overrides, choose=True)
+        lossless = {codec: planned_lossless[codec] for codec in ('alac', 'flac')
+                    if codec in lossless_codecs or planned_lossless[codec]}
+        # A change is approved only when it is exactly the one the speaker setting allows (D-109).
+        approved.update({key: target for key, target in planned_lossless['targets'].items() if target['changes']})
         aac_layouts = None
         if job['aac']:
             try:
@@ -9669,7 +9939,8 @@ def run_native_job(job, batch=False):
                             update_progress=fraction, bitmap_ocr_results=bitmap_results,
                             sort_tracks=True, confirm_standard_placement=(
                                 None if batch else confirm_standard_subtitle_placement),
-                            hdr_conversions=hdr_ops or None, report_statistics=statistics)
+                            hdr_conversions=hdr_ops or None, report_statistics=statistics,
+                            speaker_fallback=speaker_fallback)
             fraction(0.9)
             if package:
                 stage_name = 'Preparing library metadata and artwork'
@@ -10923,20 +11194,22 @@ def auro_detection_list(path):
     return [{'index': index, 'state': state} for index, (state, _) in results.items()]
 
 
-# Say why a copy made from a protected track would lose Auro-3D, or None. Only unchanged channels and sample rate
-# in 24 bits without loss keep it.
+# Say why a copy made from a protected track would lose Auro-3D, or None. Only unchanged channels, speaker labels and
+# sample rate in 24 bits without loss keep it. A relabelled copy (7.1 wide) moves the channel positions, which could
+# break Auro-3D (not verified), so it is refused (D-012, D-069: when unsure, change nothing).
 def auro_copy_blocker(source, codec, target):
     if (codec in {'alac', 'flac'} and target.get('depth', 0) >= 24
             and target.get('rate') == int(source.get('sample_rate') or 0)
-            and target.get('channels') == source.get('channels')):
+            and target.get('channels') == source.get('channels')
+            and target.get('layout', source.get('channel_layout')) == source.get('channel_layout')):
         return None
     number = source['index'] + 1
     if auro_protection(source) == 'unchecked':
         why = (f'Track {number} could not be checked for Auro-3D, so it is protected: Auro-3D survives only')
     else:
         why = f'Track {number} has Auro-3D audio, which survives only'
-    return (f'{why} an untouched copy or a lossless 24-bit copy with the same channels and sample rate. Keep the '
-            'original track and do not make this copy from it.' + auro_setting_way(source))
+    return (f'{why} an untouched copy or a lossless 24-bit copy with the same channels, speaker layout and sample '
+            'rate. Keep the original track and do not make this copy from it.' + auro_setting_way(source))
 
 
 # The name of a track's format where the user may mark it as Auro-3D by hand, or None: TrueHD, DTS-HD MA,

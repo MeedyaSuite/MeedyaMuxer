@@ -68,6 +68,26 @@ This is a pre-release build (version 0.19.6, build 64); the next release will be
 
 AAC loses some detail. ALAC and FLAC are checked against the sound they were made from.
 
+### Lossless copies of 7.1 sound
+
+ALAC (Apple's lossless sound) has no ordinary 7.1 layout. An ordinary 7.1 mix has eight speakers: front left and right, centre, low-frequency, two side surrounds and two rear surrounds. ALAC's only eight-channel layout is **7.1 wide**, which has an extra pair of speakers at the front and no rear pair. Apple's own ALAC encoders drop the rear channels, so this app never uses them for more than six channels.
+
+When a queued job adds ALAC companions to a 7.1 track, it keeps every channel and says so:
+
+- In MKV and MP4 it adds a FLAC copy with exactly the same speakers, and straight after it an ALAC copy marked **7.1 wide**. The two sit directly after the original, are never the default track, and never move the original.
+- In MOV, which cannot hold FLAC, it adds only the ALAC copy marked **7.1 wide**.
+- It never mixes down to fewer speakers unless that is chosen.
+
+Apple players play the two side surrounds of the 7.1 wide copy from the front. The way Apple's decoder lays out the channels was checked on generated files; a real Apple speaker system was not tried. The track names say what each copy is, for example **English · FLAC 7.1** and **English · ALAC 7.1 wide (side surrounds play from the front on Apple players)**. A copy of an Atmos or DTS:X track says **Atmos bed, no Atmos** (or **DTS:X bed, no DTS:X**), because the copy holds the speaker channels only and none of the extra sound objects.
+
+The Run Log names the encoder and the check for each copy, for example "Track 2 → ALAC companion, 7.1 wide, 48 kHz, 24-bit. Encoder: FFmpeg ALAC. Decoded samples match the source through the same relabelling."
+
+Before anything is written, the app checks that the folder has room for the file plus the most the lossless copies can take, plus 5%. If it has not, the job stops and says how much is needed and how much is free.
+
+A protected Auro-3D track gets the exact FLAC copy but never the relabelled ALAC copy, because moving the channel positions could break Auro-3D (this has not been tried on real material).
+
+The setting **When ALAC cannot hold the speakers** (FLAC and ALAC 7.1 wide; FLAC only; ALAC 7.1 wide only; ALAC mixed down to 5.1; skip the lossless copy) is understood by the worker, but the app does not show it yet, so the first choice applies. Sound with other eight-channel layouts, or more than eight channels, gets a FLAC copy only where FLAC can hold it, and no ALAC copy.
+
 ### Auro-3D when remuxing
 
 The app examines lossless 24-bit sound for Auro-3D when a file is added, and a line under the file says **Auro-3D detected** or **Auro-3D not checked**. The limits are those described under Joining. It has been tried on one real Auro-3D film.
@@ -75,7 +95,7 @@ The app examines lossless 24-bit sound for Auro-3D when a file is added, and a l
 A track is **protected** when it was detected, when its name or description says Auro-3D, or, while the setting **Protect tracks that can't be checked** is on, when it could not be checked.
 
 - A remux copies the original track untouched.
-- No AAC or Dolby Pro Logic II copy is made from a protected track. An added ALAC or FLAC copy is made only in 24 bits with the same channels and sample rate.
+- No AAC or Dolby Pro Logic II copy is made from a protected track. An added ALAC or FLAC copy is made only in 24 bits with the same channels, speaker layout and sample rate, so a 7.1 track gets the exact FLAC copy and no 7.1 wide ALAC copy.
 - **Advanced…** does not offer to replace a protected ALAC track, to add a Dolby Pro Logic II copy from a protected track, or, under **Tag and Package**, to remove a protected FLAC track. The Run Log names the track and says why.
 - A queued job skips the copies it may not make, says so in the Run Log, and does the rest.
 - When a job renames tracks, or adds an exact lossless copy, a name that said **Auro-3D** goes on saying it.
