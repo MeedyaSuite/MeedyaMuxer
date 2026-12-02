@@ -169,6 +169,15 @@ class BuildScriptTests(unittest.TestCase):
         self.assertLess(BUILD.index('codesign --verify --strict "$mkv_stage/$mkv_file"'),
                         BUILD.index('"${sign[@]}" --force "$mkv_file"'))
 
+    def test_a_release_build_refuses_to_run_with_stand_in_tools_set_206(self):
+        # Read from the script, not run: running a release build is never done in a test.
+        guard = 'if [[ -n "${MEEDYA_TOOL_DIR:-}" ]]; then'
+        self.assertIn(guard, BUILD)
+        self.assertLess(BUILD.index(guard), BUILD.index('    release_build=true\n'))
+        self.assertLess(BUILD.index('if [[ "${1:-}" == --release ]]; then'), BUILD.index(guard))
+        after = BUILD[BUILD.index(guard):BUILD.index('    release_build=true\n')]
+        self.assertIn('exit 1', after)
+
     def test_the_fdk_exclusion_is_kept(self):
         self.assertIn('if [[ "$release_build" == false ]]; then\n    fdk_build', BUILD)
 

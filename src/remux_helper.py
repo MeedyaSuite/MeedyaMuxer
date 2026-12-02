@@ -1673,7 +1673,7 @@ def stream_hdr_sets(path, stream):
         starts = [found.start() for found in re.finditer(b'\x00\x00\x01', buffer)]
         for begin, end in zip(starts, starts[1:] + ([len(buffer)] if last else [])):
             unit = buffer[begin + 3:end].rstrip(b'\x00')
-            kind = (unit[0] & 31) if header == 1 else ((unit[0] >> 1) & 63) if unit else None
+            kind = None if not unit else ((unit[0] & 31) if header == 1 else ((unit[0] >> 1) & 63))
             if kind == unit_type:
                 for name, payload in sei_hdr_payloads(unit, header):
                     sets[name].add(payload)
@@ -1693,11 +1693,6 @@ def hdr_changes(sets):
     return max(len(sets['mastering']), len(sets['light']))
 
 
-# What the HDR10 details of a join are (#193, D-097). Each part's details are what its container states, with what its
-# video states inside added where the container says nothing. Returns (writes, refuse_writing): the details to write
-# as the file's own for each video track slot, and whether remux must not write any (the parts differ, or a part's
-# details change during it). Parts whose containers state different details are refused: the joined file could state
-# only one set, and the first clip's would be written for all of them.
 # A clip's HDR10 details as they count in a join: what its file's tags state, otherwise what its video states inside
 # (first picture). Two clips whose counted details really differ cannot share one file when at least one states them in
 # its tags: the file can state only one set (D-097, #206). Clips that state them only inside the video are handled by
@@ -1731,6 +1726,11 @@ def check_join_hdr(sources, movies):
         refuse_conflicting_hdr(held, inside, f'video track {slot + 1}')
 
 
+# What the HDR10 details of a join are (#193, D-097). Each part's details are what its container states, with what its
+# video states inside added where the container says nothing. Returns (writes, refuse_writing): the details to write
+# as the file's own for each video track slot, and whether remux must not write any (the parts differ, or a part's
+# details change during it). Parts whose containers state different details are refused: the joined file could state
+# only one set, and the first clip's would be written for all of them.
 def join_hdr(parts, movies, report):
     writes, skip = {}, False
     for slot, track in enumerate(movies[0]['streams']):

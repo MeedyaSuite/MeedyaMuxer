@@ -35,6 +35,11 @@ if [[ "${1:-}" == --release ]]; then
         print -u2 'Usage: BuildApp.command --release'
         exit 1
     fi
+    # Stand-in tools (tests) would let a release record a notarisation that never happened (#206).
+    if [[ -n "${MEEDYA_TOOL_DIR:-}" ]]; then
+        print -u2 'MEEDYA_TOOL_DIR is set, which makes the notarisation step use stand-in tools. Unset it for a release build.'
+        exit 1
+    fi
     release_build=true
     destination="$release_destination"
     mkdir -p "${destination:h}"
