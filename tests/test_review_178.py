@@ -248,5 +248,31 @@ class PcmLayoutTests(unittest.TestCase):
                             self.assertIn(self.layout_of(out), (named, None) if plain else (named,))
 
 
+@unittest.skipUnless(FFMPEG, 'FFmpeg is not installed')
+class NestedJoinTests(unittest.TestCase):
+    """The join inside a spliced copy shares the outer job's log and leaves its approvals alone."""
+
+    def test_the_outer_job_keeps_its_approvals_log_and_crash_logging(self):
+        with tempfile.TemporaryDirectory() as holder:
+            folder = Path(holder)
+            fixtures.make_recording(folder / 'a.ts', seconds=2)
+            fixtures.make_recording(folder / 'b.ts', seconds=2, frequency=330)
+            fixtures.join_files(folder / 'a.ts', folder / 'b.ts', folder / 'splice.ts')
+            home = folder / 'home'
+            home.mkdir()
+            before = dict(worker.detail_approval)
+            worker.detail_approval.update(accepted={'a detail'}, confirm=None, inventory=False)
+            handlers = list(worker.LOG.handlers)
+            with unittest.mock.patch.dict('os.environ', {'HOME': str(home)}), \
+                    unittest.mock.patch('sys.stdout', new_callable=io.StringIO), \
+                    unittest.mock.patch('sys.stderr', new_callable=io.StringIO):
+                worker.copy_plain(folder / 'splice.ts', folder / 'out.mkv', lambda line: None)
+            self.assertEqual(worker.detail_approval['accepted'], {'a detail'})
+            self.assertEqual(worker.LOG.handlers, handlers)
+            self.assertEqual(list(home.rglob('*.log')), [])
+            worker.detail_approval.clear()
+            worker.detail_approval.update(before)
+
+
 if __name__ == '__main__':
     unittest.main()

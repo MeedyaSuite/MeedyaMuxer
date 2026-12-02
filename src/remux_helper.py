@@ -1795,7 +1795,7 @@ def copy_spliced(source, destination, report, found):
             part.unlink()
         try:
             run_join_job({'sources': [str(path) for path in copies], 'destination': str(destination),
-                          'trims': [{} for _ in copies]})
+                          'trims': [{} for _ in copies]}, nested=True)
         except SystemExit:
             raise RuntimeError('The recordings were copied, but joining them failed. The reason is above.') from None
     return f'Saved and verified {len(parts)} joined recordings.\n{destination}'
@@ -12595,9 +12595,15 @@ def hidden_join_notice(count):
             'you may want to join again.')
 
 
-def run_join_job(job):
-    log_path, handler = start_run_log()
-    progress(f'Run log: {log_path}')
+def run_join_job(job, nested=False):
+    # A join made inside another job (the parts of a spliced recording) writes to that job's log, and leaves that
+    # job's approvals and crash logging as they were (#178).
+    outer = dict(detail_approval, accepted=set(detail_approval['accepted'])) if nested else None
+    if nested:
+        log_path, handler = None, None
+    else:
+        log_path, handler = start_run_log()
+        progress(f'Run log: {log_path}')
     stage_name = 'Checking join inputs'
 
     # The part of the job now running, which a failure report names.
@@ -12821,8 +12827,12 @@ def run_join_job(job):
         report_failure(stage_name, error)
         raise SystemExit(1)
     finally:
-        detail_approval['inventory'] = False
-        close_run_log(handler)
+        if nested:
+            detail_approval.clear()
+            detail_approval.update(outer)
+        else:
+            detail_approval['inventory'] = False
+            close_run_log(handler)
 
 
 METADATA_FIELDS = {
