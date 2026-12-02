@@ -64,7 +64,7 @@ This is a pre-release build (version 0.19.6, build 64); the next release will be
 
 - **Add AAC Companions When Needed** adds an AAC track for players that cannot play the original. The original is kept.
 - **Allow AAC Parameter Changes** permits a lower sample rate, reduced precision or relabelled speakers.
-- **Add ALAC Companions** and **Add FLAC Companions** add a lossless copy of a lossless track. FLAC companions are offered for MKV and MP4. MOV cannot hold FLAC, so the choice is shown switched off there, with the reason.
+- **Add ALAC Companions** and **Add FLAC Companions** add a lossless copy of a lossless track. FLAC companions are offered for MKV and MP4. MOV cannot hold FLAC, so the choice is shown switched off there, with the reason. FLAC in MP4 can record only one speaker layout for each number of channels, so a track whose layout is another one (plain 5.1, for example, which MP4 would read back as 5.1 side) gets no FLAC copy in MP4, and Edit Options says why; MKV has no such limit.
 
 AAC loses some detail. ALAC and FLAC are checked against the sound they were made from.
 
