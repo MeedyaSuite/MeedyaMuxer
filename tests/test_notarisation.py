@@ -20,7 +20,12 @@ BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 XCRUN = r'''#!/bin/zsh
 print -r -- "xcrun $*" >> "$SHIM_LOG"
 case "$1 $2" in
-  "notarytool history") [[ "${SHIM_PROFILE:-yes}" == yes ]] && exit 0 || { print -u2 "SECRET-LOOKING-ERROR-TEXT"; exit 1; } ;;
+  "notarytool history")
+    case "${SHIM_PROFILE:-yes}" in
+      yes) exit 0 ;;
+      no) print -u2 "Error: No Keychain password item found for profile: ${4}"; print -u2 "SECRET-LOOKING-ERROR-TEXT"; exit 1 ;;
+      *) print -u2 "Error: The Internet connection appears to be offline. SECRET-LOOKING-ERROR-TEXT"; exit 1 ;;
+    esac ;;
   "notarytool submit") print -r -- '{"id": "11111111-2222-3333-4444-555555555555", "status": "'"${SHIM_STATUS:-Accepted}"'"}'; exit 0 ;;
   "notarytool log") print -r -- '{"issues": [{"severity": "error", "message": "The binary is not signed with a valid Developer ID certificate.", "path": "MeedyaMuxer.app/Contents/MacOS/mkvtoolnix/mkvmerge"}]}'; exit 0 ;;
   "stapler staple") exit 0 ;;
@@ -81,6 +86,19 @@ class NotariseScriptTests(unittest.TestCase):
         record = self.record.read_text()
         self.assertIn('NOT NOTARISED', record)
         self.assertIn('9.9.9 build 99', record)
+
+    def test_any_other_failure_of_the_profile_check_stops_the_build_and_shows_nothing_of_it(self):
+        for reason in ('offline', 'agreement', 'revoked'):
+            with self.subTest(reason=reason):
+                result = self.run_script(SHIM_PROFILE=reason)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('for a reason other than a missing profile', result.stderr)
+                self.assertNotIn('NOT NOTARISED: run once', result.stdout + result.stderr)
+                self.assertNotIn('SECRET-LOOKING-ERROR-TEXT', result.stdout + result.stderr)
+                self.assertEqual(self.commands()[-1].split()[:3], ['xcrun', 'notarytool', 'history'])
+                self.assertFalse(any('submit' in line for line in self.commands()))
+                self.assertIn('NOT CHECKED', self.record.read_text())
+                self.log.unlink()
 
     def test_the_default_profile_name(self):
         result = self.run_script(SHIM_PROFILE='no')

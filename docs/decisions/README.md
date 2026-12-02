@@ -140,3 +140,4 @@ machine-detectable:
 | [D-095](095-release-builds-are-notarised-automatically-when-a-profile-is-configured.md) | 2026-12-02 | Release builds are notarised automatically when a profile is configured | in force |
 | [D-096](096-program-streams-are-staged-to-a-temporary-mkv-in-joining.md) | 2026-12-02 | DVD and camcorder files (program streams) are joined through a temporary MKV, and the pieces of a DVD title are refused | in force |
 | [D-097](097-hdr10-details-in-joins-are-written-only-when-every-clip-agrees.md) | 2026-12-02 | HDR10 details are written as a file's own in a join only when every clip states the same ones, and not at all when they change during a file | in force |
+| [D-098](098-only-a-missing-profile-message-means-notarisation-is-not-configured.md) | 2026-12-02 | Only notarytool's "no Keychain item for profile" message means notarisation is not configured; any other failure stops the release build | in force |

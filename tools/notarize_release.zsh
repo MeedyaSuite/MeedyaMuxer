@@ -8,7 +8,7 @@
 # prints or stores a password: Apple's own `notarytool` keeps the Apple ID and the app-specific password in a
 # keychain profile that the owner stores once (see the message printed below). Exit status: 0 when the app was
 # notarised and stapled, or when no profile is configured (the build then says NOT NOTARISED); 1 when Apple refused
-# the app or a later check failed, so that the release build fails.
+# the app, notarytool failed for another reason, or a later check failed, so that the release build fails.
 #
 # Tests put stand-ins for Apple's tools in the folder named by MEEDYA_TOOL_DIR (see tests/test_notarisation.py).
 
@@ -55,15 +55,27 @@ write_record() {
     } > "$record"
 }
 
-# Is the profile there? `history` only lists past submissions; its output is never shown, because it is not needed
-# and the only question is whether the profile exists.
-if ! "$xcrun" notarytool history --keychain-profile "$profile" >/dev/null 2>&1; then
-    print -r -- "Notarisation profile \"$profile\": profile not found."
-    print -r -- "NOT NOTARISED: run once: xcrun notarytool store-credentials $profile --apple-id YOUR_APPLE_ID --team-id $team_id"
-    print -r -- "(it prompts for the app-specific password; nothing is stored in this repository). Then build again."
-    write_record "NOT NOTARISED (profile \"$profile\" not found)" "Store the profile once with: xcrun notarytool store-credentials $profile --apple-id YOUR_APPLE_ID --team-id $team_id"
-    exit 0
+# Is the profile there? `history` only lists past submissions. Only notarytool's own "no Keychain item for profile"
+# message means the profile is not configured; any other failure (no network, an agreement to accept, a revoked
+# password) stops the release build, because carrying on would say NOT NOTARISED with the wrong advice. What notarytool
+# printed is read only to tell the two apart, and is never shown.
+check_error=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/MWBMPartners-Notary-check.XXXXXXXX")
+if ! "$xcrun" notarytool history --keychain-profile "$profile" >/dev/null 2>"$check_error"; then
+    if /usr/bin/grep -Eiq 'no keychain (password )?item (was )?(found )?for profile' "$check_error"; then
+        /bin/rm -f -- "$check_error"
+        print -r -- "Notarisation profile \"$profile\": profile not found."
+        print -r -- "NOT NOTARISED: run once: xcrun notarytool store-credentials $profile --apple-id YOUR_APPLE_ID --team-id $team_id"
+        print -r -- "(it prompts for the app-specific password; nothing is stored in this repository). Then build again."
+        write_record "NOT NOTARISED (profile \"$profile\" not found)" "Store the profile once with: xcrun notarytool store-credentials $profile --apple-id YOUR_APPLE_ID --team-id $team_id"
+        exit 0
+    fi
+    /bin/rm -f -- "$check_error"
+    print -u2 -r -- "Notarisation could not check profile \"$profile\": notarytool failed for a reason other than a missing profile (no network, an agreement to accept in your Apple developer account, or a password that was revoked)."
+    print -u2 -r -- "The release build stops. Fix that, or run: xcrun notarytool history --keychain-profile $profile  to see Apple's own message, then build again."
+    write_record "NOT CHECKED (notarytool failed for profile \"$profile\")" "The release build stopped; notarytool failed for a reason other than a missing profile."
+    exit 1
 fi
+/bin/rm -f -- "$check_error"
 
 work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/MWBMPartners-Notary.XXXXXXXX")
 trap '/bin/rm -rf -- "$work"' EXIT
