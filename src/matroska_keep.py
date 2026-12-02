@@ -11,6 +11,7 @@ element by element, without either tool, and names everything the new file does 
 from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -333,7 +334,11 @@ def _restore_attachments(source, written, edit, scratch, run):
             options += ['--attachment-description', description]
         options += ['--attachment-uid', str(mkv.get(entry, 'FileUID')), '--add-attachment', str(held)]
     if options:
-        run(edit, str(written), *options)
+        # Names, descriptions and types come from the source file. Given as plain arguments, one starting with '@' is
+        # read by MKVToolNix as a file of options (R9), so they go in a JSON options file, where every entry is literal.
+        listing = scratch / 'attachment-options.json'
+        listing.write_text(json.dumps(options), encoding='utf-8')
+        run(edit, str(written), f'@{listing}')
 
 
 # ---------------------------------------------------------------------------------------------------------

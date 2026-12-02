@@ -101,3 +101,33 @@ class SplicedPartNamesTests(unittest.TestCase):
             worker.copy_spliced_shapes(source, base / 'out.mkv', lambda text: None, parts, folder, None)
         self.assertTrue(seen['packets'])
         self.assertTrue(seen['staged'].endswith('-continuous.ts'))
+
+
+import matroska_keep
+MKVPROPEDIT = shutil.which('mkvpropedit')
+MKVMERGE = shutil.which('mkvmerge')
+
+
+@unittest.skipUnless(media.FFMPEG and media.has_encoder('libx264') and MKVPROPEDIT and MKVMERGE, 'needs MKVToolNix')
+class AttachmentValuesTests(unittest.TestCase):
+    def test_attachment_values_starting_with_at_or_dash_are_kept_literally(self):
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base)
+        source, written = base / 'source.mkv', base / 'written.mkv'
+        media.make_clip(source, seconds=1, sound=False)
+        shutil.copy(source, written)
+        data = base / 'data.bin'
+        data.write_bytes(b'hello')
+        options = base / 'o.json'
+        options.write_text(json.dumps(['--attachment-name', '@evil.txt', '--attachment-mime-type', 'text/plain',
+                                       '--attachment-description', '-@note', '--add-attachment', str(data)]))
+        subprocess.run([MKVPROPEDIT, str(source), f'@{options}'], check=True, capture_output=True)
+        scratch = base / 'scratch'
+        scratch.mkdir()
+        matroska_keep._restore_attachments(
+            source, written, MKVPROPEDIT, scratch,
+            lambda *command: subprocess.run(command, check=True, capture_output=True, text=True).stdout)
+        found = json.loads(subprocess.run([MKVMERGE, '-J', str(written)], check=True, capture_output=True,
+                                          text=True).stdout)['attachments']
+        self.assertEqual([(a['file_name'], a['description'], a['content_type']) for a in found],
+                         [('@evil.txt', '-@note', 'text/plain')])
