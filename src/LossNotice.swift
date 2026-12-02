@@ -177,8 +177,10 @@ enum LossNotice {
     }
 
     /// The line the worker prints when a copy stopped for a detail that was not on the agreed list.
-    static func parseUnagreed(_ line: String) -> [LossItem]? {
-        let prefix = "MEEDYA_UNAGREED_LOSSES="
+    /// The run's token, when the app passed one, must follow the name: MEEDYA_UNAGREED_LOSSES=<token>:<json>. Text
+    /// that a file's own tags put into the output cannot know the token, so it cannot pass as the worker's line (R9).
+    static func parseUnagreed(_ line: String, token: String? = nil) -> [LossItem]? {
+        let prefix = "MEEDYA_UNAGREED_LOSSES=" + (token.map { $0 + ":" } ?? "")
         guard line.hasPrefix(prefix),
               let found = try? JSONDecoder().decode([LossItem].self, from: Data(line.dropFirst(prefix.count).utf8))
         else { return nil }
@@ -187,8 +189,8 @@ enum LossNotice {
 
     /// The details of the FIRST well-formed stopped-job line among these lines. A later line is ignored, so text that
     /// a file's own tags put into the output cannot replace the worker's list (review of P1-C and P2-B).
-    static func firstUnagreed(in lines: [String]) -> [LossItem]? {
-        for line in lines { if let found = parseUnagreed(line) { return found } }
+    static func firstUnagreed(in lines: [String], token: String? = nil) -> [LossItem]? {
+        for line in lines { if let found = parseUnagreed(line, token: token) { return found } }
         return nil
     }
 

@@ -100,7 +100,7 @@ def report_failure(stage, error):
         # A loss of the video's own messages or setup data can never be agreed to; the app must not offer to (#220 S1).
         for item in items:
             item['approvable'] = item['kind'] not in loss_items.NEVER_APPROVED
-        print('MEEDYA_UNAGREED_LOSSES=' + json.dumps(items), flush=True)
+        print('MEEDYA_UNAGREED_LOSSES=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(items), flush=True)
     LOG.error('%s failed', stage, exc_info=(type(error), error, error.__traceback__))
     print(f'{stage} failed: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
     traceback.print_exception(type(error), error, error.__traceback__)
@@ -120,8 +120,25 @@ def command_failure(executable, status, stderr):
     return RuntimeError(f'{Path(executable).name} {result}.' + (f'\n{detail}' if detail else ''))
 
 
+# The token the app passed for this run, which the stopped-job line must carry (R9). None for an older app.
+RUN_TOKEN = None
+
+
+# Text that came from a file (a channel name, a tag, a file name) must not be able to pose as one of the worker's
+# own lines to the app. Control characters other than line breaks and tabs are written as visible escapes, direction
+# controls are dropped, and a line that starts with the worker's protocol prefix is stopped from doing so.
+def defang(message):
+    text = ''.join('' if character in loss_items.BIDI_CONTROLS else
+                   (character.encode('unicode_escape').decode('ascii')
+                    if unicodedata.category(character) == 'Cc' and character not in '\n\t' else character)
+                   for character in str(message))
+    return '\n'.join(('| ' + line if line.lstrip().upper().startswith('MEEDYA_') else line)
+                      for line in text.split('\n'))
+
+
 # Send a user-facing status line to both the job log and the app transcript.
 def progress(message):
+    message = defang(message)
     LOG.info('%s', message)
     print(message, flush=True)
 
@@ -15691,7 +15708,7 @@ def run_metadata_job(path, mode="--metadata", edits=None):
 
 # Read worker settings from standard input and route the requested operation.
 def dispatch():
-    global tvdb_credentials, tmdb_credential, imdb_directory
+    global tvdb_credentials, tmdb_credential, imdb_directory, RUN_TOKEN
     settings = {}
     if sys.argv[1:2] == ['--settings-input']:
         del sys.argv[1]
@@ -15699,6 +15716,7 @@ def dispatch():
         tvdb_credentials = (settings['key'].strip(), settings['pin'].strip())
         tmdb_credential = settings.get('tmdb', '').strip()
         imdb_directory = settings.get('imdbDirectory', '').strip()
+        RUN_TOKEN = str(settings.get('runToken') or '') or None
     # What the app showed about the file the Advanced workflow is opened on.
     if len(sys.argv) == 2 and not sys.argv[1].startswith('--') and settings.get('auroShown'):
         shown = json.loads(settings['auroShown'])

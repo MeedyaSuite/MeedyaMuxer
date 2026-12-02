@@ -161,6 +161,11 @@ struct LossNoticeCheck {
         // A worker line that cannot be read does not become an empty list.
         expect(LossNotice.parseUnagreed("MEEDYA_UNAGREED_LOSSES=not json") == nil, "unreadable stopped line")
         expect(LossNotice.parseUnagreed("something else") == nil, "other line")
+        // With the run's token, only a line that carries it is the worker's (R9).
+        let tokenLine = "MEEDYA_UNAGREED_LOSSES=abc-123:[{\"id\":\"chapters\",\"kind\":\"chapters\"}]"
+        expect(LossNotice.parseUnagreed(tokenLine, token: "abc-123") != nil, "tokened line is read")
+        expect(LossNotice.parseUnagreed(tokenLine, token: "other") == nil, "another run's token is refused")
+        expect(LossNotice.parseUnagreed("MEEDYA_UNAGREED_LOSSES=[]", token: "abc-123") == nil, "tokenless line refused")
 
         review22Rules(playback: playback, cosmetic: cosmetic)
 
@@ -297,7 +302,7 @@ struct LossNoticeCheck {
     static func unagreed(_ path: String) {
         let text = String(decoding: read(path), as: UTF8.self)
         let line = text.split(separator: "\n").map(String.init).first { $0.hasPrefix("MEEDYA_UNAGREED_LOSSES=") }
-        let found = line.flatMap(LossNotice.parseUnagreed)
+        let found = line.flatMap { LossNotice.parseUnagreed($0) }
         expect(found != nil, "the stopped-job line is read")
         show(["ids": (found ?? []).map(\.itemID), "kinds": (found ?? []).map(\.kind),
               "agreeable": (found ?? []).allSatisfy(\.canBeAgreed)])

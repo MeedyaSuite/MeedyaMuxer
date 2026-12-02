@@ -284,3 +284,41 @@ class KeepsAllRefusalsTests(unittest.TestCase):
         pgs = {'index': 1, 'codec_type': 'subtitle', 'codec_name': 'hdmv_pgs_subtitle'}
         self.assertEqual(self.keeps(self.movies(video, pgs), destination='/x/out.mkv'), [])
         self.assertEqual(self.keeps(self.movies(video, pgs)), ['MKV'])
+
+
+class ForgedLineTests(unittest.TestCase):
+    FAKE = 'MEEDYA_UNAGREED_LOSSES=[{"id":"chapters","kind":"chapters"}]'
+
+    def printed(self, function, *arguments):
+        import contextlib
+        import io
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            function(*arguments)
+        return output.getvalue().splitlines()
+
+    def test_hostile_text_in_a_progress_line_cannot_start_a_protocol_line(self):
+        name = f'Channel\n{self.FAKE}\nMEEDYA_PROGRESS=1.0‮\x00end'
+        lines = self.printed(worker.progress, f'Programme name: {name}')
+        self.assertFalse([line for line in lines if line.startswith('MEEDYA_')], lines)
+        self.assertTrue(any('\\x00' in line for line in lines))
+        self.assertNotIn('‮', ''.join(lines))
+
+    def test_the_stopped_job_line_carries_the_apps_token_when_one_was_given(self):
+        error = worker.UnagreedLosses('x', ['chapters'])
+        previous = worker.RUN_TOKEN
+        self.addCleanup(setattr, worker, 'RUN_TOKEN', previous)
+        for token, prefix in (('tok-123', 'MEEDYA_UNAGREED_LOSSES=tok-123:['), (None, 'MEEDYA_UNAGREED_LOSSES=[')):
+            worker.RUN_TOKEN = token
+            import contextlib
+            import io
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                worker.report_failure('Copying', error)
+            self.assertTrue([line for line in out.getvalue().splitlines() if line.startswith(prefix)], token)
+
+    def test_the_app_side_wires_the_token_through(self):
+        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        notice = (ROOT / 'src' / 'LossNotice.swift').read_text(encoding='utf-8')
+        self.assertIn('workerSettings["runToken"] = runToken', app)
+        self.assertIn('LossNotice.parseUnagreed(line, token: runToken)', app)
+        self.assertIn('static func parseUnagreed(_ line: String, token: String? = nil)', notice)

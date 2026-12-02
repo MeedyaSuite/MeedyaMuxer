@@ -3249,6 +3249,8 @@ final class Workflow: ObservableObject {
         worker.standardOutput = pipe
         worker.standardError = pipe
         var sawUnagreed = false
+        // Only a stopped-job line that carries this token is the worker's (R9); a file's own text cannot know it.
+        let runToken = UUID().uuidString
         var workerOutput = ""
         var stage = "Launching the worker"
         do {
@@ -3272,6 +3274,7 @@ final class Workflow: ObservableObject {
                 workerSettings["imdbDirectory"] = UserDefaults.standard.string(forKey: "imdbDatasetDirectory") ?? ""
             }
             workerSettings["metadataEdits"] = metadataEdits
+            workerSettings["runToken"] = runToken
             // The Advanced workflow is opened on a bare file path. Give it what the list showed about that file.
             if arguments.count == 1, !arguments[0].hasPrefix("--") {
                 let file = URL(fileURLWithPath: arguments[0])
@@ -3307,13 +3310,16 @@ final class Workflow: ObservableObject {
                     ) {
                         statistics(value)
                     }
+                } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") && !line.hasPrefix("MEEDYA_UNAGREED_LOSSES=\(runToken):") {
+                    // No token: this is text from a file's own tags or names, not the worker's list.
+                    transcript.append("A line that looked like a stopped-job line was ignored.\n")
                 } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") {
                     // The worker stopped after the copy, with nothing saved, because of details that were not on the
                     // agreed list. The list is for the review; the worker's own message follows in the log.
                     if sawUnagreed {
                         // Only the first list counts. A later line is text a file's tags put into the output.
                         transcript.append("A later stopped-job line was ignored.\n")
-                    } else if let found = LossNotice.parseUnagreed(line) {
+                    } else if let found = LossNotice.parseUnagreed(line, token: runToken) {
                         sawUnagreed = true
                         unagreed?(found)
                     } else {
