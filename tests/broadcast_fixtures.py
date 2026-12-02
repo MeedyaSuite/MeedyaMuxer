@@ -112,6 +112,17 @@ def make_damaged(clean, path, later=0):
     Path(path).write_bytes(b''.join(kept))
 
 
+def corrupt_video_packets(clean, path, which):
+    """Flip bytes inside the chosen video packets (counted among the video PID's own), leaving the packet count and
+    continuity alone, so that a decoder meets bad data but the transport does not break."""
+    data = bytearray(Path(clean).read_bytes())
+    video = [at for at in range(0, len(data), PACKET) if ((data[at + 1] & 0x1F) << 8 | data[at + 2]) == 256]
+    for number in which:
+        at = video[number]
+        data[at + 40:at + 100] = bytes(byte ^ 0xFF for byte in data[at + 40:at + 100])
+    Path(path).write_bytes(bytes(data))
+
+
 def make_disc(path, seconds=4, bits=24):
     """A 192-byte-packet Blu-ray style file: H.264, 5.1 Blu-ray PCM of 16 or 24 bits, and 5.1 AC-3."""
     layout = '5.1'

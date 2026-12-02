@@ -56,9 +56,14 @@ DISC_PCM_OUTPUTS = {'.mkv', '.mp4', '.mov'}
 FIXED_FRAME_SOUND = {'ac3', 'eac3', 'mp2', 'dts'}
 # The only messages FFmpeg may print about damage while a transport stream is copied (measured, FFmpeg 9.0.2).
 # Anything else at error level still stops the copy.
-DAMAGE_MESSAGES = (re.compile(r'Packet corrupt \(stream = (\d+), dts = (-?\d+)\)\.$'),
+DAMAGE_MESSAGES = (re.compile(r'Packet corrupt \(stream = (\d+), dts = (-?\d+|NOPTS)\)\.$'),
                    re.compile(r'corrupt input packet in stream (\d+)$'))
 MESSAGE = re.compile(r'\[(warning|error|fatal|panic)\] (.*)$')
+# A decoder reports damage it meets while FFmpeg probes the start of the stream, and says so at error level. The copy
+# does not decode, and the check of every packet afterwards proves the data, so these lines do not stop it (#178 S4).
+DECODERS = {'h264', 'hevc', 'mpeg2video', 'mpegvideo', 'mpeg1video', 'mpeg4', 'vc1', 'vp9', 'av1', 'ac3', 'eac3',
+            'aac', 'aac_latm', 'mp2', 'mp2float', 'mp3', 'mp3float', 'dca', 'truehd', 'mlp', 'pcm_bluray', 'pcm_dvd'}
+DECODER_LINE = re.compile(r'^\[(\w+) @ 0x[0-9a-fA-F]+\] \[')
 TRANSPORT_CLOCK = 90000
 
 
@@ -95,18 +100,28 @@ def read_messages(stderr):
         level, text = found.groups()
         matched = [pattern.match(text) for pattern in DAMAGE_MESSAGES]
         if matched[0]:
-            damaged.append((int(matched[0].group(1)), Fraction(int(matched[0].group(2)), TRANSPORT_CLOCK)))
-        elif level in {'error', 'fatal', 'panic'} and not matched[1]:
+            when = matched[0].group(2)
+            damaged.append((int(matched[0].group(1)), None if when == 'NOPTS' else Fraction(int(when), TRANSPORT_CLOCK)))
+        elif level in {'error', 'fatal', 'panic'} and not matched[1] and not from_decoder(line):
             stopping.append(line.strip())
-    return sorted(set(damaged), key=lambda item: (item[1], item[0])), stopping
+    return sorted(set(damaged), key=lambda item: (item[1] is None, item[1] or 0, item[0])), stopping
+
+
+def from_decoder(line):
+    """Whether a message comes from a decoder, such as "[h264 @ 0x…] [error] error while decoding MB"."""
+    found = DECODER_LINE.match(line.strip())
+    return bool(found) and found.group(1) in DECODERS
 
 
 def say_damage(damaged):
     """One sentence naming where the recording was damaged, for the log."""
     if not damaged:
         return ''
-    times = sorted({time for _, time in damaged})
+    unknown = sum(1 for _, time in damaged if time is None)
+    times = sorted({time for _, time in damaged if time is not None})
     shown = ', '.join(f'{float(time):.2f} s' for time in times[:10]) + (f' and {len(times) - 10} more' if len(times) > 10 else '')
+    if unknown:
+        shown = (shown + ' and ' if times else '') + f'{unknown} place(s) whose time is not known'
     return (f'The recording is damaged at {shown}. It is copied exactly as received: nothing was removed or '
             'repaired.')
 

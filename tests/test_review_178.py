@@ -161,5 +161,48 @@ class SubtitleDamageTests(unittest.TestCase):
         self.assertEqual(ts_segments.kind_of(0x1B, b''), 'video')
 
 
+@unittest.skipUnless(FFMPEG, 'FFmpeg is not installed')
+class DecoderMessageTests(unittest.TestCase):
+    """S4: a decoder's complaint about damage at the start of an H.264 recording does not stop the copy."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.holder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.holder.name)
+        fixtures.make_recording(cls.folder / 'h.ts', codec='h264', seconds=4)
+        fixtures.corrupt_video_packets(cls.folder / 'h.ts', cls.folder / 'early.ts', (2, 3, 4))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.holder.cleanup()
+
+    def test_decoder_lines_are_ignored_and_other_errors_still_stop(self):
+        import plain_copy
+        lines = ('[h264 @ 0x7ce5050380] [error] error while decoding MB 0 0, bytestream 6597\n'
+                 '[ac3 @ 0x1] [error] frame sync error\n')
+        self.assertEqual(plain_copy.read_messages(lines), ([], []))
+        for other in ('[mpegts @ 0x1] [error] Packet corrupt in a way nobody listed\n',
+                      '[out#0/mp4 @ 0x2] [error] Error muxing a packet\n',
+                      '[matroska @ 0x3] [fatal] could not write\n', '[vist#0:0/h264 @ 0x4] [error] other\n'):
+            self.assertEqual(len(plain_copy.read_messages(other)[1]), 1, other)
+
+    def test_damage_with_no_time_is_still_reported(self):
+        import plain_copy
+        damaged, stopping = plain_copy.read_messages(
+            '[mpegts @ 0x1] [warning] Packet corrupt (stream = 1, dts = NOPTS).\n'
+            '[mpegts @ 0x1] [warning] Packet corrupt (stream = 0, dts = 126000).\n')
+        self.assertEqual(stopping, [])
+        text = plain_copy.say_damage(damaged)
+        self.assertIn('1.40 s', text)
+        self.assertIn('1 place(s) whose time is not known', text)
+
+    def test_damage_at_the_start_is_copied_in_every_container(self):
+        for extension in ('.mkv', '.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                out = Path(tempfile.mkdtemp(dir=self.folder)) / f'result{extension}'
+                worker.copy_plain(self.folder / 'early.ts', out, lambda line: None)
+                self.assertTrue(out.exists())
+
+
 if __name__ == '__main__':
     unittest.main()
