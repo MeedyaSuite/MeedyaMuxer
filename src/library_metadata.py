@@ -1689,9 +1689,10 @@ def catalog_json(root, route, params=None, payload=None, token=None):
         headers['Authorization'] = 'Bearer ' + token
     if payload is not None:
         headers['Content-Type'] = 'application/json'
-    request = urllib.request.Request(  # noqa: S310  # nosec B310 - the HTTPS check is above
+    # The HTTPS check is just above, so the two S310/B310 suppressions below are safe.
+    request = urllib.request.Request(  # noqa: S310  # nosec B310
         url, json.dumps(payload).encode() if payload is not None else None, headers)
-    with CATALOG_OPENER.open(request, timeout=15) as response:  # noqa: S310  # nosec B310 - HTTPS only, checked above
+    with CATALOG_OPENER.open(request, timeout=15) as response:  # noqa: S310  # nosec B310
         return json.load(response)
 
 

@@ -3971,7 +3971,8 @@ def comparable_subtitle_styles(cues):
         token = tag[0]
         if tag[2]:
             colors.append(tag[2].casefold())
-        elif token == '</font>':  # noqa: S105  # nosec B105 - a subtitle markup tag, not a password
+        # S105/B105: token is a subtitle markup tag such as '</font>', not a password.
+        elif token == '</font>':  # noqa: S105  # nosec B105
             if not colors:
                 return None
             colors.pop()
