@@ -63,5 +63,33 @@ class SoundHoleTests(unittest.TestCase):
             self.assertIn('Joined and verified 2 clip(s)', sections_joined([(c, None, None) for c in clips], output))
 
 
+@unittest.skipUnless(READY, 'FFmpeg with x264 and MKVToolNix are needed')
+class UnsortedChapterTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.base = media.make_clip(cls.folder / 'base.mp4', media.H264, 0, seconds=6)
+
+    def test_127_chapters_stored_out_of_order_are_refused_for_mp4_and_mov_not_dropped(self):
+        source = media.add_text(self.base, self.folder / 'unsorted.mkv',
+                                chapters=[(3000, 4500, 'Two'), (1500, 3000, 'One'), (4500, 6000, 'Three')])
+        for extension in ('mp4', 'mov'):
+            with self.subTest(extension=extension):
+                output = self.folder / f'unsorted.{extension}'
+                with self.assertRaisesRegex(ValueError, 'stored out of order'):
+                    worker.remux(source, output, lambda _: None)
+                self.assertFalse(output.exists())
+
+    def test_127_chapters_in_order_still_copy(self):
+        source = media.add_text(self.base, self.folder / 'sorted.mkv',
+                                chapters=[(1500, 3000, 'One'), (3000, 4500, 'Two'), (4500, 6000, 'Three')])
+        output = self.folder / 'sorted.mp4'
+        worker.remux(source, output, lambda _: None)
+        self.assertEqual([worker.user_tags(c).get('title') for c in worker.probe(output)['chapters']],
+                         ['One', 'Two', 'Three'])
+
+
 if __name__ == '__main__':
     unittest.main()

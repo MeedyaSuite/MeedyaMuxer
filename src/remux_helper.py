@@ -3396,6 +3396,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 keep_matroska_details(source, output, matroska_plan, before, stage, report, renamed)
 
             keep_matroska(partial)
+        if extension in QUICKTIME_EXTENSIONS:
+            require_sorted_matroska_chapters(source)
         first_chapter_moved = None
         if extension in QUICKTIME_EXTENSIONS and expected.get('chapters'):
             # MP4 and MOV chapters begin at zero. A first chapter starting later is moved there (#127), and a move
@@ -11768,6 +11770,24 @@ def recorded_date(movie):
 def matroska_chapter_tools():
     found = [mkv_tool_path(name) for name in ('mkvextract', 'mkvpropedit')]
     return found if all(found) else None
+
+
+# FFmpeg's reader drops a chapter that is stored before one already read, so a copy made from its list would lose it
+# without a word (#185, #127). mkvextract reads them all: refuse when a file stores any group of chapters out of order.
+def require_sorted_matroska_chapters(source):
+    tools = matroska_chapter_tools()
+    root = read_matroska_chapters(source, tools[0]) if tools and source.suffix.lower() == '.mkv' else None
+    if root is None:
+        return
+
+    def seconds(text):
+        hours, minutes, rest = (text or '0:0:0').split(':')
+        return int(hours) * 3600 + int(minutes) * 60 + Fraction(rest)
+    for parent in root.iter():
+        starts = [seconds(atom.findtext('ChapterTimeStart')) for atom in parent.findall('ChapterAtom')]
+        if starts != sorted(starts):
+            raise ValueError(f'The chapters in {source.name} are stored out of order, and an MP4 or MOV copy would '
+                             'quietly lose some of them. Choose MKV output, or put the chapters in order first.')
 
 
 def read_matroska_chapters(path, extract):
