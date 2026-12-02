@@ -12,6 +12,7 @@ is exactly what is approved (D-113).
 Nothing here runs a program or reads a file.
 """
 import re
+import unicodedata
 
 CANNOT, PLAYBACK, COSMETIC = 'unrecoverable', 'playback', 'cosmetic'
 SEVERITY_ORDER = (CANNOT, PLAYBACK, COSMETIC)
@@ -243,11 +244,30 @@ def make_item(phrase, movie=None, container='', file='', value=None, kind=None):
     return item
 
 
+# Characters that change which way text reads: they are dropped from anything printed or shown.
+BIDI_CONTROLS = set('\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069')
+
+
+def clean(text):
+    """Text from a file's own tags or names, made safe to print on one line of the run log. A line break or other
+    control character is written as a visible escape (so a tag value cannot start a line of its own, such as a fake
+    MEEDYA_UNAGREED_LOSSES line), and characters that reverse the reading direction are dropped."""
+    out = []
+    for character in str(text):
+        if character in BIDI_CONTROLS:
+            continue
+        if unicodedata.category(character) == 'Cc' or character in '\u2028\u2029':
+            out.append(character.encode('unicode_escape').decode('ascii'))
+        else:
+            out.append(character)
+    return ''.join(out)
+
+
 def text_of(item):
     """The full line, used by Copy List and the run log."""
-    value = f': {item["value"]}' if item.get('value') else ''
-    where = f'{item["file"]}: ' if item.get('file') else ''
-    return (f'{where}{item["trackLabel"]} — {item["detail"]}{value}. {item["effect"]} '
+    value = f': {clean(item["value"])}' if item.get('value') else ''
+    where = f'{clean(item["file"])}: ' if item.get('file') else ''
+    return (f'{where}{clean(item["trackLabel"])} — {clean(item["detail"])}{value}. {item["effect"]} '
             f'[{SEVERITY_WORDS[item["severity"]]}]')
 
 

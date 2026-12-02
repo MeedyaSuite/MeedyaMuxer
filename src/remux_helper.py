@@ -1228,11 +1228,11 @@ def agree_to_losses(lost, report, advice, inventory=False):
             advice = JOIN_INVENTORY_ADVICE if detail_approval.get('container') != 'MKV' else JOIN_INVENTORY_ADVICE_FOR_MKV
         shown = forecast is not None or detail_approval.get('shown')
         extra = ' These were not among the details you agreed to leave out.' if shown else ''
-        raise UnagreedLosses(f'This output would not keep: {", ".join(unapproved)}. Nothing was saved.{extra} {advice}',
-                             unapproved)
+        named = ', '.join(loss_items.clean(name) for name in unapproved)
+        raise UnagreedLosses(f'This output would not keep: {named}. Nothing was saved.{extra} {advice}', unapproved)
     if lost:
         detail_approval['named'] = True
-        line = f'Not kept, as agreed: {", ".join(lost)}.'
+        line = f'Not kept, as agreed: {", ".join(loss_items.clean(name) for name in lost)}.'
         # A join checks the clips it copies and then the joined file: the same line is said once.
         if detail_approval.get('last_line') != line:
             report(line)
@@ -9408,7 +9408,8 @@ def flac_mp4_reason(track):
     holds = FLAC_MP4_LAYOUTS.get(channels)
     if holds is None or layout in holds:
         return None
-    return (f'FLAC in MP4 cannot record the {layout} speaker layout: players would read it as {holds[0]}, so the copy '
+    named = f'the {layout} speaker layout' if layout else f'a {channels}-channel track with no named speaker layout'
+    return (f'FLAC in MP4 cannot record {named}: players would read it as {holds[0]}, so the copy '
             'would not match the original. Choose MKV for a FLAC copy.')
 
 
@@ -13985,6 +13986,27 @@ def join_loss_items(job, sources, movies, trees):
     return loss_items.sort_items(unique)
 
 
+# The other join formats that would keep every detail of these clips, so the dialog only ever says "X keeps all of
+# them" where that is true. Two phone clips with a place, make and model keep them in MOV, lose three in MP4 and
+# ten in MKV, so MKV is not always the answer (review of P1-C).
+JOIN_FORMAT_CHOICES = ('mkv', 'mp4', 'mov')
+
+
+def join_formats_keeping_all(job, sources, movies, trees):
+    current = Path(job.get('destination') or '').suffix.lower()
+    keeps = []
+    for extension in JOIN_FORMAT_CHOICES:
+        if f'.{extension}' == current:
+            continue
+        try:
+            other = dict(job, destination=str(Path(job.get('destination') or 'joined').with_suffix(f'.{extension}')))
+            if not join_loss_items(other, sources, movies, trees):
+                keeps.append(extension.upper())
+        except Exception:
+            LOG.warning('Could not check whether %s keeps every detail.', extension, exc_info=True)
+    return keeps
+
+
 # What a joined file would not keep from its clips' recording details.
 def join_detail_losses(job, sources, across_shapes=False, pairs=None):
     """Return the notices to show, and the names of everything they ask the user to give up. A join across a change
@@ -14455,6 +14477,7 @@ def run_join_check(job):
         result['notices'] = notices
         # The same details as items, which the app shows and sends back as acceptedLosses (D-113).
         result['losses'] = join_loss_items(job, sources, movies, trees)
+        result['keepsAll'] = join_formats_keeping_all(job, sources, movies, trees)
         if SHAPE_JOIN and result.get('ready'):
             result['information'] = [*result.get('information', []), SHAPE_JOIN_INFORMATION]
         result['starts'] = starts

@@ -8,6 +8,8 @@
 //   items INSPECTION.json FORMAT           what the app reads from a worker inspection, as JSON on standard output
 //   join CHECK.json                        what the app reads from a worker join check
 //   unagreed FILE                          the stopped-job line of a worker run log
+//   firstunagreed FILE                     the list the app keeps from a worker output with several such lines
+//   joinkeeps CHECK.json                   the line a join dialog adds about formats that keep everything
 //   echo ITEMS.json                        the items read and written back, as the app sends them to a job
 //   companions INSPECTION.json FORMAT ALAC FLAC FALLBACK
 //                                          the file row line and Edit Options lines from the worker's plan
@@ -46,6 +48,8 @@ struct LossNoticeCheck {
         case "items": items(arguments[2], arguments[3])
         case "join": join(arguments[2])
         case "unagreed": unagreed(arguments[2])
+        case "firstunagreed": firstUnagreed(arguments[2])
+        case "joinkeeps": joinKeeps(arguments[2])
         case "echo": echo(arguments[2])
         case "companions": companions(Array(arguments.dropFirst(2)))
         default:
@@ -158,6 +162,8 @@ struct LossNoticeCheck {
         expect(LossNotice.parseUnagreed("MEEDYA_UNAGREED_LOSSES=not json") == nil, "unreadable stopped line")
         expect(LossNotice.parseUnagreed("something else") == nil, "other line")
 
+        review22Rules(playback: playback, cosmetic: cosmetic)
+
         // Companions: the setting and its words.
         let suite = UserDefaults(suiteName: "companion-check-\(getpid())")!
         expect(SpeakerFallback.setting(suite) == "flac-and-alac-wide", "default setting")
@@ -171,6 +177,89 @@ struct LossNoticeCheck {
         expect(CompanionRows.layoutWords("7.1(wide)") == "7.1 wide" && CompanionRows.layoutWords("5.1") == "5.1", "layout words")
         expect(CompanionRows.sizeWords(9_800_000_000) == "up to 9.8 GB" && CompanionRows.sizeWords(250_000_000) == "up to 250 MB",
                "size words")
+    }
+
+    /// The fixes of the review of P1-C and P2-B (docs/plans/ux-design-217-219.md, #217, #219).
+    static func review22Rules(playback: LossItem, cosmetic: LossItem) {
+        // The sentence about a format that keeps everything is said only for formats the worker named.
+        expect(LossNotice.joinSwitchLine(keepsAll: nil) == nil && LossNotice.joinSwitchLine(keepsAll: []) == nil,
+               "no sentence when no format keeps everything")
+        expect(LossNotice.joinSwitchLine(keepsAll: ["MOV"]) == "MOV keeps all of them. To use it, cancel, choose MOV and join again.",
+               "one format: \(LossNotice.joinSwitchLine(keepsAll: ["MOV"]) ?? "nil")")
+        expect(LossNotice.joinSwitchLine(keepsAll: ["MP4", "MOV"])
+               == "MP4 or MOV keep all of them. To use one, cancel, choose it and join again.", "two formats")
+        expect(LossNotice.keepsAllLine(["MOV"]) == "MOV keeps all of them." && LossNotice.keepsAllLine([]) == nil, "remux line")
+
+        // Long values are cut for the row and kept whole by Copy List; reading-direction controls are never shown.
+        let long = String(repeating: "x", count: 1200)
+        var bulky = playback
+        bulky.value = long
+        bulky.text = ""
+        expect(LossNotice.displayed(long).count == LossNotice.shownLimit + 1 && LossNotice.displayed(long).hasSuffix("…"), "cut at the limit")
+        expect(LossNotice.displayed("short") == "short", "short text is untouched")
+        expect(LossNotice.displayed("a\u{202E}b\u{2066}c\u{200F}") == "abc", "direction controls removed")
+        expect(LossNotice.copyText(title: "T", message: "M", items: [bulky]).contains(long), "Copy List keeps the whole value")
+        expect(!LossNotice.spoken(bulky).contains(long), "what is read aloud is cut too")
+
+        // A detail that can never be agreed to is never sent, and never offers a way to go on.
+        var never = cosmetic
+        never.approvable = false
+        expect(LossNotice.agreeable([never, playback]).map(\.itemID) == ["chroma"], "only agreeable items are sent")
+        expect(!LossNotice.mayRemember([never], movesOriginal: false), "a refusal is never remembered")
+        let sent = LossNotice.jobAdding([never, playback], to: ["--job", "{\"accept_losses\":[]}"])
+        let sentJob = (try? JSONSerialization.jsonObject(with: Data((sent?[1] ?? "").utf8))) as? [String: Any]
+        expect((sentJob?["accept_losses"] as? [[String: Any]])?.count == 1, "a refusal is not added to a job")
+
+        // The stopped-job review says what Run Again does to the original, and where MKV helps.
+        let moved = LossNotice.reviewMessage(name: "a.mkv", format: "MP4", items: [playback], movesOriginal: true, replaces: false)
+        expect(moved.contains(LossNotice.trashSentence(replaces: false)) && moved.contains("the Trash would hold the only copy of these details"),
+               "review says the Trash would hold the only copy")
+        let replaced = LossNotice.reviewMessage(name: "a.mp4", format: "MP4", items: [playback], movesOriginal: true, replaces: true)
+        expect(replaced.contains("replaces the original; the old file goes to the Trash"), "review says it replaces")
+        let kept = LossNotice.reviewMessage(name: "a.mkv", format: "MP4", items: [playback], movesOriginal: false, replaces: false)
+        expect(!kept.contains("Trash") && kept.contains("add it again"), "no Trash sentence when the original stays")
+        let stuck = LossNotice.reviewMessage(name: "a.mkv", format: "MP4", items: [never], movesOriginal: true, replaces: false)
+        expect(stuck.contains("cannot be agreed to") && stuck.contains("Choosing MKV") && !stuck.contains("Trash would hold"),
+               "a review that cannot be agreed says to choose MKV")
+        expect(!LossNotice.reviewMessage(name: "a.mkv", format: "MKV", items: [never], movesOriginal: false, replaces: false)
+            .contains("Choosing MKV"), "no MKV advice when it is MKV already")
+
+        // The queue's last line does not count a job stopped for review as finished.
+        expect(LossNotice.queueResult(count: 3, failures: 0, reviews: 1) == "Finished 2 job(s). 1 stopped for details to review.", "queue 3")
+        expect(LossNotice.queueResult(count: 1, failures: 0, reviews: 1) == "No job finished. 1 stopped for details to review.", "queue 1")
+        expect(LossNotice.queueResult(count: 2, failures: 0, reviews: 0) == "Finished 2 job(s).", "queue plain")
+        expect(LossNotice.queueResult(count: 3, failures: 1, reviews: 1) == "1 of 3 jobs failed. See the log. 1 stopped for details to review.", "queue failed")
+
+        // Files with the same name in different folders keep separate rows and say which folder.
+        var one = playback, two = playback
+        one.file = "movie.mkv"; one.path = "/a/Holiday/movie.mkv"
+        two.file = "movie.mkv"; two.path = "/b/Work/movie.mkv"
+        expect(one.id != two.id, "rows of same-named files have different ids")
+        let paths = [one.path, two.path]
+        let headings = [one.path: LossNotice.fileHeading(name: "movie.mkv", path: one.path, format: "MP4", among: paths),
+                        two.path: LossNotice.fileHeading(name: "movie.mkv", path: two.path, format: "MP4", among: paths)]
+        expect(headings[one.path] == "movie.mkv (in Holiday) → MP4" && headings[two.path] == "movie.mkv (in Work) → MP4",
+               "headings name the folder: \(headings)")
+        let split = LossNotice.sections([one, two], headings: headings)
+        expect(split.count == 2 && split.map(\.heading) == [headings[one.path], headings[two.path]], "two sections")
+        expect(LossNotice.fileHeading(name: "a.mkv", path: "/a/a.mkv", format: "MP4", among: ["/a/a.mkv", "/b/c.mkv"]) == "a.mkv → MP4",
+               "no folder when names differ")
+        expect(LossNotice.fileHeading(name: "m.mkv", path: "/a/x/m.mkv", format: "MP4", among: ["/a/x/m.mkv", "/b/x/m.mkv"])
+               == "m.mkv (in /a/x) → MP4", "the whole folder when the folder names match too")
+    }
+
+    static func firstUnagreed(_ path: String) {
+        let lines = String(decoding: read(path), as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let all = lines.filter { $0.hasPrefix("MEEDYA_UNAGREED_LOSSES=") }
+        let first = LossNotice.firstUnagreed(in: lines)
+        show(["lines": all.count, "firstIds": (first ?? []).map(\.itemID)])
+    }
+
+    static func joinKeeps(_ path: String) {
+        struct Check: Decodable { let keepsAll: [String]? }
+        let check = try! JSONDecoder().decode(Check.self, from: read(path))
+        show(["keepsAll": check.keepsAll ?? [], "hasField": check.keepsAll != nil,
+              "line": LossNotice.joinSwitchLine(keepsAll: check.keepsAll) ?? ""])
     }
 
     static func items(_ path: String, _ format: String) {

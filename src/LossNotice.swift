@@ -58,8 +58,15 @@ struct LossItem: Codable, Identifiable, Equatable {
     /// False for a loss the worker will never accept an agreement to (the video's own setup data). Absent means true.
     var approvable = true
 
+    /// The file's full path, set by the app for a file in the Remuxing list (not sent to or from the worker). Two files
+    /// can share a name in different folders, so this, not the name, tells their rows apart.
+    var path = ""
+
+    /// What groups rows under one file heading: the full path when there is one, otherwise the name.
+    var groupKey: String { path.isEmpty ? file : path }
+
     /// The same id can belong to two clips of a join, so the file is part of what tells rows apart.
-    var id: String { file + "\u{1F}" + itemID }
+    var id: String { groupKey + "\u{1F}" + itemID }
 
     /// Losses of the video's own messages or setup data stop a job whatever has been agreed.
     var canBeAgreed: Bool { approvable && !["video-units", "video-track-count"].contains(kind) }
@@ -137,6 +144,7 @@ struct LossGroup: Identifiable {
 
 /// The rows of one file. The heading is nil when the list holds only one file.
 struct LossSection: Identifiable {
+    /// The key the rows are grouped by (the file's full path when it has one).
     let file: String
     let heading: String?
     let groups: [LossGroup]
@@ -177,7 +185,96 @@ enum LossNotice {
         return found
     }
 
+    /// The details of the FIRST well-formed stopped-job line among these lines. A later line is ignored, so text that
+    /// a file's own tags put into the output cannot replace the worker's list (review of P1-C and P2-B).
+    static func firstUnagreed(in lines: [String]) -> [LossItem]? {
+        for line in lines { if let found = parseUnagreed(line) { return found } }
+        return nil
+    }
+
     // MARK: Words
+
+    /// Characters that reverse the direction text reads in. They are never shown.
+    static func isDirectionControl(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069: return true
+        default: return false
+        }
+    }
+
+    /// The most a value is shown at in a dialog row. Copy List keeps the whole value.
+    static let shownLimit = 500
+
+    /// Text from a file's own tags or names, made fit to show: direction-changing characters removed and a very long
+    /// value cut with an ellipsis.
+    static func displayed(_ text: String, limit: Int = shownLimit) -> String {
+        var scalars = String.UnicodeScalarView()
+        scalars.append(contentsOf: text.unicodeScalars.filter { !isDirectionControl($0) })
+        let clean = String(scalars)
+        return clean.count > limit ? String(clean.prefix(limit)) + "…" : clean
+    }
+
+    /// "MOV keeps all of them." or "MOV or MP4 keep all of them." Nil when no format does.
+    static func keepsAllLine(_ formats: [String]) -> String? {
+        switch formats.count {
+        case 0: return nil
+        case 1: return "\(formats[0]) keeps all of them."
+        default: return "\(formats.joined(separator: " or ")) keep all of them."
+        }
+    }
+
+    /// The sentence a join dialog adds for the formats the worker said keep every detail, or nil when none does.
+    static func joinSwitchLine(keepsAll: [String]?) -> String? {
+        guard let formats = keepsAll, let line = keepsAllLine(formats) else { return nil }
+        return line + (formats.count == 1 ? " To use it, cancel, choose \(formats[0]) and join again."
+                                          : " To use one, cancel, choose it and join again.")
+    }
+
+    /// What the dialog says about the original when the job moves it to the Trash or replaces it.
+    static func trashSentence(replaces: Bool, several: Bool = false) -> String {
+        if several { return " Some of these jobs then move or replace the original, so the Trash would hold the only copy of those details." }
+        return replaces
+            ? " This job then replaces the original; the old file goes to the Trash, so the Trash would hold the only copy of these details."
+            : " This job then moves the original to the Trash, so the Trash would hold the only copy of these details."
+    }
+
+    static let notAgreeable = "Some of these cannot be agreed to: the video itself would change."
+
+    /// The words of the stopped-job review.
+    static func reviewMessage(name: String, format: String, items: [LossItem], movesOriginal: Bool, replaces: Bool) -> String {
+        let agreeable = items.allSatisfy(\.canBeAgreed)
+        var message = "\"\(name)\" as \(format) stopped after the copy: the check found \(detailsWord(items.count)) that was "
+            + "not shown before. Nothing was saved, and your original file is not changed.\n\n" + summary(items)
+        if agreeable {
+            if movesOriginal { message += "\nRun Again runs the job again." + trashSentence(replaces: replaces) }
+        } else {
+            message += "\n" + notAgreeable
+            if !["MKV", "WEBM"].contains(format.uppercased()) { message += " Choosing MKV for this file may avoid this." }
+        }
+        message += "\nThe file is no longer in the list. To save it another way, add it again and choose another format."
+        return message
+    }
+
+    /// The line the queue reports when it ends. A job stopped for review is not a finished job.
+    static func queueResult(count: Int, failures: Int, reviews: Int) -> String {
+        let finished = max(0, count - failures - reviews)
+        var line = failures > 0 ? "\(failures) of \(count) jobs failed. See the log."
+            : finished == 0 && reviews > 0 ? "No job finished." : "Finished \(finished) job(s)."
+        if reviews > 0 { line += " \(reviews) stopped for details to review." }
+        return line
+    }
+
+    /// The heading of one file in the list. The folder is added when another listed file has the same name.
+    static func fileHeading(name: String, path: String, format: String, among paths: [String]) -> String {
+        func last(_ path: String) -> String { URL(fileURLWithPath: path).lastPathComponent }
+        func parent(_ path: String) -> String { URL(fileURLWithPath: path).deletingLastPathComponent().path }
+        let same = paths.filter { last($0) == name }
+        guard Set(same).count > 1 else { return "\(name) → \(format)" }
+        let folders = same.map { URL(fileURLWithPath: parent($0)).lastPathComponent }
+        let folder = folders.filter { $0 == URL(fileURLWithPath: parent(path)).lastPathComponent }.count > 1
+            ? parent(path) : URL(fileURLWithPath: parent(path)).lastPathComponent
+        return "\(name) (in \(folder)) → \(format)"
+    }
 
     static func detailsWord(_ count: Int) -> String { count == 1 ? "1 detail" : "\(count) details" }
 
@@ -210,8 +307,8 @@ enum LossNotice {
     /// What VoiceOver reads for one row, in this order: track, severity, detail, value, effect.
     static func spoken(_ item: LossItem) -> String {
         let value = item.value.isEmpty ? "" : ", \(item.value)"
-        return "\(item.trackLabel.replacingOccurrences(of: " · ", with: ", ")). \(item.severity.word). "
-            + "\(item.detail)\(value). \(item.effect)"
+        return "\(displayed(item.trackLabel).replacingOccurrences(of: " · ", with: ", ")). \(item.severity.word). "
+            + "\(displayed(item.detail + value)). \(displayed(item.effect))"
     }
 
     static func listLabel(_ items: [LossItem]) -> String {
@@ -228,8 +325,8 @@ enum LossNotice {
     /// Most serious first; within a level by file, then track; otherwise in the order given.
     static func sorted(_ items: [LossItem]) -> [LossItem] {
         items.enumerated().sorted {
-            ($0.element.severity.rank, $0.element.file, $0.element.track ?? 0, $0.offset)
-                < ($1.element.severity.rank, $1.element.file, $1.element.track ?? 0, $1.offset)
+            ($0.element.severity.rank, $0.element.file, $0.element.path, $0.element.track ?? 0, $0.offset)
+                < ($1.element.severity.rank, $1.element.file, $1.element.path, $1.element.track ?? 0, $1.offset)
         }.map(\.element)
     }
 
@@ -237,12 +334,12 @@ enum LossNotice {
     /// Files, and tracks inside a file, are ordered by their most serious row.
     static func sections(_ items: [LossItem], headings: [String: String] = [:]) -> [LossSection] {
         let ordered = sorted(items)
-        let files = ordered.map(\.file).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        let files = ordered.map(\.groupKey).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         return files.map { file in
-            let mine = ordered.filter { $0.file == file }
+            let mine = ordered.filter { $0.groupKey == file }
             let names = mine.map(\.trackLabel).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
             let groups = names.map { name in LossGroup(heading: name, items: mine.filter { $0.trackLabel == name }) }
-            return LossSection(file: file, heading: files.count > 1 ? (headings[file] ?? file) : nil, groups: groups)
+            return LossSection(file: file, heading: files.count > 1 ? (headings[file] ?? mine[0].file) : nil, groups: groups)
         }
     }
 
@@ -255,7 +352,7 @@ enum LossNotice {
     /// The setting, and the checkbox that sets it, apply only when every row is cosmetic and the job leaves the
     /// original where it is. A job that moves or replaces the original always asks (D-113).
     static func mayRemember(_ items: [LossItem], movesOriginal: Bool) -> Bool {
-        onlyCosmetic(items) && !movesOriginal
+        onlyCosmetic(items) && !movesOriginal && items.allSatisfy(\.canBeAgreed)
     }
 
     static func agreedBySetting(_ items: [LossItem], choice: String, movesOriginal: Bool) -> Bool {
@@ -282,6 +379,9 @@ enum LossNotice {
               let objects = try? JSONSerialization.jsonObject(with: data) as? [Any] else { return [] }
         return objects
     }
+
+    /// The items a person may agree to lose: the ones the worker will accept an agreement to.
+    static func agreeable(_ items: [LossItem]) -> [LossItem] { items.filter(\.canBeAgreed) }
 
     /// A saved job's arguments with more details agreed. Nil when the arguments are not a job the app wrote.
     static func jobAdding(_ items: [LossItem], to arguments: [String]) -> [String]? {
@@ -327,10 +427,10 @@ struct LossListView: View {
                     .font(.caption.bold())
                     .foregroundStyle(colour(item.severity))
                     .fixedSize()
-                Text(item.detail + (item.value.isEmpty ? "" : ": \(item.value)"))
+                Text(LossNotice.displayed(item.detail + (item.value.isEmpty ? "" : ": \(item.value)")))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(item.effect)
+            Text(LossNotice.displayed(item.effect))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -348,10 +448,10 @@ struct LossListView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(sections) { section in
                         if let heading = section.heading {
-                            Text(heading).font(.headline).padding(.top, 4)
+                            Text(LossNotice.displayed(heading)).font(.headline).padding(.top, 4)
                         }
                         ForEach(section.groups) { group in
-                            Text(group.heading).font(.subheadline.weight(.semibold))
+                            Text(LossNotice.displayed(group.heading)).font(.subheadline.weight(.semibold))
                             ForEach(group.items) { row($0) }
                         }
                     }
@@ -406,11 +506,15 @@ enum LossDialog {
     /// Ask before going on without the details. `rememberOffered` shows the checkbox that sets the remembered
     /// choice; it is turned on only when the person goes on without them.
     static func ask(title: String, message: String, items: [LossItem], headings: [String: String],
-                    proceedTitle: String = "Continue Without Them", switchTitle: String?,
+                    proceedTitle: String? = "Continue Without Them", switchTitle: String?,
                     rememberOffered: Bool) -> (answer: Answer, remember: Bool) {
         let alert = alert(title: title, message: message, items: items, headings: headings)
-        var order: [Answer] = [.proceed]
-        alert.addButton(withTitle: proceedTitle)
+        // No button to go on when something in the list can never be agreed to: only a change of format or Cancel.
+        var order: [Answer] = []
+        if let proceedTitle {
+            alert.addButton(withTitle: proceedTitle)
+            order.append(.proceed)
+        }
         if let switchTitle {
             alert.addButton(withTitle: switchTitle)
             order.append(.switchFormat)

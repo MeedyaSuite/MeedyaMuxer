@@ -596,6 +596,8 @@ private struct JoinCheck: Decodable {
     /// Every detail the joined file would not keep, as items (D-113). Absent from an older worker, which sends only
     /// `notices`.
     let losses: Lenient<[LossItem]>?
+    /// The other join formats that keep every detail of these clips. Absent from an older worker: nothing is said.
+    let keepsAll: [String]?
     let information: [String]?
     let starts: [Start]?
     /// For each clip, the tracks the comparison detected as Auro-3D and those it could not check.
@@ -709,7 +711,9 @@ private struct QueueInspection: Decodable {
 
     /// What the lossless companions of this file come to with these options, or nil when the worker gave no plan.
     func companionOutcomes(for options: QueueOptions) -> [CompanionOutcome]? {
+        // MOV never gets a FLAC copy, but a file asked for one still shows the plan's reason, not "not available".
         let wantFLAC = options.losslessCodecs(for: capabilities).contains("flac")
+            || (options.format == "MOV" && options.addFLAC && capabilities.contains("companion-flac"))
         let wantALAC = options.losslessCodecs(for: capabilities).contains("alac")
         return CompanionRows.outcomes(companionPlans?.value?[options.format], wantALAC: wantALAC, wantFLAC: wantFLAC,
                                       fallback: options.effectiveSpeakerFallback)
@@ -1003,6 +1007,8 @@ private struct QueuedRemux: Identifiable {
     var arguments: [String]
     /// How many details the person agreed this job may leave out.
     var agreedCount = 0
+    /// Whether the job replaces the original (the old file goes to the Trash).
+    var replacesOriginal = false
     // What the list held for this file, so a stopped single remux can be put back.
     var inspection: QueueInspection? = nil
     var override: QueueOptions? = nil
@@ -1842,10 +1848,10 @@ final class Workflow: ObservableObject {
         guard let review = stoppedReviews.first(where: { $0.id == stopped }) else { return }
         let format = URL(fileURLWithPath: review.job.destinationKey).pathExtension.uppercased()
         let agreeable = review.items.allSatisfy(\.canBeAgreed)
-        let message = "\"\(review.job.name)\" as \(format) stopped after the copy: the check found "
-            + "\(LossNotice.detailsWord(review.items.count)) that was not shown before. Nothing was saved, and your "
-            + "original file is not changed.\n\n" + LossNotice.summary(review.items)
-            + (agreeable ? "" : "\nSome of these cannot be agreed to: the video itself would change.")
+        let message = LossNotice.reviewMessage(
+            name: review.job.name, format: format, items: review.items,
+            movesOriginal: review.job.trashesSourceAfterExport || review.job.replacesOriginal,
+            replaces: review.job.replacesOriginal)
         let runAgain = LossDialog.stoppedJob(message: message, items: review.items, canRunAgain: agreeable,
                                              onOpenLog: openLogs)
         guard runAgain, !running,
@@ -2280,6 +2286,7 @@ final class Workflow: ObservableObject {
         return info.lossItems(for: selected.format).map { item in
             var named = item
             named.file = source.lastPathComponent
+            named.path = source.path
             return named
         }
     }
@@ -2344,23 +2351,28 @@ final class Workflow: ObservableObject {
             ? "\"\(affected[0].0.lastPathComponent)\" saved as \(affected[0].1) would not keep \(LossNotice.detailsWord(count))."
             : "\(affected.count) files would not keep \(LossNotice.detailsWord(count)) between them."
         if moves {
-            message += affected.count == 1 && replacesOriginal(affected[0].0)
-                ? " This job then replaces the original; the old file goes to the Trash, so the Trash would hold the only copy of these details."
-                : affected.count == 1 ? " This job then moves the original to the Trash, so the Trash would hold the only copy of these details."
-                : " Some of these jobs then move or replace the original, so the Trash would hold the only copy of those details."
+            message += LossNotice.trashSentence(replaces: affected.count == 1 && replacesOriginal(affected[0].0),
+                                                several: affected.count > 1)
         } else {
             message += affected.count == 1 ? " Your original file is not changed." : " Your original files are not changed."
         }
         let others = affected.compactMap { lossless(for: $0.0) }
         let canSwitch = others.count == affected.count
-        let names = Array(Set(others)).sorted().joined(separator: " or ")
+        let formats = Array(Set(others)).sorted()
+        let names = formats.joined(separator: " or ")
+        // A detail that can never be agreed to leaves no way to go on without it: only a change of format, or Cancel.
+        let mayContinue = everything.allSatisfy(\.canBeAgreed)
         message += "\n\n" + LossNotice.summary(everything)
-        if canSwitch { message += "\n\(names) keeps all of them." }
-        let headings = Dictionary(affected.map { ($0.0.lastPathComponent, "\($0.0.lastPathComponent) → \($0.1)") },
-                                  uniquingKeysWith: { first, _ in first })
+        if !mayContinue { message += "\n" + LossNotice.notAgreeable }
+        // Only a format whose own list of lost details is empty is offered, so this is true whenever it is said.
+        if canSwitch, let line = LossNotice.keepsAllLine(formats) { message += "\n" + line }
+        let paths = affected.map { $0.0.path }
+        let headings = Dictionary(affected.map {
+            ($0.0.path, LossNotice.fileHeading(name: $0.0.lastPathComponent, path: $0.0.path, format: $0.1, among: paths))
+        }, uniquingKeysWith: { first, _ in first })
         let (answer, remember) = LossDialog.ask(
             title: "Some details cannot be kept", message: message, items: everything, headings: headings,
-            switchTitle: canSwitch ? "Use \(names) Instead" : nil,
+            proceedTitle: mayContinue ? "Continue Without Them" : nil, switchTitle: canSwitch ? "Use \(names) Instead" : nil,
             rememberOffered: LossNotice.mayRemember(everything, movesOriginal: moves))
         switch answer {
         case .cancel:
@@ -2459,7 +2471,7 @@ final class Workflow: ObservableObject {
                 ? [(selected.cea608, 608), (selected.cea708, 708)].compactMap { $0.0 ? $0.1 : nil } : []
             let hdr = selected.isAudio || info.copiesWhole(selected.format) || selected.format == "MKV" && !cea.isEmpty ? [] : selected.hdrJobs(for: info)
             // Exactly the details the person was shown and agreed to (or the setting agreed to for them).
-            let shown = lossItems(for: source)
+            let shown = LossNotice.agreeable(lossItems(for: source))
             let agreed = agreedBySetting.contains(source) ? LossNotice.markedAsAgreedBySetting(shown) : shown
             let stem = source.deletingPathExtension().lastPathComponent
             let ext = selected.format.lowercased()
@@ -2514,7 +2526,7 @@ final class Workflow: ObservableObject {
                                                  agreed.isEmpty ? nil : LossNotice.agreedLine(LossNotice.ids(agreed).count)]
                                    .compactMap { $0 }.joined(separator: " · "),
                                arguments: ["--job", json], agreedCount: LossNotice.ids(agreed).count,
-                               inspection: info, override: overrides[source],
+                               replacesOriginal: replacesOriginal, inspection: info, override: overrides[source],
                                alacOverride: alacOverrides[source])
         }
         removeSources(Set(jobs.map(\.source)))
@@ -2947,11 +2959,13 @@ final class Workflow: ObservableObject {
                 // Track notices that are not details of the clips (an unpaired track) are said in the same dialog.
                 let others = (check.notices ?? []).filter { $0.hasSuffix(" is left out.") }
                 if !losses.isEmpty || !others.isEmpty {
-                    guard approveJoinLosses(losses, others: others, format: format) else { return stopJoin(cancelled) }
+                    guard approveJoinLosses(losses, others: others, format: format, keepsAll: check.keepsAll) else {
+                        return stopJoin(cancelled)
+                    }
                     options["allowPlainChapters"] = true
                     options["acceptDetailLoss"] = true
-                    options["acceptedLosses"] = LossNotice.ids(losses)
-                    options["acceptedLossItems"] = LossNotice.jsonObjects(losses)
+                    options["acceptedLosses"] = LossNotice.ids(LossNotice.agreeable(losses))
+                    options["acceptedLossItems"] = LossNotice.jsonObjects(LossNotice.agreeable(losses))
                 }
             } else if let notices = check.notices, !notices.isEmpty {
                 // An older worker sends only the notices, and approves by the one flag.
@@ -3073,17 +3087,19 @@ final class Workflow: ObservableObject {
 
     /// Show what the joined file would not keep, before the join starts. Joining never moves or replaces a clip, so
     /// the remembered choice for cosmetic details does not apply here: it always asks.
-    private func approveJoinLosses(_ losses: [LossItem], others: [String], format: String) -> Bool {
+    private func approveJoinLosses(_ losses: [LossItem], others: [String], format: String, keepsAll: [String]?) -> Bool {
         let name = format.uppercased()
         var message = losses.isEmpty
             ? "The joined \(name) would leave some tracks out. Your clips are not changed."
             : "The joined \(name) would not keep \(LossNotice.detailsWord(losses.count)). Your clips are not changed."
         if !losses.isEmpty { message += "\n\n" + LossNotice.summary(losses) }
         if !others.isEmpty { message += "\n\n" + others.joined(separator: "\n") }
-        if format.lowercased() != "mkv" {
-            message += "\nMKV keeps all of them. To use it, cancel, choose MKV and join again."
-        }
+        let mayContinue = losses.allSatisfy(\.canBeAgreed)
+        if !mayContinue { message += "\n" + LossNotice.notAgreeable }
+        // Only the formats the worker checked and found to keep every detail are named; otherwise nothing is said.
+        if let line = LossNotice.joinSwitchLine(keepsAll: keepsAll) { message += "\n" + line }
         return LossDialog.ask(title: "Some details cannot be kept", message: message, items: losses, headings: [:],
+                              proceedTitle: mayContinue ? "Continue Without Them" : nil,
                               switchTitle: nil, rememberOffered: false).answer == .proceed
     }
 
@@ -3182,8 +3198,7 @@ final class Workflow: ObservableObject {
             let count = queueProgress?.completed ?? 0
             NSApplication.shared.dockTile.badgeLabel = nil
             if includesWaiting {
-                queueResult = failures > 0 ? "\(failures) of \(count) jobs failed. See the log." : "Finished \(count) job(s)."
-                if reviews > 0 { queueResult += " \(reviews) stopped for details to review." }
+                queueResult = LossNotice.queueResult(count: count, failures: failures, reviews: reviews)
                 if stopRequested {
                     queueResult = (stopped ? "Queue stopped." : "The last job was not cut short. Queue stopped.")
                         + " \(pendingJobs.count) job(s) waiting."
@@ -3193,7 +3208,8 @@ final class Workflow: ObservableObject {
             } else if stopped {
                 status = "Remux stopped. Nothing was saved."
             } else {
-                status = reviews > 0 ? "Remux stopped for details to review. Nothing was saved."
+                status = reviews > 0 ? "Remux stopped for details to review. Nothing was saved. The file has left the list: "
+                    + "use Stopped for review to run it again, or add it again to choose another format."
                     : failures > 0 ? "Remux failed. See the log." : "Remux finished."
             }
             if stopped { progressValue = 0 }
@@ -3232,6 +3248,7 @@ final class Workflow: ObservableObject {
         worker.standardInput = settingsPipe
         worker.standardOutput = pipe
         worker.standardError = pipe
+        var sawUnagreed = false
         var workerOutput = ""
         var stage = "Launching the worker"
         do {
@@ -3293,7 +3310,11 @@ final class Workflow: ObservableObject {
                 } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") {
                     // The worker stopped after the copy, with nothing saved, because of details that were not on the
                     // agreed list. The list is for the review; the worker's own message follows in the log.
-                    if let found = LossNotice.parseUnagreed(line) {
+                    if sawUnagreed {
+                        // Only the first list counts. A later line is text a file's tags put into the output.
+                        transcript.append("A later stopped-job line was ignored.\n")
+                    } else if let found = LossNotice.parseUnagreed(line) {
+                        sawUnagreed = true
                         unagreed?(found)
                     } else {
                         transcript.append("A detail was not on the agreed list, but the worker's list could not be read.\n")
@@ -3912,7 +3933,7 @@ private struct QueueFileEditor: View {
                                         copiesWhole: inspection.copiesWhole(options.format),
                                         copyNote: inspection.copyNote ?? "", showsHDR: false)
                     if !options.isAudio, !inspection.copiesWhole(options.format),
-                       inspection.capabilities.contains("companion-alac") {
+                       inspection.capabilities.contains("companion-alac") || inspection.capabilities.contains("companion-flac") {
                         losslessCopies
                     }
                 }
