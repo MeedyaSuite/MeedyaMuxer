@@ -28,7 +28,7 @@ class ShapesInsideAContainer(unittest.TestCase):
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
         parts = []
-        for number, sar in enumerate(('16/15', '64/45', '16/15')):
+        for number, sar in enumerate(('1/1', '4/3', '1/1')):
             part = cls.folder / f'seg{number}.h264'
             media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
                       'testsrc2=size=320x180:rate=25:duration=2', '-vf', f'format=yuv420p,setsar={sar}', '-c:v',
@@ -37,8 +37,7 @@ class ShapesInsideAContainer(unittest.TestCase):
         cls.raw = cls.folder / 'sw.h264'
         cls.raw.write_bytes(b''.join(parts))
         cls.mkv = cls.folder / 'sw.mkv'
-        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-fflags', '+genpts', '-f', 'h264', '-framerate', '25',
-                  '-i', cls.raw, '-c', 'copy', cls.mkv)
+        subprocess.run(['mkvmerge', '-q', '-o', str(cls.mkv), '--default-duration', '0:25fps', str(cls.raw)], check=True)
 
     def test_ffprobe_alone_shows_the_containers_one_shape_and_the_raw_read_shows_three(self):
         movie = worker.probe(self.mkv)
@@ -46,7 +45,7 @@ class ShapesInsideAContainer(unittest.TestCase):
         plain = picture_shapes.runs_of('ffprobe', self.mkv, 0, end)
         self.assertEqual(len(plain), 1)
         raw = picture_shapes.runs_of('ffprobe', self.mkv, 0, end, raw=(media.FFMPEG, 'h264'))
-        self.assertEqual([run['shape'][2] for run in raw], [Fraction(16, 15), Fraction(64, 45), Fraction(16, 15)])
+        self.assertEqual([run['shape'][2] for run in raw], [Fraction(1), Fraction(4, 3), Fraction(1)])
         self.assertEqual(len(picture_shapes.distinct(raw)), 2)
 
     def test_remux_of_such_an_mkv_into_mp4_and_mov_writes_one_description_per_shape(self):
@@ -59,6 +58,17 @@ class ShapesInsideAContainer(unittest.TestCase):
                 self.assertEqual(sorted(set(described)), [1, 2])
                 self.assertEqual(len(entries), 2)
                 self.assertTrue([line for line in lines if 'changes picture shape' in line], lines)
+
+    def test_saving_a_file_with_several_descriptions_again_says_so(self):  # #215 point 2
+        first = self.folder / 'two-descriptions.mp4'
+        worker.remux(self.mkv, first, lambda line: None)
+        for extension in ('.mov', '.mkv'):
+            lines = []
+            worker.remux(first, self.folder / f'again{extension}', lines.append)
+            self.assertTrue([line for line in lines if 'holds 2 picture descriptions' in line], (extension, lines))
+        quiet = []
+        worker.remux(self.mkv, self.folder / 'plain-again.mkv', quiet.append)
+        self.assertFalse([line for line in quiet if 'picture descriptions' in line])
 
     def test_the_options_sheet_lists_the_shapes_of_an_mkv(self):
         shapes = worker.inspection_shapes(worker.probe(self.mkv), self.mkv)

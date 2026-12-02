@@ -456,7 +456,7 @@ def comparable_disposition(source, output, after_format):
 
 
 # Compare expected and written tracks before publication, including playback-affecting fields.
-def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_both=False):
+def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_both=False, shape_tracks=()):
     old, new = before['streams'], after['streams']
     if len(old) != len(new):
         raise RuntimeError(f'Track count changed. Expected {len(old)} media tracks and found {len(new)}.')
@@ -479,6 +479,9 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
             raise RuntimeError(f'{prefix} changed its side data list. '
                                f'Expected {original_side_data!r}, found {written_side_data!r}.')
         for field in properties + ('disposition',):
+            # A track written with one description for each picture shape shows FFprobe only one of them (#215).
+            if field in ('sample_aspect_ratio', 'display_aspect_ratio') and source['index'] in shape_tracks:
+                continue
             if field == 'channel_layout' and source.get(field) in (None, 'unknown'):
                 # Matroska PCM often records only a channel count. Naming plain mono or stereo changes nothing.
                 if output.get(field) == {1: 'mono', 2: 'stereo'}.get(source.get('channels')):
@@ -2083,6 +2086,37 @@ def copy_programmes(source, destination, report, listing, chosen, **options):
 # A recording that changes picture shape (4:3 to 16:9 and back) inside one stream (E.1 step 10, P32, D-049, D-087).
 # MP4 and MOV get one sample description for each shape, which Apple's players follow. MKV can declare one shape only:
 # the one the job's choice names, 'longest' by default, with a notice naming where the other is shown.
+# How shapes are read from a file: a television or program stream already shows them picture by picture; an MKV, MP4
+# or MOV shows the container's one value, so its video is read as a raw stream (#215). None where that is not needed.
+def raw_shape_read(movie, track):
+    if plain_copy.is_transport_stream(movie) or plain_copy.is_program_stream(movie):
+        return None
+    return (tool('ffmpeg'), track['codec_name']) if track.get('codec_name') in picture_shapes.CODECS else None
+
+
+def several_descriptions_note(path):
+    try:
+        with open(path, 'rb') as file:
+            _, _, movie = library.mp4_movie_index(file)
+        found = []
+        for number in range(sum(1 for kind, _ in movie if kind == b'trak')):
+            _, track = picture_shapes._track_of(movie, number)
+            handler = dict(library.atoms(dict(track)[b'mdia'])).get(b'hdlr', b'')
+            if handler[8:12] != b'vide':
+                continue
+            entries = picture_shapes.sample_table(picture_shapes._tables(track)[1])[3]
+            if len(entries) > 1:
+                found.append(len(entries))
+    except Exception:
+        LOG.info('Picture descriptions of %s could not be counted.', path, exc_info=True)
+        return None
+    if not found:
+        return None
+    return (f'This file holds {max(found)} picture descriptions, one for each shape of its picture. Saving it again can '
+            'lose what tells them apart (each one\'s picture shape or setup data), so check the new file in a player '
+            'that follows them. The pictures themselves are unchanged. Keep the original file if you need each shape.')
+
+
 def keep_picture_shapes(source, partial, extension, tracks, before, choice, report, stage):
     # The parameter sets that MP4 and MOV now hold in the other sample descriptions, by source track, for the check
     # that the copy lost none (FFmpeg shows only the first description).
@@ -2092,7 +2126,7 @@ def keep_picture_shapes(source, partial, extension, tracks, before, choice, repo
     videos = [(position, track) for position, track in enumerate(tracks)
               if track['codec_type'] == 'video' and not is_attached(track)]
     for number, (position, track) in enumerate(videos):
-        runs = picture_shapes.runs_of(ffprobe, source, track['index'], duration)
+        runs = picture_shapes.runs_of(ffprobe, source, track['index'], duration, raw=raw_shape_read(before, track))
         shapes = picture_shapes.distinct(runs)
         if len(shapes) < 2:
             continue
@@ -3821,6 +3855,19 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 library.write_delayed_aac_edits(partial, edits)
         if extension in QUICKTIME_EXTENSIONS and not audio_start_edits:
             repair_aac_start_skips(source, partial, planned, report)
+        # An MP4 or MOV that holds several picture descriptions is saved again with the first one only, which would show
+        # the other parts in the first one's shape, so it is said plainly (#215 point 2).
+        said = None
+        if same_container(before, '.mp4') or same_container(before, '.mov'):
+            said = several_descriptions_note(source)
+            if said:
+                report(said)
+        several = bool(said) if same_container(before, '.mp4') or same_container(before, '.mov') else False
+        shapes_kept = {}
+        # A join across picture shapes gives each section its description itself (keep_section_shapes).
+        if extension in QUICKTIME_EXTENSIONS and not SHAPE_JOIN and not several:
+            shapes_kept = keep_picture_shapes(source, partial, extension, [item[0] for item in planned], before, None,
+                                              report, stage)
         if hdr_writes:
             staged = probe(partial)['streams']
             if extension == '.mkv':
@@ -3898,7 +3945,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         if len(expected['streams']) == len(actual['streams']):
             verify_video_signals(source, partial, before, actual, planned, expected)
         tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks,
-                                 quantize_both=bool(hdr_writes))
+                                 quantize_both=bool(hdr_writes), shape_tracks=set(shapes_kept))
         # The inventory check (E.1 step 1): what else the new file no longer holds, named, never passed. Converted
         # tracks are left out. So are the SEI messages and parameter sets of video that this export rewrites itself
         # (an HDR conversion, or setup data added for a join and removed again). A join places its sound afterwards
@@ -8971,15 +9018,14 @@ SHAPE_SCAN_LIMIT = 4_000_000_000
 # Empty when there is one shape, the file is too large to scan now, or the shapes cannot be read.
 def inspection_shapes(movie, path):
     try:
-        if not (plain_copy.is_transport_stream(movie) or plain_copy.is_program_stream(movie)):
-            return []
         if Path(path).stat().st_size > SHAPE_SCAN_LIMIT:
             return []
         video = next((s for s in plain_copy.media_tracks(movie) if s['codec_type'] == 'video'), None)
         if video is None:
             return []
         end = Fraction(movie['format'].get('start_time') or 0) + Fraction(movie['format'].get('duration') or 0)
-        shapes = picture_shapes.distinct(picture_shapes.runs_of(tool('ffprobe'), path, video['index'], end))
+        shapes = picture_shapes.distinct(picture_shapes.runs_of(tool('ffprobe'), path, video['index'], end,
+                                                                raw=raw_shape_read(movie, video)))
         if len(shapes) < 2 or any(shape['shape'][2] is None for shape in shapes):
             return []
         return [{'number': number, 'name': picture_shapes.name_shape(shape['shape']),

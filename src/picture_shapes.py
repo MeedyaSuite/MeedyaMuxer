@@ -33,20 +33,45 @@ def ratio(text):
     return value if value > 0 else None
 
 
-def runs_of(ffprobe, path, stream, duration):
+def raw_key_shapes(ffmpeg, codec, ffprobe, path, stream):
+    """The (width, height, pixel shape) of each key picture as the video itself states it, in order. FFprobe shows only
+    the container's value for every picture of an MKV, MP4 or MOV, so the video is read out as a raw stream first."""
+    writer, reader = STREAM_FORMS[codec]
+    sender = subprocess.Popen((ffmpeg, '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{stream}', '-c', 'copy',
+                               '-f', writer, '-'), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        result = subprocess.run((ffprobe, '-v', 'error', '-f', reader, '-skip_frame', 'nokey', '-show_entries',
+                                 'frame=width,height,sample_aspect_ratio', '-of', 'json', '-i', '-'),
+                                stdin=sender.stdout, capture_output=True, text=True)
+    finally:
+        sender.stdout.close()
+        sender.wait()
+    if result.returncode:
+        raise RuntimeError('The picture shapes inside the video could not be read: ' + result.stderr.strip()[-200:])
+    return [(frame['width'], frame['height'], ratio(frame.get('sample_aspect_ratio')))
+            for frame in json.loads(result.stdout or '{}').get('frames', [])]
+
+
+def runs_of(ffprobe, path, stream, duration, raw=None):
     """The stretches of one video track that keep one shape: [{'start', 'end', 'width', 'height', 'sar', 'time'}].
-    Only key pictures are read, where a new shape can begin. Times are seconds as text from FFprobe."""
+    Only key pictures are read, where a new shape can begin. Times are seconds as text from FFprobe. raw is
+    (ffmpeg, codec name) for an MKV, MP4 or MOV, whose shapes are read from the video itself and times from the file."""
     result = subprocess.run((ffprobe, '-v', 'error', '-skip_frame', 'nokey', '-select_streams', str(stream),
                              '-show_entries', 'frame=pts_time,pkt_dts_time,width,height,sample_aspect_ratio',
                              '-of', 'json', str(path)), capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError('The picture shapes could not be read: ' + result.stderr.strip()[-200:])
+    frames = json.loads(result.stdout).get('frames', [])
+    inside = raw_key_shapes(raw[0], raw[1], ffprobe, path, stream) if raw else None
+    if inside is not None and len(inside) != len(frames):
+        raise RuntimeError('The key pictures of the video and of the file do not match, so where the picture shape '
+                           'changes cannot be placed.')
     found = []
-    for frame in json.loads(result.stdout).get('frames', []):
+    for number, frame in enumerate(frames):
         when = frame.get('pts_time', frame.get('pkt_dts_time'))
         if when in (None, 'N/A'):
             continue
-        shape = (frame['width'], frame['height'], ratio(frame.get('sample_aspect_ratio')))
+        shape = inside[number] if inside is not None else (frame['width'], frame['height'], ratio(frame.get('sample_aspect_ratio')))
         if not found or found[-1]['shape'] != shape:
             found.append({'shape': shape, 'time': when, 'start': Fraction(when)})
     for number, run in enumerate(found):
@@ -106,7 +131,8 @@ def notice(shapes, kept):
     return (f'This recording changes picture shape. MKV can declare only one, so the file says '
             f'{name_shape(shapes[kept]["shape"])}, which is shown at {times(shapes[kept]["runs"], shapes[kept]["shape"])}. '
             + ' '.join(f'The part shown as {name_shape(shape["shape"])} ({times(shape["runs"], shape["shape"])}) '
-                       'is kept but a player will show it in the declared shape.' for shape in others)
+                       'is kept. The video itself still carries the change, so players that follow the picture\'s own '
+                       'signals show each part in its own shape; most players show the declared shape.' for shape in others)
             + ' MP4 and MOV keep every shape.')
 
 
