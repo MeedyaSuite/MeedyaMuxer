@@ -12,6 +12,7 @@ makes the run refuse. Dolby Vision per-picture units (type 62) are copied (#74);
 """
 from fractions import Fraction
 from hashlib import sha256
+from pathlib import Path
 import re
 import subprocess
 
@@ -42,8 +43,8 @@ SAME = ('profile', 'pix_fmt', 'width', 'height', 'color_range', 'color_space', '
         'sample_aspect_ratio', 'chroma_location')
 
 
-def _run(command):
-    result = subprocess.run(command, capture_output=True, text=True)
+def _run(command, cwd=None):
+    result = subprocess.run(command, capture_output=True, text=True, cwd=cwd)
     if result.returncode:
         raise RuntimeError(result.stderr.strip()[-600:] or f'{command[0]} failed.')
     return result.stdout
@@ -57,8 +58,8 @@ def _picture_filter(times, key_time, frame):
 
 def _decode(ffmpeg, source, index, seek, filters):
     jump = [] if seek is None else ['-ss', f'{float(seek):.9f}']
-    return [ffmpeg, '-nostdin', '-v', 'error', '-noautorotate', '-copyts', *jump, '-i', str(source), '-map',
-            f'0:{index}', '-vf', filters, '-fps_mode', 'passthrough']
+    return [ffmpeg, '-nostdin', '-v', 'error', '-noautorotate', '-copyts', *jump, '-i', str(Path(source).resolve()),
+            '-map', f'0:{index}', '-vf', filters, '-fps_mode', 'passthrough']
 
 
 def picture_hashes(text):
@@ -417,16 +418,14 @@ def encode_lossless_run(ffmpeg, ffprobe, probe, source, video, plan, folder, fra
     quality = folder / 'run.qp'
     quality.write_text(''.join(f'{number} {"P" if number else "I"}\n' for number in range(len(times))))
     run = folder / 'run.hevc'
+    # The encoder's option list is split on colons and read with quoting rules of its own, so a folder name holding a
+    # colon, quote or backslash would cut the picture-type file's path short. FFmpeg is therefore started inside the
+    # folder and given only the file's plain name, whatever the folder is called (R9).
     options = ('lossless=1:keyint=100000:min-keyint=100000:scenecut=0:open-gop=0:bframes=0:wpp=0:slices=1:'
-               f'info=0:repeat-headers=1:log-level=error:qpfile={quality}')
-    # The option list is split on colons, so a folder name with one would cut the picture-type file's path short.
-    # x265 then ignores a file it cannot read without an error, and the hash check would still catch any damage,
-    # but refusing here gives the plain reason.
-    if ':' in str(quality):
-        raise ValueError('The output folder name contains a colon, which the encoder cannot accept.')
+               f'info=0:repeat-headers=1:log-level=error:qpfile={quality.name}')
     _run(_decode(ffmpeg, source, index, seek, filters)
          + ['-frames:v', str(len(times)), '-c:v', 'libx265', '-preset', 'veryfast', '-pix_fmt', pixels,
-            '-x265-params', options, '-f', 'hevc', str(run)])
+            '-x265-params', options, '-f', 'hevc', str(run.resolve())], cwd=folder)
     put = copy_picture_metadata(run, found)
     verify_copy(run, put)
     written = next(stream for stream in probe(run)['streams'] if stream['codec_type'] == 'video')

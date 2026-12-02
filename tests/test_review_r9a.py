@@ -131,3 +131,21 @@ class AttachmentValuesTests(unittest.TestCase):
                                           text=True).stdout)['attachments']
         self.assertEqual([(a['file_name'], a['description'], a['content_type']) for a in found],
                          [('@evil.txt', '-@note', 'text/plain')])
+
+
+import test_lossless
+
+
+@unittest.skipUnless(test_lossless.X265 and test_lossless.FFPROBE, 'needs FFmpeg with x265')
+class QpfilePathTests(unittest.TestCase):
+    # Borrows the lossless run helpers; only the name of the working folder differs.
+    source, encode, frames = (test_lossless.RunTests.source, test_lossless.RunTests.encode,
+                              test_lossless.RunTests.frames)
+
+    def test_a_folder_with_a_colon_quote_and_backslash_still_encodes_without_loss(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = self.source(folder, "it's: a \\ clip.mkv")
+            plan, run = self.encode(folder, source, 33)
+            expected = self.frames(source)[32:32 + len(plan['recompress'])]
+            self.assertEqual(self.frames(run), expected)
+            self.assertGreater(len(expected), 0)
