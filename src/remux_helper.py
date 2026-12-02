@@ -1168,7 +1168,10 @@ def keep_recording_details(source, output, report, also_lost=(), title=None, cov
         report(f'Recording details could not be checked: {error}')
     # A detail written twice is a fault in the new file, not a loss the user could agree to.
     if twice := [name for name in lost if name.startswith(recording_details.REPEATED)]:
-        raise RuntimeError(f'This output would hold {", ".join(twice)}. Nothing was saved.')
+        raise RuntimeError(f'This output would hold {", ".join(twice)}. That happens when a clip states one detail in two '
+                           'places that a reader treats as one (for example a \'location\' key beside a location in its '
+                           'user data, as FFmpeg writes them), and the joined file would then repeat it. Nothing was '
+                           'saved. Choose MKV, or make the clip again so that it states the detail once.')
     agree_to_losses([*lost, *also_lost], report, 'Choose MOV or MP4, or agree to leave these out.')
 
 

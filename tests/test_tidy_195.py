@@ -272,5 +272,29 @@ class StreamHdrSetsExitStatus(unittest.TestCase):
                     worker.stream_hdr_sets(Path('x.mkv'), {'index': 0, 'codec_name': 'hevc'})
 
 
+@unittest.skipUnless(media.FFMPEG, 'FFmpeg is needed')
+class LocationTagJoin(unittest.TestCase):
+    def test_a_mov_join_of_clips_with_an_ffmpeg_location_tag_is_refused_with_the_reason(self):  # #209
+        import io
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            clips = []
+            for number in range(2):
+                path = folder / f'loc{number}.mov'
+                media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x120:r=25:d=2',
+                          '-c:v', 'libx264', '-metadata', 'location=+51.5074-000.1278/', '-movflags', 'use_metadata_tags', path)
+                clips.append(path)
+            job = {'sources': [str(c) for c in clips], 'destination': str(folder / 'out.mov')}
+            with patch.object(worker, 'start_run_log', return_value=(folder / 'log', None)), \
+                    patch.object(worker, 'close_run_log'), patch('sys.stdout', io.StringIO()), \
+                    patch.object(worker, 'report_failure') as failed, self.assertRaises(SystemExit):
+                worker.run_join_job(job)
+            message = str(failed.call_args.args[1])
+            self.assertIn('a second copy of location', message)
+            self.assertIn('in two places', message)
+            self.assertIn('Choose MKV', message)
+            self.assertFalse((folder / 'out.mov').exists())
+
+
 if __name__ == '__main__':
     unittest.main()
