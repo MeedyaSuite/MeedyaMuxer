@@ -61,6 +61,7 @@ class InStreamHdr(unittest.TestCase):
                   f'log-level=none:keyint=24:master-display={MASTER}:max-cll=1000,400:hdr10=1:repeat-headers=1',
                   '-tag:v', 'hvc1', mp4)
         # The container of this MKV says nothing about mastering or light levels; only the video does.
+        cls.mp4 = mp4
         cls.source = cls.folder / 'hdr.mkv'
         media.run('mkvmerge', '-o', cls.source, mp4)
 
@@ -90,6 +91,37 @@ class InStreamHdr(unittest.TestCase):
                 self.assertEqual((int(light['max_content']), int(light['max_average'])), (1000, 400))
                 self.assertEqual(video['color_transfer'], 'smpte2084')
                 self.assertEqual(worker.packet_hashes(output)[0], worker.packet_hashes(self.source)[0])
+
+    def test_an_unknown_light_level_of_zero_is_left_out_and_the_copy_completes(self):
+        # #177 point 1: x265 states 0,0 when no maximum is given. Matroska readers drop it, so it is not written.
+        mp4 = self.folder / 'unknown.mp4'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=2',
+                  '-vf', 'format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc',
+                  '-c:v', 'libx265', '-x265-params',
+                  f'log-level=none:keyint=24:master-display={MASTER}:max-cll=0,0:hdr10=1:repeat-headers=1',
+                  '-tag:v', 'hvc1', mp4)
+        source = self.folder / 'unknown.mkv'
+        media.run('mkvmerge', '-o', source, mp4)
+        found = worker.in_stream_hdr(source, worker.probe(source)['streams'][0])
+        self.assertEqual([item['side_data_type'] for item in found], ['Mastering display metadata'])
+        for extension in ('mkv', 'mp4', 'mov'):
+            with self.subTest(extension=extension):
+                output = self.folder / f'unknown-out.{extension}'
+                worker.remux(source, output, lambda _: None)
+                held, _ = container_side_data(output)
+                self.assertIn('Mastering display metadata', held)
+                self.assertNotIn('Content light level metadata', held)
+
+    def test_without_mkvpropedit_the_details_are_skipped_and_said_so(self):
+        real = worker.find_tool
+        lines = []
+        output = self.folder / 'no-propedit.mkv'
+        with unittest.mock.patch.object(worker, 'find_tool',
+                                        lambda name, dirs: None if name == 'mkvpropedit' else real(name, dirs)):
+            worker.remux(self.mp4, output, lines.append)
+        self.assertTrue(output.exists())
+        self.assertTrue(any('MKVToolNix is not installed' in line for line in lines), lines)
+        self.assertNotIn('Mastering display metadata', container_side_data(output)[0])
 
     def test_a_message_that_is_not_complete_is_not_written(self):
         # A frame that states only some mastering values (seen in a generated clip of another test) must not stop

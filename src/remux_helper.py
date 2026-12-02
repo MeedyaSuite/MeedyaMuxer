@@ -1458,9 +1458,13 @@ def in_stream_hdr(path, stream):
     needed = {'Mastering display metadata': ('red_x', 'red_y', 'green_x', 'green_y', 'blue_x', 'blue_y',
                                               'white_point_x', 'white_point_y', 'max_luminance', 'min_luminance'),
               'Content light level metadata': ('max_content', 'max_average')}
+    # A content light level of 0 and 0 means "unknown" (x265 writes it with HDR10 and no maximum). Matroska readers
+    # drop it and it says nothing, so it is neither written nor predicted (#177).
     return [item for frame in frames[:1] for item in frame.get('side_data_list', [])
             if item.get('side_data_type') in missing
-            and all(key in item for key in needed[item['side_data_type']])]
+            and all(key in item for key in needed[item['side_data_type']])
+            and not (item['side_data_type'] == 'Content light level metadata'
+                     and not int(item['max_content']) and not int(item['max_average']))]
 
 
 def decimal(value):
@@ -2331,6 +2335,11 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     command.extend((f'-metadata:s:{index}', f'stereo_mode={mode}'))
             predicted['index'] = index
             if codec is None and stream['index'] not in hdr_staged and (found := in_stream_hdr(source, stream)):
+                if extension == '.mkv' and not find_tool('mkvpropedit', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')):
+                    report('MKVToolNix is not installed, so the HDR10 details found inside the video are not written '
+                           'as the file\'s own. The video itself is unchanged.')
+                    found = []
+            if codec is None and stream['index'] not in hdr_staged and found:
                 # The video states its HDR10 details inside, and the container does not: they are written there too.
                 hdr_writes[index] = found
                 predicted['side_data_list'] = [*predicted.get('side_data_list', []), *deepcopy(found)]
