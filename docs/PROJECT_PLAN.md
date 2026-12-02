@@ -855,3 +855,7 @@ Bundle B3. Opus sections of an MKV keep 80 ms of pre-roll, their start skip is s
 ## Automatic notarisation (D-095, 2 December 2026)
 
 `./BuildApp.command --release` signs every program, library and the app with the hardened runtime and, when a notarytool keychain profile is stored on the build Mac, notarises the app, staples it, checks Gatekeeper and writes the record beside the ZIP; without the profile it prints NOT NOTARISED. The assistant never reads or holds the Apple password. Tested without credentials (stand-ins for Apple's tools, a hardened-runtime normal build run from a scratch folder). No real Apple submission was made.
+
+## Program streams in Joining (#192, D-096, 2 December 2026)
+
+Bundle B5. DVD and camcorder files (VOB, MPG, MPEG, EVO, EVOB, MOD, TOD, VRO) are added to Joining and copied into a temporary MKV, as television recordings are, by what they hold rather than their name; several programmes are refused; the pieces of one DVD title are refused. Metadata and the clip player do not open them. Proved on generated MPEG-2 files with MP2, AC-3 and DVD PCM; a real disc with IFO files is not tested (#202). Not yet reviewed.

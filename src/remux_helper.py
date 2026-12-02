@@ -623,6 +623,9 @@ MEDIA_MUXERS = {'.mkv': 'matroska', '.mp4': 'mp4', '.mov': 'mov'}
 VIDEO_INPUTS = plain_copy.FULL_INPUTS
 # What Joining takes: those, and television recordings, which it copies into a temporary MKV first (P37).
 JOIN_INPUTS = plain_copy.FULL_INPUTS | plain_copy.TELEVISION
+# What Joining alone takes: those, and DVD and camcorder files (program streams), staged the same way (#192, D-096).
+# Metadata keeps JOIN_INPUTS.
+JOIN_FILES = JOIN_INPUTS | plain_copy.PROGRAM_STREAMS
 # Audio-only inputs the queue also accepts.
 AUDIO_INPUTS = plain_copy.AUDIO_FILES
 
@@ -2119,22 +2122,33 @@ def digest_of_file(path):
 # stack closes the temporary folders. The recording itself is never touched. A recording with several programmes
 # (channels) is refused: only one could be joined, and the others would be left out without a word.
 def stage_television_clips(sources, stack, folder, report, extension=None):
-    chosen = [number for number, source in enumerate(sources) if source.suffix.lower() in plain_copy.TELEVISION]
+    staged_names = plain_copy.TELEVISION | plain_copy.PROGRAM_STREAMS
+    chosen = [number for number, source in enumerate(sources) if source.suffix.lower() in staged_names]
     if not chosen:
         return list(sources)
+    refuse_dvd_pieces(sources)
     needed = sum(sources[number].stat().st_size for number in chosen)
     if shutil.disk_usage(folder).free < needed * 1.1:
-        raise RuntimeError('Not enough free space beside the destination to copy the television recordings into '
-                           f'temporary MKV files first. About {needed // 1_000_000_000 + 1} GB is needed for them '
-                           'alone, before the join itself.')
+        raise RuntimeError('Not enough free space beside the destination to copy the television recordings and DVD '
+                           f'or camcorder files into temporary MKV files first. About {needed // 1_000_000_000 + 1} '
+                           'GB is needed for them alone, before the join itself.')
     staged = list(sources)
     for number in chosen:
         source = sources[number]
         movie = probe(source)
-        if plain_copy.is_transport_stream(movie) and len(usable_programmes(source, movie)) > 1:
+        # What the file holds decides, not its name (#192): a transport stream is a television recording, a program
+        # stream is a DVD or camcorder file, and nothing else is staged.
+        transport = plain_copy.is_transport_stream(movie)
+        if not (transport or plain_copy.is_program_stream(movie)):
+            raise ValueError(f'Clip {number + 1} ({source.name}) does not hold a program stream or a television '
+                             'recording, so it cannot be joined.')
+        if transport and len(usable_programmes(source, movie)) > 1:
             raise ValueError(f'Clip {number + 1} ({source.name}) holds several programmes (channels). Joining can '
                              'take only one, so nothing was joined. Save the recording as MKV first, which writes one '
                              'file for each programme, and join the file you want.')
+        if not transport and int(movie.get('format', {}).get('nb_programs') or 0) > 1:
+            raise ValueError(f'Clip {number + 1} ({source.name}) holds several programmes. Joining can take only '
+                             'one, so nothing was joined.')
         if extension in QUICKTIME_EXTENSIONS:
             # The temporary MKV declares one picture shape, so a recording that changes shape partway would be shown
             # in the wrong shape in MP4 or MOV (#183 S3).
@@ -2151,13 +2165,50 @@ def stage_television_clips(sources, stack, folder, report, extension=None):
                                      f'{extension[1:].upper()} would show every part in one shape, so nothing was '
                                      'joined. Save the recording on its own as MP4 or MOV, which keeps each shape, '
                                      'or choose MKV for the join.')
-        report(f'Clip {number + 1} ({source.name}) is a television recording. It is first copied, without '
+        kind = 'a television recording' if transport else 'a DVD or camcorder file (a program stream)'
+        report(f'Clip {number + 1} ({source.name}) is {kind}. It is first copied, without '
                're-encoding, into a temporary MKV, and the copy is checked.')
         target = Path(stack.enter_context(job_control.staging('.meedya-tv-', folder)), f'{source.stem}.mkv')
         # Data tracks (teletext, ad markers) cannot go into a join; copy_plain says which are left out.
         report(copy_plain(source, target, report, data_sidecar=False).split('\n')[0])
+        if not transport:
+            refuse_later_dvd_piece(source, number, target)
         staged[number] = target
     return staged
+
+
+# A DVD title is split into files of about 1 GB at any byte, named VTS_01_1.VOB, VTS_01_2.VOB and so on (#192).
+DVD_PIECE = re.compile(r'^VTS_(\d\d)_([1-9])\.VOB$', re.IGNORECASE)
+
+
+# Refuse a piece of a DVD title placed straight after the piece before it, from the same folder: the pieces are one
+# recording, not clips to join, and nothing is written.
+def refuse_dvd_pieces(sources):
+    for earlier, later in zip(sources, sources[1:]):
+        before, after = DVD_PIECE.match(earlier.name), DVD_PIECE.match(later.name)
+        if (before and after and before.group(1) == after.group(1) and int(after.group(2)) >= 2
+                and int(after.group(2)) == int(before.group(2)) + 1 and earlier.parent == later.parent):
+            raise ValueError(f'{later.name} continues {earlier.name}. A DVD splits one title into pieces of about '
+                             '1 GB at any point, so the pieces are one recording, not clips to join. Joining a DVD '
+                             'title needs its IFO files, which is not supported yet. Nothing was joined.')
+
+
+# A later piece of a DVD title on its own does not begin on a picture that stands alone, which a join needs.
+def refuse_later_dvd_piece(source, number, copy):
+    found = DVD_PIECE.match(source.name)
+    if not found or int(found.group(2)) < 2:
+        return
+    movie = probe(copy)
+    video = next((track for track in movie['streams'] if track['codec_type'] == 'video'
+                  and not is_attached(track)), None)
+    if video is None:
+        return
+    first = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(video['index']),
+                           '-read_intervals', '%+#1', '-show_entries', 'packet=flags', '-of', 'json',
+                           str(copy)) or '{}').get('packets') or [{}]
+    if 'K' not in first[0].get('flags', ''):
+        raise ValueError(f'Clip {number + 1} ({source.name}) does not begin on a video keyframe, so it cannot be '
+                         f'joined. This looks like a later piece of a DVD title. Nothing was joined.')
 
 
 # A transport stream that holds several recordings: copy each part, checked, then join the parts (E.1 step 8, C.1).
@@ -13336,8 +13387,8 @@ def run_join_check(job):
     television = ExitStack()
     try:
         sources = [Path(path).resolve(strict=True) for path in job['sources']]
-        if not sources or any(path.suffix.lower() not in JOIN_INPUTS for path in sources):
-            raise ValueError('Choose one or more MKV, MP4, M4V or MOV clips, or television recordings (TS, M2TS, MTS).')
+        if not sources or any(path.suffix.lower() not in JOIN_FILES for path in sources):
+            raise ValueError('Choose one or more MKV, MP4, M4V or MOV clips, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MOD, TOD).')
         check_clip_order(sources)
         # Television recordings are checked as the temporary MKV copies that the join will use.
         sources = stage_television_clips(sources, television, Path(job['destination']).absolute().parent
@@ -13714,8 +13765,8 @@ def run_join_job(job, nested=False):
     try:
         sources = [Path(path).resolve(strict=True) for path in job['sources']]
         destination = Path(job['destination']).absolute()
-        if not sources or any(path.suffix.lower() not in JOIN_INPUTS for path in sources):
-            raise ValueError('Choose one or more MKV, MP4, M4V or MOV clips, or television recordings (TS, M2TS, MTS).')
+        if not sources or any(path.suffix.lower() not in JOIN_FILES for path in sources):
+            raise ValueError('Choose one or more MKV, MP4, M4V or MOV clips, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MOD, TOD).')
         extension = destination.suffix.lower()
         if extension not in MEDIA_MUXERS or os.path.lexists(destination):
             raise ValueError('Choose an unused MKV, MP4 or MOV output path.')

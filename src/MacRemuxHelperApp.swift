@@ -295,6 +295,11 @@ private enum MediaTypes {
     static let television = ["ts", "m2ts", "mts", "m2t", "tp", "trp"]
     /// What Joining, Metadata and Properties open.
     static let fileTabs = video + television
+    /// DVD and camcorder files (program streams). Only Joining takes these: each is copied into a temporary MKV first
+    /// (#192). Metadata and Properties keep `fileTabs`.
+    static let programStreams = ["vob", "mpg", "mpeg", "evo", "evob", "mod", "tod", "vro"]
+    /// What Joining opens.
+    static let joinTypes = fileTabs + programStreams
     /// Further video files and raw video streams, which Remuxing copies as they are.
     static let otherVideo = ["mk3d", "webm", "ogv", "mpg", "mpeg", "vob", "ts", "m2ts", "mts", "avi", "wmv", "asf",
                              "flv", "3gp", "3g2", "mxf", "m2t", "tp", "trp", "evo", "evob", "mod", "tod", "vro", "wtv", "f4v",
@@ -1425,6 +1430,7 @@ final class Workflow: ObservableObject {
         let picker = NSOpenPanel()
         picker.title = types == MediaTypes.video ? "Choose MKV, MP4, M4V or MOV files"
             : types == MediaTypes.fileTabs ? "Choose MKV, MP4, M4V, MOV or television recording files"
+            : types == MediaTypes.joinTypes ? "Choose MKV, MP4, M4V, MOV, television recording or DVD and camcorder (VOB, MPG, MOD, TOD) files"
             : "Choose video or audio files"
         picker.canChooseDirectories = false
         picker.allowsMultipleSelection = multiple
@@ -1517,7 +1523,7 @@ final class Workflow: ObservableObject {
         let files = urls.filter { isSupportedMedia($0, MediaTypes.all) }
         guard !files.isEmpty else { return }
         let allVideo = files.allSatisfy { isSupportedMedia($0) }
-        if tab == .joining && !joining && allVideo {
+        if tab == .joining && !joining && files.allSatisfy({ isSupportedMedia($0, MediaTypes.joinTypes) }) {
             appendJoinClips(files)
         } else if tab == .properties && files.count == 1 {
             showProperties(of: files[0])
@@ -2401,13 +2407,13 @@ final class Workflow: ObservableObject {
     /// Select an ordered group of clips through the native file picker.
     func addJoinClips() {
         guard !joining, !loadingDrop else { return }
-        appendJoinClips(selectMedia(multiple: true))
+        appendJoinClips(selectMedia(multiple: true, types: MediaTypes.joinTypes))
     }
 
     /// Append supported clips in received order while ignoring duplicates.
     private func appendJoinClips(_ clips: [URL]) {
         // A file may be added more than once, to use several of its sections.
-        let added = clips.filter { isSupportedMedia($0) }.map { JoinClip(url: $0) }
+        let added = clips.filter { isSupportedMedia($0, MediaTypes.joinTypes) }.map { JoinClip(url: $0) }
         joinList.append(contentsOf: added)
         if joinSelection == nil { joinSelection = joinList.first?.id }
         readAuroTracks(added.map(\.url))
@@ -4266,7 +4272,7 @@ struct MacRemuxHelperApp: App {
             }
             .overlay {
                 if workflow.joinSources.isEmpty {
-                    Text("Drop MKV, MP4, M4V or MOV clips, or television recordings (TS, M2TS, MTS), here, or click Add Clips.")
+                    Text("Drop MKV, MP4, M4V or MOV clips, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MOD, TOD), here, or click Add Clips.")
                         .foregroundStyle(.secondary)
                         .allowsHitTesting(false)
                 }

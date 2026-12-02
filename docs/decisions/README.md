@@ -138,3 +138,4 @@ machine-detectable:
 | [D-093](093-join-hashes-only-what-is-copied-and-mkvtoolnix-is-retried-unchanged.md) | 2026-12-02 | A join hashes only the packets it copies, and MKVToolNix is run again told to copy packets unchanged before FFmpeg is tried | in force |
 | [D-094](094-opus-cuts-keep-80-ms-of-pre-roll-in-mkv.md) | 2026-12-02 | Opus cuts keep 80 ms of pre-roll in MKV, and the Run Log gives the true late start of other sound | in force |
 | [D-095](095-release-builds-are-notarised-automatically-when-a-profile-is-configured.md) | 2026-12-02 | Release builds are notarised automatically when a profile is configured | in force |
+| [D-096](096-program-streams-are-staged-to-a-temporary-mkv-in-joining.md) | 2026-12-02 | DVD and camcorder files (program streams) are joined through a temporary MKV, and the pieces of a DVD title are refused | in force |

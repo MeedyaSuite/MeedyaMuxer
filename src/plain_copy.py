@@ -22,6 +22,9 @@ OTHER_VIDEO = {'.mk3d', '.webm', '.ogv', '.mpg', '.mpeg', '.vob', '.evo', '.ts',
 # Television recordings: transport streams. Joining, Metadata and the trim player take these (P37, D-045): Joining
 # copies each into a temporary MKV first.
 TELEVISION = {'.ts', '.m2ts', '.mts', '.m2t', '.tp', '.trp'}
+# DVD and camcorder files (program streams). Only Joining takes these, as it takes television recordings: each is
+# copied into a temporary MKV first (#192, D-096).
+PROGRAM_STREAMS = {'.vob', '.mpg', '.mpeg', '.evo', '.evob', '.mod', '.tod', '.vro'}
 RAW_VIDEO = {'.h264', '.264', '.avc', '.h265', '.265', '.hevc', '.m2v', '.m1v'}
 AUDIO_FILES = {'.m4a', '.m4b', '.qta', '.mka', '.weba', '.mp3', '.mp2', '.mpa', '.aac', '.ac3', '.eac3', '.ec3',
                '.ac4', '.dts', '.dtshd', '.thd', '.truehd', '.mlp', '.flac', '.wav', '.aif', '.aiff', '.caf',
