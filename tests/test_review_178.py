@@ -204,5 +204,49 @@ class DecoderMessageTests(unittest.TestCase):
                 self.assertTrue(out.exists())
 
 
+@unittest.skipUnless(FFMPEG, 'FFmpeg is not installed')
+class PcmLayoutTests(unittest.TestCase):
+    """M1: Matroska records no speaker layout for PCM, so a named surround layout is refused there, not lost."""
+
+    LAYOUTS = ('mono', 'stereo', '4.0', 'quad', '5.1', '7.1')
+
+    @classmethod
+    def setUpClass(cls):
+        cls.holder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.holder.name)
+        for layout in cls.LAYOUTS:
+            try:
+                fixtures.make_disc_layout(cls.folder / f'{layout}.m2ts', layout)
+            except Exception:
+                pass
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.holder.cleanup()
+
+    def layout_of(self, path):
+        stream = next(item for item in worker.probe(path)['streams'] if item['codec_type'] == 'audio')
+        return stream.get('channel_layout')
+
+    def test_named_surround_is_refused_for_mkv_and_kept_in_mp4_and_mov(self):
+        found = [layout for layout in self.LAYOUTS if (self.folder / f'{layout}.m2ts').exists()]
+        self.assertGreaterEqual(len(found), 4, found)
+        for layout in found:
+            named = self.layout_of(self.folder / f'{layout}.m2ts')
+            plain = named in ('mono', 'stereo')
+            for extension in ('.mkv', '.mp4', '.mov'):
+                with self.subTest(layout=layout, extension=extension):
+                    out = Path(tempfile.mkdtemp(dir=self.folder)) / f'result{extension}'
+                    if extension == '.mkv' and not plain:
+                        with self.assertRaises(RuntimeError) as caught:
+                            worker.copy_plain(self.folder / f'{layout}.m2ts', out, lambda line: None)
+                        self.assertIn(f'laid out as {named}', str(caught.exception))
+                        self.assertFalse(out.exists())
+                    else:
+                        worker.copy_plain(self.folder / f'{layout}.m2ts', out, lambda line: None)
+                        if extension != '.mkv':
+                            self.assertIn(self.layout_of(out), (named, None) if plain else (named,))
+
+
 if __name__ == '__main__':
     unittest.main()

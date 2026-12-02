@@ -173,6 +173,12 @@ class DiscSoundTests(unittest.TestCase):
             for extension in ('.mkv', '.mp4', '.mov'):
                 with self.subTest(name=name, extension=extension):
                     lines = []
+                    if extension == '.mkv' and name != 'dvd.vob':
+                        # Matroska cannot record where the speakers of 5.1 disc sound are (#178 M1).
+                        with self.assertRaises(RuntimeError) as caught:
+                            self.copy(name, extension, lines)
+                        self.assertIn('laid out as 5.1(side)', str(caught.exception))
+                        continue
                     out, message = self.copy(name, extension, lines)
                     self.assertIn('Saved and verified', message)
                     self.assertTrue(any('plain ' + codec in line for line in lines), lines)
@@ -198,7 +204,7 @@ class DiscSoundTests(unittest.TestCase):
 
         with unittest.mock.patch.object(worker, 'decoded_digest', tampered):
             with self.assertRaises(RuntimeError) as caught:
-                self.copy('disc.m2ts', '.mkv')
+                self.copy('disc.m2ts', '.mp4')
         self.assertIn('decoded samples', str(caught.exception))
 
     def test_webm_still_refuses_disc_pcm(self):

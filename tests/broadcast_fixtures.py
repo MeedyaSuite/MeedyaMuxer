@@ -134,6 +134,13 @@ def make_disc(path, seconds=4, bits=24):
            '-f', 'mpegts', '-mpegts_m2ts_mode', '1', str(path))
 
 
+def make_disc_layout(path, layout, seconds=2):
+    """A Blu-ray style file with H.264 and Blu-ray PCM laid out as asked (#178 M1)."""
+    ffmpeg(*picture(seconds), '-f', 'lavfi', '-i', f'sine=f=300:d={seconds}:r=48000', '-af',
+           f'aformat=sample_fmts=s32:channel_layouts={layout}', '-map', '0', '-map', '1', '-c:v', 'libx264',
+           '-c:a', 'pcm_bluray', '-f', 'mpegts', '-mpegts_m2ts_mode', '1', str(path))
+
+
 def make_dvd_pcm(path, seconds=2):
     """A DVD style program stream with MPEG-2 video and 16-bit DVD PCM."""
     ffmpeg(*picture(seconds), *tone(440, seconds), '-c:v', 'mpeg2video', '-c:a', 'pcm_dvd', '-ac', '2', '-f', 'vob',

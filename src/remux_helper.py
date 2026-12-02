@@ -8284,7 +8284,14 @@ def run_native_job(job, batch=False):
                      'copied without re-encoding into a temporary MKV, and the copy is verified.')
             staged = Path(conversion.enter_context(job_control.staging('.meedya-ts-', destination.parent)),
                           f'{source.stem}.mkv')
-            progress(copy_plain(source, staged, progress))
+            try:
+                progress(copy_plain(source, staged, progress))
+            except RuntimeError as error:
+                if 'laid out as' in str(error):
+                    raise RuntimeError(str(error).split(' Choose MP4')[0] + ' A recording with picture subtitles goes '
+                                       'through a temporary MKV first, so its layout cannot be kept. Nothing was '
+                                       'saved.') from None
+                raise
             source, movie = staged, probe(staged)
             stage_name = 'Inspecting the input and checking compatibility'
         if extension in QUICKTIME_EXTENSIONS and needs_whole_copy(source, movie):

@@ -173,6 +173,13 @@ def plan(movie, extension):
         if allowed is not None and codec not in allowed and not is_reformatted(track, extension):
             raise RuntimeError(f'{name} cannot hold the {codec.upper()} {track["codec_type"]} track without '
                                're-encoding.')
+    if extension in {'.mkv', '.webm'}:
+        for track in tracks:
+            if layout_would_be_lost(track):
+                raise RuntimeError(
+                    f'Track {track["index"] + 1} is PCM sound laid out as {track["channel_layout"]}. {name} records '
+                    'only how many channels PCM has, not where the speakers are, so the layout would be lost. '
+                    'Choose MP4 or MOV, which keep it.')
     subtitles, left_out = [], []
     # An MKV made from a Matroska file keeps its attached files, which are written back after the copy.
     attachments_stay = extension == '.mkv' and 'matroska' in movie.get('format', {}).get('format_name', '')
@@ -193,6 +200,14 @@ def plan(movie, extension):
         elif stream.get('disposition', {}).get('attached_pic'):
             left_out.append('cover art')
     return tracks, subtitles, left_out
+
+
+def layout_would_be_lost(track):
+    """PCM that names a speaker layout other than plain mono or stereo, which Matroska cannot record (#178 M1; the
+    full workflow's rule, verify_metadata in remux_helper.py)."""
+    layout = track.get('channel_layout')
+    return (track['codec_type'] == 'audio' and str(track.get('codec_name', '')).startswith('pcm_')
+            and layout not in (None, 'unknown', {1: 'mono', 2: 'stereo'}.get(track.get('channels'))))
 
 
 def roles(stream):
