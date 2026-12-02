@@ -129,3 +129,4 @@ machine-detectable:
 | [D-084](084-open-group-mid-clip-join-start-is-not-re-compressed.md) | 2026-12-01 | A join section starting on a mid-clip keyframe of out-of-order video is not re-compressed by default | in force |
 | [D-085](085-trimmed-first-clip-keeps-recording-date-and-place-as-stated.md) | 2026-12-01 | A trimmed first clip keeps its recording date and place as the file states them | in force |
 | [D-086](086-exfat-and-fat32-saves-keep-the-placeholder-last-resort.md) | 2026-12-01 | On exFAT and FAT32, saving keeps the placeholder-then-replace last resort, and the documents say so | in force |
+| [D-087](087-one-sample-description-per-picture-shape-in-mp4-and-mov.md) | 2026-12-02 | MP4 and MOV keep a change of picture shape as one sample description per shape, after Apple's reader was measured | in force |

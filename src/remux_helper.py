@@ -52,6 +52,7 @@ import library_metadata as library
 import matroska_details
 import matroska_keep
 import mp4_edits
+import picture_shapes
 import plain_copy
 import ts_segments
 import recording_details
@@ -1550,14 +1551,16 @@ def video_units(path, stream):
 # What the written file no longer holds of the source's tracks, in words (metadata-and-formats E.1 step 1, #70,
 # #96). `pairs` are (source stream, written stream) for the tracks that were copied, not converted. The caller puts
 # the answer through `agree_to_losses`, so that nothing is lost without the user agreeing (D-032).
-def inventory_check(source, output, pairs, before, after, names=False, skip_units=()):
+def inventory_check(source, output, pairs, before, after, names=False, skip_units=(), extra_sets=None):
     numbered = [(old, new, old['index'] + 1) for old, new in pairs]
     lost = inventory.losses(numbered, before, after, user_tags if names else None)
     for old, new, number in numbered:
         if (old.get('codec_type') == 'video' and old.get('codec_name') in inventory.UNIT_TYPES
                 and old['index'] not in skip_units):
-            lost += [f'video track {number}: {item}' for item in
-                     inventory.unit_losses(video_units(source, old), video_units(output, new))]
+            written = video_units(output, new)
+            if extra_sets and old['index'] in extra_sets:
+                written = (written[0], written[1] | extra_sets[old['index']])
+            lost += [f'video track {number}: {item}' for item in inventory.unit_losses(video_units(source, old), written)]
     return lost
 
 
@@ -1693,6 +1696,54 @@ def copy_programmes(source, destination, report, listing, chosen, **options):
     return f'Saved and verified {len(chosen)} programme(s).\n' + '\n'.join(str(target) for target in targets)
 
 
+# A recording that changes picture shape (4:3 to 16:9 and back) inside one stream (E.1 step 10, P32, D-049, D-087).
+# MP4 and MOV get one sample description for each shape, which Apple's players follow. MKV can declare one shape only:
+# the one the job's choice names, 'longest' by default, with a notice naming where the other is shown.
+def keep_picture_shapes(source, partial, extension, tracks, before, choice, report, stage):
+    # The parameter sets that MP4 and MOV now hold in the other sample descriptions, by source track, for the check
+    # that the copy lost none (FFmpeg shows only the first description).
+    extra = {}
+    ffprobe = tool('ffprobe')
+    duration = Fraction(before['format'].get('start_time') or 0) + Fraction(before['format'].get('duration') or 0)
+    videos = [(position, track) for position, track in enumerate(tracks)
+              if track['codec_type'] == 'video' and not is_attached(track)]
+    for number, (position, track) in enumerate(videos):
+        runs = picture_shapes.runs_of(ffprobe, source, track['index'], duration)
+        shapes = picture_shapes.distinct(runs)
+        if len(shapes) < 2:
+            continue
+        label = f'Video track {number + 1}'
+        if any(shape['shape'][2] is None for shape in shapes):
+            report(f'{label} changes picture shape, but the file does not say what its pixels are shaped like in '
+                   'every part, so the change is not kept.')
+            continue
+        report(f'{label} changes picture shape: ' + '; '.join(
+            f'{picture_shapes.name_shape(shape["shape"])} at {picture_shapes.times(shape["runs"], shape["shape"])}'
+            for shape in shapes) + '.')
+        if extension in QUICKTIME_EXTENSIONS:
+            starts, _ = picture_shapes.switch_samples(ffprobe, source, track['index'], runs)
+            try:
+                entries = picture_shapes.write_entries(tool('ffmpeg'), ffprobe, source, track['index'], partial,
+                                                       extension, position, runs, starts, stage)
+            except RuntimeError as error:
+                raise RuntimeError(f'{label} changes picture shape, and {extension[1:].upper()} could not keep the '
+                                   f'change: {error} Nothing was saved. MKV declares one shape and can be used '
+                                   'instead.') from None
+            report(f'{label} now has {entries} sample descriptions, one for each shape, so players that follow the '
+                   'change show each part in its own shape.')
+            extra[track['index']] = picture_shapes.entry_sets(partial, position)
+            continue
+        kept = picture_shapes.pick(shapes, choice)
+        width, height, sar = shapes[kept]['shape']
+        written = probe(partial)
+        pixel_height = plain_copy.media_tracks(written)[position]['height']
+        wide = round(pixel_height * Fraction(width, height) * sar)
+        run(tool('mkvpropedit'), str(partial), '--edit', f'track:v{number + 1}',
+            '--set', f'display-width={wide}', '--set', f'display-height={pixel_height}')
+        report(picture_shapes.notice(shapes, kept))
+    return extra
+
+
 # A transport stream that holds several recordings: copy each part, checked, then join the parts (E.1 step 8, C.1).
 def copy_spliced(source, destination, report, found):
     size, _, cuts, _ = found
@@ -1727,7 +1778,8 @@ def copy_spliced(source, destination, report, found):
 
 
 # Copy a file without the full workflow into MKV, MP4, MOV or WebM, and prove each track unchanged.
-def copy_plain(source, destination, report, update_progress=None, splice=True, programmes=None, only=None):
+def copy_plain(source, destination, report, update_progress=None, splice=True, programmes=None, only=None,
+               picture_shape=None):
     source, destination = Path(source).resolve(), Path(destination)
     extension = destination.suffix.lower()
     if os.path.lexists(destination):
@@ -1743,7 +1795,8 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         chosen = [item for item in listing if programmes is None or item['number'] in programmes]
         if not chosen:
             raise RuntimeError('None of the chosen programmes is in this file.')
-        return copy_programmes(source, destination, report, listing, chosen, update_progress=update_progress)
+        return copy_programmes(source, destination, report, listing, chosen, update_progress=update_progress,
+                               picture_shape=picture_shape)
     if only is None and splice and plain_copy.is_transport_stream(before) and extension in {'.mkv', '.mp4', '.mov'}:
         found = ts_segments.find_cuts(source)
         if found and found[2]:
@@ -1799,6 +1852,9 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
             copied = {new: old['index'] for new, old in enumerate(tracks)}
             carry_hidden_pictures(source, partial, copied)
             carried = track_ids_of(partial, copied)
+        shape_sets = {}
+        if plain_copy.is_transport_stream(before) or plain_copy.is_program_stream(before):
+            shape_sets = keep_picture_shapes(source, partial, extension, tracks, before, picture_shape, report, stage)
         if extension == '.mov':
             mark_described_audio(partial, tracks)
         if matroska:
@@ -1825,7 +1881,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         check_timing_repairs(partial, list(zip(kept, plain_copy.media_tracks(written))), repairs)
         # A raw source is read through the timed file made above, which is what the copy came from.
         agree_to_losses(inventory_check(origin, partial, list(zip(kept, plain_copy.media_tracks(written))),
-                                        working, written, names=True),
+                                        working, written, names=True, extra_sets=shape_sets),
                         report, INVENTORY_ADVICE, inventory=True)
         if matroska:
             verify_matroska_details(source, partial, matroska_plan, (), report)
@@ -8184,7 +8240,7 @@ def run_native_job(job, batch=False):
                 raise RuntimeError('A plain copy cannot replace its source. Save a new file.')
             progress(copy_plain(source, destination, progress,
                                 lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True),
-                                programmes=job.get('programmes')))
+                                programmes=job.get('programmes'), picture_shape=job.get('pictureShape')))
             print('MEEDYA_PROGRESS=1.000', flush=True)
             return
         subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']

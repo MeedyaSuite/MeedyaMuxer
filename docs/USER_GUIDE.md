@@ -361,6 +361,10 @@ Blu-ray and DVD disc sound (LPCM) cannot be held as it is by MKV, MP4 or MOV. It
 
 A transport stream with PGS picture subtitles gets the full options: it is first copied into a temporary MKV, which is checked and removed afterwards, and that file then goes through the full Remux workflow, so MP4 and MOV get the subtitles as sidecar files. One difference remains: MKV does not record the layout of PCM channels, so a player may place the six channels of 5.1 disc sound differently.
 
+### Recordings that change picture shape
+
+A television recording can switch between 4:3 and 16:9 partway through, with no break. MP4 and MOV keep the change: the app writes one description of the picture for each shape, so players that follow it show each part in its own shape, and the pictures themselves are not touched. MKV can state only one shape for the whole file. The Run Log names the shapes and the times each is shown. The file states the shape that is shown longest, unless you choose the first one or a numbered one. If a change cannot be kept in MP4 or MOV, nothing is saved and the Run Log says why; MKV can be used instead.
+
 ### Names and track flags
 
 When copying other file types, the app writes the channel name of a TV recording and each track's flags (such as audio description) into the new file. If something cannot be written in the chosen format, the app names it and asks before saving without it.

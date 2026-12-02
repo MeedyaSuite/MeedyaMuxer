@@ -878,6 +878,8 @@ P27, HDR10 details from the stream, and staging precision ([#83](https://github.
 
 P28, damaged transport streams and program stream sound times ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Built 2 December 2026, not reviewed: a damaged transport stream is copied as received and its damaged times are named; duplicate sound times in MPG, VOB and EVO files are corrected when provably on the frame grid. Tests: `tests/test_ts_ps_copy.py`.
 
-P31 (worker only), several programmes ([#93](https://github.com/MeedyaSuite/MacRemuxHelper/issues/93)). Built 2 December 2026, not reviewed: a transport stream with several programmes is saved as one file per programme; the chooser in the options sheet is not built.
+P31, several programmes ([#93](https://github.com/MeedyaSuite/MacRemuxHelper/issues/93)). Built 2 December 2026, not reviewed: a transport stream with several programmes is saved as one file per programme; the options sheet lists the channels so some can be left out.
+
+P32, recordings that change picture shape ([#95](https://github.com/MeedyaSuite/MacRemuxHelper/issues/95), [#70](https://github.com/MeedyaSuite/MacRemuxHelper/issues/70), D-049, D-087). Built 2 December 2026, worker only, not reviewed: MP4 and MOV get one sample description per shape (measured with Apple's reader); MKV declares the shape the job chooses. `src/picture_shapes.py`, tests in `tests/test_picture_shapes.py`.
 
 P29, disc sound and PGS in transport streams ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Built 2 December 2026, not reviewed: Blu-ray and DVD PCM is reformatted with a decoded-sample check; transport streams with PGS go through the full workflow by way of a verified staged MKV.

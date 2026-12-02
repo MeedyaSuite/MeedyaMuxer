@@ -41,6 +41,36 @@ def make_recording(path, seconds=4, aspect='4:3', codec='mpeg2video', start_pid=
            *pids, '-f', 'mpegts', str(path))
 
 
+def make_continuous(path, seconds=2, codec='mpeg2video', shapes=('4:3', '16:9', '4:3')):
+    """One stream whose picture shape changes inside it, as a broadcast does with no splice: each stretch is encoded
+    on its own and the video data is put end to end before it is wrapped with its sound."""
+    folder = Path(path).parent
+    form = {'mpeg2video': 'mpegvideo', 'h264': 'h264', 'hevc': 'hevc'}[codec]
+    writer = {'mpegvideo': 'mpeg2video'}.get(form, form)
+    joined = bytearray()
+    for number, shape in enumerate(shapes):
+        part = folder / f'{Path(path).stem}-{number}.{form}'
+        video = ('-c:v', 'mpeg2video', '-b:v', '2M', '-aspect', shape) if codec == 'mpeg2video' else (
+            '-c:v', 'libx264' if codec == 'h264' else 'libx265', '-vf', 'setsar=' + ('16/15' if shape == '4:3' else '64/45'),
+            *(() if codec == 'h264' else ('-x265-params', 'log-level=error')))
+        ffmpeg(*picture(seconds), *video, '-f', writer, str(part))
+        joined += part.read_bytes()
+        part.unlink()
+    whole = folder / f'{Path(path).stem}-all.{form}'
+    whole.write_bytes(bytes(joined))
+    source = ('-fflags', '+genpts', '-r', '25', '-f', form, '-i', str(whole))
+    if codec != 'mpeg2video':
+        # H.264 and HEVC need their decode times, which an MP4 holds and a raw stream does not.
+        staged = whole.with_suffix('.mp4')
+        ffmpeg('-r', '25', '-f', form, '-i', str(whole), '-c', 'copy', '-f', 'mp4', str(staged))
+        source = ('-i', str(staged))
+    ffmpeg(*source, *tone(440, seconds * len(shapes)), '-map', '0:v', '-map', '1:a',
+           '-c', 'copy', '-c:a', 'ac3', '-f', 'mpegts', str(path))
+    whole.unlink()
+    if codec != 'mpeg2video':
+        staged.unlink()
+
+
 def make_programmes(path, seconds=2):
     """A transport stream with two programmes: One (video, sound) and Two (video, two sound tracks)."""
     ffmpeg(*picture(seconds), *tone(440, seconds), *picture(seconds), *tone(660, seconds), *tone(880, seconds),
