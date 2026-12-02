@@ -6,16 +6,22 @@ import shutil
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media_fixtures as media
+import library_metadata
 import remux_helper as worker
 from test_exact_sections import sections_joined
 
 READY = bool(media.FFMPEG) and media.has_encoder('libx264') and bool(shutil.which('mkvmerge'))
 OUT_OF_ORDER = [(3000, 4500, 'Two'), (1500, 3000, 'One'), (4500, 6000, 'Three')]
+# Move every sound packet from 1 s on 0.1 s later: a hole of 100 ms inside the clip.
+HOLE = "setts=pts='if(gte(PTS,1/TB),PTS+0.1/TB,PTS)':dts='if(gte(DTS,1/TB),DTS+0.1/TB,DTS)'"
+LATE = "setts=pts='PTS+0.2/TB':dts='DTS+0.2/TB'"
 SAME_START = [(0, 2000, 'Zero'), (2000, 4000, 'First'), (2000, 6000, 'Second')]
 
 
@@ -100,6 +106,68 @@ class ChapterTests(unittest.TestCase):
         with patch.object(worker, 'mkv_tool_path', lambda name: None):
             worker.remux(plain, output, lambda _: None)
         self.assertTrue(output.exists())
+
+
+@unittest.skipUnless(READY, 'FFmpeg with x264 and MKVToolNix are needed')
+class SoundHoleTests(unittest.TestCase):
+    """A hole inside a clip's compressed sound would slide later sound earlier in an MP4 or MOV join (#197 S3)."""
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        media.SOUND.setdefault('mp2', ('-c:a', 'mp2', '-b:a', '192k'))
+
+    def clip(self, name, codec, number=0, hole=None, ext='.mkv'):
+        whole = media.make_clip(self.folder / f'{name}-whole{ext}', media.H264, number, seconds=3, codec=codec)
+        if not hole:
+            return whole
+        out = self.folder / f'{name}{ext}'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', whole, '-map', '0', '-c', 'copy',
+                  '-bsf:a', hole, out)
+        return out
+
+    def join(self, clips, extension, trims=None):
+        output = self.folder / f'out-{len(list(self.folder.iterdir()))}.{extension}'
+        return output, sections_joined([(c, *(trims or (None, None))) for c in clips], output)
+
+    def test_197_a_hole_inside_a_clip_is_refused_in_mp4_and_mov_for_every_sound_format(self):
+        for codec in ('ac3', 'eac3', 'mp3', 'mp2', 'dts', 'aac'):
+            if not media.has_encoder({'ac3': 'ac3', 'eac3': 'eac3', 'mp3': 'libmp3lame', 'mp2': 'mp2',
+                                      'dts': 'dca', 'aac': 'aac'}[codec]):
+                continue
+            clips = [self.clip(f'{codec}{n}', codec, n, hole=HOLE) for n in range(2)]
+            for extension in ('mp4', 'mov'):
+                with self.subTest(codec=codec, extension=extension):
+                    output = self.folder / f'refused-{codec}.{extension}'
+                    with self.assertRaises(AssertionError) as caught:
+                        sections_joined([(c, None, None) for c in clips], output)
+                    self.assertFalse(output.exists())
+                    self.assertIn('Choose MKV output', str(caught.exception))
+                    self.assertIn(f'{codec}0.mkv', str(caught.exception))
+
+    def test_197_a_hole_does_not_stop_an_mkv_join(self):
+        clips = [self.clip(f'mkvac3{n}', 'ac3', n, hole=HOLE) for n in range(2)]
+        output, text = self.join(clips, 'mkv')
+        self.assertIn('Joined and verified 2 clip(s)', text)
+
+    def test_197_ordinary_clips_still_join_to_mp4_and_mov(self):
+        phone = [self.clip(f'phone{n}', 'aac', n, ext='.mp4') for n in range(2)]
+        rewritten = []
+        for n, source in enumerate(phone):
+            out = self.folder / f'rewritten{n}.mkv'
+            media.run('mkvmerge', '-q', '-o', out, source)
+            rewritten.append(out)
+        late = []
+        for n in range(2):
+            out = self.folder / f'late{n}.mkv'
+            media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', self.clip(f'late{n}', 'aac', n),
+                      '-map', '0', '-c', 'copy', '-bsf:a', LATE, out)
+            late.append(out)
+        for label, clips in (('phone', phone), ('mkvmerge', rewritten), ('late', late)):
+            for extension in ('mp4', 'mov'):
+                with self.subTest(clips=label, extension=extension):
+                    self.assertIn('Joined and verified 2 clip(s)', self.join(clips, extension)[1])
 
 
 if __name__ == '__main__':

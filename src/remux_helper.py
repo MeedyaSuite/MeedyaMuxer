@@ -922,19 +922,60 @@ def require_continuous_pcm(path, stream):
 # slide everything after it earlier, while the join's checks still said the sound was in step (#185). The check is
 # made on each clip's own track, not on the joined intermediate file, where the few milliseconds by which a clip's
 # sound may stop short of its picture (#118) look like holes. A PCM track may stop up to 20 ms early; more, or any
-# hole inside the clip, is refused. AAC is not checked here: FFmpeg reports its priming frames as small gaps in
-# ordinary MP4 files, so the same test refuses good files (a hole inside an AAC clip is its own issue).
+# hole inside the clip, is refused. The compressed formats are checked by their packets, below (#197).
 SOUND_SHORT_AT_END = Fraction(1, 50)
 
 
+# The other sound formats the layout can place, and AAC (#186, #197), are kept as packets, so a hole inside a clip is
+# found from the packets' own times: a gap of more than one sound frame, plus this much, between two packets. The
+# first packets are left out because AAC's start-up (priming) makes them look uneven in ordinary files.
+SOUND_HOLE_TOLERANCE = Fraction(3, 1000)
+SOUND_PACKETS_SKIPPED = 2
+
+
+def packet_sound_hole(path, stream):
+    """(where, how long) of the first hole of more than a sound frame between packets of a clip's track, else None."""
+    text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
+               '-show_entries', 'packet=pts_time,duration_time', '-of', 'compact=p=0', str(path))
+    packets = []
+    for line in text.splitlines():
+        fields = packet_fields(line)
+        if fields.get('pts_time') not in (None, 'N/A', ''):
+            length = fields.get('duration_time')
+            packets.append((Fraction(fields['pts_time']),
+                            Fraction(length) if length not in (None, 'N/A', '') else None))
+    packets.sort(key=lambda packet: packet[0])
+    steps = sorted(later[0] - earlier[0] for earlier, later in zip(packets, packets[1:]))
+    if not steps:
+        return None
+    usual = steps[len(steps) // 2]
+    for earlier, later in zip(packets[SOUND_PACKETS_SKIPPED:], packets[SOUND_PACKETS_SKIPPED + 1:]):
+        frame = max(earlier[1] or 0, usual)
+        if later[0] - earlier[0] - frame > frame + SOUND_HOLE_TOLERANCE:
+            return later[0], later[0] - earlier[0] - frame
+    return None
+
+
 def require_unbroken_join_sound(path, movie, stream):
-    if stream.get('codec_type') != 'audio' or not str(stream.get('codec_name', '')).startswith('pcm_'):
+    if stream.get('codec_type') != 'audio':
         return
-    end = require_continuous_pcm(path, stream)
+    codec = str(stream.get('codec_name', ''))
+    if codec in FIXED_FRAME_SOUND:
+        if hole := packet_sound_hole(path, stream):
+            raise ValueError(f'{path.name}: track {stream["index"] + 1} {sound_name(stream)} sound has a hole of '
+                             f'{float(hole[1]):.3f} s at {float(hole[0]):.3f} s, which MP4 and MOV cannot keep in '
+                             'step. Choose MKV output.')
+        return
+    if not codec.startswith('pcm_'):
+        return
+    try:
+        end = require_continuous_pcm(path, stream)
+    except ValueError as error:
+        raise ValueError(f'{path.name}: {error}') from error
     clip_end = Fraction(movie['format'].get('start_time') or 0) + Fraction(movie['format'].get('duration') or 0)
     if clip_end and end + SOUND_SHORT_AT_END < clip_end:
-        raise ValueError(f'Track {stream["index"] + 1} PCM audio stops {float(clip_end - end):.3f} s before the '
-                         'clip ends, which MP4 and MOV cannot keep in step. Choose MKV output.')
+        raise ValueError(f'{path.name}: track {stream["index"] + 1} PCM audio stops {float(clip_end - end):.3f} s '
+                         'before the clip ends, which MP4 and MOV cannot keep in step. Choose MKV output.')
 
 
 # Write Apple-encoded ALAC into a temporary file for separate PCM verification.
