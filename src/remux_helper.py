@@ -499,7 +499,8 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
                 raise RuntimeError(f'{prefix} changed its {field.replace("_", " ")}.')
         tags = user_tags(output)
         for name, value in user_tags(source).items():
-            if tags.get(name) == value or (name == 'title' and tags.get('handler_name') == value):
+            # MP4 and MOV hold a track's title as its handler name or as the 'name' entry FFmpeg reads back (#175).
+            if tags.get(name) == value or (name == 'title' and value in (tags.get('handler_name'), tags.get('name'))):
                 continue
             if (name == 'creation_time' and tags.get('source_creation_time') == value
                     and 'matroska' in after['format']['format_name'].split(',')):

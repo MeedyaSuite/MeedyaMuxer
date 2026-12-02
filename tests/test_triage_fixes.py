@@ -85,6 +85,19 @@ class TriageTests(unittest.TestCase):
                 # Every sample of both clips is there, in order, with nothing added or lost.
                 self.assertEqual(self.decoded_sound(output), b''.join(self.decoded_sound(clip) for clip in clips))
 
+    def test_175_an_mkv_with_track_titles_and_handler_names_remuxes_to_mp4_and_mov(self):
+        # An MKV made from an MP4 keeps each track's handler name beside its title.
+        source = self.folder / 'titled.mkv'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', self.base, '-map', '0', '-c', 'copy',
+                  '-metadata:s:a:0', 'title=Track Name', '-metadata:s:v:0', 'title=Picture Name', source)
+        for extension in ('mp4', 'mov'):
+            with self.subTest(extension=extension):
+                output = self.folder / f'titled.{extension}'
+                worker.remux(source, output, lambda _: None)
+                names = [worker.user_tags(s).get('name') or worker.user_tags(s).get('title')
+                         for s in worker.probe(output)['streams']]
+                self.assertEqual(names, ['Picture Name', 'Track Name'])
+
 
 if __name__ == '__main__':
     unittest.main()
