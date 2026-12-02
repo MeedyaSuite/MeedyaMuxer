@@ -8,6 +8,7 @@ small and fixed (ETSI EN 300 468), so this reads them directly from the first pa
 already states is never overwritten."""
 from datetime import datetime, timedelta, timezone
 import re
+import unicodedata
 
 import ts_segments
 
@@ -23,24 +24,46 @@ TABLES = {1: 'iso8859-5', 2: 'iso8859-6', 3: 'iso8859-7', 4: 'iso8859-8', 5: 'is
           7: 'iso8859-11', 9: 'iso8859-13', 10: 'iso8859-14', 11: 'iso8859-15'}
 
 
+# The longest text kept from the guide. Longer text is cut, so a damaged table cannot fill a tag.
+MAX_TEXT = 4000
+# The multi-byte tables a text may name (EN 300 468 annex A): ISO 10646 (UCS-2), KS X 1001, GB 2312 and Big 5.
+WIDE_TABLES = {0x11: 'utf-16-be', 0x12: 'euc-kr', 0x13: 'gb2312', 0x14: 'big5'}
+
+
+def clean_text(text, limit=MAX_TEXT):
+    """Only readable text: the guide's new-line code becomes a new line, its other control codes go, and so does every
+    control character (a zero byte in an FFmpeg argument stops the copy). The result is cut at limit."""
+    # In the two-byte table the codes sit at U+E080 to U+E09F.
+    text = re.sub(r'[\x80-\x9f\ue080-\ue09f]', lambda found: '\n' if found.group() in '\x8a\ue08a' else '', text)
+    text = ''.join(char for char in text
+                   if char == '\n' or (unicodedata.category(char) not in ('Cc', 'Cf', 'Cs', 'Co', 'Cn')))
+    return text[:limit]
+
+
 def decode_text(data, strip=True):
-    """A text of the guide. Without a code table byte it is ISO 6937, which is read here as Latin-1: the accented
-    capitals and the few other places they differ are not handled. Control codes (emphasis, new line) are dealt with."""
+    """A text of the guide, as readable text, or '' when it cannot be read. Without a code table byte it is ISO 6937,
+    which is read here as Latin-1: the accented capitals and the few other places they differ are not handled. A table
+    this cannot read (such as the compressed Freesat form, 0x1F) or does not know gives nothing, never a guess."""
     if not data:
         return ''
     first = data[0]
-    if first == 0x15:
-        text = data[1:].decode('utf-8', 'replace')
-    elif first == 0x10 and len(data) >= 3:
-        text = data[3:].decode(f'iso8859-{data[2]}', 'replace') if 1 <= data[2] <= 15 and data[2] != 12 else \
-            data[3:].decode('latin-1')
-    elif first in TABLES:
-        text = data[1:].decode(TABLES[first], 'replace')
-    elif first < 0x20:
-        text = data[1:].decode('latin-1')
-    else:
-        text = data.decode('latin-1')
-    text = re.sub(r'[\x80-\x9f]', lambda found: '\n' if found.group() == '\x8a' else '', text)
+    try:
+        if first == 0x15:
+            text = data[1:].decode('utf-8', 'replace')
+        elif first == 0x10 and len(data) >= 3:
+            text = data[3:].decode(f'iso8859-{data[2]}', 'replace') if 1 <= data[2] <= 15 and data[2] != 12 else \
+                data[3:].decode('latin-1')
+        elif first in TABLES:
+            text = data[1:].decode(TABLES[first], 'replace')
+        elif first in WIDE_TABLES:
+            text = data[1:].decode(WIDE_TABLES[first], 'replace')
+        elif first < 0x20:
+            return ''
+        else:
+            text = data.decode('latin-1')
+    except (LookupError, ValueError):
+        return ''
+    text = clean_text(text)
     return text.strip() if strip else text
 
 

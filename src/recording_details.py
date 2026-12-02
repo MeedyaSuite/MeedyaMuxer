@@ -430,10 +430,14 @@ def guide_tags(source, held=None, service=None):
     try:
         found = broadcast_guide.read_file(source, service)
         stated = {key.lower() for key in text_tags(source, file_level=True)}
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except Exception:
+        # Whatever is wrong with the guide, only the guide's tags are lost: the copy goes on (#181).
         return {}
-    return {key: value for key, value in found.items()
-            if key not in (held or {}) and key.lower() not in stated}
+    import broadcast_guide
+    clean = {key: broadcast_guide.clean_text(value) if isinstance(value, str) else value
+             for key, value in found.items()}
+    return {key: value for key, value in clean.items()
+            if value and key not in (held or {}) and key.lower() not in stated}
 
 
 def with_program_tags(command, source, extension, tags=None):
