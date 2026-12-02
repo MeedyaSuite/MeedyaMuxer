@@ -1512,6 +1512,36 @@ def timecode_track_indices(movie):
             and timecode_of(stream) in stated}
 
 
+# What a time code track states besides the time code, the language and the handler's name. The reel name is carried
+# (MOV writes it into the track again, MKV keeps it as a tag of the video; MP4 has no place for it); any other tag
+# is named as a loss (D-032, #177 point 3).
+TIMECODE_PLAIN_TAGS = {'timecode', 'language', 'handler_name', 'reel_name'}
+
+
+def timecode_reels(movie):
+    """{video track index: reel name} from the time code tracks that go back to the video."""
+    reels = {}
+    for stream in movie['streams']:
+        if stream['index'] in timecode_track_indices(movie):
+            reel = {key.lower(): value for key, value in stream.get('tags', {}).items()}.get('reel_name')
+            for video in movie['streams']:
+                if reel and video['codec_type'] == 'video' and timecode_of(video) == timecode_of(stream):
+                    reels.setdefault(video['index'], reel)
+    return reels
+
+
+def timecode_losses(movie, extension):
+    lost = []
+    for stream in movie['streams']:
+        if stream['index'] not in timecode_track_indices(movie):
+            continue
+        tags = {key.lower(): value for key, value in stream.get('tags', {}).items()}
+        lost += [f'time code track {stream["index"] + 1}: {key}' for key in sorted(tags.keys() - TIMECODE_PLAIN_TAGS)]
+        if extension == '.mp4' and tags.get('reel_name'):
+            lost.append(f'time code track {stream["index"] + 1}: reel name ({tags["reel_name"]})')
+    return lost
+
+
 # The SEI messages and parameter sets of one video track, read with FFmpeg.
 def video_units(path, stream):
     return inventory.unit_digests(run_bytes, run, tool('ffmpeg'), path, stream['index'], stream['codec_name'])
@@ -1928,6 +1958,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
     # A time code track is not copied as a track: its start time is the video's own TIMECODE tag, which MKV keeps as
     # a tag and MP4 and MOV turn back into the track (F3, #77, P26).
     excluded |= timecode_track_indices(before)
+    reels = timecode_reels(before)
+    agree_to_losses(timecode_losses(before, extension), report, 'Choose MOV, which keeps the reel name, or agree to go on without it.', inventory=True)
     iamf_tracks = iamf_track_indices(before)
     preserved_captions = [stream for stream in before['streams']
                           if not exclude_subtitles and extension in QUICKTIME_EXTENSIONS and any(same_container(before, ext) for ext in QUICKTIME_EXTENSIONS)
@@ -2341,6 +2373,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if mode:
                     command.extend((f'-metadata:s:{index}', f'stereo_mode={mode}'))
             predicted['index'] = index
+            if is_motion_video(stream) and stream['index'] in reels and extension != '.mp4':
+                command.extend((f'-metadata:s:{index}', f'reel_name={reels[stream["index"]]}'))
+                if extension == '.mkv':
+                    predicted['tags'] = dict(predicted.get('tags', {}), reel_name=reels[stream['index']])
             if codec is None and stream['index'] not in hdr_staged and (found := in_stream_hdr(source, stream)):
                 if extension == '.mkv' and not find_tool('mkvpropedit', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')):
                     report('MKVToolNix is not installed, so the HDR10 details found inside the video are not written '
@@ -2605,7 +2641,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     quiet = {name: 0 for name in stream.get('disposition', {})}
                     expected['streams'].append({'index': len(expected['streams']), 'codec_type': 'data',
                                                 'codec_tag_string': 'tmcd', 'disposition': quiet,
-                                                'tags': {'timecode': code}})
+                                                'tags': {'timecode': code, **(
+                                                    {'reel_name': stream['tags']['reel_name']}
+                                                    if extension == '.mov' and 'reel_name' in stream.get('tags', {})
+                                                    else {})}})
         for number, stream in enumerate(covers):
             # They come last in the output, after every mapped track.
             index = len(expected['streams'])
@@ -7703,6 +7742,7 @@ def predicted_inventory_loss(path, errors):
             found += [f'video track {stream["index"] + 1}: chroma location'
                       for stream in plain_copy.media_tracks(movie) if stream['codec_type'] == 'video'
                       and stream.get('chroma_location') not in inventory.UNKNOWN]
+        found += timecode_losses(movie, extension)
         if found:
             result[container] = [*found, INVENTORY_CLASS]
     return result

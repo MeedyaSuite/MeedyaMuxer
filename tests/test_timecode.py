@@ -45,6 +45,40 @@ class TimecodeTests(unittest.TestCase):
         media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=2',
                   '-c:v', 'libx264', '-metadata:s:v:0', 'timecode=10:00:00:00', cls.tagged)
 
+    def reel(self, path):
+        """The reel name of a file: on the video (MKV) or on its time code track (MOV)."""
+        movie = json.loads(subprocess.run(
+            [media.FFMPEG.replace('ffmpeg', 'ffprobe'), '-v', 'error', '-show_streams', '-of', 'json', str(path)],
+            capture_output=True, text=True, check=True).stdout)
+        return [value for stream in movie['streams'] for key, value in stream.get('tags', {}).items()
+                if key.lower() == 'reel_name']
+
+    def test_a_reel_name_is_carried_or_named_as_a_loss(self):
+        # #177 point 3: the track was dropped whenever its time code matched the video's, with the reel name.
+        source = self.folder / 'reelsource.mov'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=2',
+                  '-c:v', 'libx264', '-timecode', CODE, '-metadata:s:v:0', 'reel_name=A001C002', source)
+        self.assertEqual(self.reel(source), ['A001C002'])
+        for extension in ('mkv', 'mov'):
+            with self.subTest(extension=extension):
+                self.assertEqual(self.reel(self.remux(source, f'reel.{extension}')), ['A001C002'])
+        with self.assertRaises(RuntimeError) as caught:
+            self.remux(source, 'reel.mp4')
+        self.assertIn('reel name (A001C002)', str(caught.exception))
+        output = self.folder / 'reel-agreed.mp4'
+        worker.detail_approval.update(accepted={'time code track 2: reel name (A001C002)'}, confirm=None)
+        self.addCleanup(worker.detail_approval.update, accepted=set(), confirm=None)
+        worker.remux(source, output, lambda _: None)
+        self.assertEqual(code_of(output)[0], CODE)
+        self.assertIn('time code track 2: reel name (A001C002)',
+                      worker.predicted_detail_loss(source, {'MP4': {}})['MP4'])
+
+    def test_an_unknown_tag_of_the_time_code_track_is_named(self):
+        movie = {'streams': [{'index': 0, 'codec_type': 'video', 'tags': {'timecode': CODE}},
+                             {'index': 1, 'codec_type': 'data', 'codec_tag_string': 'tmcd',
+                              'tags': {'timecode': CODE, 'language': 'eng', 'handler_name': 'x', 'odd': '1'}}]}
+        self.assertEqual(worker.timecode_losses(movie, '.mov'), ['time code track 2: odd'])
+
     def remux(self, source, name):
         output = self.folder / name
         worker.remux(source, output, lambda _: None)
