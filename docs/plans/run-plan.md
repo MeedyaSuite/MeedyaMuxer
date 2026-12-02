@@ -622,6 +622,7 @@ Under D-050, lead-ins come first here because they need no encoder and work for 
 - **Review:** yes, R7.
 - **After:** P30.
 - **Ships alone:** yes.
+- **State (2 December 2026):** worker built, not reviewed (R7); the chooser in the Swift options sheet is NOT built (the app has no way to send `programmes` yet, so it saves every programme). `programme_list` reads `ffprobe -show_programs`; `copy_plain` of a transport stream with more than one programme copies each chosen one (job key `programmes`, a list of programme numbers; default all) through the ordinary plain copy limited to that programme's tracks and carrying its own `service_name` and `service_provider` tags; the first goes to the destination, the others to `name - channel name`; taken names stop everything before anything is written. This replaces the mixed copy and its "programmes mixed into one file" notice for such files. Measured on a generated two-programme file (One: video and sound; Two: video and two sounds) to MKV, MP4 and MOV. Not tested: real broadcast multiplexes (many programmes, shared PIDs, programmes whose tracks overlap), channel names with characters that a file name cannot hold beyond `/`, `:` and backslash, multi-programme files that also hold splices (not cut). Tests: `tests/test_ts_ps_copy.py` (`ProgrammeTests`).
 
 **P32: picture-shape changes, worker**
 - **Issues:** #95 F21, #70, #23; D-049.
