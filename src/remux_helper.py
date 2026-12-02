@@ -1450,6 +1450,26 @@ def inventory_check(source, output, pairs, before, after, names=False, skip_unit
     return lost
 
 
+# What a joined file no longer holds of the first clip's video (E.1 step 1, P25, #70). The first clip stands for the
+# rest: every clip must already match it in what the join compares (join_track_signature). Sound is not compared
+# here: a join cuts and re-places it, so its start delay legitimately differs from the first clip's (measured: 1024
+# became 1136 to 2176 samples in trimmed joins), and check_join_sound checks it. SEI messages are not compared,
+# because a cut may remove them with the pictures they belong to; the parameter sets must all still be there.
+def join_inventory_check(source, first, output):
+    after = probe(output)
+    old = [s for s in first['streams'] if s['codec_type'] == 'video' and not is_attached(s)]
+    new = [s for s in after['streams'] if s['codec_type'] == 'video' and not is_attached(s)]
+    if len(old) != len(new):
+        return []
+    lost = inventory.losses([(a, b, a['index'] + 1) for a, b in zip(old, new)], first, after)
+    for a, b in zip(old, new):
+        if a.get('codec_name') in inventory.UNIT_TYPES:
+            wanted, found = video_units(source, a), video_units(output, b)
+            lost += [f'video track {a["index"] + 1}: {item}'
+                     for item in inventory.unit_losses((found[0], wanted[1]), found)]
+    return lost
+
+
 # Copy a file without the full workflow into MKV, MP4, MOV or WebM, and prove each track unchanged.
 def copy_plain(source, destination, report, update_progress=None):
     source, destination = Path(source).resolve(), Path(destination)
@@ -1579,6 +1599,10 @@ def export_audio(source, destination, report, update_progress=None):
                             track_digests(partial, audio_export.audio_tracks(written)), source_type)
         if lost := audio_export.lost_tags(before, written, extension, source_type):
             report(f'These tags are not in the new file: {", ".join(lost)}.')
+        if not spatial:
+            # What else the new sound no longer holds, such as its start delay (E.1 step 1, P25, #70).
+            agree_to_losses(inventory_check(source, partial, list(zip(kept, audio_export.audio_tracks(written))),
+                                            before, written), report, INVENTORY_ADVICE, inventory=True)
         if spatial:
             lost = apple_copy_losses(source, before, partial, written)
             agree_to_losses(lost, report, 'Choose MOV or MP4 to keep a complete copy.')
@@ -2530,9 +2554,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         # The inventory check (E.1 step 1): what else the new file no longer holds, named, never passed. Converted
         # tracks are left out. So are the SEI messages and parameter sets of video that this export rewrites itself
         # (an HDR conversion, or setup data added for a join and removed again). A join places its sound afterwards
-        # (sound_placed_later), so the sound is compared at the end of the join instead.
+        # (sound_placed_later) and may be cut, so a join's sound is compared by the join's own sound checks (check_join_sound).
         copied = [(original, written) for (original, codec, _), written in zip(planned, tracks)
-                  if codec is None and original['codec_type'] in ({'video'} if sound_placed_later else {'video', 'audio'})]
+                  if codec is None and original['codec_type'] in ({'video'} if sound_placed_later or apple_hevc else {'video', 'audio'})]
         rewritten = {original['index'] for original, _ in copied} if remove_added_setup else set(hdr_conversions)
         agree_to_losses(inventory_check(source, partial, copied, before, actual, skip_units=rewritten), report,
                         INVENTORY_ADVICE, inventory=True)
@@ -12074,7 +12098,8 @@ def run_join_job(job):
         if details and not job.get('acceptDetailLoss'):
             raise ValueError('Some recording details would not be kept. Approve that or choose MOV or MP4. '
                              + ' '.join(details))
-        detail_approval.update(accepted=given_up if job.get('acceptDetailLoss') else set(), confirm=None)
+        detail_approval.update(accepted=given_up if job.get('acceptDetailLoss') else set(), confirm=None,
+                               inventory=bool(job.get('acceptDetailLoss')))
         trims = join_job_trims(job, len(sources))
         if note := trimmed_detail_note(sources[0], trims[0][0]):
             LOG.info(note)
@@ -12260,6 +12285,9 @@ def run_join_job(job):
                 raise ValueError('An input changed during the join. No output was published.')
             hidden = (sum(track['hidden'] for track in picture_edits(output) or ())
                       if extension in QUICKTIME_EXTENSIONS else 0)
+            at('Checking what the joined file holds')
+            agree_to_losses(join_inventory_check(sources[0], original_movies[0], output),
+                            progress, INVENTORY_ADVICE, inventory=True)
             library.publish_file(output, destination)
         print('MEEDYA_PROGRESS=1.000', flush=True)
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
@@ -12271,6 +12299,7 @@ def run_join_job(job):
         report_failure(stage_name, error)
         raise SystemExit(1)
     finally:
+        detail_approval['inventory'] = False
         close_run_log(handler)
 
 

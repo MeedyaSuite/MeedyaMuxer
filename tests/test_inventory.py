@@ -171,6 +171,54 @@ class InventoryOnFiles(unittest.TestCase):
             self.copy(self.multi, 'mkv')
         self.assertTrue(self.copy(self.multi, 'mkv', accepted=['2 programmes, which are mixed into one file']).exists())
 
+    def join(self, sources, extension, approve):
+        output = self.folder / f'joined-{len(list(self.folder.iterdir()))}.{extension}'
+        job = {'sources': [str(source) for source in sources], 'destination': str(output),
+               'acceptDetailLoss': approve}
+        with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
+                patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO), \
+                patch.object(worker, 'report_failure') as failed:
+            try:
+                worker.run_join_job(job)
+            except SystemExit:
+                return None, str(failed.call_args)
+        return output, ''
+
+    def test_a_join_names_what_the_first_clip_held_and_the_output_does_not(self):
+        second = self.folder / 'sited2.mkv'
+        second.write_bytes(self.sited.read_bytes())
+        output, reason = self.join([self.sited, second], 'mkv', False)
+        self.assertTrue(output and output.exists(), reason)
+        for extension in ('mp4', 'mov'):
+            with self.subTest(extension=extension):
+                output, reason = self.join([self.sited, second], extension, False)
+                self.assertIsNone(output)
+                self.assertIn('chroma location (topleft became left)', reason)
+                output, reason = self.join([self.sited, second], extension, True)
+                self.assertTrue(output and output.exists(), reason)
+
+    def test_a_join_of_ordinary_clips_gives_no_false_notice(self):
+        second = self.folder / 'rich2.mkv'
+        second.write_bytes(self.mkv.read_bytes())
+        for extension in ('mkv', 'mp4', 'mov'):
+            with self.subTest(extension=extension):
+                output, reason = self.join([self.mkv, second], extension, False)
+                self.assertTrue(output and output.exists(), reason)
+
+    def test_audio_outputs_are_checked_too(self):
+        # AAC to M4A and MP3 to MP3 are copies of the same sound: the start delay that FFmpeg reads as 1105 samples
+        # for MP3 is the decoder's own constant, and is not reported as lost.
+        for codec, extension, encoder in (('aac', 'm4a', 'aac'), ('mp3', 'mp3', 'libmp3lame')):
+            if not encoders(encoder):
+                continue
+            with self.subTest(codec=codec):
+                source = self.folder / f'sound-{codec}.mkv'
+                run(FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'sine=d=2', '-c:a', encoder, source)
+                output = self.folder / f'sound-{codec}.{extension}'
+                worker.detail_approval.update(accepted=set(), confirm=None)
+                worker.export_audio(source, output, lambda _: None)
+                self.assertTrue(output.exists())
+
 
 if __name__ == '__main__':
     unittest.main()
