@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media_fixtures as media
+import broadcast_guide
 import inventory
 import recording_details
 import remux_helper as worker
@@ -167,6 +168,15 @@ class ProgramStreamTimingWording(unittest.TestCase):
         self.assertEqual(len(said), 1)
         self.assertIn('has a frame with no time of its own', said[0])
         self.assertNotIn('share a time', said[0])
+
+
+class Iso6937Accents(unittest.TestCase):
+    def test_an_accent_code_joins_the_letter_after_it(self):  # item 13
+        self.assertEqual(broadcast_guide.decode_text(b'Pok\xc2emon'), 'Pok\u00e9mon')
+        self.assertEqual(broadcast_guide.decode_text(b'\xc8Uberblick \xc3Etre \xcfSkoda'), 'Überblick Être Škoda')
+        self.assertEqual(broadcast_guide.decode_text(b'Plain text'), 'Plain text')
+        # An accent with no letter after it is dropped, never kept as a stray code.
+        self.assertEqual(broadcast_guide.decode_text(b'End\xc2'), 'End')
 
 
 if __name__ == '__main__':

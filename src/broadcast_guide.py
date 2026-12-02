@@ -30,6 +30,30 @@ MAX_TEXT = 4000
 WIDE_TABLES = {0x11: 'utf-16-be', 0x12: 'euc-kr', 0x13: 'gb2312', 0x14: 'big5'}
 
 
+# ISO 6937, the default table, puts an accent BEFORE its letter as a non-spacing code (EN 300 468 annex A, figure A.1).
+ACCENTS_6937 = {0xC1: '\u0300', 0xC2: '\u0301', 0xC3: '\u0302', 0xC4: '\u0303', 0xC5: '\u0304', 0xC6: '\u0306',
+                0xC7: '\u0307', 0xC8: '\u0308', 0xCA: '\u030a', 0xCB: '\u0327', 0xCD: '\u030b', 0xCE: '\u0328',
+                0xCF: '\u030c'}
+
+
+def decode_6937(data):
+    """ISO 6937 text: each accent code joins the letter after it ("Pok" + acute + "e" is "Pokemon" with its accent);
+    every other byte is read as Latin-1, which is the same for the common letters and signs."""
+    out, at = [], 0
+    while at < len(data):
+        byte = data[at]
+        if byte in ACCENTS_6937 and at + 1 < len(data):
+            letter = chr(data[at + 1])
+            out.append(unicodedata.normalize('NFC', letter + ACCENTS_6937[byte]) if letter.isalpha() else letter)
+            at += 2
+        elif byte in ACCENTS_6937:
+            at += 1
+        else:
+            out.append(chr(byte))
+            at += 1
+    return ''.join(out)
+
+
 def clean_text(text, limit=MAX_TEXT):
     """Only readable text: the guide's new-line code becomes a new line, its other control codes go, and so does every
     control character (a zero byte in an FFmpeg argument stops the copy). The result is cut at limit."""
@@ -42,7 +66,7 @@ def clean_text(text, limit=MAX_TEXT):
 
 def decode_text(data, strip=True):
     """A text of the guide, as readable text, or '' when it cannot be read. Without a code table byte it is ISO 6937,
-    which is read here as Latin-1: the accented capitals and the few other places they differ are not handled. A table
+    whose accents are joined to their letters; the few other places it differs from Latin-1 are not handled. A table
     this cannot read (such as the compressed Freesat form, 0x1F) or does not know gives nothing, never a guess."""
     if not data:
         return ''
@@ -60,7 +84,7 @@ def decode_text(data, strip=True):
         elif first < 0x20:
             return ''
         else:
-            text = data.decode('latin-1')
+            text = decode_6937(data)
     except (LookupError, ValueError):
         return ''
     text = clean_text(text)
