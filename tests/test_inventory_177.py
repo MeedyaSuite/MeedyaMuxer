@@ -70,14 +70,13 @@ class ApprovedInventoryLosses(unittest.TestCase):
         self.assertTrue(output.exists())
         self.assertTrue(any('Not kept, as agreed' in line and 'title' in line for line in lines), lines)
 
-    def test_a_file_with_two_programmes_can_be_copied_with_its_approval(self):
-        predicted = self.inspect('multi.ts')
+    def test_a_file_with_two_programmes_is_split_with_nothing_to_approve(self):
+        # P31 replaced the mixed copy: each programme is its own file, so no loss is named.
         for container in ('MKV', 'MP4', 'MOV'):
             with self.subTest(container=container):
-                self.assertTrue(any('programmes' in item for item in predicted[container]), predicted)
-                with self.assertRaises(RuntimeError):
-                    self.copy('multi.ts', f'.{container.lower()}')
-                output, _ = self.copy('multi.ts', f'.{container.lower()}', predicted[container])
+                self.assertFalse([item for item in self.inspect('multi.ts').get(container, [])
+                                  if 'programmes' in item])
+                output, _ = self.copy('multi.ts', f'.{container.lower()}')
                 self.assertTrue(output.exists())
 
     def test_the_class_never_approves_a_loss_of_the_videos_own_messages(self):

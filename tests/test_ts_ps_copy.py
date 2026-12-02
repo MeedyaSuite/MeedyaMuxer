@@ -392,5 +392,65 @@ class SpliceTests(unittest.TestCase):
             self.join('shape.ts', '.mkv')
 
 
+@unittest.skipUnless(FFMPEG, 'FFmpeg is not installed')
+class ProgrammeTests(unittest.TestCase):
+    """P31: a transport stream with several programmes is saved as one file per programme."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.holder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.holder.name)
+        fixtures.make_programmes(cls.folder / 'multi.ts')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.holder.cleanup()
+
+    def names(self, path):
+        movie = worker.probe(path)
+        tags = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format_tags:program_tags', '-of', 'json',
+                               str(path)], capture_output=True, text=True).stdout
+        return [(stream['codec_type'], stream['codec_name']) for stream in plain_copy.media_tracks(movie)], tags
+
+    def run_copy(self, extension, **options):
+        folder = Path(tempfile.mkdtemp(dir=self.folder))
+        lines = []
+        worker.copy_plain(self.folder / 'multi.ts', folder / f'multi{extension}', lines.append, **options)
+        return folder, lines
+
+    def test_every_programme_gets_its_own_file_with_its_own_tracks_and_name(self):
+        for extension in ('.mkv', '.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                folder, lines = self.run_copy(extension)
+                files = sorted(path.name for path in folder.iterdir())
+                self.assertEqual(files, [f'multi - Two{extension}', f'multi{extension}'])
+                first, tags = self.names(folder / f'multi{extension}')
+                second, other = self.names(folder / f'multi - Two{extension}')
+                self.assertEqual(first, [('video', 'mpeg2video'), ('audio', 'ac3')])
+                self.assertEqual(second, [('video', 'mpeg2video'), ('audio', 'ac3'), ('audio', 'ac3')])
+                self.assertIn('One', tags)
+                self.assertIn('Two', other)
+                self.assertNotIn('Two', tags)
+                self.assertTrue(any('2 programmes' in line for line in lines))
+
+    def test_the_user_may_pick_only_some(self):
+        folder, _ = self.run_copy('.mkv', programmes=[2])
+        self.assertEqual([path.name for path in folder.iterdir()], ['multi.mkv'])
+        tracks, tags = self.names(folder / 'multi.mkv')
+        self.assertEqual(len(tracks), 3)
+        self.assertIn('Two', tags)
+
+    def test_a_name_that_is_taken_stops_before_anything_is_written(self):
+        folder = Path(tempfile.mkdtemp(dir=self.folder))
+        (folder / 'multi - Two.mkv').write_bytes(b'x')
+        with self.assertRaises(RuntimeError):
+            worker.copy_plain(self.folder / 'multi.ts', folder / 'multi.mkv', lambda line: None)
+        self.assertEqual([path.name for path in folder.iterdir()], ['multi - Two.mkv'])
+
+    def test_a_choice_that_matches_nothing_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            self.run_copy('.mkv', programmes=[99])
+
+
 if __name__ == '__main__':
     unittest.main()

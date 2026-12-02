@@ -422,9 +422,9 @@ def creation_date_options(source, extension):
     return date_options(json.loads(result.stdout).get('format', {}).get('tags', {}).get('creation_time'))
 
 
-def with_program_tags(command, source, extension):
+def with_program_tags(command, source, extension, tags=None):
     """The FFmpeg command, also writing the channel's names as tags of the new file."""
-    tags = program_tags(source)
+    tags = program_tags(source) if tags is None else tags
     extra = [option for key, value in tags.items() for option in ('-metadata', f'{key}={value}')]
     if extension in EXACT_OUTPUTS and (extra or has_keyed_tags(source)):
         # Without this, MP4 and MOV silently drop tags they have no standard place for, and a source's

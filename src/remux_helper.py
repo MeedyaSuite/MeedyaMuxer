@@ -1657,6 +1657,42 @@ def part_differences(first, other):
     return found
 
 
+# The programmes (channels) of a transport stream: [{'number', 'name', 'tags', 'streams'}], in file order.
+def programme_list(path):
+    data = json.loads(run(tool('ffprobe'), '-v', 'error', '-show_programs', '-of', 'json', str(path)))
+    found = []
+    for position, item in enumerate(data.get('programs', []), 1):
+        tags = item.get('tags') or {}
+        found.append({'number': item.get('program_num', position), 'tags': tags,
+                      'name': tags.get('service_name') or f'Programme {item.get("program_num", position)}',
+                      'streams': [stream['index'] for stream in item.get('streams', [])]})
+    return found
+
+
+# Every programme of a file that holds several, each into its own file (E.1 step 9, F19). The first one chosen is
+# written to the destination itself, the others beside it as "name - programme name".
+def copy_programmes(source, destination, report, listing, chosen, **options):
+    suffix = destination.suffix
+    targets = []
+    for position, item in enumerate(chosen):
+        if position == 0:
+            targets.append(destination)
+            continue
+        safe = re.sub(r'[/:\\]', '-', item['name']).strip() or f'Programme {item["number"]}'
+        targets.append(destination.with_name(f'{destination.stem} - {safe}{suffix}'))
+    taken = [target for target in targets if os.path.lexists(target)]
+    if taken or len(set(targets)) != len(targets):
+        raise RuntimeError('An output for one of the programmes already exists or would share a name: '
+                           + ', '.join(path.name for path in taken or targets) + '. Choose a new name.')
+    report(f'This file holds {len(listing)} programmes. Each chosen programme is saved as its own file, with only '
+           'its own tracks and its own channel name: ' + ', '.join(f'{item["name"]} to {target.name}'
+                                                                     for item, target in zip(chosen, targets)) + '.')
+    for number, (item, target) in enumerate(zip(chosen, targets), 1):
+        report(f'Programme {number} of {len(chosen)}: {item["name"]}…')
+        copy_plain(source, target, report, splice=False, only=item, **options)
+    return f'Saved and verified {len(chosen)} programme(s).\n' + '\n'.join(str(target) for target in targets)
+
+
 # A transport stream that holds several recordings: copy each part, checked, then join the parts (E.1 step 8, C.1).
 def copy_spliced(source, destination, report, found):
     size, _, cuts, _ = found
@@ -1691,14 +1727,24 @@ def copy_spliced(source, destination, report, found):
 
 
 # Copy a file without the full workflow into MKV, MP4, MOV or WebM, and prove each track unchanged.
-def copy_plain(source, destination, report, update_progress=None, splice=True):
+def copy_plain(source, destination, report, update_progress=None, splice=True, programmes=None, only=None):
     source, destination = Path(source).resolve(), Path(destination)
     extension = destination.suffix.lower()
     if os.path.lexists(destination):
         raise RuntimeError('That output already exists. Choose a new name.')
     before = probe(source)
     library.refuse_apac(before)
-    if splice and plain_copy.is_transport_stream(before) and extension in {'.mkv', '.mp4', '.mov'}:
+    if only is not None:
+        # One programme of a file that holds several: its own tracks, and its channel name (F19).
+        before = dict(before, streams=[s for s in before['streams'] if s['index'] in only['streams']],
+                      format=dict(before['format'], nb_programs=1))
+    elif plain_copy.is_transport_stream(before) and int(before.get('format', {}).get('nb_programs') or 0) > 1:
+        listing = programme_list(source)
+        chosen = [item for item in listing if programmes is None or item['number'] in programmes]
+        if not chosen:
+            raise RuntimeError('None of the chosen programmes is in this file.')
+        return copy_programmes(source, destination, report, listing, chosen, update_progress=update_progress)
+    if only is None and splice and plain_copy.is_transport_stream(before) and extension in {'.mkv', '.mp4', '.mov'}:
         found = ts_segments.find_cuts(source)
         if found and found[2]:
             return copy_spliced(source, destination, report, found)
@@ -1739,7 +1785,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True):
                        'and checked to decode to the same samples.')
         command = recording_details.with_program_tags(
             plain_copy.command(tool('ffmpeg'), origin, partial, working, extension, tolerant, set(repairs)),
-            source, extension)
+            source, extension, None if only is None else only['tags'])
         if carry:
             at = command.index('-i')
             command = [*command[:at], '-copyts', '-ignore_editlist', '1', *command[at:at + 2], '-avoid_negative_ts',
@@ -7730,9 +7776,6 @@ def predicted_inventory_loss(path, errors):
         if extension not in plain_copy.CONTAINERS or (blockers and 'omit' in blockers):
             continue
         found = []
-        programmes = int(movie.get('format', {}).get('nb_programs') or 0)
-        if programmes > 1:
-            found.append(f'{programmes} programmes, which are mixed into one file')
         if extension in {'.mp4', '.mov'}:
             found += [f'{stream.get("codec_type")} track {stream["index"] + 1}: {field}'
                       for stream in plain_copy.media_tracks(movie) for field in ('language', 'title')
@@ -8129,7 +8172,8 @@ def run_native_job(job, batch=False):
             if overwrite:
                 raise RuntimeError('A plain copy cannot replace its source. Save a new file.')
             progress(copy_plain(source, destination, progress,
-                                lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)))
+                                lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True),
+                                programmes=job.get('programmes')))
             print('MEEDYA_PROGRESS=1.000', flush=True)
             return
         subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']

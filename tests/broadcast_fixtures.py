@@ -41,6 +41,14 @@ def make_recording(path, seconds=4, aspect='4:3', codec='mpeg2video', start_pid=
            *pids, '-f', 'mpegts', str(path))
 
 
+def make_programmes(path, seconds=2):
+    """A transport stream with two programmes: One (video, sound) and Two (video, two sound tracks)."""
+    ffmpeg(*picture(seconds), *tone(440, seconds), *picture(seconds), *tone(660, seconds), *tone(880, seconds),
+           '-map', '0', '-map', '1', '-map', '2', '-map', '3', '-map', '4', '-c:v', 'mpeg2video', '-c:a', 'ac3',
+           '-program', 'title=One:program_num=1:st=0:st=1', '-program', 'title=Two:program_num=2:st=2:st=3:st=4',
+           '-f', 'mpegts', str(path))
+
+
 def join_files(first, second, path):
     """Two recordings end to end, as a recorder or `cat` would write them."""
     Path(path).write_bytes(Path(first).read_bytes() + Path(second).read_bytes())
