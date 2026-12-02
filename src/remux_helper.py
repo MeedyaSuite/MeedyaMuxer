@@ -1602,6 +1602,8 @@ def track_times(path, generate=False):
 # comparison after a copy names (the phrases may differ in wording, such as a file tag's name).
 INVENTORY_CLASS = 'other details of the tracks and the file that this format cannot hold, named in the run log'
 INVENTORY_ADVICE = 'Choose another format that can hold them, or agree to go on without them.'
+# A join has no way yet to agree to go on without them, so the only way forward is another output (#218 item 1).
+JOIN_INVENTORY_ADVICE = 'Choose MKV as the output, which can hold them. A join cannot go on without them.'
 
 
 HDR_STREAM_ITEMS = ('Mastering display metadata', 'Content light level metadata')
@@ -14629,7 +14631,7 @@ def run_join_job(job, nested=False):
                       if extension in QUICKTIME_EXTENSIONS else 0)
             at('Checking what the joined file holds')
             agree_to_losses(join_inventory_check(sources[0], original_movies[0], output, *joined_parts),
-                            progress, INVENTORY_ADVICE, inventory=True)
+                            progress, JOIN_INVENTORY_ADVICE, inventory=True)
             library.publish_file(output, destination)
         print('MEEDYA_PROGRESS=1.000', flush=True)
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
