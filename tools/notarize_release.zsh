@@ -16,7 +16,7 @@ set -eu
 setopt pipefail
 
 team_id=Y5XK559SV9
-profile=${MEEDYA_NOTARY_PROFILE:-meedya-notary}
+profile=${MEEDYA_NOTARY_PROFILE:-MWBMPartners-Notary}
 bundle=""
 record=""
 while (( $# )); do
@@ -65,7 +65,7 @@ if ! "$xcrun" notarytool history --keychain-profile "$profile" >/dev/null 2>&1; 
     exit 0
 fi
 
-work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/meedya-notary.XXXXXXXX")
+work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/MWBMPartners-Notary.XXXXXXXX")
 trap '/bin/rm -rf -- "$work"' EXIT
 submission_zip="$work/MeedyaMuxer-notarisation.zip"
 "$ditto" -c -k --keepParent "$bundle" "$submission_zip"

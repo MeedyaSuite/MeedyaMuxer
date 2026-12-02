@@ -42,7 +42,7 @@ PYTHON = '#!/bin/zsh\nexec /usr/bin/python3 "$@"\n'
 
 class NotariseScriptTests(unittest.TestCase):
     def setUp(self):
-        self.folder = Path(tempfile.mkdtemp(prefix='meedya-notary-test-'))
+        self.folder = Path(tempfile.mkdtemp(prefix='MWBMPartners-Notary-test-'))
         self.addCleanup(shutil.rmtree, self.folder, True)
         tools = self.folder / 'tools'
         tools.mkdir()
@@ -84,7 +84,7 @@ class NotariseScriptTests(unittest.TestCase):
 
     def test_the_default_profile_name(self):
         result = self.run_script(SHIM_PROFILE='no')
-        self.assertIn('xcrun notarytool store-credentials meedya-notary ', result.stdout)
+        self.assertIn('xcrun notarytool store-credentials MWBMPartners-Notary ', result.stdout)
 
     def test_an_accepted_app_is_submitted_stapled_checked_and_recorded_in_order(self):
         result = self.run_script()
@@ -94,7 +94,7 @@ class NotariseScriptTests(unittest.TestCase):
         self.assertEqual(kinds, ['xcrun notarytool history', 'ditto', 'xcrun notarytool submit', 'xcrun stapler staple',
                                  'xcrun stapler validate', 'spctl'])
         submit = next(line for line in log if 'submit' in line)
-        for part in ('--keychain-profile meedya-notary', '--wait', '--timeout 1800', '--output-format json'):
+        for part in ('--keychain-profile MWBMPartners-Notary', '--wait', '--timeout 1800', '--output-format json'):
             self.assertIn(part, submit)
         self.assertIn('--assess --type execute -vv', log[-1])
         record = self.record.read_text()
