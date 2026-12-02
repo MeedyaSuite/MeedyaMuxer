@@ -8272,6 +8272,14 @@ def run_native_job(job, batch=False):
             # into a staged MKV with its own name, which then goes through the whole workflow (E.1 step 7, P29).
             stage_name = 'Copying the transport stream into a staged MKV'
             statistics(stage_name)
+            # Only one programme can take this route: the others would exist nowhere once the staged copy is
+            # removed, and the original may be moved to the Trash (#178 S2).
+            if len(usable_programmes(source, movie)) > 1:
+                raise RuntimeError('This recording holds several programmes (channels) and has picture subtitles. '
+                                   'Picture subtitles need the full workflow, which can save only one programme, so '
+                                   'the others would be lost. Nothing was saved and the original is untouched. '
+                                   'Save the recording as MKV first, with no picture subtitles chosen, to get one '
+                                   'file for each programme.')
             progress('This transport stream has PGS pictures, so it goes through the full workflow. It is first '
                      'copied without re-encoding into a temporary MKV, and the copy is verified.')
             staged = Path(conversion.enter_context(job_control.staging('.meedya-ts-', destination.parent)),

@@ -3,10 +3,12 @@
 
 """Real FFmpeg runs on generated files. No real broadcast or disc recording is used."""
 from pathlib import Path
+import io
 import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -87,6 +89,36 @@ class EmptyProgrammeTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 worker.copy_programmes(self.folder / 'multi.ts', out, lambda line: None, chosen, chosen)
         self.assertEqual(list(out.parent.iterdir()), [])
+
+
+@unittest.skipUnless(FFMPEG, 'FFmpeg is not installed')
+class PictureSubtitleProgrammeTests(unittest.TestCase):
+    """S2: picture subtitles and several programmes would lose all but the first programme."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.holder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.holder.name)
+        fixtures.make_programmes_with_pgs(cls.folder / 'multipgs.m2ts')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.holder.cleanup()
+
+    def test_the_job_is_refused_before_anything_is_written_and_the_original_stays(self):
+        out = Path(tempfile.mkdtemp(dir=self.folder)) / 'multipgs.mkv'
+        before = (self.folder / 'multipgs.m2ts').read_bytes()
+        job = {'source': str(self.folder / 'multipgs.m2ts'), 'destination': str(out), 'subtitles': True, 'aac': False,
+               'audio_changes': False, 'titles': [], 'trash_source_after_export': True}
+        with unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as printed, \
+                unittest.mock.patch('sys.stderr', new_callable=io.StringIO) as errors, \
+                unittest.mock.patch.dict('os.environ', {'HOME': tempfile.mkdtemp(dir=self.folder)}), \
+                unittest.mock.patch.object(worker, 'check_dependencies', return_value=True), \
+                self.assertRaises(SystemExit):
+            worker.run_native_job(job, batch=True)
+        self.assertIn('several programmes', printed.getvalue() + errors.getvalue())
+        self.assertEqual(list(out.parent.iterdir()), [])
+        self.assertEqual((self.folder / 'multipgs.m2ts').read_bytes(), before)
 
 
 if __name__ == '__main__':

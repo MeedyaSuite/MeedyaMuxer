@@ -128,6 +128,61 @@ def make_pgs_transport(path, seconds=3):
     sup.unlink()
 
 
+def mark_private_as_pgs(path, target):
+    """Give every private-data track of a transport stream the stream type that Blu-ray uses for PGS subtitles, with
+    the programme tables' check values recomputed. (FFmpeg writes PGS in the Blu-ray form only with one programme.)"""
+    data = bytearray(Path(path).read_bytes())
+    tables = set()
+    for at in range(0, len(data), PACKET):
+        packet = data[at:at + PACKET]
+        if ((packet[1] & 0x1F) << 8 | packet[2]) == 0 and packet[1] & 0x40:
+            start = 5 + packet[4]
+            end = start + 3 + ((packet[start + 1] & 15) << 8 | packet[start + 2]) - 4
+            for place in range(start + 8, end, 4):
+                if packet[place] << 8 | packet[place + 1]:
+                    tables.add((packet[place + 2] & 0x1F) << 8 | packet[place + 3])
+    for at in range(0, len(data), PACKET):
+        packet = data[at:at + PACKET]
+        if ((packet[1] & 0x1F) << 8 | packet[2]) not in tables or not packet[1] & 0x40:
+            continue
+        start = 5 + packet[4]
+        end = start + 3 + ((packet[start + 1] & 15) << 8 | packet[start + 2]) - 4
+        info = (packet[start + 10] & 15) << 8 | packet[start + 11]
+        streams = bytearray(packet[start + 12 + info:end])
+        place = 0
+        while place + 5 <= len(streams):
+            if streams[place] == 0x06:
+                streams[place] = 0x90
+            place += 5 + ((streams[place + 3] & 15) << 8 | streams[place + 4])
+        # The "HDMV" registration is what tells FFmpeg that type 0x90 is a Blu-ray picture subtitle.
+        body = bytearray(packet[start:start + 10]) + bytes([0xF0, 6, 0x05, 4]) + b'HDMV' + streams
+        size = len(body) - 3 + 4
+        body[1] = (body[1] & 0xF0) | (size >> 8)
+        body[2] = size & 255
+        section = bytes(body) + crc32_mpeg(body).to_bytes(4, 'big')
+        packet[start:start + len(section)] = section
+        for fill in range(start + len(section), PACKET):
+            packet[fill] = 0xFF
+        data[at:at + PACKET] = packet
+    # FFmpeg reads the Blu-ray stream type as PGS only in the 192-byte form of a disc.
+    Path(target).write_bytes(b''.join(b'\0\0\0\1' + bytes(data[at:at + PACKET]) for at in range(0, len(data), PACKET)))
+
+
+def make_programmes_with_pgs(path, seconds=2):
+    """Two programmes, the first with a PGS subtitle track (#178 S2)."""
+    import matroska_fixtures
+    sup = Path(path).with_suffix('.sup')
+    plain = Path(path).with_suffix('.ts')
+    matroska_fixtures.pgs_stream(sup)
+    ffmpeg(*picture(seconds), *tone(440, seconds), '-i', str(sup), *picture(seconds), *tone(660, seconds),
+           *(arg for number in range(5) for arg in ('-map', str(number))), '-c:v', 'libx264', '-c:a', 'ac3',
+           '-c:s', 'copy', '-program', 'title=One:program_num=1:st=0:st=1:st=2',
+           '-program', 'title=Two:program_num=2:st=3:st=4', '-f', 'mpegts', str(plain))
+    sup.unlink()
+    mark_private_as_pgs(plain, path)
+    plain.unlink()
+
+
 def stamp(prefix, value):
     return bytes([(prefix << 4) | (((value >> 30) & 7) << 1) | 1, (value >> 22) & 255,
                   (((value >> 15) & 127) << 1) | 1, (value >> 7) & 255, ((value & 127) << 1) | 1])
