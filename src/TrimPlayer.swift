@@ -95,6 +95,38 @@ enum StartChoice {
     }
 }
 
+/// What an MKV declares when a recording changes picture shape (D-049, docs/plans/run-plan.md P33). MP4 and MOV
+/// keep every shape, so this applies to MKV and WebM only. A stored value that is missing or unknown means
+/// "longest", so settings written before this one existed behave as the default.
+enum PictureShapeChoice {
+    static let key = "pictureShapeChoice"
+    static let all = ["longest", "first", "ask"]
+
+    /// The name a person reads for a choice.
+    static func title(_ choice: String) -> String {
+        switch choice {
+        case "first": return "First part"
+        case "ask": return "Ask for each file"
+        default: return "Longest-running part"
+        }
+    }
+
+    /// The setting in force, from what is stored.
+    static func setting(stored: String? = UserDefaults.standard.string(forKey: key)) -> String {
+        stored.flatMap { all.contains($0) ? $0 : nil } ?? "longest"
+    }
+
+    /// What the worker is told for a file: "longest", "first" or "choose:N" for the Nth shape in its list.
+    /// "ask" with no answer to follow means the default.
+    static func forWorker(_ choice: String, shapes: Int) -> String {
+        if choice.hasPrefix("choose:") {
+            let number = Int(choice.dropFirst(7)) ?? 0
+            return (1...max(shapes, 1)).contains(number) ? choice : "longest"
+        }
+        return choice == "first" ? "first" : "longest"
+    }
+}
+
 /// What the choice of how a section starts depends on, as far as the player can read it.
 struct VideoFacts {
     var codec = ""

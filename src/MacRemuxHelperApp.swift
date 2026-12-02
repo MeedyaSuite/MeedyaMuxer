@@ -103,11 +103,23 @@ private struct AudioSettings: View {
 private struct RemuxSettings: View {
     static let trashSourceKey = "trashSourceAfterExportByDefault"
     @AppStorage(Self.trashSourceKey) private var trashSource = false
+    @AppStorage(PictureShapeChoice.key) private var pictureShape = "longest"
 
     var body: some View {
         Form {
             Toggle("Move Source to Trash After Export", isOn: $trashSource)
             Text("Applies to new batches. The app moves the source to Trash after it publishes a verified export. Same-format replacement has its own option.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Picker("When a recording changes picture shape (MKV)", selection: Binding(
+                get: { PictureShapeChoice.setting(stored: pictureShape) },
+                set: { pictureShape = $0 })) {
+                ForEach(PictureShapeChoice.all, id: \.self) { Text(PictureShapeChoice.title($0)).tag($0) }
+            }
+            Text("A television recording can switch between 4:3 and 16:9. MP4 and MOV keep every shape. MKV can "
+                 + "state only one: the part shown longest, the first part, or the one you pick for each file. "
+                 + "The Run Log says where the other shape is shown.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -217,6 +229,8 @@ private struct RemuxJob: Encodable {
     let auro_unexamined: Bool
     /// The channels of a transport stream to save, by number. Nil saves every channel the file holds.
     let programmes: [Int]?
+    /// Which picture shape an MKV declares for a recording that changes shape: "longest", "first" or "choose:N".
+    let pictureShape: String
 }
 
 /// Identifies the video stream and the exact HDR operations planned for it.
@@ -302,6 +316,9 @@ private struct QueueOptions {
     var hdrByStream: [Int: HDRChoices] = [:]
     /// The channels of a recording that holds several, by number. Nil saves them all. Set per file only.
     var programmes: Set<Int>? = nil
+    /// What an MKV declares for this file when it changes picture shape: "longest", "first" or "choose:N". Nil
+    /// follows the setting. Set per file only.
+    var pictureShape: String? = nil
 
     /// Intersect requested HDR changes with each track’s verified eligibility.
     func hdrJobs(for info: QueueInspection) -> [HDRStreamJob] {
@@ -577,6 +594,14 @@ private final class ConversionPrompt: NSObject {
     }
 }
 
+/// One picture shape of a recording that changes shape, counted from 1 in order of first appearance.
+private struct ShapeChoice: Decodable, Identifiable {
+    let number: Int
+    let name: String
+    let times: String
+    var id: Int { number }
+}
+
 /// One channel of a transport stream that holds several.
 private struct ProgrammeChoice: Decodable, Identifiable {
     let number: Int
@@ -605,6 +630,8 @@ private struct QueueInspection: Decodable {
     let detailLoss: [String: [String]]?
     /// The channels of a recording that holds several, each saved as its own file. Empty or absent for other files.
     let programmes: [ProgrammeChoice]?
+    /// The picture shapes of a recording that changes shape, with where each is shown. Empty or absent otherwise.
+    let pictureShapes: [ShapeChoice]?
 
     func copiesWhole(_ format: String) -> Bool {
         (appleCopy?.contains(format) ?? false) || (plainFormats?.contains(format) ?? false)
@@ -2143,6 +2170,30 @@ final class Workflow: ObservableObject {
         return answer == (canSwitch ? 1 : 0)
     }
 
+    /// Ask, for each recording that changes picture shape going into an MKV, which shape to declare, when the
+    /// setting says to ask and the file has no choice of its own. Nil means the user cancelled.
+    private func askPictureShapes(_ files: [URL]) -> [URL: String]? {
+        var answers: [URL: String] = [:]
+        for source in files {
+            guard let info = inspections[source], let shapes = info.pictureShapes, shapes.count > 1 else { continue }
+            let selected = overrides[source] ?? options
+            guard ["MKV", "WEBM"].contains(selected.format),
+                  selected.pictureShape == nil, PictureShapeChoice.setting() == "ask" else { continue }
+            let alert = NSAlert()
+            alert.messageText = "\(source.lastPathComponent) changes picture shape"
+            alert.informativeText = "MKV can state only one shape for the whole file. Which one should it state? "
+                + "The other part is kept, and a player will show it in the stated shape. MP4 and MOV keep every shape."
+            let menu = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
+            for shape in shapes { menu.addItem(withTitle: "\(shape.name), shown at \(shape.times)") }
+            alert.accessoryView = menu
+            alert.addButton(withTitle: "Use This Shape")
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+            answers[source] = "choose:\(menu.indexOfSelectedItem + 1)"
+        }
+        return answers
+    }
+
     /// The channels to save, or nil for all of them. A choice that names every channel is the same as no choice.
     private static func chosenProgrammes(_ options: QueueOptions, _ info: QueueInspection) -> [Int]? {
         let available = Set((info.programmes ?? []).map(\.number))
@@ -2160,6 +2211,7 @@ final class Workflow: ObservableObject {
             guard outputFolder != nil else { return [] }
         }
         guard approveDetailLoss(ready) else { return [] }
+        guard let shapeChoices = askPictureShapes(ready) else { return [] }
         let jobs: [QueuedRemux] = ready.compactMap { source in
             guard let info = inspections[source] else { return nil }
             var selected = overrides[source] ?? options
@@ -2231,7 +2283,10 @@ final class Workflow: ObservableObject {
                                hdr_streams: hdr, auro_detected: auroDetected(source).sorted(),
                                auro_unchecked: auroNotChecked(source).sorted(),
                                auro_unexamined: auroUnchecked.contains(source),
-                               programmes: Self.chosenProgrammes(selected, info))
+                               programmes: Self.chosenProgrammes(selected, info),
+                               pictureShape: shapeChoices[source] ?? PictureShapeChoice.forWorker(
+                                   selected.pictureShape ?? PictureShapeChoice.setting(),
+                                   shapes: info.pictureShapes?.count ?? 0))
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 return nil
             }
@@ -3526,6 +3581,23 @@ private struct QueueFileEditor: View {
                                     }))
                                     // The last channel stays ticked, as a job with none would save nothing.
                                     .disabled((options.programmes ?? Set(channels.map(\.number))) == [channel.number])
+                            }
+                        }
+                    }
+                    if let shapes = inspection.pictureShapes, shapes.count > 1 {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Picture shape").font(.headline)
+                            Text("This recording changes shape. MP4 and MOV keep every shape. For MKV, choose the shape the file states.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Picker("MKV states", selection: Binding(
+                                get: { options.pictureShape ?? "setting" },
+                                set: { options.pictureShape = $0 == "setting" ? nil : $0 })) {
+                                Text("Follow the setting (\(PictureShapeChoice.title(PictureShapeChoice.setting())))").tag("setting")
+                                Text("Longest-running part").tag("longest")
+                                Text("First part").tag("first")
+                                ForEach(shapes) { shape in
+                                    Text("\(shape.name), shown at \(shape.times)").tag("choose:\(shape.number)")
+                                }
                             }
                         }
                     }

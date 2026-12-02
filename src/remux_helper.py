@@ -7912,7 +7912,34 @@ def plain_inspection(movie, path):
             'as MKV first and then remux that file.',
             'tracks': [f'{stream["index"] + 1}. {stream["codec_type"]} · {stream.get("codec_name", "unknown")}'
                        for stream in movie['streams']], 'videoHdr': [],
-            'programmes': inspection_programmes(movie, path)}
+            'programmes': inspection_programmes(movie, path), 'pictureShapes': inspection_shapes(movie, path)}
+
+
+# Recordings larger than this are not scanned for picture shape changes when they are added to the list, because that
+# reads the whole file. Saving them still keeps every shape (P33).
+SHAPE_SCAN_LIMIT = 4_000_000_000
+
+
+# The picture shapes a transport or program stream goes through, for the choice offered in the options sheet (P33).
+# Empty when there is one shape, the file is too large to scan now, or the shapes cannot be read.
+def inspection_shapes(movie, path):
+    try:
+        if not (plain_copy.is_transport_stream(movie) or plain_copy.is_program_stream(movie)):
+            return []
+        if Path(path).stat().st_size > SHAPE_SCAN_LIMIT:
+            return []
+        video = next((s for s in plain_copy.media_tracks(movie) if s['codec_type'] == 'video'), None)
+        if video is None:
+            return []
+        end = Fraction(movie['format'].get('start_time') or 0) + Fraction(movie['format'].get('duration') or 0)
+        shapes = picture_shapes.distinct(picture_shapes.runs_of(tool('ffprobe'), path, video['index'], end))
+        if len(shapes) < 2 or any(shape['shape'][2] is None for shape in shapes):
+            return []
+        return [{'number': number, 'name': picture_shapes.name_shape(shape['shape']),
+                 'times': picture_shapes.times(shape['runs'], shape['shape']), 'seconds': float(shape['seconds'])}
+                for number, shape in enumerate(shapes, 1)]
+    except (RuntimeError, ValueError, KeyError, OSError):
+        return []
 
 
 # The channels of a transport stream that holds several, for the chooser (P31). Empty for any other file.
