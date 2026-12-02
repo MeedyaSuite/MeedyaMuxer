@@ -7,10 +7,16 @@ next. Last refreshed 3 December 2026 (after the R9 re-check fixes).
 - **Branch:** `feature/audio-formats`, worktree `../MacRemuxHelper-apac`,
   pushed; HEAD is the newest commit of `git log`. `main` is at `5327eff` and
   has the APAC fault; PR #61 (that refusal only) awaits the owner.
-- **Release candidate:** v0.20.0 build 65 from `9500beb`, in the main
-  checkout's `build/release/`: signed, not notarised, not through the final
-  review, not published, no tag. It lacks all later work. Build 66 comes
-  after the final review (run plan section 7, D-095, D-098).
+- **Release candidate:** v0.20.0 build 66 from `669f169` (built 2 December 2026,
+  on top of `477dbab`), in the main checkout's `build/release/`: signed with the
+  hardened runtime, notarised (Apple accepted it, submission
+  `ec68466f-6c30-4fb0-aafd-1f1df339d55c`) and stapled; not through the final
+  review, not published, no tag. ZIP SHA-256
+  `212fb14f4ebd05aeab1d5607e0d8310f0b542800f17bd3ad61be12dd64c9dcfd`.
+  Fresh-unpack checks passed (codesign, spctl, stapler, no FDK, MKVToolNix 103.0
+  with an empty environment, `--setup-tools`, two-clip join); bundled Qt Core
+  is 6.11.1 (#199). Build 65 is in `build/release/previous-0.20.0-65/`.
+  Later work needs a new build (run plan section 7, D-095, D-098).
 - **Reviewed:** everything up to `34e298b`, R13, R14, R17.
 - **Built, not yet reviewed:** P10 to P38, B1 to B8, R18 and R19-A fixes,
   P1-A, P2-A, P1-C, P2-B (loss notice and companions, #217 to #219, design in
