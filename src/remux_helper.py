@@ -9098,7 +9098,10 @@ def predicted_inventory_loss(path, errors, for_join=False):
                 if stream['codec_type'] != 'video' or wrapper in inventory.UNKNOWN:
                     continue
                 own = video_own_chroma(path, stream)
-                if own is None and wrapper == 'left' or own == wrapper or chroma_written_back(stream.get('codec_name'), own):
+                # A video that states nothing reads back as "left", which is the wrapper's own value only when the video
+                # was really read (HEVC and H.264, own is a word). Any other codec, or a failed read, gives no
+                # exemption: MP4 then says "unspecified" (#220 S3).
+                if own == wrapper or chroma_written_back(stream.get('codec_name'), own):
                     continue
                 found.append(f'video track {stream["index"] + 1}: chroma location')
         found += timecode_losses(movie, extension)
