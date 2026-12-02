@@ -232,3 +232,32 @@ class FlacContinuityTests(unittest.TestCase):
                   'asetpts=if(gte(N\\,100000)\\,PTS+4800\\,PTS)', '-c:a', 'flac', gap)
         with self.assertRaises(ValueError):
             worker.verify_contiguous_audio(gap, self.audio_stream(gap))
+
+
+X265_HDR = ('open-gop=1:keyint=24:min-keyint=24:bframes=4:hdr10=1:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:'
+            'colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):'
+            'max-cll=1000,400:log-level=error')
+
+
+@unittest.skipUnless(media.FFMPEG and media.has_encoder('libx265'), 'needs FFmpeg with x265')
+class UnstatedColourTests(unittest.TestCase):
+    def test_an_mkv_that_does_not_state_its_colour_saves_as_mp4(self):
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base)
+        source, output = base / 'hdr.mkv', base / 'hdr.mp4'
+        media.run(media.FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=25:duration=2',
+                  '-c:v', 'libx265', '-pix_fmt', 'yuv420p10le', '-x265-params', X265_HDR, '-color_primaries', 'bt2020',
+                  '-color_trc', 'smpte2084', '-colorspace', 'bt2020nc', source)
+        media.run(media.FFMPEG, '-v', 'error', '-y', '-i', source, '-c', 'copy', output)
+        before, after = worker.probe(source), worker.probe(output)
+        self.assertIn(before['streams'][0].get('color_transfer'), (None, 'unknown'))
+        self.assertEqual(after['streams'][0].get('color_transfer'), 'smpte2084')
+        # Only the colour fields are under test, so the unrelated flags and tags of this plain copy are made equal.
+        after['streams'][0]['disposition'] = before['streams'][0]['disposition']
+        after['streams'][0]['tags'] = before['streams'][0].get('tags', {})
+        worker.verify_metadata(before, after)
+        # A value that is not the video's own still fails.
+        changed = json.loads(json.dumps(after))
+        changed['streams'][0]['color_transfer'] = 'bt709'
+        with self.assertRaisesRegex(RuntimeError, 'color transfer'):
+            worker.verify_metadata(before, changed)

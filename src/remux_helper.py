@@ -464,6 +464,20 @@ def comparable_disposition(source, output, after_format):
     return old, new
 
 
+# The colour value a video states inside itself, read from its first decoded picture, or None when it cannot be read.
+def video_own_colour(movie, stream, field):
+    path = movie.get('format', {}).get('filename')
+    if not path or not Path(path).is_file() or stream.get('codec_type') != 'video':
+        return None
+    try:
+        output = run_with_timeout(
+            tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']), '-read_intervals', '%+#1',
+            '-show_frames', '-show_entries', f'frame={field}', '-of', 'json', str(path), timeout=120)
+        return (json.loads(output).get('frames') or [{}])[0].get(field)
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
 # Compare expected and written tracks before publication, including playback-affecting fields.
 def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_both=False, shape_tracks=()):
     old, new = before['streams'], after['streams']
@@ -512,6 +526,14 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
             # range (pc) turning unspecified is still a change.
             if (field == 'color_range' and expected_value == 'tv' and found_value in (None, 'unknown', 'unspecified')
                     and 'mov' in after['format'].get('format_name', '').split(',')):
+                continue
+            # A container that states no colour (FFmpeg's libx265 MKV states only the matrix) leaves the value to the video
+            # itself, and an MP4 or MOV reads it from there. When the video's own value is the one now stated, nothing
+            # changed (R9). A different value still fails.
+            if (field in ('color_transfer', 'color_primaries', 'color_space')
+                    and expected_value in (None, 'unknown', 'unspecified')
+                    and found_value not in (None, 'unknown', 'unspecified')
+                    and video_own_colour(before, source, field) == found_value):
                 continue
             if field == 'disposition':
                 expected_value, found_value = comparable_disposition(source, output, after['format'])
