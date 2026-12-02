@@ -33,6 +33,29 @@ def data_hashes(path, selector):
     return [line.split(',')[1] for line in text.splitlines() if line]
 
 
+def decoded_shapes(tool, path):
+    """The runs of decoded pictures that Apple's reader gives, as the pixel shape each carries (tools/shapecheck.swift)."""
+    text = subprocess.run([str(tool), str(path)], capture_output=True, text=True).stdout
+    block = text.split('decoded:', 1)[1]
+    return [line.split('samples:', 1)[1].strip() for line in block.splitlines() if 'samples:' in line]
+
+
+class NoRecompressedHevcStartTests(unittest.TestCase):
+    def test_a_recompressed_hevc_start_gives_way_in_a_shape_join(self):  # R18 S2
+        movie = {'streams': [{'codec_type': 'video', 'codec_name': 'hevc', 'disposition': {}}]}
+        other = {'streams': [{'codec_type': 'video', 'codec_name': 'h264', 'disposition': {}}]}
+        methods = ['recompress', 'recompress', 'copy']
+        choices = [{'method': 'recompress', 'alternative': {'method': 'lead-in'}},
+                   {'method': 'recompress', 'alternative': None}, {'method': 'copy'}]
+        said = worker.no_recompressed_hevc_start_across_shapes(
+            [Path('a.mov'), Path('b.mov'), Path('c.mov')], [movie, other, movie], methods, choices)
+        self.assertEqual(methods, ['lead-in', 'recompress', 'copy'])
+        self.assertEqual(choices[0], {'method': 'lead-in'})
+        self.assertEqual(len(said), 1)
+        self.assertIn('Clip 1 (a.mov)', said[0])
+        self.assertIn('hidden lead-in', said[0])
+
+
 @unittest.skipUnless(READY, 'FFmpeg with x264, x265 and Apple AAC, MKVToolNix and swiftc are needed')
 class ShapeSoundTests(unittest.TestCase):
     # The sound-position checks of the ordinary join (tests/test_joining.py, SoundPositionTests), run on clips of
@@ -47,6 +70,12 @@ class ShapeSoundTests(unittest.TestCase):
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
         cls.made = {}
+        cls.tool = cls.folder / 'shapecheck'
+        built = subprocess.run([apple_check.SWIFTC, '-O', '-module-cache-path', str(cls.folder / 'cache'),
+                                str(Path(__file__).resolve().parents[1] / 'tools' / 'shapecheck.swift'), '-o',
+                                str(cls.tool)], capture_output=True, text=True)
+        if built.returncode:
+            cls.tool = None
 
     def clips(self, kind, codec):
         if (kind, codec) not in self.made:
@@ -85,6 +114,12 @@ class ShapeSoundTests(unittest.TestCase):
                     self.assertEqual(described[-1], 1)
                     self.assertEqual(len([1 for a, b in zip(described, described[1:]) if a != b]), 2)
                     self.assertEqual(len(sizes), len(described))
+                    if self.tool:
+                        # Apple's reader decodes each section in its own shape: 4:3, 16:9, 4:3 (R18 S2).
+                        runs = decoded_shapes(self.tool, output)
+                        self.assertEqual(len(runs), 3, runs)
+                        self.assertEqual(runs[0], runs[2])
+                        self.assertNotEqual(runs[0], runs[1])
 
     def test_whole_clips_keep_every_video_and_sound_packet(self):
         clips = self.clips(media.H264, 'aac')
@@ -162,6 +197,22 @@ class ShapeJoinOtherTests(unittest.TestCase):
                 text, failed = self.job(function, clips, 'setup.mp4')
                 self.assertIn('different encoder settings', failed or '')
         self.assertFalse((self.folder / 'setup.mp4').exists())
+
+    def test_a_shape_stated_only_by_the_file_wrapper_is_refused_early(self):
+        # R18 minor 1: copying with -aspect changes only the wrapper, so there is no picture of the new shape to lift.
+        wrapped = self.folder / 'wrapped.mp4'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', self.mp4[0], '-c', 'copy', '-aspect', '16:9', wrapped)
+        for function in (worker.run_join_job, worker.run_join_check):
+            with self.subTest(function=function.__name__):
+                text, failed = self.job(function, [self.mp4[0], wrapped], 'wrapped-out.mp4')
+                self.assertIn('only in its file wrapper', failed or '')
+        self.assertFalse((self.folder / 'wrapped-out.mp4').exists())
+
+    def test_an_output_named_shapes_joins(self):
+        # R18 minor 2: the work file of the shape step no longer takes the name an output may have.
+        text, failed = self.job(worker.run_join_job, self.mp4, 'shapes.mp4')
+        self.assertIsNone(failed, text)
+        self.assertTrue((self.folder / 'shapes.mp4').exists())
 
     def test_a_file_that_does_not_decode_cleanly_stops_the_join(self):
         broken = self.folder / 'broken.mp4'

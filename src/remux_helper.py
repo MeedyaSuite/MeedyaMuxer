@@ -2598,6 +2598,27 @@ def refuse_unequal_setup_in_a_shape(lists):
                                  'Nothing was joined. Join clips of one shape first, or re-encode one of them.')
 
 
+# A join across picture shapes lifts each shape from the video itself. A clip whose shape is stated only by its file
+# wrapper (an aspect set while copying) has no such picture, so it is refused early with the reason (R18).
+def refuse_container_only_shapes(sources, movies):
+    for source, movie in zip(sources, movies):
+        video = next((track for track in movie['streams'] if is_motion_video(track)), None)
+        form = picture_shapes.CODECS.get(video.get('codec_name')) if video else None
+        if not form:
+            continue
+        result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source), '-map', f'0:{video["index"]}',
+                                 '-c', 'copy', '-frames:v', '1', '-f', form[0], '-'), capture_output=True)
+        if result.returncode or not result.stdout:
+            continue
+        probed = subprocess.run((tool('ffprobe'), '-v', 'error', '-f', form[0], '-show_entries', 'stream=sample_aspect_ratio',
+                                 '-of', 'csv=p=0', '-'), input=result.stdout, capture_output=True)
+        inside = picture_shapes.ratio(probed.stdout.decode(errors='replace').strip().split(',')[0]) or Fraction(1)
+        stated = picture_shapes.ratio(video.get('sample_aspect_ratio')) or Fraction(1)
+        if inside != stated:
+            raise ValueError(f'{source.name} states its picture shape only in its file wrapper, not inside the video, '
+                             'so a join cannot give it a shape of its own. Nothing was joined.')
+
+
 # The number of packets of each track of a file, in track order.
 def packet_counts(path):
     data = json.loads(run(tool('ffprobe'), '-v', 'error', '-count_packets', '-show_entries',
@@ -13784,6 +13805,7 @@ def run_join_check(job):
         check_join_hdr(sources, movies)
         if shape_only_differences(movies):
             refuse_shape_join_for(Path(job.get('destination') or 'x.mkv').suffix.lower())
+            refuse_container_only_shapes(sources, movies)
             set_shape_join(True)
         # Said now for a clip that is used from its start; one with a later start is checked by the join itself.
         for position, (source, movie, (start, _)) in enumerate(zip(sources, movies, trims)):
@@ -13917,6 +13939,23 @@ def give_way(methods, choices, number):
     else:
         methods[number] = exact_starts.KEYFRAME
     return methods[number]
+
+
+# In a join across picture shapes, an HEVC section that would start on re-compressed pictures starts another way: the
+# re-compressed keyframe holds two sets of setup data, and Apple's reader then showed the untouched clip after it in
+# the wrong shape (R18 S2, #191). Until that is measured otherwise it takes its hidden lead-in, or its keyframe.
+def no_recompressed_hevc_start_across_shapes(sources, movies, methods, choices):
+    said = []
+    for number, (source, movie) in enumerate(zip(sources, movies)):
+        if methods[number] != exact_starts.RECOMPRESS:
+            continue
+        if not any(track.get('codec_name') == 'hevc' and is_motion_video(track) for track in movie['streams']):
+            continue
+        now = give_way(methods, choices, number)
+        said.append(f'Clip {number + 1} ({source.name}): a re-compressed start is not used when clips differ in picture '
+                    'shape, because a player can then show the next clip in the wrong shape. It starts '
+                    + ('with a hidden lead-in' if now == exact_starts.LEAD_IN else 'at its keyframe') + ' instead.')
+    return said
 
 
 # The ways of starting a section on exactly the chosen picture.
@@ -14220,6 +14259,7 @@ def run_join_job(job, nested=False):
             # The clips differ only in picture shape: MP4 and MOV keep each shape as its own description (D-087,
             # D-101), and the join is the ordinary one in every other way.
             refuse_shape_join_for(extension)
+            refuse_container_only_shapes(sources, movies)
             set_shape_join(True)
             progress(SHAPE_JOIN_INFORMATION)
         if extension in QUICKTIME_EXTENSIONS:
@@ -14270,6 +14310,9 @@ def run_join_job(job, nested=False):
                                          {number: start_preference(job, number, extension)
                                           for number in range(len(sources))})
             methods = [choice['method'] if choice else exact_starts.KEYFRAME for choice in choices]
+            if SHAPE_JOIN:
+                for line in no_recompressed_hevc_start_across_shapes(sources, original_movies, methods, choices):
+                    progress(line)
             if extension in QUICKTIME_EXTENSIONS and (len(sources) > 1 or exact_starts.LEAD_IN in methods
                                                       or exact_starts.RECOMPRESS in methods):
                 at('Checking each clip\'s sound for holes')

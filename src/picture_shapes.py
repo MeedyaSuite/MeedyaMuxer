@@ -324,7 +324,7 @@ def write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, strea
     movie[position] = (b'trak', library.encode_boxes(new_track))
     # Chunk offsets that point behind the movie index move with it, as in a join's edits.
     index = mp4_edits.new_index(movie, start + length, length)
-    target = Path(work, 'shapes' + extension)
+    target = Path(work, '.meedya-shape-work' + extension)
     with open(path, 'rb') as source, open(target, 'xb') as output:
         remaining = start
         while remaining:
