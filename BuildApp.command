@@ -18,9 +18,15 @@ if [[ -z "$sign_identity" ]]; then
     print 'No Developer ID certificate found. Signing ad hoc, so Keychain permission will not carry over.'
 fi
 sign=(/usr/bin/codesign --sign "$sign_identity")
-if [[ "$sign_identity" != - && "${1:-}" != --release ]]; then
-    # Local builds work offline. Release builds keep Apple's secure timestamp.
-    sign+=(--timestamp=none)
+if [[ "$sign_identity" != - ]]; then
+    # Every program and library in the app is signed with the hardened runtime, which Apple's notarisation needs (D-095).
+    sign+=(--options runtime)
+    if [[ "${1:-}" != --release ]]; then
+        # Local builds work offline. Release builds keep Apple's secure timestamp.
+        sign+=(--timestamp=none)
+    else
+        sign+=(--timestamp)
+    fi
 fi
 # Local builds can reuse a private FDK build. Release archives use external FFmpeg.
 release_build=false
@@ -258,6 +264,34 @@ fi
 # Sign the complete bundle after adding its helper executables and resources.
 "${sign[@]}" "$bundle"
 /usr/bin/codesign --verify --deep --strict "$bundle"
+if [[ "$sign_identity" != - ]]; then
+    # Every program and library, and the app itself, must carry the hardened runtime flag (D-095).
+    hardened=0
+    while IFS= read -r -d '' item; do
+        if /usr/bin/file -b "$item" | /usr/bin/grep -q 'Mach-O'; then
+            if ! /usr/bin/codesign -dv --verbose=4 "$item" 2>&1 | /usr/bin/grep -q '^CodeDirectory.*flags=.*(.*runtime'; then
+                print -u2 "${item#$bundle/} is not signed with the hardened runtime."
+                exit 1
+            fi
+            hardened=$((hardened + 1))
+        fi
+    done < <(/usr/bin/find "$bundle" -type f -print0)
+    if ! /usr/bin/codesign -dv --verbose=4 "$bundle" 2>&1 | /usr/bin/grep -q '^CodeDirectory.*flags=.*(.*runtime'; then
+        print -u2 "The app itself is not signed with the hardened runtime."
+        exit 1
+    fi
+    print "Hardened runtime confirmed on $hardened program(s) and library file(s), and on the app."
+fi
+# Notarise the signed release app and staple the ticket, when a notarytool profile is configured (D-095).
+notary_record="$scratch/notarisation.txt"
+if [[ "$release_build" == true ]]; then
+    if [[ "$sign_identity" == - ]]; then
+        print 'NOT NOTARISED: this build is signed ad hoc (no Developer ID certificate), which Apple cannot notarise.'
+        print 'MeedyaMuxer: NOT NOTARISED (signed ad hoc)' > "$notary_record"
+    else
+        "$repo/tools/notarize_release.zsh" --bundle "$bundle" --record "$notary_record"
+    fi
+fi
 # Use the signed-bundle publication helper after verification succeeds.
 cp "$sources/InstallApp.swift" "$scratch/main.swift"
 /usr/bin/xcrun swiftc -swift-version 5 -module-cache-path "$scratch/cache" \
@@ -267,6 +301,9 @@ if [[ "$release_build" == true ]]; then
     archive="${destination:h}/MeedyaMuxer-macOS-$(/usr/bin/uname -m).zip"
     /usr/bin/ditto -c -k --keepParent "$destination" "$scratch/release.zip"
     /bin/mv -f -- "$scratch/release.zip" "$archive"
+    # The result of the notarisation (or the fact that there was none) is kept beside the archive.
+    /bin/cp -f -- "$notary_record" "${archive:r}-notarisation.txt"
+    /usr/bin/head -n 3 "$notary_record"
     print -r -- "$archive"
 else
     print -r -- "$destination"

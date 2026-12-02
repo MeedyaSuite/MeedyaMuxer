@@ -851,3 +851,7 @@ Bundle B2. Sections are planned on a packet table read without hashes, only the 
 ## Opus pre-roll in cuts and joins (#187, D-094, 2 December 2026)
 
 Bundle B3. Opus sections of an MKV keep 80 ms of pre-roll, their start skip is set so the sound starts at the cut, later join points play the pre-roll while the earlier picture is held, and the Run Log gives the true late start of other sound. Opus in MP4 and MOV joins of two or more sections stays refused. Tested on generated clips with FFmpeg and MKVToolNix only. Not yet independently reviewed; not listened to in other players (#189).
+
+## Automatic notarisation (D-095, 2 December 2026)
+
+`./BuildApp.command --release` signs every program, library and the app with the hardened runtime and, when a notarytool keychain profile is stored on the build Mac, notarises the app, staples it, checks Gatekeeper and writes the record beside the ZIP; without the profile it prints NOT NOTARISED. The assistant never reads or holds the Apple password. Tested without credentials (stand-ins for Apple's tools, a hardened-runtime normal build run from a scratch folder). No real Apple submission was made.
