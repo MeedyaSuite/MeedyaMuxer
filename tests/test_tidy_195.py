@@ -260,5 +260,17 @@ class LongerSoundNoticeInTheJoinCheck(unittest.TestCase):
                 self.assertEqual(any('runs longer than the first' in n for n in notices), expected, (extension, notices))
 
 
+class StreamHdrSetsExitStatus(unittest.TestCase):
+    def test_a_read_that_stops_early_is_an_error_not_the_first_set(self):  # #208
+        import tempfile
+        with tempfile.TemporaryDirectory() as name:
+            stub = Path(name) / 'ffmpeg'
+            stub.write_text('#!/bin/sh\necho "broken pipe somewhere" >&2\nexit 1\n')
+            stub.chmod(0o755)
+            with patch.object(worker, 'tool', return_value=str(stub)):
+                with self.assertRaisesRegex(RuntimeError, '(?s)exited with status 1.*broken pipe somewhere'):
+                    worker.stream_hdr_sets(Path('x.mkv'), {'index': 0, 'codec_name': 'hevc'})
+
+
 if __name__ == '__main__':
     unittest.main()

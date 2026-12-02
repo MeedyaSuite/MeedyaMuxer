@@ -1694,7 +1694,11 @@ def stream_hdr_sets(path, stream):
             while piece := process.stdout.read(1 << 20):
                 pending = take(pending + piece, False)
             take(pending, True)
-            process.wait()
+            status = process.wait()
+        if status:
+            # A read that stopped early could have missed a later change, so what it found is not used (#208).
+            errors.seek(0)
+            raise command_failure(command[0], status, errors.read().decode(errors='replace'))
     return sets
 
 
