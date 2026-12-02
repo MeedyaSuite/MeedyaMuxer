@@ -193,7 +193,12 @@ class PartTests(unittest.TestCase):
                 (track('alac', bits_per_raw_sample='20'), False), (track('pcm_s24le', bits_per_sample=24), True),
                 (track('pcm_s16le', bits_per_sample=16), False), (track('pcm_f32le', bits_per_sample=32), False),
                 (track('truehd'), True), (track('dts', profile='DTS-HD MA', bits_per_raw_sample='24'), True),
-                (track('dts', profile='DTS'), False), (track('eac3'), False), (track('aac'), False)):
+                (track('dts', profile='DTS'), False), (track('eac3'), False), (track('aac'), False),
+                # #161: a profile that begins DTS-HD MA is lossless whatever follows, and disc PCM counts when 24-bit.
+                (track('dts', profile='DTS-HD MA + Auro-3D', bits_per_raw_sample='24'), True),
+                (track('dts', profile='DTS-HD MA + DTS:X IMAX', bits_per_raw_sample='24'), True),
+                (track('pcm_bluray', bits_per_raw_sample='24'), True), (track('pcm_bluray', bits_per_raw_sample='16'), False),
+                (track('pcm_dvd', bits_per_raw_sample='24'), True), (track('pcm_dvd', bits_per_raw_sample='16'), False)):
             with self.subTest(value):
                 self.assertIs(worker.may_carry_auro(value), expected)
 
@@ -270,6 +275,29 @@ class DecodedTrackTests(unittest.TestCase):
         self.assertEqual(detect.check_track(media.FFMPEG, damaged, 0, 10)[0], detect.NOT_CHECKED)
         self.assertEqual(self.check(self.make('late.mkv', self.plain, '-c:a', 'flac'),
                                     deadline=time.monotonic() - 1), (detect.NOT_CHECKED, 'the time limit was reached'))
+
+    def test_24_bit_blu_ray_pcm_in_an_m2ts_is_listed_protected_and_detected(self):
+        # #161: pcm_bluray is a lossless source of 24-bit sound that may hold blocks.
+        path = self.folder / 'disc.m2ts'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 's32le', '-ar', 48000, '-channel_layout', '5.1',
+                  '-i', self.carried, '-c:a', 'pcm_bluray', '-f', 'mpegts', '-mpegts_m2ts_mode', '1', path)
+        track = worker.probe(path)['streams'][0]
+        self.assertEqual(track['codec_name'], 'pcm_bluray')
+        self.assertTrue(worker.is_lossless_source(track))
+        self.assertTrue(worker.may_carry_auro(track), track)
+        self.assertEqual(worker.auro_candidate_format(track), 'PCM 24-bit')
+        self.assertEqual(self.check(path), (detect.DETECTED, None))
+
+    def test_a_file_that_will_not_list_in_time_ends_with_an_error(self):
+        # #210: a stand-in FFprobe that never finishes. The app shows "not checked" when the worker ends with an error.
+        slow = self.folder / 'slow-ffprobe'
+        slow.write_text('#!/bin/sh\nexec /bin/sleep 30\n')
+        slow.chmod(0o755)
+        started = time.monotonic()
+        with patch.object(worker, 'AURO_LIST_SECONDS', 1), patch.object(worker, 'tool', return_value=str(slow)):
+            with self.assertRaisesRegex(RuntimeError, 'could not be listed within 1 seconds'):
+                worker.auro_detection_list(self.folder / 'whatever.mkv')
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_the_app_can_ask_what_a_file_holds(self):
         path = self.make('asked.mkv', self.carried, '-c:a', 'flac')

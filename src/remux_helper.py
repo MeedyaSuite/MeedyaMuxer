@@ -249,10 +249,13 @@ def run_bytes(*args):
 
 
 # Read FFprobe JSON and restore QuickTime characteristics that it does not expose directly.
-def probe(path):
-    media = json.loads(run(tool('ffprobe'), '-v', 'error', '-show_streams',
-                           '-show_stream_groups', '-show_chapters', '-show_format',
-                           '-show_data_hash', 'sha256', '-of', 'json', str(path)))
+def probe(path, timeout=None):
+    command = (tool('ffprobe'), '-v', 'error', '-show_streams', '-show_stream_groups', '-show_chapters', '-show_format',
+               '-show_data_hash', 'sha256', '-of', 'json', str(path))
+    try:
+        media = json.loads(run(*command) if timeout is None else run_with_timeout(*command, timeout=timeout))
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f'The file could not be listed within {timeout} seconds.') from None
     if 'mp4' in media.get('format', {}).get('format_name', '').split(','):
         tags = library.mp4_characteristic_ids(
             path, prefixes=(b'public.', library.LEGACY_ORIGINAL_TRACK_TAG, library.TRACK_METADATA_TAG_PREFIX))
@@ -5137,8 +5140,10 @@ def is_lossless_source(stream):
         return False
     codec = stream.get('codec_name', '')
     if codec == 'dts':
-        return stream.get('profile') in {'DTS-HD MA', 'DTS-HD MA + DTS:X', 'DTS-HD MA + DTS:X IMAX'}
-    return (codec in {'truehd', 'mlp', 'alac', 'flac', 'ape', 'tta', 'tak', 'shorten', 'wmalossless'}
+        # Any profile that begins DTS-HD MA is lossless, including names added later such as "DTS-HD MA + Auro-3D" (#161).
+        return str(stream.get('profile') or '').startswith('DTS-HD MA')
+    return (codec in {'truehd', 'mlp', 'alac', 'flac', 'ape', 'tta', 'tak', 'shorten', 'wmalossless',
+                      'pcm_bluray', 'pcm_dvd'}
             or bool(re.fullmatch(r'pcm_[su](?:8|16|24|32)(?:le|be)?(?:_planar)?', codec)))
 
 
@@ -10696,8 +10701,13 @@ def detect_auro(label, path, movie, tracks, report=None):
 
 
 # What the app shows for each track that could carry Auro-3D.
+# The longest the file may take to list before the check gives up: a file on a drive that must download all of it
+# first would otherwise keep the app waiting without end (#210).
+AURO_LIST_SECONDS = 60
+
+
 def auro_detection_list(path):
-    movie = probe(path)
+    movie = probe(path, timeout=AURO_LIST_SECONDS)
     results = examine_auro_tracks(path, movie, [t for t in movie['streams'] if t.get('codec_type') == 'audio'])
     return [{'index': index, 'state': state} for index, (state, _) in results.items()]
 
