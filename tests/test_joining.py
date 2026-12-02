@@ -2147,6 +2147,10 @@ class LeadInTests(unittest.TestCase):
         self.assertEqual(apple_limit(APPLE_PICTURES), APPLE_LIMIT)
         self.assertGreater(apple_limit(APPLE_PICTURES + 400), APPLE_LIMIT + 90)
 
+    def test_apple_time_has_a_ceiling(self):
+        from lead_in_checks import apple_limit, APPLE_CEILING, APPLE_PICTURES
+        self.assertEqual(apple_limit(APPLE_PICTURES + 1_000_000), APPLE_CEILING)
+
     def test_apple_stalling_joins_again(self):
         stalled = self.folder / 'stalled-apple'
         stalled.write_text('#!/bin/sh\nexec /bin/sleep 30\n')

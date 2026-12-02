@@ -28,6 +28,8 @@ APPLE_PICTURES = exact_starts.APPLE_PICTURES
 APPLE_LIMIT = 60
 # A long re-compressed run takes Apple's decoder longer, so each of its pictures adds to the limit (#170 point 6).
 APPLE_PER_PICTURE = 0.25
+# The most Apple's decoder is ever given, however many pictures (#195, item 1). Past it the check counts as "could not finish".
+APPLE_CEILING = 600
 # How far a picture may be from its planned time.
 NEAR = 0.002
 
@@ -104,7 +106,7 @@ def apple_helper():
 
 def apple_limit(count):
     """Seconds Apple's decoder is given for count pictures."""
-    return APPLE_LIMIT + max(0, count - APPLE_PICTURES) * APPLE_PER_PICTURE
+    return min(APPLE_CEILING, APPLE_LIMIT + max(0, count - APPLE_PICTURES) * APPLE_PER_PICTURE)
 
 
 def apple_pictures(helper, path, start, count):
