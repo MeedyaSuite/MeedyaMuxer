@@ -124,11 +124,6 @@ if [[ -z "$mkv_core" || ! -f "$mkv_core" ]]; then
     print -u2 "MKVToolNix needs libs/libQt6Core in $mkv_stage."
     exit 1
 fi
-mkv_version=$("$mkv_stage/mkvmerge" --version | /usr/bin/awk '{ sub(/^v/, "", $2); print $2; exit }')
-if [[ "$mkv_version" != "$mkv_pin" ]]; then
-    print -u2 "MKVToolNix $mkv_version was found but $mkv_pin is pinned (third_party/mkvtoolnix/VERSION). Update the pin, SHA256SUMS and NOTICE.txt together."
-    exit 1
-fi
 # The programs must be the ones the project signed, and must match the pinned checksums, before they are re-signed.
 for mkv_file in mkvmerge mkvpropedit mkvextract; do
     /usr/bin/codesign --verify --strict "$mkv_stage/$mkv_file"
@@ -139,6 +134,12 @@ mkv_sums=$(/usr/bin/awk '{ print $1 "  " $2 }' "$mkv_notes/SHA256SUMS")
 mkv_seen=$( ( cd "$mkv_stage" && /usr/bin/shasum -a 256 mkvmerge mkvpropedit mkvextract "libs/${mkv_core:t}" ) | /usr/bin/awk '{ print $1 "  " $2 }' )
 if [[ "$mkv_seen" != "$mkv_sums" ]]; then
     print -u2 "The MKVToolNix files do not match third_party/mkvtoolnix/SHA256SUMS. Use the official $mkv_pin download."
+    exit 1
+fi
+# Only now is a staged program run, after its signature and checksum were checked (#183).
+mkv_version=$("$mkv_stage/mkvmerge" --version | /usr/bin/awk '{ sub(/^v/, "", $2); print $2; exit }')
+if [[ "$mkv_version" != "$mkv_pin" ]]; then
+    print -u2 "MKVToolNix $mkv_version was found but $mkv_pin is pinned (third_party/mkvtoolnix/VERSION). Update the pin, SHA256SUMS and NOTICE.txt together."
     exit 1
 fi
 # Only macOS libraries and the Qt Core library that is copied beside the programs may be used.

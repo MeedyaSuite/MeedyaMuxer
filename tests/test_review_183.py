@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broadcast_fixtures as fixtures
+import plain_copy
 import remux_helper as worker
 
 READY = bool(shutil.which('ffmpeg') and shutil.which('ffprobe') and shutil.which('mkvmerge'))
@@ -170,6 +171,11 @@ class ReviewTests(unittest.TestCase):
         self.assertIn('did not fit', str(caught.exception))
         self.assertNotIn('not laid out', str(caught.exception))
         self.assertTrue((self.folder / 's4-junk.mp4').exists())
+
+    def test_minor_the_side_speaker_note_does_not_say_six_channels_for_five(self):
+        note = plain_copy.LABEL_NOTE.format(number=1, layout='5.0(side)', usual=plain_copy.USUAL_LAYOUTS['5.0(side)'])
+        self.assertNotIn('six', note)
+        self.assertIn('five-channel', note)
 
 
 if __name__ == '__main__':

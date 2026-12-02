@@ -2327,7 +2327,8 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
                + (later if any(item.startswith('data track') for item in left_out) else ''))
     for track in tracks:
         if extension == '.mkv' and plain_copy.layout_label_changes(track):
-            report(plain_copy.LABEL_NOTE.format(number=track['index'] + 1, layout=track['channel_layout']))
+            report(plain_copy.LABEL_NOTE.format(number=track['index'] + 1, layout=track['channel_layout'],
+                                         usual=plain_copy.USUAL_LAYOUTS[track['channel_layout']]))
     with job_control.staging('.meedya-copy-', destination.parent) as stage:
         origin, working = source, before
         if source.suffix.lower() in plain_copy.RAW_VIDEO:
@@ -8833,7 +8834,8 @@ def run_native_job(job, batch=False):
             staged = Path(folder, f'{source.stem}.mkv')
             for track in plain_copy.media_tracks(movie):
                 if plain_copy.layout_label_changes(track):
-                    progress(plain_copy.LABEL_NOTE.format(number=track['index'] + 1, layout=track['channel_layout']))
+                    progress(plain_copy.LABEL_NOTE.format(number=track['index'] + 1, layout=track['channel_layout'],
+                                         usual=plain_copy.USUAL_LAYOUTS[track['channel_layout']]))
             # The data the copy cannot hold is kept from the original, and put in place once the result is saved.
             pgs_sidecar = keep_data_sidecar(source, destination, movie, job.get('dataSidecar', True), progress, folder)
             try:

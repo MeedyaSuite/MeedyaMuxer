@@ -223,8 +223,11 @@ def layout_would_be_lost(track):
 
 
 # Said when a copy goes through MKV, which does not record 5.1 with side speakers as such.
-LABEL_NOTE = ('Track {number}: its speakers are named {layout}. MKV records only six channels, which are read back as '
-              '5.1 with back speakers. The channels and their order are the same, only the name differs.')
+LABEL_NOTE = ('Track {number}: its speakers are named {layout}. MKV records only the number of channels, which are read '
+              'back as the usual layout for that number ({usual}). The channels and their order are the same, only the '
+              'name differs.')
+# The name each side-speaker layout is read back as.
+USUAL_LAYOUTS = {'5.0(side)': 'the usual five-channel layout', '5.1(side)': '5.1 with back speakers'}
 
 
 def layout_label_changes(track):
