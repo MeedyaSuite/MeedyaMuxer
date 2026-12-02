@@ -205,7 +205,9 @@ class ShapeJoinOtherTests(unittest.TestCase):
         for function in (worker.run_join_job, worker.run_join_check):
             with self.subTest(function=function.__name__):
                 text, failed = self.job(function, [self.mp4[0], wrapped], 'wrapped-out.mp4')
-                self.assertIn('only in its file wrapper', failed or '')
+                # The video states 16:15 itself and the wrapper says another shape: both are named (R19-A M3).
+                self.assertIn('Clip 2 (wrapped.mp4) states one picture shape in its file wrapper', failed or '')
+                self.assertIn('a different one inside the video (16:15)', failed or '')
         self.assertFalse((self.folder / 'wrapped-out.mp4').exists())
 
     def test_an_output_named_shapes_joins(self):
