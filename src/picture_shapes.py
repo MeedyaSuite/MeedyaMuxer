@@ -300,7 +300,9 @@ def write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, strea
     for number, run in enumerate(runs):
         if run['shape'] in made:
             continue
-        lifted = lift_entry(ffmpeg, ffprobe, source, source_stream, codec_name, extension, run, work)
+        # A join lifts each shape from the staged clip that has it (run['source'], run['stream']).
+        lifted = lift_entry(ffmpeg, ffprobe, run.get('source', source), run.get('stream', source_stream), codec_name,
+                            extension, run, work)
         new_entries.append(compose_entry(entries[0], lifted))
         made[run['shape']] = len(new_entries)
     switches = [(starts[number], made[run['shape']]) for number, run in enumerate(runs)]

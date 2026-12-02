@@ -2450,27 +2450,46 @@ def publish_data_sidecar(side):
     return f'\nData the file cannot hold is kept in {side[1]}'
 
 
-# Joining clips of different picture shapes into MP4 or MOV (E.1 step 14, P38, D-049, D-087). MP4 and MOV can hold each
-# shape as its own sample description; MKV can declare only one. When the clips have the same tracks and differ only in
-# the picture shape, each clip is put into a transport stream, the streams are put end to end with every packet kept
-# once, and the result goes through the ordinary copy, which writes one description for each shape and checks the
-# tracks. Only plain pictures and sound are carried: no trims, chapters, subtitles or other tracks, and no tags beyond
-# what the first clip's channel names give, because this route is a copy of the pictures and sound.
+# Joining clips of different picture shapes into MP4 or MOV (E.1 step 14, P38, B6, D-049, D-087, D-101). MP4 and MOV can
+# hold each shape as its own sample description; MKV can declare only one. When the clips have the same tracks and differ
+# only in the picture shape, they go through the ordinary join (trims, chapters, subtitles, other tracks and the sound
+# layout all work as for any join), and the joined file then gets one sample description for each section whose shape
+# differs from the one before (keep_section_shapes). The transport-stream route of P38 (D-089) is gone from joins; it
+# stays for television recordings that change shape inside one recording (copy_spliced_shapes).
 SHAPE_FIELDS = ('width', 'height', 'sample_aspect_ratio', 'display_aspect_ratio', 'extradata_hash')
+# What a join across picture shapes does not compare: the pixel and display shape and the setup data, which carries the
+# shape. Set while such a join is being made (see run_join_job).
+SHAPE_BLIND_FIELDS = ('sample_aspect_ratio', 'display_aspect_ratio', 'extradata_hash')
+SHAPE_JOIN = False
+
+
+def set_shape_join(on):
+    global SHAPE_JOIN
+    SHAPE_JOIN = on
+
+
+SHAPE_JOIN_INFORMATION = ('These clips differ in picture shape. MP4 and MOV keep each shape, so each clip is shown in '
+                          'its own shape.')
+
+
+# MKV can declare only one shape (D-089, which stands).
+def refuse_shape_join_for(extension):
+    if extension not in QUICKTIME_EXTENSIONS:
+        raise ValueError('MKV can declare only one picture shape, so these clips, which differ in picture shape, cannot be joined into it without showing one of them in the wrong shape. Choose MP4 or MOV, which keep each shape.')
+
+
+def refuse_unmeasured_shape_join(sources, movies):
+    return
 
 
 # Whether the clips differ only in picture shape (some video fields) and in nothing else a join compares. Returns
-# the names of the clips' differences, or None when they differ in anything else or not at all.
+# True when they do, or None when they differ in anything else or not at all.
 def shape_only_differences(movies):
     if len(movies) < 2:
         return None
-    lists = []
-    for movie in movies:
-        tracks = movie['streams']
-        if any(track['codec_type'] not in {'video', 'audio'} or track.get('disposition', {}).get('attached_pic')
-               for track in tracks) or movie.get('chapters'):
-            return None
-        lists.append([join_track_signature(track) for track in tracks])
+    # Other tracks, chapters and start and end times are carried by the ordinary join (B6, D-101); a track that is not
+    # the same in every clip is not a shape change and is refused as before.
+    lists = [[join_track_signature(track) for track in movie['streams']] for movie in movies]
     found = False
     for other in lists[1:]:
         if len(other) != len(lists[0]):
@@ -2495,52 +2514,6 @@ def shape_only_differences(movies):
                      for item in track.get('side_data_list', ())):
         return None
     return found or None
-
-
-# Join clips that differ only in picture shape into MP4 or MOV. Returns the result message.
-def join_across_shapes(sources, destination, report, trims):
-    if any(trim != (None, None) for trim in trims):
-        raise ValueError('These clips differ in picture shape (4:3 and 16:9, for example). Joining them across the '
-                         'change keeps the whole of each clip, so start and end times cannot be used with it yet. '
-                         'Nothing was joined.')
-    needed = 3 * sum(source.stat().st_size for source in sources)
-    if shutil.disk_usage(destination.parent).free < needed:
-        raise RuntimeError(f'Not enough free space beside the destination. About {needed // 1_000_000_000 + 1} GB is '
-                           'needed to join clips across a change of picture shape.')
-    report(f'These {len(sources)} clips differ in picture shape. {destination.suffix[1:].upper()} keeps each shape as '
-           'its own description, so each clip is shown in its own shape. The clips are put end to end with every '
-           'packet kept once, and checked.')
-    with job_control.staging('.meedya-shapes-', destination.parent) as folder:
-        parts = []
-        for number, source in enumerate(sources, 1):
-            report(f'Clip {number} of {len(sources)}…')
-            part = Path(folder, f'part{number:02d}.ts')
-            try:
-                run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source), '-map', '0', '-c', 'copy', '-f',
-                    'mpegts', str(part))
-            except RuntimeError as error:
-                raise RuntimeError(f'{source.name} could not be put in a transport stream to be joined across the '
-                                   f'change of picture shape: {error}') from None
-            check_shape_part(source, part)
-            parts.append(part)
-        return copy_spliced_shapes(sources[0], destination, report, parts, folder, None, join_name=True)
-
-
-# A clip put in a transport stream must come out with the same tracks: kind, codec and number of packets (#183 S1).
-# Sound that a transport stream cannot hold (PCM or ALAC in MOV, FLAC in MKV) would otherwise become an unknown data
-# track that the copy leaves out, while the job said it kept everything.
-def check_shape_part(source, part):
-    wanted = [(stream['codec_type'], stream.get('codec_name')) for stream in probe(source)['streams']]
-    found = [(stream['codec_type'], stream.get('codec_name')) for stream in probe(part)['streams']]
-    if wanted != found:
-        changed = next((f'track {number} ({old[1]} {old[0]})' for number, (old, new) in
-                        enumerate(zip(wanted, found), 1) if old != new), None) or 'a track'
-        raise RuntimeError(f'{source.name} cannot be put in a transport stream track for track, which joining across '
-                           f'a change of picture shape needs: {changed} would not be kept as it is. Nothing was '
-                           'joined. Join clips of the same picture shape instead.')
-    if packet_counts(source) != packet_counts(part):
-        raise RuntimeError(f'{source.name} did not keep every packet when it was put in a transport stream, so it '
-                           'cannot be joined across a change of picture shape. Nothing was joined.')
 
 
 # The number of packets of each track of a file, in track order.
@@ -3575,6 +3548,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             for stream in expected['streams']:
                 if stream.get('codec_name') == 'hevc':
                     command.extend((f'-bsf:{stream["index"]}', removal))
+                elif stream.get('codec_name') == 'h264':
+                    command.extend((f'-bsf:{stream["index"]}', H264_SETUP_REMOVAL))
         cover_pictures = []
         if extension in QUICKTIME_EXTENSIONS:
             # FFmpeg writes a time code track again for each video track that carries a TIMECODE tag.
@@ -3649,7 +3624,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             matroska_plan, left_out = matroska_track_plan(
                 before, planned, expected['streams'], origins,
                 changed=set(hdr_staged) | {stream['index'] for stream, _, _ in planned
-                                           if remove_added_setup and stream.get('codec_name') == 'hevc'},
+                                           if remove_added_setup and stream.get('codec_name') in {'hevc', 'h264'}},
                 excluded=excluded, colour_written=set(hdr_writes))
 
             def keep_matroska(output):
@@ -3847,6 +3822,15 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                         decoded_pcm_hash(partial, written['index'], pcm_codec,
                                          decoder='alac_at' if index in apple_inputs else None)):
                     raise ValueError(f'{codec.upper()} PCM differs from source track {original["index"] + 1}.')
+            elif remove_added_setup and original.get('codec_name') == 'h264':
+                # The same for H.264: both sides go through the filter, and the output holds none of the units.
+                if (packet_framehashes(source, original['index'], H264_SETUP_REMOVAL)
+                        != packet_framehashes(partial, written['index'], H264_SETUP_REMOVAL)):
+                    raise RuntimeError(f'Track {original["index"] + 1} packet payload changed.')
+                coverage = h264_setup_coverage(partial, written['index'])
+                if coverage['sps'] or coverage['pps']:
+                    raise RuntimeError(f'Track {original["index"] + 1} still carries the setup data added for '
+                                       'joining.')
             elif remove_added_setup and original.get('codec_name') == 'hevc':
                 # The filter also reframes packets, so both sides go through it. The count below then shows
                 # that the output itself carries none of the removed units.
@@ -9512,6 +9496,11 @@ def join_track_signature(track):
         signature['channel_layout'] = {1: 'mono', 2: 'stereo'}.get(signature['channels'])
     if track.get('join_setup_hash'):
         signature['extradata_hash'] = track['join_setup_hash']
+    # In a join across picture shapes (B6, D-101) the clips' video differs in the shape it is shown in, which each
+    # section keeps in its own sample description. The stored size is still compared, so a size change stays refused.
+    if SHAPE_JOIN and signature['codec_type'] == 'video':
+        for field in SHAPE_BLIND_FIELDS:
+            signature[field] = None
     # One file holds one orientation per track, so clips that are turned differently cannot share it.
     signature['orientation'] = video_orientation(track) if signature['codec_type'] == 'video' else None
     # A Dolby Vision picture and a plain one with the same setup data are not the same kind of track (P19, #72).
@@ -11957,6 +11946,9 @@ HEVC_SEI_UNIT = 39
 HEVC_SETUP_REMOVAL = 'filter_units=remove_types=' + '|'.join(map(str, HEVC_SETUP_UNITS))
 # Also takes out the SEI messages that hevc_mp4toannexb copies from the setup data into each keyframe.
 HEVC_SETUP_AND_SEI_REMOVAL = f'{HEVC_SETUP_REMOVAL}|{HEVC_SEI_UNIT}'
+# H.264 setup data is the sequence and picture parameter sets (unit types 7 and 8).
+H264_SETUP_UNITS = (7, 8)
+H264_SETUP_REMOVAL = 'filter_units=remove_types=' + '|'.join(map(str, H264_SETUP_UNITS))
 ORIGINAL_CLIP_TYPES = {'.mp4', '.mov', '.m4v'}
 
 
@@ -11996,6 +11988,38 @@ def setup_is_complete(coverage):
     return coverage['keyframes'] == coverage['vps'] == coverage['sps'] == coverage['pps']
 
 
+# The same for H.264 (sequence and picture parameter sets), which a join across picture shapes needs inside each
+# keyframe, so that every clip's own setup data survives the append (D-101).
+def h264_setup_coverage(path, video_index):
+    count = lambda filters: len(keyframe_hashes(path, video_index, filters))
+    return {'keyframes': count(''), **{name: count(f'filter_units=pass_types={kind}')
+                                       for name, kind in zip(('sps', 'pps'), H264_SETUP_UNITS)}}
+
+
+def h264_setup_is_complete(coverage):
+    return coverage['keyframes'] == coverage['sps'] == coverage['pps']
+
+
+# The units listed in H.264 setup data (avcC), as (type, bytes) in the order stored.
+def avcc_units(data):
+    if len(data) < 7 or data[0] != 1:
+        return []
+    units, position = [], 5
+    try:
+        for mask, kind in ((0x1f, 7), (0xff, 8)):
+            count = data[position] & mask
+            position += 1
+            for _ in range(count):
+                size = int.from_bytes(data[position:position + 2], 'big')
+                if position + 2 + size > len(data):
+                    raise ValueError
+                units.append((kind, bytes(data[position + 2:position + 2 + size])))
+                position += 2 + size
+    except (IndexError, ValueError):
+        raise ValueError('The video setup data could not be read.') from None
+    return units
+
+
 # The units listed in HEVC setup data (hvcC), as (type, bytes) in the order stored.
 def hvcc_units(data):
     if len(data) < 23 or data[0] != 1:
@@ -12029,7 +12053,7 @@ def keyframe_sei(path, video_index):
 
 
 # Confirm that a copy differs from its source only by setup data added to video keyframes.
-def verify_inband_setup(before, after, video_index):
+def verify_inband_setup(before, after, video_index, codec='hevc'):
     # The copy is Matroska, which keeps times to the millisecond.
     tolerance = Fraction(1, 1000)
     old, new = read_clip_packets(before), read_clip_packets(after)
@@ -12048,6 +12072,9 @@ def verify_inband_setup(before, after, video_index):
             if not (source_index == video_index and first['key']) and first['hash'] != second['hash']:
                 raise ValueError(f'Adding setup data changed packet content in track {source_index + 1}.')
     written_video = sorted(new)[video]
+    if codec == 'h264':
+        verify_h264_inband_setup(before, after, video_index, written_video, new)
+        return
     stored = hvcc_units(video_extradata(before, video_index))
     sei = Counter(unit for kind, unit in stored if kind == HEVC_SEI_UNIT)
     removed = '|'.join(map(str, (*HEVC_SETUP_UNITS, *((HEVC_SEI_UNIT,) if sei else ()))))
@@ -12072,17 +12099,35 @@ def verify_inband_setup(before, after, video_index):
         raise ValueError('Setup data that the source does not hold was added to a keyframe.')
 
 
+# The H.264 end of verify_inband_setup: the pictures are the same once setup units are taken out, every keyframe now has
+# its setup data, and the only setup units added are the ones the source's own setup data (or its keyframes) holds.
+def verify_h264_inband_setup(before, after, video_index, written_video, new):
+    if keyframe_hashes(before, video_index, H264_SETUP_REMOVAL) != keyframe_hashes(after, written_video,
+                                                                                   H264_SETUP_REMOVAL):
+        raise ValueError('Adding setup data changed a keyframe picture.')
+    coverage = h264_setup_coverage(after, written_video)
+    if not h264_setup_is_complete(coverage) or coverage['keyframes'] != sum(p['key'] for p in new[written_video]):
+        raise ValueError('Some keyframes still lack their setup data.')
+    passed = 'filter_units=pass_types=' + '|'.join(map(str, H264_SETUP_UNITS))
+    allowed = set(keyframe_hashes(before, video_index, passed))
+    packet = b''.join(b'\0\0\0\x01' + unit for kind, unit in avcc_units(video_extradata(before, video_index)))
+    allowed.add(hashlib.sha256(packet).hexdigest())
+    if not set(keyframe_hashes(after, written_video, passed)) <= allowed:
+        raise ValueError('Setup data that the source does not hold was added to a keyframe.')
+
+
 # Copy a part into MKV with its setup data inside every keyframe, and prove that nothing else changed.
 def add_inband_setup(before, folder, video_index):
     movie = probe(before)
     videos = [track['index'] for track in movie['streams'] if track['codec_type'] == 'video']
+    codec = next(track['codec_name'] for track in movie['streams'] if track['index'] == video_index)
     folder.mkdir()
     after = folder / f'{before.stem}.mkv'
     # The part's own times are kept. Otherwise FFmpeg moves it so that sound kept before a cut starts at zero.
     run(tool('ffmpeg'), '-nostdin', '-v', 'error', '-n', '-copyts', '-i', str(before), '-map', '0', '-c', 'copy',
-        f'-bsf:v:{videos.index(video_index)}', 'hevc_mp4toannexb', *stale_statistic_options(movie['streams']),
+        f'-bsf:v:{videos.index(video_index)}', f'{codec}_mp4toannexb', *stale_statistic_options(movie['streams']),
         '-avoid_negative_ts', 'disabled', str(after))
-    verify_inband_setup(before, after, video_index)
+    verify_inband_setup(before, after, video_index, codec)
     return after
 
 
@@ -12094,10 +12139,18 @@ def stage_for_append(sources, staged, movies, scratch):
     for number, (source, part, movie) in enumerate(zip(sources, staged, movies)):
         tracks = movie['streams']
         video = next(track for track in tracks if is_motion_video(track))
-        coverage = setup_coverage(part, video['index']) if video.get('codec_name') == 'hevc' else None
-        needs_setup = bool(coverage) and not setup_is_complete(coverage)
-        # Only setup data that no keyframe of the part carried may be taken out again after joining.
-        added_setup = needs_setup and not (coverage['vps'] or coverage['sps'] or coverage['pps'])
+        codec = video.get('codec_name')
+        # H.264 clips of different picture shapes keep each one's own setup data in the packets for the append, as
+        # HEVC always does, or MKVToolNix would write one clip's setup data over another's (D-101).
+        if codec == 'h264' and SHAPE_JOIN:
+            coverage = h264_setup_coverage(part, video['index'])
+            needs_setup = not h264_setup_is_complete(coverage)
+            added_setup = needs_setup and not (coverage['sps'] or coverage['pps'])
+        else:
+            coverage = setup_coverage(part, video['index']) if codec == 'hevc' else None
+            needs_setup = bool(coverage) and not setup_is_complete(coverage)
+            # Only setup data that no keyframe of the part carried may be taken out again after joining.
+            added_setup = needs_setup and not (coverage['vps'] or coverage['sps'] or coverage['pps'])
         original = part == source and part.suffix.lower() in ORIGINAL_CLIP_TYPES
         skips = []
         if original:
@@ -12108,13 +12161,13 @@ def stage_for_append(sources, staged, movies, scratch):
         if not needs_setup and not skips and not (texts and original):
             continue
         # Asked of the part's own packets, before any setup data is added to them.
-        own_sei = bool(added_setup and sei_packet_count(part, video['index']))
+        own_sei = bool(added_setup and codec == 'hevc' and sei_packet_count(part, video['index']))
         if original:
             folder = scratch / f'stage-{number}'
             folder.mkdir()
             output = folder / f'{source.stem}.mkv'
             mapping = [option for track in tracks for option in ('-map', f'0:{track["index"]}')]
-            filters = ['-bsf:v:0', 'hevc_mp4toannexb'] if needs_setup else []
+            filters = ['-bsf:v:0', f'{codec}_mp4toannexb'] if needs_setup else []
             flags = []
             for position, track in enumerate(tracks):
                 value = '+'.join(key for key, on in track.get('disposition', {}).items() if on)
@@ -12126,7 +12179,7 @@ def stage_for_append(sources, staged, movies, scratch):
                 *stale_statistic_options(tracks), str(output))
             positions = {track['index']: position for position, track in enumerate(tracks)}
             if needs_setup:
-                verify_inband_setup(part, output, video['index'])
+                verify_inband_setup(part, output, video['index'], codec)
                 after = read_clip_packets(output)
             else:
                 before = read_clip_packets(part)
@@ -12264,6 +12317,15 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
         opus_only = (status == 1 and warnings and any(
             track.get('codec_name') == 'opus' for movie in movies for track in movie['streams'])
             and all("codec's private data does not match" in line for line in warnings))
+        # Clips of different picture shapes carry different setup data. Each clip's own is inside its packets, so that
+        # warning, for a video track and nothing else, is not a failure (D-101).
+        if status == 1 and warnings and SHAPE_JOIN and not opus_only:
+            video_ids = {track['id'] for source in sources
+                         for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks'] if track['type'] == 'video'}
+            opus_only = all("codec's private data does not match" in line
+                            and int(re.search(r'track number (\d+) from the file', line)[1]) in video_ids
+                            for line in warnings if re.search(r'track number (\d+) from the file', line)) and all(
+                re.search(r'track number (\d+) from the file', line) for line in warnings)
         if status and not opus_only:
             raise RuntimeError(f'MKVToolNix reported warnings or errors (exit {status}).')
         return
@@ -13579,17 +13641,9 @@ def run_join_check(job):
         movies = read_join_inputs(sources)
         refuse_sound_mp4_cannot_hold(sources, movies, Path(job.get('destination') or 'x.mkv').suffix.lower(), job)
         if shape_only_differences(movies):
-            if Path(job.get('destination') or 'x.mkv').suffix.lower() not in QUICKTIME_EXTENSIONS:
-                raise ValueError('MKV can declare only one picture shape, so these clips, which differ in picture shape, cannot be joined into it without showing one of them in the wrong shape. Choose MP4 or MOV, which keep each shape.')
-            if any(trim != (None, None) for trim in trims):
-                raise ValueError('These clips differ in picture shape, and joining across the change keeps the whole '
-                                 'of each clip, so start and end times cannot be used with it yet.')
-            print('MEEDYA_JOIN_CHECK=' + json.dumps({
-                'ready': True, 'differences': [], 'options': [],
-                'notices': join_detail_losses(job, sources, across_shapes=True)[0], 'starts': [],
-                'information': ['These clips differ in picture shape. MP4 and MOV keep each shape, so each clip is '
-                                'shown in its own shape.']}), flush=True)
-            return
+            refuse_shape_join_for(Path(job.get('destination') or 'x.mkv').suffix.lower())
+            refuse_unmeasured_shape_join(sources, movies)
+            set_shape_join(True)
         # Said now for a clip that is used from its start; one with a later start is checked by the join itself.
         for position, (source, movie, (start, _)) in enumerate(zip(sources, movies, trims)):
             if start is None:
@@ -13632,12 +13686,15 @@ def run_join_check(job):
             if seen:
                 result.update(seen)
         result['notices'] = notices
+        if SHAPE_JOIN and result.get('ready'):
+            result['information'] = [*result.get('information', []), SHAPE_JOIN_INFORMATION]
         result['starts'] = starts
         print('MEEDYA_JOIN_CHECK=' + json.dumps(result), flush=True)
     except Exception as error:
         report_failure('Checking join inputs', error)
         raise SystemExit(1)
     finally:
+        set_shape_join(False)
         television.close()
         close_run_log(handler)
 
@@ -13917,6 +13974,31 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             'sound_led': sound_led}
 
 
+# Give the video of a joined MP4 or MOV one sample description for each section whose picture shape differs from the
+# section before it, switching at that section's first video sample (D-087, D-101). Each description is lifted from the
+# section's own staged clip. The video samples are not touched; the written file is read back and compared before it
+# replaces the joined one.
+def keep_section_shapes(output, parts, movies, work, extension):
+    ffprobe = tool('ffprobe')
+    runs, starts, first = [], [], 0
+    for part, movie in zip(parts, movies):
+        video = next(track for track in movie['streams'] if is_motion_video(track))
+        found = picture_shapes.runs_of(ffprobe, part, video['index'], Fraction(movie['format'].get('duration') or 0))
+        if len(found) != 1:
+            raise ValueError('A clip changes picture shape inside itself, which joining across picture shapes does '
+                             'not carry. Nothing was joined.')
+        if not runs or runs[-1]['shape'] != found[0]['shape']:
+            runs.append(dict(found[0], source=part, stream=video['index']))
+            starts.append(first)
+        first += packet_counts(part)[video['index']]
+    written = next(track['index'] for track in probe(output)['streams'] if is_motion_video(track))
+    if len(runs) < 2:
+        return output
+    picture_shapes.write_entries(tool('ffmpeg'), ffprobe, None, None, output, extension, written, runs, starts,
+                                 Path(work))
+    return output
+
+
 # Dispatch a standalone verified join from the native app.
 def hidden_join_notice(count):
     """What to tell the user about a joined file that hides lead-in pictures (D-065, D-067)."""
@@ -13969,21 +14051,12 @@ def run_join_job(job, nested=False):
         movies = read_join_inputs(sources)
         refuse_sound_mp4_cannot_hold(sources, movies, extension, job)
         if shape_only_differences(movies):
-            if extension not in QUICKTIME_EXTENSIONS:
-                raise ValueError('MKV can declare only one picture shape, so these clips, which differ in picture shape, cannot be joined into it without showing one of them in the wrong shape. Choose MP4 or MOV, which keep each shape.')
-            # The clips differ only in picture shape: MP4 and MOV keep each shape (P38, E.1 step 14).
-            stage_name = 'Joining clips of different picture shapes'
-            shape_details, shape_given = join_detail_losses(job, sources, across_shapes=True)
-            if shape_details and not job.get('acceptDetailLoss'):
-                raise ValueError('Some recording details would not be kept. Approve that or join clips of the same '
-                                 'picture shape. ' + ' '.join(shape_details))
-            detail_approval.update(accepted=shape_given if job.get('acceptDetailLoss') else set())
-            message = join_across_shapes(sources, destination, progress, trims)
-            if any(file_revision(source) != revision for source, revision in zip(originals, revisions)):
-                raise RuntimeError('A clip changed while it was being joined. Nothing was kept.')
-            print('MEEDYA_PROGRESS=1.000', flush=True)
-            progress(message)
-            return
+            # The clips differ only in picture shape: MP4 and MOV keep each shape as its own description (D-087,
+            # D-101), and the join is the ordinary one in every other way.
+            refuse_shape_join_for(extension)
+            refuse_unmeasured_shape_join(sources, movies)
+            set_shape_join(True)
+            progress(SHAPE_JOIN_INFORMATION)
         if extension in QUICKTIME_EXTENSIONS:
             for source, movie in zip(sources, movies):
                 note_source_times(source, movie)
@@ -14143,6 +14216,10 @@ def run_join_job(job, nested=False):
                     output = (lay_out_join(output, sections, sources, staged, [movie.get('run') for movie in movies])
                               if sound_led
                               else line_up_single_section(output, sections, sources))
+                if SHAPE_JOIN:
+                    at('Keeping each clip\'s picture shape')
+                    progress('Giving each clip its own picture shape in the joined file and checking it…')
+                    output = keep_section_shapes(output, staged, movies, folder, extension)
                 return output
 
             number = 1
@@ -14192,6 +14269,7 @@ def run_join_job(job, nested=False):
         report_failure(stage_name, error)
         raise SystemExit(1)
     finally:
+        set_shape_join(False)
         television.close()
         if nested:
             detail_approval.clear()

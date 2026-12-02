@@ -39,10 +39,11 @@ BURSTS = "(0.3+0.1*mod(floor((t+0.243)/0.25),6))*sin(2*PI*4000*t)*lt(mod(t+0.243
 
 
 def make_clip(path, kind=H264, number=0, seconds=4, sound=True, codec='aac', sound_seconds=None, bursts=False,
-              b_frames=3, picture_rate=None, open_gop=False):
+              b_frames=3, picture_rate=None, open_gop=False, sar=None):
     """A closed-GOP clip with B-frames, a keyframe every second and mono sound. path decides the container.
     open_gop lets pictures stored after a keyframe be shown before it and depend on the group before.
 
+    sar (such as '16/15') sets the shape of the pixels, which gives the clip another picture shape on screen.
     picture_rate replaces the kind's own. codec names an entry of SOUND (noise substitution is off for FFmpeg's AAC, since it makes a decoder's output
     depend on what it decoded before). sound_seconds makes the sound stop before the pictures do.
     """
@@ -55,7 +56,8 @@ def make_clip(path, kind=H264, number=0, seconds=4, sound=True, codec='aac', sou
         length = sound_seconds or seconds
         command += ['-f', 'lavfi', '-i', f"aevalsrc='{BURSTS}':s={sound_rate}:d={length}" if bursts else
                     f'anoisesrc=r={sound_rate}:a=0.3:seed={number + 11}:d={length}']
-    command += ['-vf', 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p']
+    command += ['-vf', 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p'
+                + (f',setsar={sar}' if sar else '')]
     if kind == H264:
         command += ['-c:v', 'libx264', '-bf', b_frames, '-g', gop, '-keyint_min', gop, '-sc_threshold', '0',
                     *(('-x264-params', 'open-gop=1') if open_gop else ('-flags', '+cgop'))]
