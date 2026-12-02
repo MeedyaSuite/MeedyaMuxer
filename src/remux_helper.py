@@ -2031,7 +2031,7 @@ def copy_spliced(source, destination, report, found, picture_shape=None, data_si
 # Recordings of one kind of track that differ in picture shape (4:3 then 16:9): the parts are put end to end, with
 # every packet kept once, as one stream, which then goes through the ordinary copy, where each shape is kept in MP4 and
 # MOV or declared in MKV (P30, P32, D-049, D-087). The join of the parts cannot be used, because it needs equal shapes.
-def copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side=None):
+def copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side=None, join_name=False):
     listing = Path(folder, 'parts.txt')
     listing.write_text(''.join(f"file '{part.name}'\n" for part in parts), encoding='utf-8')
     staged = Path(folder, f'{source.stem}-continuous.ts')
@@ -2049,7 +2049,8 @@ def copy_spliced_shapes(source, destination, report, parts, folder, picture_shap
     copy_plain(staged, destination, report, splice=False, picture_shape=picture_shape, data_sidecar=None,
                tags_from=source)
     note = publish_data_sidecar(side)
-    return f'Saved and verified {len(parts)} recordings joined, with their picture shapes kept.\n{destination}{note}'
+    what = 'clips' if join_name else 'recordings'
+    return f'Saved and verified {len(parts)} {what} joined, with their picture shapes kept.\n{destination}{note}'
 
 
 # Put the prepared data sidecar in place after the file it belongs to is saved. Returns a line to add to the result.
@@ -2066,6 +2067,70 @@ def publish_data_sidecar(side):
         raise RuntimeError(f'The file is saved, but the data it cannot hold could NOT be kept in {side[1].name}: '
                            f'{error}. Do not delete the original.') from None
     return f'\nData the file cannot hold is kept in {side[1]}'
+
+
+# Joining clips of different picture shapes into MP4 or MOV (E.1 step 14, P38, D-049, D-087). MP4 and MOV can hold each
+# shape as its own sample description; MKV can declare only one. When the clips have the same tracks and differ only in
+# the picture shape, each clip is put into a transport stream, the streams are put end to end with every packet kept
+# once, and the result goes through the ordinary copy, which writes one description for each shape and checks the
+# tracks. Only plain pictures and sound are carried: no trims, chapters, subtitles or other tracks, and no tags beyond
+# what the first clip's channel names give, because this route is a copy of the pictures and sound.
+SHAPE_FIELDS = ('width', 'height', 'sample_aspect_ratio', 'display_aspect_ratio', 'extradata_hash')
+
+
+# Whether the clips differ only in picture shape (some video fields) and in nothing else a join compares. Returns
+# the names of the clips' differences, or None when they differ in anything else or not at all.
+def shape_only_differences(movies):
+    if len(movies) < 2:
+        return None
+    lists = []
+    for movie in movies:
+        tracks = movie['streams']
+        if any(track['codec_type'] not in {'video', 'audio'} or track.get('disposition', {}).get('attached_pic')
+               for track in tracks) or movie.get('chapters'):
+            return None
+        lists.append([join_track_signature(track) for track in tracks])
+    found = False
+    for other in lists[1:]:
+        if len(other) != len(lists[0]):
+            return None
+        for first, then in zip(lists[0], other):
+            if first == then:
+                continue
+            if first['codec_type'] != 'video' or first['codec_name'] not in picture_shapes.CODECS:
+                return None
+            if any(first[key] != then[key] for key in first if key not in SHAPE_FIELDS):
+                return None
+            found = True
+    return found or None
+
+
+# Join clips that differ only in picture shape into MP4 or MOV. Returns the result message.
+def join_across_shapes(sources, destination, report, trims):
+    if any(trim != (None, None) for trim in trims):
+        raise ValueError('These clips differ in picture shape (4:3 and 16:9, for example). Joining them across the '
+                         'change keeps the whole of each clip, so start and end times cannot be used with it yet. '
+                         'Nothing was joined.')
+    needed = 3 * sum(source.stat().st_size for source in sources)
+    if shutil.disk_usage(destination.parent).free < needed:
+        raise RuntimeError(f'Not enough free space beside the destination. About {needed // 1_000_000_000 + 1} GB is '
+                           'needed to join clips across a change of picture shape.')
+    report(f'These {len(sources)} clips differ in picture shape. {destination.suffix[1:].upper()} keeps each shape as '
+           'its own description, so each clip is shown in its own shape. The clips are put end to end with every '
+           'packet kept once, and checked.')
+    with job_control.staging('.meedya-shapes-', destination.parent) as folder:
+        parts = []
+        for number, source in enumerate(sources, 1):
+            report(f'Clip {number} of {len(sources)}…')
+            part = Path(folder, f'part{number:02d}.ts')
+            try:
+                run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source), '-map', '0', '-c', 'copy', '-f',
+                    'mpegts', str(part))
+            except RuntimeError as error:
+                raise RuntimeError(f'{source.name} could not be put in a transport stream to be joined across the '
+                                   f'change of picture shape: {error}') from None
+            parts.append(part)
+        return copy_spliced_shapes(sources[0], destination, report, parts, folder, None, join_name=True)
 
 
 # The number of packets of each track of a file, in track order.
@@ -12649,6 +12714,17 @@ def run_join_check(job):
                                          if job.get('destination') else sources[0].parent, progress)
         trims = join_job_trims(job, len(sources))
         movies = read_join_inputs(sources)
+        if shape_only_differences(movies):
+            if Path(job.get('destination') or 'x.mkv').suffix.lower() not in QUICKTIME_EXTENSIONS:
+                raise ValueError('MKV can declare only one picture shape, so these clips, which differ in picture shape, cannot be joined into it without showing one of them in the wrong shape. Choose MP4 or MOV, which keep each shape.')
+            if any(trim != (None, None) for trim in trims):
+                raise ValueError('These clips differ in picture shape, and joining across the change keeps the whole '
+                                 'of each clip, so start and end times cannot be used with it yet.')
+            print('MEEDYA_JOIN_CHECK=' + json.dumps({
+                'ready': True, 'differences': [], 'options': [], 'notices': [], 'starts': [],
+                'information': ['These clips differ in picture shape. MP4 and MOV keep each shape, so each clip is '
+                                'shown in its own shape.']}), flush=True)
+            return
         # Said now for a clip that is used from its start; one with a later start is checked by the join itself.
         for position, (source, movie, (start, _)) in enumerate(zip(sources, movies, trims)):
             if start is None:
@@ -12986,6 +13062,17 @@ def run_join_job(job, nested=False):
         if note := trimmed_detail_note(sources[0], trims[0][0]):
             LOG.info(note)
         movies = read_join_inputs(sources)
+        if shape_only_differences(movies):
+            if extension not in QUICKTIME_EXTENSIONS:
+                raise ValueError('MKV can declare only one picture shape, so these clips, which differ in picture shape, cannot be joined into it without showing one of them in the wrong shape. Choose MP4 or MOV, which keep each shape.')
+            # The clips differ only in picture shape: MP4 and MOV keep each shape (P38, E.1 step 14).
+            stage_name = 'Joining clips of different picture shapes'
+            message = join_across_shapes(sources, destination, progress, trims)
+            if any(file_revision(source) != revision for source, revision in zip(originals, revisions)):
+                raise RuntimeError('A clip changed while it was being joined. Nothing was kept.')
+            print('MEEDYA_PROGRESS=1.000', flush=True)
+            progress(message)
+            return
         if extension in QUICKTIME_EXTENSIONS:
             for source, movie in zip(sources, movies):
                 note_source_times(source, movie)

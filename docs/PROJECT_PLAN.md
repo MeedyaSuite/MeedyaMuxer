@@ -886,6 +886,16 @@ P33, picture shape setting and chooser (#70, #71, D-049). Built 2 December 2026,
 
 P34, broadcast guide details as tags ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71), [#70](https://github.com/MeedyaSuite/MacRemuxHelper/issues/70), D-046). Built 2 December 2026, not reviewed: title, description, kind and date from the guide tables of a transport stream (`src/broadcast_guide.py`).
 
-P35, sidecar for data a copy cannot hold ([#87](https://github.com/MeedyaSuite/MacRemuxHelper/issues/87)). Built 2 December 2026, not reviewed: data tracks of a transport stream are kept packet for packet in `<name> - data.ts` beside the copy, unless the setting is off.
+P35, sidecar for data a copy cannot hold ([#87](https://github.com/MeedyaSuite/MacRemuxHelper/issues/87)). Built 2 December 2026, not reviewed: data tracks of a transport stream are kept as the source's own packets (with PAT and PMT, guide PID left out) in `<name> - data.ts` beside the copy, unless the setting is off.
+
+#181 fixes (2 December 2026, not reviewed): guide text in other code tables and control characters, the data sidecar on every route, 5.1 and 7.1 PCM layouts, channel tags on two-shape splices. Details: run plan P34, P35 and the #181 comment.
+
+P35b, MKVToolNix in the app ([#131](https://github.com/MeedyaSuite/MacRemuxHelper/issues/131), D-059). Built 2 December 2026, not reviewed: bundled 103.0 with licence and source offer; a newer installed copy is preferred.
+
+P36, new input types ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Built 2 December 2026 except MPLS (#180), not reviewed.
+
+P37, television recordings in Joining, Metadata (read only) and the trim player ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Built 2 December 2026, not reviewed; remainder #182.
+
+P38, joining across picture shapes into MP4 and MOV (D-089) and FLAC from NUT to MP4 ([#86](https://github.com/MeedyaSuite/MacRemuxHelper/issues/86)). Built 2 December 2026, not reviewed. Next: R8 review of P36 to P38, then P39 onward.
 
 P29, disc sound and PGS in transport streams ([#71](https://github.com/MeedyaSuite/MacRemuxHelper/issues/71)). Built 2 December 2026, not reviewed: Blu-ray and DVD PCM is reformatted with a decoded-sample check; transport streams with PGS go through the full workflow by way of a verified staged MKV.
