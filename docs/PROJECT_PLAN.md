@@ -875,3 +875,7 @@ Auro-3D detection: built and re-tested on synthetic sound (2 December 2026); rea
 Picture shape and active-format signals (AFD and similar) must be retained, and written back after a conversion that drops them (D-105, #213). Which paths already keep them is not yet known; an analysis is under way.
 
 Review R18 of the shape joins (#191, D-104): clips of one shape with different setup data are refused, a shape join's file must decode every picture, and HEVC re-compressed starts are not used in shape joins. Not yet reviewed.
+
+## Tidy items B7 and B8 (#195, #208, #209, 2 December 2026)
+
+Done, not yet reviewed: Apple decode time ceiling, AAC start-up note, failed subtitle probe refused, chapter link of the Apple audio copy, HEVC setup data with trailing bytes, limited-range motion JPEG refused for MOV (D-103), a join's detail approval covers only predicted losses (D-102), encoded_by as an ordinary tag, track-number mapping for the temporary MKV, wording, ISO 6937 accents, guide for one programme among several channels, the programme table across packets, joiners kept in guide text, stop inside a spliced join, the longer-sound notice in the join check, the FFmpeg exit status in stream_hdr_sets, a plain refusal for #209 (D-107), and in the app and build: the Start method clearing, Return during composition, comment fixes and the MKVToolNix signer check (D-106). Left open: #214.
