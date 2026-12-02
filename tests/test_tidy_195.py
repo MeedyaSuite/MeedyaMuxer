@@ -82,5 +82,27 @@ class HevcSetupWithTrailingBytes(unittest.TestCase):
         self.assertIsNone(cleared(self.data(0)[:-1]))
 
 
+@unittest.skipUnless(media.FFMPEG and worker.shutil.which('mkvmerge'), 'FFmpeg and MKVToolNix are needed')
+class MotionJpegRange(unittest.TestCase):
+    def make(self, folder, name, pix_fmt):
+        path = folder / name
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=25:duration=1',
+                  '-c:v', 'mjpeg', '-strict', 'unofficial', '-pix_fmt', pix_fmt, '-color_range',
+                  'tv' if pix_fmt == 'yuv420p' else 'pc', path)
+        return path
+
+    def test_limited_range_motion_jpeg_is_refused_for_mov_and_kept_for_mkv_and_full_range(self):  # item 8
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            limited, full = self.make(folder, 'limited.mkv', 'yuv420p'), self.make(folder, 'full.mkv', 'yuvj420p')
+            with self.assertRaisesRegex(ValueError, r'limited range, which MOV cannot say.*Choose MKV'):
+                worker.remux(limited, folder / 'limited.mov', lambda _: None)
+            self.assertFalse((folder / 'limited.mov').exists())
+            worker.remux(full, folder / 'full.mov', lambda _: None)
+            self.assertTrue((folder / 'full.mov').exists())
+            worker.remux(limited, folder / 'limited.mp4', lambda _: None)
+            self.assertTrue((folder / 'limited.mp4').exists())
+
+
 if __name__ == '__main__':
     unittest.main()

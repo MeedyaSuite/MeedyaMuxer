@@ -2794,6 +2794,20 @@ def export_audio(source, destination, report, update_progress=None):
 
 
 # Plan, stage and verify a same- or cross-container export before publishing it.
+# MOV can only say "colour range not stated" for a picture (its colour box has no range), and a reader takes motion JPEG
+# with no range to be full range. A limited-range motion JPEG track in MKV would so be shown with wrong levels, which
+# FFmpeg cannot prevent, so it is refused with the reason (#195, #175).
+def refuse_limited_range_mjpeg_for_mov(name, movie, extension):
+    if extension != '.mov':
+        return
+    for track in movie['streams']:
+        if (is_motion_video(track) and track.get('codec_name') == 'mjpeg' and track.get('color_range') == 'tv'
+                and not str(track.get('pix_fmt', '')).startswith('yuvj')):
+            raise ValueError(f'{name} has motion JPEG video stated as limited range, which MOV cannot say, so a player '
+                             'would show it as full range with the wrong blacks and whites. Choose MKV, which keeps it. '
+                             'Nothing was saved.')
+
+
 def remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
@@ -2838,6 +2852,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 except ValueError:
                     gapped = True
             refuse_matroska_for_hidden(source.name, hiding + written_uneven, extension, gapped)
+    refuse_limited_range_mjpeg_for_mov(source.name, before, extension)
     plain_chapters = None
     if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv'):
         # Said before anything is written (#197): FFmpeg would lose a chapter stored out of order or at the same time
