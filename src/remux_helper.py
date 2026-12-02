@@ -2274,7 +2274,7 @@ def check_shape_part(source, part):
 def packet_counts(path):
     data = json.loads(run(tool('ffprobe'), '-v', 'error', '-count_packets', '-show_entries',
                           'stream=index,nb_read_packets', '-of', 'json', str(path)))
-    return [int(stream['nb_read_packets']) for stream in sorted(data['streams'], key=lambda item: item['index'])]
+    return [int(stream.get('nb_read_packets') or 0) for stream in sorted(data['streams'], key=lambda item: item['index'])]
 
 
 # Copy a file without the full workflow into MKV, MP4, MOV or WebM, and prove each track unchanged.
@@ -3851,6 +3851,15 @@ def serialize_subrip_overlaps(cues):
 def preflight_text_tracks(source, streams, stage, report, video_size, muxer, confirm_standard_placement=None):
     # Extract in one read of the movie and retain the original packets for fallback.
     ffmpeg = tool('ffmpeg')
+    # A subtitle track with no cue at all (every cue lies outside the chosen sections) cannot be written to MP4 or
+    # MOV, and FFmpeg's empty file for it cannot be read back (#175).
+    counts = packet_counts(source)
+    for stream in streams:
+        if stream['index'] < len(counts) and counts[stream['index']] == 0:
+            raise RuntimeError(f'Subtitle track {stream["index"] + 1} has no cues in what is being saved, and '
+                               'MP4 and MOV cannot hold an empty subtitle '
+                               'track. Choose MKV, leave the track out, or include a part that has a cue. Nothing '
+                               'was saved.')
     extracted = stage / 'original-text.mks'
     command = (ffmpeg, '-v', 'error', '-xerror', '-nostdin', '-copyts')
     mapping = [item for stream in streams for item in ('-map', f'0:{stream["index"]}')]

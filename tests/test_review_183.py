@@ -193,6 +193,19 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual((Path(path).parent.name, kind, version), ('tools-new', 'installed', (103, 0)))
         worker.mkv_tool_version.cache_clear()
 
+    def test_175_a_join_with_no_subtitle_cue_in_any_section_is_refused_clearly_for_mp4_and_works_for_mkv(self):
+        import media_fixtures as media
+        from test_exact_sections import sections_joined
+        clips = [media.add_text(media.make_clip(self.folder / f'cue{n}.mp4', media.H264, n, seconds=3),
+                                self.folder / f'cue{n}.mkv', cues=[(2500, 2900, 'late')]) for n in range(2)]
+        trims = [(clips[0], None, '1'), (clips[1], None, '1')]
+        sections_joined(trims, self.folder / 'cue-joined.mkv', times=True)
+        with self.assertRaises(AssertionError) as caught:
+            sections_joined(trims, self.folder / 'cue-joined.mp4', times=True)
+        self.assertIn('has no cues in what is being saved', str(caught.exception))
+        self.assertNotIn('EBML', str(caught.exception))
+        self.assertFalse((self.folder / 'cue-joined.mp4').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
