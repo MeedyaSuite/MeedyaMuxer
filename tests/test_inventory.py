@@ -198,6 +198,30 @@ class InventoryOnFiles(unittest.TestCase):
                 output, reason = self.join([self.sited, second], extension, True)
                 self.assertTrue(output and output.exists(), reason)
 
+    def test_an_approval_covers_only_the_predicted_losses_so_a_surprise_stops_the_join(self):
+        # #195 item 9: approving the chroma location the first clip was predicted to lose must not approve a loss
+        # that was not predicted.
+        second = self.folder / 'sited3.mkv'
+        second.write_bytes(self.sited.read_bytes())
+        real = worker.join_inventory_check
+        surprise = 'video track 1: the colour primaries (bt709 became unknown)'
+        with patch.object(worker, 'join_inventory_check', lambda *a, **k: [*real(*a, **k), surprise]):
+            output, reason = self.join([self.sited, second], 'mp4', True)
+        self.assertIsNone(output)
+        self.assertIn('colour primaries', reason)
+        self.assertIn('not among the details you agreed to leave out', reason)
+        self.assertNotIn('chroma location', reason.split('colour primaries')[0].split('not keep:')[-1])
+
+    def test_the_prediction_is_matched_without_its_bracket_and_never_approves_other_names(self):
+        worker.detail_approval.update(accepted=set(), confirm=None, predicted={'video track 1: chroma location'})
+        try:
+            worker.agree_to_losses(['video track 1: chroma location (topleft became left)'], lambda line: None,
+                                   'advice', inventory=True)
+            with self.assertRaisesRegex(RuntimeError, 'audio track 2: title'):
+                worker.agree_to_losses(['audio track 2: title (x)'], lambda line: None, 'advice', inventory=True)
+        finally:
+            worker.detail_approval['predicted'] = None
+
     def test_a_join_of_ordinary_clips_gives_no_false_notice(self):
         second = self.folder / 'rich2.mkv'
         second.write_bytes(self.mkv.read_bytes())

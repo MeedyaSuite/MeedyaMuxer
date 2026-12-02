@@ -1169,18 +1169,25 @@ def keep_recording_details(source, output, report, also_lost=(), title=None, cov
     agree_to_losses([*lost, *also_lost], report, 'Choose MOV or MP4, or agree to leave these out.')
 
 
+# A loss named without the detail in brackets at its end, which is how a prediction names it (#195).
+def predicted_name(name):
+    return re.sub(r'\s*\([^()]*\)\s*$', '', name)
+
+
 # Go on without some details only when the user has agreed to lose each of them.
 def agree_to_losses(lost, report, advice, inventory=False):
-    # A join's inventory notices are approved as a class by the job's approval, because the join check cannot name
-    # them before the join has been made (#176).
-    everything = inventory and detail_approval.get('inventory')
+    # A join's approval covers exactly the losses that were predicted and shown when it was given (#176, #195). The
+    # predicted names carry no detail in brackets, so a loss is matched without its bracket. Any other loss stops the job.
+    forecast = detail_approval.get('predicted')
     # The class the inspection offered (#177): approves what the copy then names about tracks, tags and programmes,
     # but never a loss of the video's own messages or parameter sets, which stay a refusal.
     by_class = inventory and INVENTORY_CLASS in detail_approval['accepted']
-    unapproved = [name for name in lost if name not in detail_approval['accepted'] and not everything
+    unapproved = [name for name in lost if name not in detail_approval['accepted']
+                  and not (inventory and forecast is not None and predicted_name(name) in forecast)
                   and not (by_class and 'inside the video' not in name)]
     if unapproved and not (detail_approval['confirm'] and detail_approval['confirm'](unapproved)):
-        raise RuntimeError(f'This output would not keep: {", ".join(unapproved)}. Nothing was saved. {advice}')
+        extra = ' These were not among the details you agreed to leave out.' if forecast is not None else ''
+        raise RuntimeError(f'This output would not keep: {", ".join(unapproved)}. Nothing was saved.{extra} {advice}')
     if lost:
         report(f'Not kept, as agreed: {", ".join(lost)}.')
 
@@ -14121,8 +14128,18 @@ def run_join_job(job, nested=False):
         if details and not job.get('acceptDetailLoss'):
             raise ValueError('Some recording details would not be kept. Approve that or choose MOV or MP4. '
                              + ' '.join(details))
+        # The approval covers the losses shown when it was given and the ones the first clip is predicted to lose in
+        # this format; any other loss named at the end stops the job (#195, D-102).
+        forecast = None
+        if job.get('acceptDetailLoss'):
+            try:
+                predicted = predicted_inventory_loss(sources[0], {extension[1:].upper(): None}).get(extension[1:].upper(), [])
+            except (OSError, KeyError, IndexError, ValueError, RuntimeError, subprocess.CalledProcessError):
+                LOG.warning('Losses could not be predicted for the join.', exc_info=True)
+                predicted = []
+            forecast = {predicted_name(name) for name in predicted if name != INVENTORY_CLASS}
         detail_approval.update(accepted=given_up if job.get('acceptDetailLoss') else set(), confirm=None,
-                               inventory=bool(job.get('acceptDetailLoss')))
+                               predicted=forecast)
         trims = join_job_trims(job, len(sources))
         if note := trimmed_detail_note(sources[0], trims[0][0]):
             LOG.info(note)
@@ -14353,7 +14370,7 @@ def run_join_job(job, nested=False):
             detail_approval.clear()
             detail_approval.update(outer)
         else:
-            detail_approval['inventory'] = False
+            detail_approval['predicted'] = None
             close_run_log(handler)
 
 
