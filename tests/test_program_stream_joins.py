@@ -160,8 +160,9 @@ class ProgramStreamJoinTests(unittest.TestCase):
             'sources': [str(pieces / 'VTS_01_2.VOB')], 'destination': str(self.folder / 'later.mkv')})
         self.assertFalse((self.folder / 'later.mkv').exists())
         self.assertEqual(stray_files(self.folder), [])
-        if failed:
-            self.assertTrue('later piece of a DVD title' in failed or 'cannot' in failed or failed, failed)
+        # It must be refused, and with D-096's words, not a count from the copy's own check (#206).
+        self.assertIn('looks like a later piece of a DVD title', failed or '', text)
+        self.assertNotIn('pictures instead of', failed or '')
 
     def test_metadata_does_not_take_program_streams(self):
         text, failed = self.run_job(lambda job: worker.run_metadata_job(job['path'], '--metadata-inspect'),

@@ -2347,7 +2347,14 @@ def stage_television_clips(sources, stack, folder, report, extension=None):
                're-encoding, into a temporary MKV, and the copy is checked.')
         target = Path(stack.enter_context(job_control.staging('.meedya-tv-', folder)), f'{source.stem}.mkv')
         # Data tracks (teletext, ad markers) cannot go into a join; copy_plain says which are left out.
-        report(copy_plain(source, target, report, data_sidecar=False).split('\n')[0])
+        try:
+            report(copy_plain(source, target, report, data_sidecar=False).split('\n')[0])
+        except (RuntimeError, ValueError):
+            # A later piece of a DVD title starts partway through a picture group, so the copy's own checks stop at
+            # its first pictures. Say what it looks like (D-096) instead of the copy check's count.
+            if not transport and is_later_dvd_piece(source):
+                raise ValueError(later_piece_message(number, source)) from None
+            raise
         if not transport:
             refuse_later_dvd_piece(source, number, target)
         staged[number] = target
@@ -2370,10 +2377,19 @@ def refuse_dvd_pieces(sources):
                              'title needs its IFO files, which is not supported yet. Nothing was joined.')
 
 
+def is_later_dvd_piece(source):
+    found = DVD_PIECE.match(source.name)
+    return bool(found) and int(found.group(2)) >= 2
+
+
+def later_piece_message(number, source):
+    return (f'Clip {number + 1} ({source.name}) does not begin on a video keyframe, so it cannot be joined. This '
+            'looks like a later piece of a DVD title. Nothing was joined.')
+
+
 # A later piece of a DVD title on its own does not begin on a picture that stands alone, which a join needs.
 def refuse_later_dvd_piece(source, number, copy):
-    found = DVD_PIECE.match(source.name)
-    if not found or int(found.group(2)) < 2:
+    if not is_later_dvd_piece(source):
         return
     movie = probe(copy)
     video = next((track for track in movie['streams'] if track['codec_type'] == 'video'
@@ -2384,8 +2400,7 @@ def refuse_later_dvd_piece(source, number, copy):
                            '-read_intervals', '%+#1', '-show_entries', 'packet=flags', '-of', 'json',
                            str(copy)) or '{}').get('packets') or [{}]
     if 'K' not in first[0].get('flags', ''):
-        raise ValueError(f'Clip {number + 1} ({source.name}) does not begin on a video keyframe, so it cannot be '
-                         f'joined. This looks like a later piece of a DVD title. Nothing was joined.')
+        raise ValueError(later_piece_message(number, source))
 
 
 # A transport stream that holds several recordings: copy each part, checked, then join the parts (E.1 step 8, C.1).
