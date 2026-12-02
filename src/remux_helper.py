@@ -2569,11 +2569,33 @@ def shape_only_differences(movies):
             # inside it) is not a change of picture shape (#204): the ordinary join decides what to do with it.
             if any(first[key] != then[key] for key in SHAPE_FIELDS if key != 'extradata_hash'):
                 found = True
+    if found:
+        refuse_unequal_setup_in_a_shape(lists)
     # A turned picture (a portrait phone clip) keeps its turn in the container, which this route does not carry.
     if found and any(item.get('rotation') for movie in movies for track in movie['streams']
                      for item in track.get('side_data_list', ())):
         return None
     return found or None
+
+
+# Clips of one picture shape share one description in the joined file, so their setup data (the encoder settings the
+# pictures need to be decoded) must be the same. Where it differs, the later clip would not decode (#191, R18 S1).
+def refuse_unequal_setup_in_a_shape(lists):
+    for position in range(len(lists[0])):
+        first = lists[0][position]
+        if first['codec_type'] != 'video':
+            continue
+        groups = {}
+        for clip, signature in enumerate(lists[number][position] for number in range(len(lists))):
+            key = (signature['width'], signature['height'], signature['sample_aspect_ratio'],
+                   signature['display_aspect_ratio'])
+            groups.setdefault(key, []).append((clip + 1, signature['extradata_hash']))
+        for members in groups.values():
+            if len({hash_ for _, hash_ in members}) > 1:
+                numbers = ' and '.join(f'clip {clip}' for clip, _ in members[:2])
+                raise ValueError(f'The clips differ in picture shape, and {numbers} have the same shape but were '
+                                 'made with different encoder settings, which one joined file cannot hold for both. '
+                                 'Nothing was joined. Join clips of one shape first, or re-encode one of them.')
 
 
 # The number of packets of each track of a file, in track order.
@@ -14115,7 +14137,19 @@ def keep_section_shapes(output, parts, movies, work, extension):
         return output
     picture_shapes.write_entries(tool('ffmpeg'), ffprobe, None, None, output, extension, written, runs, starts,
                                  Path(work))
+    verify_every_picture_decodes(output)
     return output
+
+
+# FFmpeg must decode every picture of a shape join's file without a message, or nothing is published (R18 S1).
+def verify_every_picture_decodes(output):
+    result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(output), '-map', '0:v:0', '-f', 'null', '-'),
+                            capture_output=True, text=True)
+    # The times of the pictures are checked elsewhere; a note about their order is not a failure to decode.
+    lines = [line for line in result.stderr.splitlines() if line.strip() and 'non monotonically increasing dts' not in line]
+    if result.returncode or lines:
+        raise ValueError('The joined file has pictures that cannot be decoded (' + (lines[0] if lines else
+                         f'FFmpeg exited with status {result.returncode}') + '). Nothing was joined.')
 
 
 # Dispatch a standalone verified join from the native app.

@@ -151,6 +151,28 @@ class ShapeJoinOtherTests(unittest.TestCase):
         self.assertEqual(len(sizes), sum(len(data_hashes(clip, 'v')) for clip in clips))
         self.assertEqual(data_hashes(output, 'v'), [h for clip in clips for h in data_hashes(clip, 'v')])
 
+    def test_clips_of_one_shape_with_different_encoder_settings_are_refused(self):
+        # R18 S1: the third clip shares the first one's shape but not its setup data, so it would not decode.
+        odd = self.folder / 'odd.mp4'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', self.mp4[0], '-c:v', 'libx264', '-x264-params',
+                  'cabac=0', '-c:a', 'copy', odd)
+        clips = [self.mp4[0], self.mp4[1], odd]
+        for function in (worker.run_join_job, worker.run_join_check):
+            with self.subTest(function=function.__name__):
+                text, failed = self.job(function, clips, 'setup.mp4')
+                self.assertIn('different encoder settings', failed or '')
+        self.assertFalse((self.folder / 'setup.mp4').exists())
+
+    def test_a_file_that_does_not_decode_cleanly_stops_the_join(self):
+        broken = self.folder / 'broken.mp4'
+        data = bytearray(self.mp4[0].read_bytes())
+        for at in range(len(data) // 3, len(data) // 3 + 4000, 7):
+            data[at] ^= 0xFF
+        broken.write_bytes(bytes(data))
+        with self.assertRaisesRegex(ValueError, 'cannot be decoded.*Nothing was joined'):
+            worker.verify_every_picture_decodes(broken)
+        worker.verify_every_picture_decodes(self.mp4[0])
+
     def test_a_join_across_shapes_into_mkv_is_still_refused(self):
         text, failed = self.job(worker.run_join_job, self.mp4, 'refused.mkv')
         self.assertIn('MKV can declare only one picture shape', failed)
