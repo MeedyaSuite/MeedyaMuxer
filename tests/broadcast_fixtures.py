@@ -205,3 +205,37 @@ def make_program(path, seconds=4, late=(), kind='vob'):
         out += pack_header(clock) + data
     out += b'\x00\x00\x01\xb9'
     Path(path).write_bytes(out)
+
+
+def crc32_mpeg(data):
+    """The check value that ends every programme table section."""
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte << 24
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x04C11DB7) & 0xFFFFFFFF if crc & 0x80000000 else (crc << 1) & 0xFFFFFFFF
+    return crc
+
+
+def add_empty_programme(source, path, number=7, pmt_pid=0x1100):
+    """The same recording whose programme list also names a programme that was never recorded, as a recorder that keeps
+    the whole multiplex's list does (#178 S1)."""
+    data = bytearray(Path(source).read_bytes())
+    for at in range(0, len(data), PACKET):
+        packet = data[at:at + PACKET]
+        if ((packet[1] & 0x1F) << 8 | packet[2]) != 0 or not packet[1] & 0x40:
+            continue
+        start = 5 + packet[4]
+        length = (packet[start + 1] & 15) << 8 | packet[start + 2]
+        body = bytes(packet[start:start + 3 + length - 4])
+        extra = bytes([number >> 8, number & 255, 0xE0 | pmt_pid >> 8, pmt_pid & 255])
+        new = bytearray(body + extra)
+        size = len(new) - 3 + 4
+        new[1] = (new[1] & 0xF0) | (size >> 8)
+        new[2] = size & 255
+        section = bytes(new) + crc32_mpeg(new).to_bytes(4, 'big')
+        packet[start:start + len(section)] = section
+        for place in range(start + len(section), PACKET):
+            packet[place] = 0xFF
+        data[at:at + PACKET] = packet
+    Path(path).write_bytes(bytes(data))

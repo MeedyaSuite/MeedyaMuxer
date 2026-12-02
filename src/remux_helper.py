@@ -1672,8 +1672,17 @@ def programme_list(path):
     return found
 
 
+# The programmes of a transport stream that hold at least one picture or sound track. A recorder may keep the whole
+# multiplex's programme list, with programmes whose tracks were never recorded (#178 S1).
+def usable_programmes(path, movie):
+    kinds = {stream['index']: stream['codec_type'] for stream in movie['streams']}
+    return [item for item in programme_list(path) if any(kinds.get(index) in ('audio', 'video')
+                                                         for index in item['streams'])]
+
+
 # Every programme of a file that holds several, each into its own file (E.1 step 9, F19). The first one chosen is
-# written to the destination itself, the others beside it as "name - programme name".
+# written to the destination itself, the others beside it as "name - programme name". Every file is made and checked
+# in a staging folder first and put in place at the end, so a failure leaves none of them (#178 S1).
 def copy_programmes(source, destination, report, listing, chosen, **options):
     suffix = destination.suffix
     targets = []
@@ -1684,15 +1693,30 @@ def copy_programmes(source, destination, report, listing, chosen, **options):
         safe = re.sub(r'[/:\\]', '-', item['name']).strip() or f'Programme {item["number"]}'
         targets.append(destination.with_name(f'{destination.stem} - {safe}{suffix}'))
     taken = [target for target in targets if os.path.lexists(target)]
-    if taken or len(set(targets)) != len(targets):
+    # A disk that ignores capitals, and names longer than a file name may be, would make two files one, or fail late.
+    if taken or len({target.name.casefold() for target in targets}) != len(targets):
         raise RuntimeError('An output for one of the programmes already exists or would share a name: '
                            + ', '.join(path.name for path in taken or targets) + '. Choose a new name.')
+    if any(len(target.name.encode()) > 255 for target in targets):
+        raise RuntimeError('A channel name makes a file name that is too long. Choose a shorter name for the file.')
     report(f'This file holds {len(listing)} programmes. Each chosen programme is saved as its own file, with only '
            'its own tracks and its own channel name: ' + ', '.join(f'{item["name"]} to {target.name}'
                                                                      for item, target in zip(chosen, targets)) + '.')
-    for number, (item, target) in enumerate(zip(chosen, targets), 1):
-        report(f'Programme {number} of {len(chosen)}: {item["name"]}…')
-        copy_plain(source, target, report, splice=False, only=item, **options)
+    published = []
+    with job_control.staging('.meedya-programmes-', destination.parent) as folder:
+        staged = [Path(folder, f'{number}{suffix}') for number in range(len(chosen))]
+        for number, (item, stage) in enumerate(zip(chosen, staged), 1):
+            report(f'Programme {number} of {len(chosen)}: {item["name"]}…')
+            copy_plain(source, stage, report, splice=False, only=item, **options)
+        try:
+            with job_control.unstoppable():
+                for stage, target in zip(staged, targets):
+                    library.publish_file(stage, target)
+                    published.append(target)
+        except BaseException:
+            for target in published:
+                target.unlink()
+            raise
     return f'Saved and verified {len(chosen)} programme(s).\n' + '\n'.join(str(target) for target in targets)
 
 
@@ -1786,18 +1810,25 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         raise RuntimeError('That output already exists. Choose a new name.')
     before = probe(source)
     library.refuse_apac(before)
+    whole_file = only is None
     if only is not None:
         # One programme of a file that holds several: its own tracks, and its channel name (F19).
         before = dict(before, streams=[s for s in before['streams'] if s['index'] in only['streams']],
                       format=dict(before['format'], nb_programs=1))
     elif plain_copy.is_transport_stream(before) and int(before.get('format', {}).get('nb_programs') or 0) > 1:
-        listing = programme_list(source)
-        chosen = [item for item in listing if programmes is None or item['number'] in programmes]
-        if not chosen:
-            raise RuntimeError('None of the chosen programmes is in this file.')
-        return copy_programmes(source, destination, report, listing, chosen, update_progress=update_progress,
-                               picture_shape=picture_shape)
-    if only is None and splice and plain_copy.is_transport_stream(before) and extension in {'.mkv', '.mp4', '.mov'}:
+        listing = usable_programmes(source, before)
+        if len(listing) > 1:
+            chosen = [item for item in listing if programmes is None or item['number'] in programmes]
+            if not chosen:
+                raise RuntimeError('None of the chosen programmes is in this file.')
+            return copy_programmes(source, destination, report, listing, chosen, update_progress=update_progress,
+                                   picture_shape=picture_shape)
+        # Programmes listed with no tracks do not count: what is left is one programme, or none (#178 S1).
+        before['format'] = dict(before['format'], nb_programs=len(listing))
+        if listing:
+            only = listing[0]
+            before = dict(before, streams=[s for s in before['streams'] if s['index'] in only['streams']])
+    if whole_file and splice and plain_copy.is_transport_stream(before) and extension in {'.mkv', '.mp4', '.mov'}:
         found = ts_segments.find_cuts(source)
         if found and found[2]:
             return copy_spliced(source, destination, report, found)
@@ -7947,7 +7978,8 @@ def inspection_programmes(movie, path):
     try:
         if not (plain_copy.is_transport_stream(movie) and int(movie.get('format', {}).get('nb_programs') or 0) > 1):
             return []
-        return [{'number': item['number'], 'name': item['name']} for item in programme_list(path)]
+        listed = [{'number': item['number'], 'name': item['name']} for item in usable_programmes(path, movie)]
+        return listed if len(listed) > 1 else []
     except (RuntimeError, ValueError, KeyError, OSError):
         return []
 
