@@ -54,5 +54,19 @@ class OneDescriptionThatChangesShape(unittest.TestCase):
                 self.assertEqual(sorted(set(described)), [1, 2])
 
 
+@unittest.skipUnless(READY, 'FFmpeg with x264 is needed')
+class KeyPicturesThatCannotBeMatched(unittest.TestCase):
+    def test_a_file_saved_as_before_says_so_to_the_user(self):  # R19-A M6
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            raw = three_shape_h264(folder, bframes=2)
+            source = folder / 'hidden-first-key.mp4'
+            media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-r', '25', '-f', 'h264', '-i', raw, '-c', 'copy',
+                      source)
+            lines = []
+            worker.remux(source, folder / 'saved.mov', lines.append)
+            self.assertTrue([line for line in lines if 'saved as before' in line and 'Video track 1' in line], lines)
+
+
 if __name__ == '__main__':
     unittest.main()

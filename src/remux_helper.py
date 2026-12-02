@@ -2098,7 +2098,9 @@ def raw_shape_read(movie, track):
     return (tool('ffmpeg'), track['codec_name']) if track.get('codec_name') in picture_shapes.CODECS else None
 
 
-def several_descriptions_note(path):
+def picture_descriptions_in(path):
+    """The most picture descriptions that any video track of an MP4 or MOV holds, or None when it holds one each (or
+    they cannot be counted)."""
     try:
         with open(path, 'rb') as file:
             _, _, movie = library.mp4_movie_index(file)
@@ -2114,11 +2116,26 @@ def several_descriptions_note(path):
     except Exception:
         LOG.info('Picture descriptions of %s could not be counted.', path, exc_info=True)
         return None
+    return max(found) if found else None
+
+
+def several_descriptions_note(path):
+    found = picture_descriptions_in(path)
     if not found:
         return None
-    return (f'This file holds {max(found)} picture descriptions, one for each shape of its picture. Saving it again can '
+    return (f'This file holds {found} picture descriptions, one for each shape of its picture. Saving it again can '
             'lose what tells them apart (each one\'s picture shape or setup data), so check the new file in a player '
             'that follows them. The pictures themselves are unchanged. Keep the original file if you need each shape.')
+
+
+def refuse_several_descriptions(name, found, extension):
+    """MP4 and MOV output of a file whose video holds several picture descriptions (R19-A S3). FFmpeg
+    writes the first description only, and Apple players then show every picture in the LAST shape, yet the file
+    reads as saved and checked. Refused until each description is carried across (#215; D-110)."""
+    if found:
+        raise ValueError(f'{name} holds {found} picture shapes as separate descriptions. Saving it again as '
+                         f'{extension[1:].upper()} would show every part in the last shape. Save it as MKV, or keep the '
+                         'original file.')
 
 
 def keep_picture_shapes(source, partial, extension, tracks, before, choice, report, stage):
@@ -2139,6 +2156,9 @@ def keep_picture_shapes(source, partial, extension, tracks, before, choice, repo
             # A file whose container and video do not list the same key pictures (for example one that hides pictures
             # with an edit list) cannot have its shapes placed this way; it is saved as before (#215).
             LOG.info('Picture shapes of video track %s could not be read from its video.', number + 1, exc_info=True)
+            report(f'Video track {number + 1}: where its picture shape changes (if it does) could not be placed, because '
+                   'its video and its file do not list the same key pictures. It is saved as before, so any change of '
+                   'shape inside it is not carried across as separate descriptions.')
             continue
         shapes = picture_shapes.distinct(runs)
         if len(shapes) < 2:
@@ -3001,6 +3021,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                     gapped = True
             refuse_matroska_for_hidden(source.name, hiding + written_uneven, extension, gapped)
     refuse_limited_range_mjpeg_for_mov(source.name, before, extension)
+    if extension in QUICKTIME_EXTENSIONS and not SHAPE_JOIN and (
+            same_container(before, '.mp4') or same_container(before, '.mov')):
+        refuse_several_descriptions(source.name, picture_descriptions_in(source), extension)
     plain_chapters = None
     if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv'):
         # Said before anything is written (#197): FFmpeg would lose a chapter stored out of order or at the same time
@@ -3877,8 +3900,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 library.write_delayed_aac_edits(partial, edits)
         if extension in QUICKTIME_EXTENSIONS and not audio_start_edits:
             repair_aac_start_skips(source, partial, planned, report)
-        # An MP4 or MOV that holds several picture descriptions is saved again with the first one only, which would show
-        # the other parts in the first one's shape, so it is said plainly (#215 point 2).
+        # An MP4 or MOV that holds several picture descriptions is refused for MP4 and MOV output at the start (R19-A S3),
+        # so only an MKV save gets here with one; it is said plainly (#215 point 2).
         said = None
         if same_container(before, '.mp4') or same_container(before, '.mov'):
             said = several_descriptions_note(source)

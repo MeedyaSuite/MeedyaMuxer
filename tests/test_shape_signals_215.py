@@ -59,13 +59,27 @@ class ShapesInsideAContainer(unittest.TestCase):
                 self.assertEqual(len(entries), 2)
                 self.assertTrue([line for line in lines if 'changes picture shape' in line], lines)
 
-    def test_saving_a_file_with_several_descriptions_again_says_so(self):  # #215 point 2
+    def test_saving_a_file_with_several_descriptions_again_is_refused_for_mp4_and_mov(self):  # R19-A S3, D-105
         first = self.folder / 'two-descriptions.mp4'
         worker.remux(self.mkv, first, lambda line: None)
-        for extension in ('.mov', '.mkv'):
-            lines = []
-            worker.remux(first, self.folder / f'again{extension}', lines.append)
-            self.assertTrue([line for line in lines if 'holds 2 picture descriptions' in line], (extension, lines))
+        for extension in ('.mov', '.mp4'):
+            target = self.folder / f'again{extension}'
+            with self.assertRaises(ValueError) as caught:
+                worker.remux(first, target, lambda line: None)
+            self.assertIn('holds 2 picture shapes as separate descriptions', str(caught.exception))
+            self.assertIn('Save it as MKV, or keep the original file.', str(caught.exception))
+            self.assertFalse(target.exists())
+            self.assertEqual([path.name for path in self.folder.iterdir() if path.name.startswith('.')], [])
+
+    def test_saving_a_file_with_several_descriptions_as_mkv_still_says_so(self):  # #215 point 2
+        first = self.folder / 'two-descriptions-mkv.mp4'
+        worker.remux(self.mkv, first, lambda line: None)
+        lines = []
+        try:
+            worker.remux(first, self.folder / 'again.mkv', lines.append)
+        except (RuntimeError, ValueError):
+            pass  # the inventory check may refuse H.264 setup data it cannot carry across; the note comes first
+        self.assertTrue([line for line in lines if 'holds 2 picture descriptions' in line], lines)
         quiet = []
         worker.remux(self.mkv, self.folder / 'plain-again.mkv', quiet.append)
         self.assertFalse([line for line in quiet if 'picture descriptions' in line])

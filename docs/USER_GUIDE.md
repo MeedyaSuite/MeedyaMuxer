@@ -447,7 +447,7 @@ MP4 and MOV keep each shape as its own description, and Apple's players follow i
 
 ### Limits
 
-This was tested on generated files only, not on real recordings. Shape changes are found in television recordings, DVD or camcorder files, and (when saving to MP4 or MOV) in MKV, MP4 and MOV files, by reading the video itself. This reads the whole video, so saving a large MKV to MP4 or MOV takes longer. A file that already holds several picture descriptions is saved again with a warning, because what tells them apart can be lost. Copies are not yet checked picture by picture for lost AFD notes (#215).
+This was tested on generated files only, not on real recordings. Shape changes are found in television recordings, DVD or camcorder files, and (when saving to MP4 or MOV) in MKV, MP4 and MOV files, by reading the video itself. This reads the whole video, so saving a large MKV to MP4 or MOV takes longer. A file that already holds several picture descriptions (one for each shape) is not saved again as MP4 or MOV: the app refuses it with the reason, because Apple players would show every part in the last shape; save it as MKV, or keep the original (D-110). If the video and the file do not list the same key pictures, the shape changes cannot be placed; the file is saved as before and the window says so. Copies are not yet checked picture by picture for lost AFD notes (#215).
 
 ## Stopping, notifications and logs
 
