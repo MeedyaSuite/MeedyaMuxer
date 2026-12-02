@@ -291,10 +291,11 @@ private enum MediaTypes {
     static let video = ["mkv", "mp4", "m4v", "mov"]
     /// Further video files and raw video streams, which Remuxing copies as they are.
     static let otherVideo = ["mk3d", "webm", "ogv", "mpg", "mpeg", "vob", "ts", "m2ts", "mts", "avi", "wmv", "asf",
-                             "flv", "3gp", "3g2", "mxf", "h264", "264", "avc", "h265", "265", "hevc", "m2v", "m1v"]
+                             "flv", "3gp", "3g2", "mxf", "m2t", "tp", "trp", "evo", "evob", "mod", "tod", "vro", "wtv", "f4v",
+                             "divx", "dv", "nut", "ivf", "obu", "av1", "h264", "264", "avc", "h265", "265", "hevc", "m2v", "m1v"]
     static let audio = ["m4a", "m4b", "qta", "mka", "weba", "mp3", "mp2", "mpa", "aac", "ac3", "eac3", "ec3", "ac4",
                         "dts", "dtshd", "thd", "truehd", "mlp", "flac", "wav", "aif", "aiff", "caf", "wma", "ogg",
-                        "oga", "opus", "vorbis", "tta"]
+                        "oga", "opus", "vorbis", "tta", "w64", "rf64", "bwf"]
     static let all = video + otherVideo + audio
     static let audioOutputs = ["M4A", "MP3", "OGG", "FLAC"]
     /// The order formats are listed in, and tried in when one must be chosen.

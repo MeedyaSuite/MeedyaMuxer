@@ -15,11 +15,14 @@ import re
 FULL_INPUTS = {'.mkv', '.mp4', '.m4v', '.mov'}
 # Further video files, then raw video streams without a container.
 OTHER_VIDEO = {'.mk3d', '.webm', '.ogv', '.mpg', '.mpeg', '.vob', '.evo', '.ts', '.m2ts', '.mts', '.avi', '.wmv', '.asf',
-               '.flv', '.3gp', '.3g2', '.mxf'}
+               '.flv', '.3gp', '.3g2', '.mxf',
+               # P36: more names of transport and program streams, and other containers FFmpeg reads.
+               '.m2t', '.tp', '.trp', '.evob', '.mod', '.tod', '.vro', '.wtv', '.f4v', '.divx', '.dv', '.nut',
+               '.ivf', '.obu', '.av1'}
 RAW_VIDEO = {'.h264', '.264', '.avc', '.h265', '.265', '.hevc', '.m2v', '.m1v'}
 AUDIO_FILES = {'.m4a', '.m4b', '.qta', '.mka', '.weba', '.mp3', '.mp2', '.mpa', '.aac', '.ac3', '.eac3', '.ec3',
                '.ac4', '.dts', '.dtshd', '.thd', '.truehd', '.mlp', '.flac', '.wav', '.aif', '.aiff', '.caf',
-               '.wma', '.ogg', '.oga', '.opus', '.vorbis', '.tta'}
+               '.wma', '.ogg', '.oga', '.opus', '.vorbis', '.tta', '.w64', '.rf64', '.bwf'}
 OTHER_INPUTS = OTHER_VIDEO | RAW_VIDEO | AUDIO_FILES
 
 PCM = {'pcm_s16le', 'pcm_s16be', 'pcm_s24le', 'pcm_s24be', 'pcm_s32le', 'pcm_s32be', 'pcm_f32le', 'pcm_f32be'}

@@ -379,7 +379,7 @@ Device, lens, location, date, Voice Memos transcript, timed data (Audio Mix, fac
 
 ## Other input types
 
-Remuxing also accepts MK3D, WebM, OGV, MPG, MPEG, VOB, TS, M2TS, MTS, AVI, WMV, ASF, FLV, 3GP, 3G2, MXF, raw H.264, H.265 and MPEG video, and M4B, WEBA, MP2, MPA, AAC, AC-3, E-AC-3, AC-4, DTS, TrueHD, MLP, FLAC, WAV, AIFF, CAF, WMA, Vorbis and TTA audio. These are copied as they are and checked track by track; save as MKV first to use the other options. Only formats that can hold every audio and video track are offered; subtitles are converted where possible and named otherwise. Raw video streams carry no times, so check the speed of the result. Each listed type except AC-4 was tried on a generated sample. WavPack and raw AV1 streams are not accepted yet.
+Remuxing also accepts MK3D, WebM, OGV, MPG, MPEG, VOB, TS, M2TS, MTS, AVI, WMV, ASF, FLV, 3GP, 3G2, MXF, M2T, TP, TRP, EVO, EVOB, MOD, TOD, VRO, WTV, F4V, DIVX, DV, NUT, IVF, OBU, AV1, raw H.264, H.265 and MPEG video, and M4B, WEBA, MP2, MPA, AAC, AC-3, E-AC-3, AC-4, DTS, TrueHD, MLP, FLAC, WAV, W64, RF64, BWF, AIFF, CAF, WMA, Vorbis and TTA audio. These are copied as they are and checked track by track; save as MKV first to use the other options. Only formats that can hold every audio and video track are offered; subtitles are converted where possible and named otherwise. Raw video streams carry no times, so check the speed of the result. Each listed type except AC-4 and WTV was tried on a generated sample (WTV could not be generated; it is accepted on the strength of an earlier trial). Blu-ray playlists (MPLS) and WavPack are not accepted yet. A raw AV1 stream (OBU) is accepted.
 
 ## Audio files and audio outputs
 
