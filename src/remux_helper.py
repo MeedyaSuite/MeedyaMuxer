@@ -2130,8 +2130,26 @@ def join_across_shapes(sources, destination, report, trims):
             except RuntimeError as error:
                 raise RuntimeError(f'{source.name} could not be put in a transport stream to be joined across the '
                                    f'change of picture shape: {error}') from None
+            check_shape_part(source, part)
             parts.append(part)
         return copy_spliced_shapes(sources[0], destination, report, parts, folder, None, join_name=True)
+
+
+# A clip put in a transport stream must come out with the same tracks: kind, codec and number of packets (#183 S1).
+# Sound that a transport stream cannot hold (PCM or ALAC in MOV, FLAC in MKV) would otherwise become an unknown data
+# track that the copy leaves out, while the job said it kept everything.
+def check_shape_part(source, part):
+    wanted = [(stream['codec_type'], stream.get('codec_name')) for stream in probe(source)['streams']]
+    found = [(stream['codec_type'], stream.get('codec_name')) for stream in probe(part)['streams']]
+    if wanted != found:
+        changed = next((f'track {number} ({old[1]} {old[0]})' for number, (old, new) in
+                        enumerate(zip(wanted, found), 1) if old != new), None) or 'a track'
+        raise RuntimeError(f'{source.name} cannot be put in a transport stream track for track, which joining across '
+                           f'a change of picture shape needs: {changed} would not be kept as it is. Nothing was '
+                           'joined. Join clips of the same picture shape instead.')
+    if packet_counts(source) != packet_counts(part):
+        raise RuntimeError(f'{source.name} did not keep every packet when it was put in a transport stream, so it '
+                           'cannot be joined across a change of picture shape. Nothing was joined.')
 
 
 # The number of packets of each track of a file, in track order.
