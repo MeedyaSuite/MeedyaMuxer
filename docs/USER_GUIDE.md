@@ -16,7 +16,7 @@ Drop files on the window, press **Command-O**, use **Open With** in Finder, or d
 
 ### First run
 
-The app uses free media tools that it does not all include. Click **Set Up Tools…** to check what is installed and to install what is missing. A job that needs a missing tool says which one.
+MeedyaMuxer includes MKVToolNix, the free tools it uses for Matroska files. If you have installed a newer MKVToolNix yourself, the app uses yours instead, and never changes it. The Run Log and **Set Up Tools…** say which copy is in use. The app does not include every tool. Click **Set Up Tools…** to check what is installed and to install what is missing. A job that needs a missing tool says which one.
 
 ### Words used in this guide
 
@@ -423,7 +423,7 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 - **Subtitles**: whether subtitles are kept, and whether captions are created.
 - **Audio**: the preferred AAC encoder and its quality, and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing).
 - **Catalogs**: keys for online catalogs and the IMDb data folder.
-- **Credits**: the services the app uses.
+- **Credits**: the services and programs the app uses, including MKVToolNix.
 
 The app also remembers the last tab, output folder, join output format, join save folder and whether you enter times or frames.
 

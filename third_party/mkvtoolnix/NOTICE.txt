@@ -1,0 +1,39 @@
+MKVToolNix, included in MeedyaMuxer
+===================================
+
+MeedyaMuxer carries three programs from MKVToolNix (mkvmerge, mkvpropedit and
+mkvextract), version 103.0 for Apple silicon, as built by the MKVToolNix
+project (https://mkvtoolnix.download/). They are used as separate programs; the
+app does not link them. They sit in the app at Contents/MacOS/mkvtoolnix.
+
+Licence
+-------
+MKVToolNix is free software under the GNU General Public License, version 2 or
+(at your option) any later version. The licence text is in the file COPYING
+beside this notice (also in the app at Contents/Resources/MKVToolNix Notices).
+Copyright (C) Moritz Bunkus and contributors.
+
+Because of this licence, a build that includes MKVToolNix is not suited to the
+Mac App Store.
+
+Qt
+--
+The programs use the Qt Core library (Qt 6.11.1, libQt6Core), which is
+distributed under the GNU Lesser General Public License, version 3 (and other
+terms). It is included unchanged, as a separate library file in
+Contents/MacOS/mkvtoolnix/libs, so it can be replaced. Qt: https://www.qt.io/
+
+Source code
+-----------
+The complete corresponding source code of MKVToolNix 103.0 is available from
+https://mkvtoolnix.download/sources/ (file mkvtoolnix-103.0.tar.xz). The source
+code of Qt 6.11.1 is available from https://download.qt.io/official_releases/qt/.
+If these addresses stop working, write to the MeedyaMuxer project (the address
+is on its GitHub page) and the source code will be sent for at least three years
+after the release that carries the programs. Each release must keep this offer.
+
+A copy you installed yourself
+-----------------------------
+If you installed MKVToolNix yourself and it is newer than this copy, the app
+uses yours and says so in the Run Log. The app never changes, moves or replaces
+a copy you installed.

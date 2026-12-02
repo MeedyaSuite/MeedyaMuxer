@@ -104,6 +104,60 @@ mkdir -p "$bundle/Contents/Resources/MediaInfo Notices"
 cp "$mediainfo_notice" "$bundle/Contents/Resources/MediaInfo Notices/License.html"
 "${sign[@]}" --force "$mediainfo_target"
 "$mediainfo_target" --version
+# Bundle the pinned MKVToolNix programs (D-059). The payload is the official macOS build of MKVToolNix, whose
+# command-line programs sit beside a libs folder holding Qt Core. MEEDYA_MKVTOOLNIX_BUILD names that folder
+# (the Contents/MacOS folder of the official MKVToolNix app); without it the installed official app is read.
+# Nothing in the payload is changed, moved or deleted: files are only read and copied.
+mkv_notes="$sources/../third_party/mkvtoolnix"
+mkv_stage=${MEEDYA_MKVTOOLNIX_BUILD:-/Applications/MKVToolNix.app/Contents/MacOS}
+mkv_pin=$(<"$mkv_notes/VERSION")
+mkv_target="$bundle/Contents/MacOS/mkvtoolnix"
+mkdir -p "$mkv_target/libs" "$bundle/Contents/Resources/MKVToolNix Notices"
+for mkv_file in mkvmerge mkvpropedit mkvextract; do
+    if [[ ! -x "$mkv_stage/$mkv_file" ]]; then
+        print -u2 "MKVToolNix $mkv_pin is needed: $mkv_stage/$mkv_file was not found. Install the official MKVToolNix app or set MEEDYA_MKVTOOLNIX_BUILD. See README.md."
+        exit 1
+    fi
+done
+mkv_core=$(/bin/ls "$mkv_stage"/libs/libQt6Core.6.*.*.dylib 2>/dev/null | /usr/bin/head -n 1)
+if [[ -z "$mkv_core" || ! -f "$mkv_core" ]]; then
+    print -u2 "MKVToolNix needs libs/libQt6Core in $mkv_stage."
+    exit 1
+fi
+mkv_version=$("$mkv_stage/mkvmerge" --version | /usr/bin/awk '{ sub(/^v/, "", $2); print $2; exit }')
+if [[ "$mkv_version" != "$mkv_pin" ]]; then
+    print -u2 "MKVToolNix $mkv_version was found but $mkv_pin is pinned (third_party/mkvtoolnix/VERSION). Update the pin, SHA256SUMS and NOTICE.txt together."
+    exit 1
+fi
+# The programs must be the ones the project signed, and must match the pinned checksums, before they are re-signed.
+for mkv_file in mkvmerge mkvpropedit mkvextract; do
+    /usr/bin/codesign --verify --strict "$mkv_stage/$mkv_file"
+    /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$mkv_stage/$mkv_file"
+done
+/usr/bin/codesign --verify --strict "$mkv_core"
+mkv_sums=$(/usr/bin/awk '{ print $1 "  " $2 }' "$mkv_notes/SHA256SUMS")
+mkv_seen=$( ( cd "$mkv_stage" && /usr/bin/shasum -a 256 mkvmerge mkvpropedit mkvextract "libs/${mkv_core:t}" ) | /usr/bin/awk '{ print $1 "  " $2 }' )
+if [[ "$mkv_seen" != "$mkv_sums" ]]; then
+    print -u2 "The MKVToolNix files do not match third_party/mkvtoolnix/SHA256SUMS. Use the official $mkv_pin download."
+    exit 1
+fi
+# Only macOS libraries and the Qt Core library that is copied beside the programs may be used.
+for mkv_file in "$mkv_stage/mkvmerge" "$mkv_stage/mkvpropedit" "$mkv_stage/mkvextract" "$mkv_core"; do
+    if ! /usr/bin/otool -L "$mkv_file" | /usr/bin/awk 'NR > 1 && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/Library\// && $1 !~ /^@executable_path\/libs\/libQt6Core/ && $1 !~ /^@rpath\/libQt6Core/ { exit 1 }'; then
+        print -u2 "${mkv_file:t} depends on libraries that are not part of macOS or Qt Core."
+        exit 1
+    fi
+done
+for mkv_file in mkvmerge mkvpropedit mkvextract; do
+    cp -L "$mkv_stage/$mkv_file" "$mkv_target/$mkv_file"
+done
+# The programs look for @executable_path/libs/libQt6Core.6.dylib, so the library takes that name.
+cp -L "$mkv_core" "$mkv_target/libs/libQt6Core.6.dylib"
+for mkv_file in "$mkv_target/libs/libQt6Core.6.dylib" "$mkv_target"/mkv{merge,propedit,extract}; do
+    "${sign[@]}" --force "$mkv_file"
+done
+"$mkv_target/mkvmerge" --version
+cp "$mkv_notes/COPYING" "$mkv_notes/NOTICE.txt" "$bundle/Contents/Resources/MKVToolNix Notices/"
 # Keep the FDK-enabled binary and its licences in the local build only.
 if [[ "$release_build" == false ]]; then
     fdk_build=${MEEDYA_FDK_BUILD:-}
@@ -131,7 +185,7 @@ if [[ "$release_build" == false ]]; then
     cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
-cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,audio_export.py,plain_copy.py,inventory.py,recording_details.py,exact_starts.py,exact_sections.py,mp4_edits.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
+cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,audio_export.py,plain_copy.py,inventory.py,recording_details.py,exact_starts.py,exact_sections.py,mp4_edits.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
     "$bundle/Contents/Resources/"
 # Credit and licences for the Auro-3D detection code that auro_detect.py was rewritten from.
 mkdir -p "$bundle/Contents/Resources/Auro-3D Detection Notices"

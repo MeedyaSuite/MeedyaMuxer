@@ -124,8 +124,73 @@ def find_tool(name, directories):
     return None
 
 
+# The MKVToolNix programs the app uses. A copy is bundled in the app (D-059).
+MKV_TOOLS = ('mkvmerge', 'mkvpropedit', 'mkvextract', 'mkvinfo')
+# Where a copy the user installed themselves can be. The official MKVToolNix app is listed last.
+MKV_INSTALLED_DIRECTORIES = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin',
+                             '/Applications/MKVToolNix.app/Contents/MacOS')
+
+
+# The folder holding the bundled MKVToolNix programs (beside the worker's own folder: Contents/MacOS/mkvtoolnix).
+def bundled_mkv_directory():
+    return Path(__file__).resolve().parent.parent / 'MacOS' / 'mkvtoolnix'
+
+
+# The version a MKVToolNix program reports, such as (103, 0), or None when it cannot say. Asked once per path.
+@lru_cache(maxsize=None)
+def mkv_tool_version(path):
+    try:
+        result = subprocess.run((path, '--version'), capture_output=True, text=True, timeout=30,
+                                stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.search(r'\bv(\d+(?:\.\d+)*)', result.stdout) if result.returncode == 0 else None
+    return tuple(int(part) for part in found.group(1).split('.')) if found else None
+
+
+# Choose the MKVToolNix program to run (D-059): the bundled one, unless a copy the user installed reports a newer
+# version. The user's own copy is only ever read and run, never changed. Returns (path, 'bundled' or 'installed',
+# version) or None when neither exists.
+def choose_mkv_tool(name):
+    bundled = find_tool(name, (str(bundled_mkv_directory()),))
+    installed = find_tool(name, MKV_INSTALLED_DIRECTORIES)
+    if bundled and installed:
+        # The same file reached twice is not a newer copy.
+        if Path(bundled).resolve() == Path(installed).resolve():
+            installed = None
+    if bundled and installed:
+        have, other = mkv_tool_version(bundled), mkv_tool_version(installed)
+        if have is not None and other is not None and other > have:
+            return installed, 'installed', other
+        return bundled, 'bundled', have
+    if bundled:
+        return bundled, 'bundled', mkv_tool_version(bundled)
+    if installed:
+        return installed, 'installed', mkv_tool_version(installed)
+    return None
+
+
+# The path of a MKVToolNix program, or None when there is none. Use this where the program is optional.
+def mkv_tool_path(name):
+    chosen = choose_mkv_tool(name)
+    if chosen and name == 'mkvmerge' and chosen not in MKV_LOGGED:
+        # The Run Log says which copy is in use, once for each choice.
+        MKV_LOGGED.append(chosen)
+        LOG.info('MKVToolNix %s (%s copy) at %s', '.'.join(map(str, chosen[2] or ())) or 'unknown version',
+                 chosen[1], chosen[0])
+    return chosen[0] if chosen else None
+
+
+MKV_LOGGED = []
+
+
 # Resolve a required tool and fail early when it is missing. Prefer bundled MediaInfo.
 def tool(name):
+    if name in MKV_TOOLS:
+        path = mkv_tool_path(name)
+        if path is None:
+            raise RuntimeError(f'{name} was not found.')
+        return path
     directories = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')
     if name == 'mediainfo':
         bundled = Path(__file__).resolve().parent.parent / 'MacOS' / name
@@ -1919,7 +1984,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         origin, working = source, before
         if source.suffix.lower() in plain_copy.RAW_VIDEO:
             # A raw video stream has no times. MKVToolNix reads its frame rate from the stream.
-            merge = find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
+            merge = mkv_tool_path('mkvmerge')
             if not merge:
                 raise RuntimeError('MKVToolNix is needed to time a raw video stream. Use Set Up Tools first.')
             origin = Path(stage, 'timed.mkv')
@@ -2595,7 +2660,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if extension == '.mkv':
                     predicted['tags'] = dict(predicted.get('tags', {}), reel_name=reels[stream['index']])
             if codec is None and stream['index'] not in hdr_staged and (found := in_stream_hdr(source, stream)):
-                if extension == '.mkv' and not find_tool('mkvpropedit', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')):
+                if extension == '.mkv' and not mkv_tool_path('mkvpropedit'):
                     report('MKVToolNix is not installed, so the HDR10 details found inside the video are not written '
                            'as the file\'s own. The video itself is unchanged.')
                     found = []
@@ -5844,6 +5909,26 @@ def install_brew_formula(brew, formula, action='install'):
                            'Check the preceding output.')
 
 
+# Say which MKVToolNix is in use and where it comes from, for the Run Log and Set Up Tools.
+def report_mkv_tool_choice():
+    chosen = choose_mkv_tool('mkvmerge')
+    if not chosen:
+        return
+    path, source, version = chosen
+    text = '.'.join(map(str, version)) if version else 'an unknown version'
+    if source == 'bundled':
+        installed = find_tool('mkvmerge', MKV_INSTALLED_DIRECTORIES)
+        extra = ''
+        if installed and Path(installed).resolve() != Path(path).resolve():
+            other = mkv_tool_version(installed)
+            extra = (f' A copy you installed ({".".join(map(str, other)) if other else "unknown version"}) '
+                     'is not newer, so it is not used.')
+        progress(f'MKVToolNix {text} comes with this app and is in use.{extra}')
+    else:
+        progress(f'MKVToolNix {text} from {Path(path).parent} is in use, because it is newer than the copy '
+                 'that comes with this app.')
+
+
 # Check the native Matroska tools and offer installation if missing.
 def setup_mkvtoolnix():
     try:
@@ -5860,6 +5945,7 @@ def setup_mkvtoolnix():
         install_brew_formula(brew, 'mkvtoolnix')
         paths = [tool(name) for name in ('mkvmerge', 'mkvpropedit', 'mkvextract')]
     progress(f'MKVToolNix: {", ".join(paths)}')
+    report_mkv_tool_choice()
 
 
 # Check MediaInfo’s local version and offer installation only if needed.
@@ -8555,7 +8641,7 @@ def run_native_job(job, batch=False):
                 stage_name = 'Preparing library metadata and artwork'
                 statistics(stage_name)
                 record_source = source if same_container(movie, source.suffix.lower()) else target
-                mkv_extract = find_tool('mkvextract', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
+                mkv_extract = mkv_tool_path('mkvextract')
                 record = library.from_embedded(record_source, probe, mkv_extract)
                 episode_hint = library.episode_from_filename(source)
                 identity_conflict = batch and episode_hint and record.get('type') == 'episode' and (
@@ -9235,7 +9321,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
     host = sys.modules[__name__]
     wanted_text = {}
     if recompress:
-        mkvmerge = find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
+        mkvmerge = mkv_tool_path('mkvmerge')
         if not mkvmerge:
             raise ValueError('MKVToolNix is not installed')
         made = exact_sections.assemble_section(host, mkvmerge, source, movie, packets, planned, folder)
@@ -11248,8 +11334,7 @@ def recorded_date(movie):
 
 # Find MKVToolNix, which can read and write every Matroska chapter field. FFmpeg cannot.
 def matroska_chapter_tools():
-    directories = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')
-    found = [find_tool(name, directories) for name in ('mkvextract', 'mkvpropedit')]
+    found = [mkv_tool_path(name) for name in ('mkvextract', 'mkvpropedit')]
     return found if all(found) else None
 
 
@@ -11863,7 +11948,7 @@ def regional_languages(path, mkvmerge):
 
 # Put regional language codes back on the joined file. Each output track takes its template's code.
 def restore_regional_languages(output, sources, templates, baseline, tools):
-    mkvmerge = find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
+    mkvmerge = mkv_tool_path('mkvmerge')
     if not mkvmerge:
         return
     known = {i: regional_languages(sources[i], mkvmerge) for i in {i for i, _ in templates}
@@ -12319,7 +12404,7 @@ def forecast_start(source, movie, start, end, extension, reordered, obstacle=Non
     choice = exact_starts.choose_start_method(
         video, extension, packets, chosen - shown_from, None if end is None else origin + end - shown_from,
         encoder=extension != '.mkv' or has_libx265(),
-        appender=bool(find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))),
+        appender=bool(mkv_tool_path('mkvmerge')),
         reordered=reordered, first_frame=first_frame, obstacle=obstacle, append_obstacle=unappended,
         prefer=prefer)
     if choice['method'] == exact_starts.RECOMPRESS:
@@ -12457,7 +12542,7 @@ def join_start_choices(sources, movies, trims, extension, reordered, layout=None
             continue
         choices[number] = exact_starts.choose_start_method(
             video, extension, packets, start, end, encoder=extension != '.mkv' or has_libx265(),
-            appender=bool(find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))),
+            appender=bool(mkv_tool_path('mkvmerge')),
             reordered=reordered,
             obstacle=lead_in_obstacle(movie, number, rows, converting), append_obstacle=unappended,
             prefer=(preferences or {}).get(number, exact_starts.AUTOMATIC))
@@ -12618,7 +12703,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     output = attempt_folder / 'joined.mkv'
     reordered = any([track['index'] for track in movie['streams']] !=
                     sorted(track['index'] for track in movie['streams']) for movie in movies)
-    mkvmerge = find_tool('mkvmerge', ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'))
+    mkvmerge = mkv_tool_path('mkvmerge')
     facts = {}
     # Sound tracks whose place in an MP4 or MOV join comes from the sources' own facts. One section on its own is
     # placed that way when it hides lead-in pictures.

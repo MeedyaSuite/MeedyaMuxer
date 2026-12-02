@@ -224,6 +224,12 @@ struct CatalogCredits: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Link("IMDb non-commercial datasets", destination: URL(string: "https://developer.imdb.com/non-commercial-datasets/")!)
+            Link("MKVToolNix, included in this app (GPL-2.0-or-later)", destination: URL(string: "https://mkvtoolnix.download/")!)
+            Text("The licence, the Qt notice and where to get the source code are in the app's Resources folder, in MKVToolNix Notices. A newer MKVToolNix that you installed yourself is used instead when there is one.")
+                .font(.footnote)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(20)
         .frame(width: 420, alignment: .leading)
