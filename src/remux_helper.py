@@ -17,6 +17,7 @@ from html import escape
 import hashlib
 from itertools import zip_longest
 import json
+import mmap
 import logging
 import math
 import os
@@ -1792,6 +1793,7 @@ def copy_programmes(source, destination, report, listing, chosen, **options):
             for target in published:
                 target.unlink()
             raise
+    refuse_incomplete_sidecar(side)
     return (f'Saved and verified {len(chosen)} programme(s).\n' + '\n'.join(str(target) for target in targets)
             + (f'\nData the files cannot hold is kept in {side[1]}' if side else ''))
 
@@ -1850,18 +1852,66 @@ GUIDE_PID = 0x12
 
 # The packets of a transport stream, raw as they are in the file (188 bytes, or 192 with the 4-byte time stamp a Blu-ray
 # file puts in front), as (pid, bytes, offset of the sync byte), in file order. Reads the file in pieces.
-def raw_packets(path):
+def transport_start(path):
+    """(packet size, offset of the sync byte in a packet, where the first packet begins) of a transport stream whose
+    first bytes may be junk, or None. Four packets in a row must agree (#183 S4)."""
     with open(path, 'rb') as stream:
-        head = stream.read(4096)
-        layout = ts_segments.packet_layout(head)
-        if layout is None:
-            raise RuntimeError(f'{Path(path).name} is not laid out as a transport stream.')
-        size, offset = layout
-        stream.seek(0)
-        while chunk := stream.read(size * 8192):
-            for at in range(0, len(chunk) - size + 1, size):
-                if chunk[at + offset] == ts_segments.SYNC:
-                    yield (chunk[at + offset + 1] & 0x1F) << 8 | chunk[at + offset + 2], chunk[at:at + size], offset
+        head = stream.read(1 << 20)
+    for size, offset in ((188, 0), (192, 4)):
+        for at in range(0, len(head) - offset - 4 * size):
+            if all(head[at + offset + size * n] == ts_segments.SYNC for n in range(4)):
+                return size, offset, at
+    return None
+
+
+def raw_packets(path, skipped=None):
+    """Every packet of a transport stream as (PID, its bytes, offset of its sync byte), in order. A byte or a piece of
+    a packet that does not fit the layout (junk at the start, a stray byte, a cut packet) is stepped over: the reader
+    looks for the next sync byte that has another one a packet later, and adds what it passed to skipped[0] (#183 S4)."""
+    found = transport_start(path)
+    if found is None:
+        raise RuntimeError(f'{Path(path).name} is not laid out as a transport stream.')
+    size, offset, start = found
+    sync = ts_segments.SYNC
+    if skipped is not None:
+        skipped[0] += start
+    with open(path, 'rb') as stream:
+        stream.seek(start)
+        buffer, at, last = bytearray(), 0, False
+        while True:
+            if len(buffer) - at < size * 3 and not last:
+                more = stream.read(size * 8192)
+                last = not more
+                buffer = buffer[at:] + more
+                at = 0
+            if len(buffer) - at < size:
+                if skipped is not None:
+                    skipped[0] += len(buffer) - at
+                return
+            if buffer[at + offset] == sync:
+                yield (buffer[at + offset + 1] & 0x1F) << 8 | buffer[at + offset + 2], bytes(buffer[at:at + size]), offset
+                at += size
+                continue
+            limit = len(buffer) if last else len(buffer) - size * 2
+            where, resumed = at + offset + 1, -1
+            while 0 <= (where := buffer.find(sync, where, limit + offset)):
+                first, following = where - offset, where + size
+                if (following < len(buffer) and buffer[following] == sync) or (
+                        following >= len(buffer) and last and first + size <= len(buffer)):
+                    resumed = first
+                    break
+                where += 1
+            if resumed >= 0:
+                new_at = resumed
+            elif last:
+                new_at = len(buffer)
+            else:
+                new_at = max(at + 1, limit)
+            if skipped is not None:
+                skipped[0] += new_at - at
+            at = new_at
+            if last and at >= len(buffer):
+                return
 
 
 # The PIDs that carry the programme maps, from the first PAT in the file.
@@ -1878,6 +1928,28 @@ def pmt_pids(path):
             return {(entries[at + 2] & 0x1F) << 8 | entries[at + 3] for at in range(0, len(entries) - 3, 4)
                     if entries[at] << 8 | entries[at + 1]}
     return set()
+
+
+# A second reader of the same packets, built differently from raw_packets (it searches for the sync bytes instead of
+# stepping by the packet size): how many packets each of some PIDs has (#183 S4).
+def counts_by_search(path, pids):
+    found = transport_start(path)
+    counts = {pid: 0 for pid in pids}
+    if found is None:
+        return counts
+    size, offset, start = found
+    with open(path, 'rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        where = start + offset
+        while 0 <= (where := data.find(b'\x47', where)):
+            ahead = where + size
+            if (ahead < len(data) and data[ahead] == 0x47) or (ahead >= len(data) and where - offset + size <= len(data)):
+                pid = (data[where + 1] & 0x1F) << 8 | data[where + 2]
+                if pid in counts:
+                    counts[pid] += 1
+                where = ahead
+            else:
+                where += 1
+    return counts
 
 
 # What the packets of some PIDs of a file add up to: {pid: (packets, sha256 of them in order)}.
@@ -1925,29 +1997,37 @@ def keep_data_sidecar(source, destination, before, keep, report, stage):
                + ', '.join(f'{stream["index"] + 1} ({stream.get("codec_name", "data")})' for stream in unreadable) + '.')
     if not pids:
         return None
-    with open(source, 'rb') as probe_file:
-        suffix = '.m2ts' if ts_segments.packet_layout(probe_file.read(4096)) == (192, 4) else '.ts'
+    layout = transport_start(source)
+    suffix = '.m2ts' if layout and layout[:2] == (192, 4) else '.ts'
     target = destination.with_name(f'{destination.stem} - data{suffix}')
     staged = Path(stage, f'data{suffix}')
     wanted = set(pids) | {0} | pmt_pids(source)
+    passed = [0]
     with open(staged, 'wb') as out:
-        for pid, packet, _ in raw_packets(source):
+        for pid, packet, _ in raw_packets(source, passed):
             if pid in wanted:
                 out.write(packet)
-    if packet_sums(source, wanted) != packet_sums(staged, wanted):
+    sums = packet_sums(staged, wanted)
+    if packet_sums(source, wanted) != sums or {pid: count for pid, (count, _) in sums.items()
+                                               } != counts_by_search(source, wanted):
         raise RuntimeError('The data tracks in the file beside the copy do not hold the same packets as the original, '
                            'so nothing was saved.')
+    incomplete = passed[0]
+    if incomplete:
+        report(f'{incomplete} byte(s) of the recording did not fit the transport stream\'s packet layout (damage or '
+               'extra bytes) and were stepped over. The data tracks beside the copy may be missing packets from '
+               'those places.')
     if os.path.lexists(target):
         if target.is_file() and digest_of_file(target) == digest_of_file(staged):
             report(f'The data this copy cannot hold is already kept in {target.name}, from another copy of the '
                    'same recording.')
-            return None, target
+            return None, target, incomplete
         raise RuntimeError(f'{target.name} already exists, with other contents, and the data that the copy cannot '
                            'hold would be kept there. Choose a new name.')
     report(f'Data tracks the new file cannot hold ({", ".join(str(stream["index"] + 1) for stream in pids.values())}) '
            f'are kept in {target.name}: the source\'s own packets, each on the PID it had, with the tables that '
            'describe them. They are not decoded or played.')
-    return staged, target
+    return staged, target, incomplete
 
 
 # The SHA-256 of a file's bytes.
@@ -2072,17 +2152,28 @@ def copy_spliced_shapes(source, destination, report, parts, folder, picture_shap
 
 # Put the prepared data sidecar in place after the file it belongs to is saved. Returns a line to add to the result.
 # A failure here is said plainly: the saved file is complete, but the data is not kept.
+# A recording with damaged or extra bytes may have lost data packets: the original must stay, so the job ends with
+# this error after the files are saved, which also stops a move to the Trash (#183 S4).
+def refuse_incomplete_sidecar(side):
+    if side and len(side) > 2 and side[2]:
+        raise RuntimeError(f'The file is saved and the data it cannot hold is in {side[1].name}, but {side[2]} byte(s) '
+                           'of the recording did not fit its packet layout, so that data may be incomplete. Do not '
+                           'delete the original; it was not moved to the Trash.')
+
+
 def publish_data_sidecar(side):
     if not side:
         return ''
+    if side[0] is not None:
+        try:
+            with job_control.unstoppable():
+                library.publish_file(side[0], side[1])
+        except OSError as error:
+            raise RuntimeError(f'The file is saved, but the data it cannot hold could NOT be kept in {side[1].name}: '
+                               f'{error}. Do not delete the original.') from None
+    refuse_incomplete_sidecar(side)
     if side[0] is None:
         return f'\nData the file cannot hold is already kept in {side[1]}'
-    try:
-        with job_control.unstoppable():
-            library.publish_file(side[0], side[1])
-    except OSError as error:
-        raise RuntimeError(f'The file is saved, but the data it cannot hold could NOT be kept in {side[1].name}: '
-                           f'{error}. Do not delete the original.') from None
     return f'\nData the file cannot hold is kept in {side[1]}'
 
 
@@ -2341,6 +2432,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
                 except BaseException:
                     destination.unlink()
                     raise
+    refuse_incomplete_sidecar(side)
     return (f'Saved and verified {len(tracks)} track(s) and {len(subtitles)} subtitle track(s).\n{destination}'
             + (f'\nData the file cannot hold is kept in {side[1]}' if side else ''))
 

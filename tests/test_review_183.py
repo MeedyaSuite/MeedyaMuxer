@@ -130,6 +130,47 @@ class ReviewTests(unittest.TestCase):
         text, failed = self.job([changing, steady], 's3-checked-changing.mov', function=worker.run_join_check)
         self.assertTrue(failed and 'changes its picture shape partway' in failed, (failed, text))
 
+    def damaged_recording(self, name, lead=b'', stray_at=None):
+        fixtures.make_recording_with_subtitles(self.folder / f'{name}-clean.ts', seconds=3)
+        data = (self.folder / f'{name}-clean.ts').read_bytes()
+        if stray_at is not None:
+            data = data[:188 * stray_at] + b'\x00' + data[188 * stray_at:]
+        (self.folder / f'{name}.ts').write_bytes(lead + data)
+        return self.folder / f'{name}.ts'
+
+    def test_s4_the_sidecar_finds_its_place_again_after_a_stray_byte(self):
+        clean = self.folder / 's4-clean.ts'
+        fixtures.make_recording_with_subtitles(clean, seconds=3)
+        broken = self.damaged_recording('s4-stray', stray_at=30)
+        skipped = [0]
+        found = [pid for pid, _, _ in worker.raw_packets(broken, skipped)]
+        self.assertEqual(skipped[0], 1)
+        self.assertEqual(found, [pid for pid, _, _ in worker.raw_packets(clean)])
+        # The copy says so and does not let the original go to the Trash.
+        log = []
+        with self.assertRaises(RuntimeError) as caught:
+            worker.copy_plain(broken, self.folder / 's4-stray.mkv', log.append)
+        self.assertIn('Do not delete the original', str(caught.exception))
+        side = self.folder / 's4-stray - data.ts'
+        kept = [pid for pid, _, _ in worker.raw_packets(side)]
+        every = [pid for pid, _, _ in worker.raw_packets(clean)]
+        self.assertTrue(set(kept) - {0})
+        for pid in set(kept):
+            self.assertEqual(kept.count(pid), every.count(pid), hex(pid))
+        self.assertTrue(any('did not fit' in line for line in log), log)
+
+    def test_s4_a_recording_that_starts_with_junk_bytes_is_copied(self):
+        junk = self.damaged_recording('s4-junk', lead=b'JUNK' * 7)
+        skipped = [0]
+        list(worker.raw_packets(junk, skipped))
+        self.assertEqual(skipped[0], 28)
+        log = []
+        with self.assertRaises(RuntimeError) as caught:
+            worker.copy_plain(junk, self.folder / 's4-junk.mp4', log.append)
+        self.assertIn('did not fit', str(caught.exception))
+        self.assertNotIn('not laid out', str(caught.exception))
+        self.assertTrue((self.folder / 's4-junk.mp4').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
