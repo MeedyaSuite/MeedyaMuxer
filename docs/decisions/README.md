@@ -148,3 +148,5 @@ machine-detectable:
 | [D-103](103-limited-range-motion-jpeg-is-refused-for-mov.md) | 2026-12-02 | Limited-range motion JPEG in MKV is refused for MOV, which cannot state a range | in force |
 | [D-104](104-shape-joins-refuse-unequal-setup-data-and-never-recompress-hevc-starts.md) | 2026-12-02 | Shape joins refuse clips of one shape with different setup data, check every picture decodes, and do not re-compress HEVC starts | in force |
 | [D-105](105-picture-shape-and-active-format-signals-are-retained-and-rewritten.md) | 2026-12-02 | Picture shape and active-format signals (AFD and similar) are retained, and re-written after conversions that drop them | in force |
+| [D-106](106-the-bundled-mkvtoolnix-must-be-signed-by-its-own-team.md) | 2026-12-02 | The bundled MKVToolNix must be signed by the MKVToolNix project's own team, checked before it is copied | in force |
+| [D-107](107-a-clip-that-states-a-detail-twice-is-refused-with-the-reason.md) | 2026-12-02 | A MOV join of clips that state one detail in two places is refused, with the reason | in force |
