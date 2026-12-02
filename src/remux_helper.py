@@ -14059,8 +14059,17 @@ def join_formats_keeping_all(job, sources, movies, trees):
             continue
         try:
             other = dict(job, destination=str(Path(job.get('destination') or 'joined').with_suffix(f'.{extension}')))
+            # A format that would refuse these clips outright keeps nothing, however short its list of losses (R9).
+            refuse_sound_mp4_cannot_hold(sources, movies, f'.{extension}', other)
+            if shape_only_differences(movies):
+                refuse_shape_join_for(f'.{extension}')
+            if f'.{extension}' in QUICKTIME_EXTENSIONS:
+                for movie in movies:
+                    check_mux_compatibility(movie, f'.{extension}')
             if not join_loss_items(other, sources, movies, trees):
                 keeps.append(extension.upper())
+        except (ValueError, RuntimeError) as refusal:
+            LOG.info('%s would refuse these clips, so it is not offered: %s', extension, refusal)
         except Exception:
             LOG.warning('Could not check whether %s keeps every detail.', extension, exc_info=True)
     return keeps

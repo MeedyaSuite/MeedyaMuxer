@@ -261,3 +261,26 @@ class UnstatedColourTests(unittest.TestCase):
         changed['streams'][0]['color_transfer'] = 'bt709'
         with self.assertRaisesRegex(RuntimeError, 'color transfer'):
             worker.verify_metadata(before, changed)
+
+
+class KeepsAllRefusalsTests(unittest.TestCase):
+    def movies(self, *streams):
+        return [{'streams': list(streams), 'format': {'format_name': 'matroska,webm'}} for _ in range(2)]
+
+    def keeps(self, movies, shape=False, destination='/x/out.mp4'):
+        from unittest.mock import patch
+        sources = [Path('a.mkv'), Path('b.mkv')]
+        with patch.object(worker, 'join_loss_items', return_value=[]), \
+                patch.object(worker, 'shape_only_differences', return_value=shape):
+            return worker.join_formats_keeping_all({'destination': destination}, sources, movies, [])
+
+    def test_a_format_that_refuses_a_shape_change_is_not_offered(self):
+        video = {'index': 0, 'codec_type': 'video', 'codec_name': 'h264'}
+        self.assertEqual(self.keeps(self.movies(video), shape=True), ['MOV'])
+        self.assertEqual(self.keeps(self.movies(video), shape=False), ['MKV', 'MOV'])
+
+    def test_picture_subtitles_are_not_kept_by_mp4_or_mov(self):
+        video = {'index': 0, 'codec_type': 'video', 'codec_name': 'h264'}
+        pgs = {'index': 1, 'codec_type': 'subtitle', 'codec_name': 'hdmv_pgs_subtitle'}
+        self.assertEqual(self.keeps(self.movies(video, pgs), destination='/x/out.mkv'), [])
+        self.assertEqual(self.keeps(self.movies(video, pgs)), ['MKV'])
