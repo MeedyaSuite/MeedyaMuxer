@@ -381,7 +381,7 @@ def comparable_disposition(source, output, after_format):
 
 
 # Compare expected and written tracks before publication, including playback-affecting fields.
-def verify_metadata(before, after, verify_fallbacks_separately=False):
+def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_both=False):
     old, new = before['streams'], after['streams']
     if len(old) != len(new):
         raise RuntimeError(f'Track count changed. Expected {len(old)} media tracks and found {len(new)}.')
@@ -398,8 +398,8 @@ def verify_metadata(before, after, verify_fallbacks_separately=False):
             items = [comparable_side_data(item, quantize) for item in significant_side_data(stream) if not (
                 verify_fallbacks_separately and item.get('side_data_type', '').casefold() == 'fallback track')]
             return sorted(items, key=lambda item: json.dumps(item, sort_keys=True))
-        original_side_data = side_data(source, mastering_to_quicktime)
-        written_side_data = side_data(output)
+        original_side_data = side_data(source, mastering_to_quicktime or quantize_both)
+        written_side_data = side_data(output, quantize_both)
         if original_side_data != written_side_data:
             raise RuntimeError(f'{prefix} changed its side data list. '
                                f'Expected {original_side_data!r}, found {written_side_data!r}.')
@@ -1072,7 +1072,7 @@ def match_attachments(expected, actual):
 
 
 # Say, for each track of an MKV made from an MKV, which source track it holds and what changed on purpose.
-def matroska_track_plan(before, planned, written, origins, changed=(), excluded=()):
+def matroska_track_plan(before, planned, written, origins, changed=(), excluded=(), colour_written=()):
     positions = {stream['index']: position for position, stream in enumerate(
         stream for stream in before['streams'] if not is_attached(stream))}
     plan = []
@@ -1095,7 +1095,8 @@ def matroska_track_plan(before, planned, written, origins, changed=(), excluded=
                      if wanted.get(flag, 0) != held.get(flag, 0)}
             if (title := user_tags(stream).get('title')) != user_tags(original).get('title'):
                 name = title
-        plan.append(matroska_keep.Track(positions[original['index']], kind, flags, name))
+        plan.append(matroska_keep.Track(positions[original['index']], kind, flags, name,
+                                        {'Colour'} if number in colour_written else ()))
     return plan, {positions[index] for index in excluded if index in positions}
 
 
@@ -1429,6 +1430,48 @@ def track_times(path, generate=False):
 
 
 INVENTORY_ADVICE = 'Choose another format that can hold them, or agree to go on without them.'
+
+
+HDR_STREAM_ITEMS = ('Mastering display metadata', 'Content light level metadata')
+
+
+# HDR10 messages (mastering display, content light level) that an HEVC stream states in its first picture and its
+# container does not, as FFprobe's side data items (F9, #83, P27).
+def in_stream_hdr(path, stream):
+    if stream.get('codec_name') != 'hevc' or not is_motion_video(stream):
+        return []
+    missing = set(HDR_STREAM_ITEMS) - {item.get('side_data_type') for item in stream.get('side_data_list', [])}
+    if not missing:
+        return []
+    frames = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
+                            '-read_intervals', '%+#1', '-show_frames', '-show_entries', 'frame=side_data_list',
+                            '-of', 'json', str(path))).get('frames', [])
+    return [item for frame in frames[:1] for item in frame.get('side_data_list', [])
+            if item.get('side_data_type') in missing]
+
+
+def decimal(value):
+    return f'{float(Fraction(value)):.6f}'.rstrip('0').rstrip('.') or '0'
+
+
+# Write those messages as the container's own HDR10 metadata in an MKV: {position among the video tracks: items}.
+def write_mkv_hdr(path, writes, report):
+    for position, items in sorted(writes.items()):
+        edits = []
+        for item in items:
+            if item['side_data_type'] == 'Mastering display metadata':
+                for colour, name in (('red', 'red'), ('green', 'green'), ('blue', 'blue')):
+                    edits += [f'chromaticity-coordinates-{name}-x={decimal(item[f"{colour}_x"])}',
+                              f'chromaticity-coordinates-{name}-y={decimal(item[f"{colour}_y"])}']
+                edits += [f'white-coordinates-x={decimal(item["white_point_x"])}',
+                          f'white-coordinates-y={decimal(item["white_point_y"])}',
+                          f'max-luminance={decimal(item["max_luminance"])}',
+                          f'min-luminance={decimal(item["min_luminance"])}']
+            else:
+                edits += [f'max-content-light={int(item["max_content"])}', f'max-frame-light={int(item["max_average"])}']
+        run(tool('mkvpropedit'), str(path), '--edit', f'track:v{position}',
+            *[part for edit in edits for part in ('--set', edit)])
+    report(f'Wrote the HDR10 details found inside {len(writes)} video track(s) as the file\'s own.')
 
 
 # The start time code a track states, such as 01:02:03:04, whatever the capitals of its tag.
@@ -2127,6 +2170,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         # The best sound track is marked as default, in an MKV made from an MKV too (D-061). Such a copy keeps
         # every other flag of every track (D-058).
         default_index = default_audio_index(planned, iamf_tracks)
+        hdr_writes = {}
         for index, (stream, codec, replace) in enumerate(planned):
             if index in apple_inputs:
                 command.extend(('-map', f'{apple_inputs[index]}:a:0'))
@@ -2145,6 +2189,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if mode:
                     command.extend((f'-metadata:s:{index}', f'stereo_mode={mode}'))
             predicted['index'] = index
+            if codec is None and stream['index'] not in hdr_staged and (found := in_stream_hdr(source, stream)):
+                # The video states its HDR10 details inside, and the container does not: they are written there too.
+                hdr_writes[index] = found
+                predicted['side_data_list'] = [*predicted.get('side_data_list', []), *deepcopy(found)]
             if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv'):
                 # A track's creation date, which MKV could only hold as an ordinary tag, goes back to its place.
                 tags = user_tags(predicted)
@@ -2464,7 +2512,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 before, planned, expected['streams'], origins,
                 changed=set(hdr_staged) | {stream['index'] for stream, _, _ in planned
                                            if remove_added_setup and stream.get('codec_name') == 'hevc'},
-                excluded=excluded)
+                excluded=excluded, colour_written=set(hdr_writes))
 
             def keep_matroska(output):
                 keep_matroska_details(source, output, matroska_plan, before, stage, report, renamed)
@@ -2509,6 +2557,16 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 library.write_delayed_aac_edits(partial, edits)
         if extension in QUICKTIME_EXTENSIONS and not audio_start_edits:
             repair_aac_start_skips(source, partial, planned, report)
+        if hdr_writes:
+            staged = probe(partial)['streams']
+            if extension == '.mkv':
+                videos = [stream for stream in staged if stream['codec_type'] == 'video' and not is_attached(stream)]
+                write_mkv_hdr(partial, {videos.index(staged[index]) + 1: items for index, items in hdr_writes.items()},
+                              report)
+            else:
+                hdr_metadata.set_mp4_hdr_boxes(partial, {int(staged[index]['id'], 0): items
+                                                         for index, items in hdr_writes.items()})
+                report(f'Wrote the HDR10 details found inside {len(hdr_writes)} video track(s) as the file\'s own.')
         if restore_dovi:
             staged = probe(partial)['streams']
             records = {int(staged[position]['id'], 0): dovi_records[original['index']]
@@ -2575,7 +2633,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                  [(s['index'], s['codec_type'], s.get('codec_name')) for s in after['streams']], sorted(output_chapters))
         if len(expected['streams']) == len(actual['streams']):
             verify_video_signals(source, partial, before, actual, planned, expected)
-        tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks)
+        tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks,
+                                 quantize_both=bool(hdr_writes))
         # The inventory check (E.1 step 1): what else the new file no longer holds, named, never passed. Converted
         # tracks are left out. So are the SEI messages and parameter sets of video that this export rewrites itself
         # (an HDR conversion, or setup data added for a join and removed again). A join places its sound afterwards
@@ -7274,7 +7333,8 @@ def dovi_side_data(stream):
 
 # Normalize side data other than Dolby Vision for preservation checks.
 def non_dovi_side_data_key(stream):
-    return side_data_key([comparable_side_data(item) for item in significant_side_data(stream)
+    # Matroska states mastering values as decimals and MP4 in steps of 1/50000, so both go to the steps (F8, #82).
+    return side_data_key([comparable_side_data(item, True) for item in significant_side_data(stream)
                           if item.get('side_data_type') != DOVI_SIDE_DATA])
 
 

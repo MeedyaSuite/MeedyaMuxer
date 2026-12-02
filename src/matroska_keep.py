@@ -509,7 +509,8 @@ def _track_losses(before, after, tracks, left_out, additions, unpacked):
                        if path[0] in IDENTITY | {'TrackUID'} or path in CONVERTED_VIDEO
                        or path in COLOUR_PATHS and path in old}
         names.update(f'{_word(path)} of track {plan.source + 1}'
-                     for path in changed if path[0] not in plan.edited)
+                     for path in changed
+                     if path[0] not in plan.edited and not (len(path) > 1 and path[1] in plan.edited))
     return names
 
 
