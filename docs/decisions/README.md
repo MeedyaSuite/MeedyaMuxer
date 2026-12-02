@@ -151,3 +151,4 @@ machine-detectable:
 | [D-106](106-the-bundled-mkvtoolnix-must-be-signed-by-its-own-team.md) | 2026-12-02 | The bundled MKVToolNix must be signed by the MKVToolNix project's own team, checked before it is copied | in force |
 | [D-107](107-a-clip-that-states-a-detail-twice-is-refused-with-the-reason.md) | 2026-12-02 | A MOV join of clips that state one detail in two places is refused, with the reason | in force |
 | [D-108](108-access-unit-delimiters-and-filler-data-are-not-a-functional-loss.md) | 2026-12-02 | Access-unit delimiters and filler data are not a functional loss | in force |
+| [D-109](109-audio-companions-keep-the-speakers-or-say-why.md) | 2026-12-02 | Audio companions keep the speakers, or say why: FLAC with the source layout plus an 8-channel ALAC marked 7.1 wide (MOV: the ALAC only); never mix down unless the user chooses | in force |
