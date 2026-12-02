@@ -3,11 +3,16 @@
 """Small and fast: no media files, no network, nothing written outside a temporary folder."""
 from pathlib import Path
 import sys
+import ast
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+import flac_removal
+import library_metadata
 import safe_xml
 
 TAGS = (b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE Tags SYSTEM "matroskatags.dtd">\n'
@@ -43,6 +48,42 @@ class SafeXmlTests(unittest.TestCase):
     def test_malformed_xml_still_reports_as_a_parse_error(self):
         with self.assertRaises(ElementTree.ParseError):
             safe_xml.fromstring(b'<Tags><Tag>')
+
+
+class CatalogRedirectTests(unittest.TestCase):
+    def redirect(self, start, target):
+        handler = library_metadata.StayOnServer()
+        request = urllib.request.Request(  # noqa: S310 - never sent
+            start, headers={'Authorization': 'Bearer secret'})
+        return handler.redirect_request(request, None, 302, 'Found', {}, target)
+
+    def test_a_redirect_within_the_same_secure_server_is_followed(self):
+        follow = self.redirect('https://api.themoviedb.org/3/search', 'https://api.themoviedb.org/3/other')
+        self.assertEqual(follow.full_url, 'https://api.themoviedb.org/3/other')
+
+    def test_a_redirect_to_another_server_is_refused(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            self.redirect('https://api.themoviedb.org/3/search', 'https://example.org/collect')
+
+    def test_a_redirect_to_plain_http_is_refused(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            self.redirect('https://api.themoviedb.org/3/search', 'http://api.themoviedb.org/3/search')
+
+    def test_a_request_to_a_plain_http_root_is_refused_before_anything_is_sent(self):
+        with self.assertRaises(ValueError):
+            library_metadata.catalog_json('http://itunes.apple.com', '/search')
+
+
+class NoAssertAsCheckTests(unittest.TestCase):
+    def test_flac_removal_has_no_assert_statements(self):
+        # Python drops asserts under -O; one of these carried the call that does the work (P40).
+        tree = ast.parse(Path(flac_removal.__file__).read_text(encoding='utf-8'))
+        self.assertEqual([node.lineno for node in ast.walk(tree) if isinstance(node, ast.Assert)], [])
+
+    def test_a_failed_check_stops_with_a_plain_message(self):
+        flac_removal.require(True, 'fine')
+        with self.assertRaisesRegex(RuntimeError, 'FLAC track stopped: the size is wrong'):
+            flac_removal.require(False, 'the size is wrong')
 
 
 if __name__ == '__main__':

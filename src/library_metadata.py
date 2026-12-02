@@ -18,6 +18,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -1664,17 +1665,33 @@ def movie_search_terms(value):
     return value.strip(), year
 
 
+# A catalog server may not send a request on to another server or to plain HTTP: the request carries the user's
+# key or session token, and a redirect would carry it along (P40).
+class StayOnServer(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if new.scheme != 'https' or new.hostname != old.hostname:
+            raise urllib.error.HTTPError(req.full_url, code, 'The catalog server redirected to another address, '
+                                         'which is refused so that no key goes with it.', headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+CATALOG_OPENER = urllib.request.build_opener(StayOnServer)
+
+
 # Fetch provider JSON and surface unsuccessful requests to the caller.
 def catalog_json(root, route, params=None, payload=None, token=None):
+    if not root.startswith('https://'):
+        raise ValueError('Catalog requests use HTTPS only.')
     url = root + route + ('?' + urllib.parse.urlencode(params) if params else '')
     headers = {'Accept': 'application/json'}
     if token:
         headers['Authorization'] = 'Bearer ' + token
     if payload is not None:
         headers['Content-Type'] = 'application/json'
-    request = urllib.request.Request(url, json.dumps(payload).encode() if payload is not None else None,
-                                     headers)
-    with urllib.request.urlopen(request, timeout=15) as response:
+    request = urllib.request.Request(  # noqa: S310  # nosec B310 - the HTTPS check is above
+        url, json.dumps(payload).encode() if payload is not None else None, headers)
+    with CATALOG_OPENER.open(request, timeout=15) as response:  # noqa: S310  # nosec B310 - HTTPS only, checked above
         return json.load(response)
 
 
@@ -1788,7 +1805,8 @@ def apple_tv_page(url, episode):
         raise ValueError(f'Enter a public Apple TV {kind} URL.')
     canonical = page._replace(query='', fragment='').geturl()
     parser = ApplePageMetadata()
-    with urllib.request.urlopen(canonical, timeout=15) as response:
+    # noqa: S310 and nosec B310 below: the address was checked to be https://tv.apple.com/... just above.
+    with urllib.request.urlopen(canonical, timeout=15) as response:  # noqa: S310  # nosec B310
         if urllib.parse.urlsplit(response.geturl()).netloc != 'tv.apple.com':
             raise ValueError('The Apple TV page redirected outside the catalog.')
         parser.feed(response.read(4_000_000).decode('utf-8', 'replace'))
@@ -1959,7 +1977,8 @@ def catalog_artwork(url):
     if not allowed(url):
         raise ValueError('The artwork URL is outside the supported catalog image servers.')
     limit = 16 * 1024 * 1024
-    with urllib.request.urlopen(url, timeout=20) as response:
+    # The address passed allowed() above: https, port 443, no credentials, a known image host.
+    with urllib.request.urlopen(url, timeout=20) as response:  # noqa: S310  # nosec B310
         if not allowed(response.geturl()):
             raise ValueError('The artwork was redirected outside the supported image servers.')
         image = response.read(limit + 1)
@@ -2108,7 +2127,7 @@ def vsmeta(record, artwork):
     poster = artwork.get('poster.jpg')
     if poster and poster.startswith(b'\xff\xd8'):
         fields.extend((b'\x8a' + vsmeta_field(1, base64.encodebytes(poster)),
-                       b'\x92' + vsmeta_field(1, hashlib.md5(poster).hexdigest())))
+                       b'\x92' + vsmeta_field(1, hashlib.md5(poster, usedforsecurity=False).hexdigest())))
     if episode:
         season, number = int(record['season']), int(record['episode'])
         if season < 0 or number < 1:
