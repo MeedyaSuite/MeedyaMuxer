@@ -805,3 +805,28 @@ Packages C3–C5. Opus review of C3 and C4 each.
 - #126: the overlap check offers **End Where the Next Starts**.
 - #128: C5's output check covers changed chapter ends in audio outputs and plain copies.
 - #133: K1 keeps `--enable-zlib`.
+
+---
+
+## 11. Package C0 results (measured 3 December 2026)
+
+Tools: FFmpeg 9.0.2 and MKVToolNix 103.0 from Homebrew (the bundled 104.0 exists only in release builds); Apple's reader through a throwaway Swift script (AVFoundation); generated clips only, in a scratch folder. Section 6.2's table is corrected by this list; where the two differ, this section wins. Nothing here was run through a player.
+
+**What FFmpeg writes when a Matroska file with two chapter sets, nested chapters, two names on one chapter, a hidden and a disabled chapter, a first chapter at 1 s and gaps is copied with `-map_chapters 0`:**
+
+- **MP4, M4A, MOV:** only the default set, top level only. Of two names on one chapter, the **last** is taken (the French "Un", not the English "One"). The first chapter is moved to 0 and a gap is closed (as D-090 and D-056 say). Hidden and disabled flags are not written: those chapters are written as ordinary ones. So the worker's own writer must leave hidden and disabled chapters out (this plan, section 6.2), because FFmpeg will not.
+- **WebM:** the same as FFmpeg's MKV copy: default set, top level, last name; first chapter keeps its time, ends kept; flags not written. `mkvpropedit` writes the full Matroska structure into a `.webm` as it does into `.mkv`, so the editor treats WebM like MKV (the WebM specification itself does not list chapters; players that follow it strictly may ignore them; tracked as an issue).
+- **MP3:** ID3 `CHAP` frames; first chapter keeps its time (1.0 s), ends kept, gaps kept; one name; 300 chapters kept.
+- **FLAC:** FFmpeg `-map_chapters` writes **no chapters at all**, without a message.
+- **Ogg Opus:** FFmpeg writes Vorbis comments `CHAPTERnnn` and `CHAPTERnnnNAME`, but the **times were wrong** in the test (second chapter at 3.5 s instead of 2.5 s, third at 3.0 s, so out of order). So FFmpeg's own `-map_chapters` is not used for Ogg or FLAC. Writing the Vorbis comments ourselves with `-metadata CHAPTER001=00:00:01.000 -metadata CHAPTER001NAME=Un -map_chapters -1 -c copy` was exact for Opus; for FLAC the file holds the comments, but FFmpeg's reader loses the name of the last chapter (a reader fault, not a writer fault), so the worker reads Vorbis comments itself. Ogg Vorbis could not be tested (no `libvorbis` in this FFmpeg); it uses the same comments.
+- **Nero `chpl` limit:** FFmpeg writes at most 255 chapters in `chpl` (count byte 0xff) and all 300 in the text track. It reads all 300 back.
+
+**Several chapter languages in MP4 and MOV (the AVFoundation question):** Apple's reader lists one chapter language for each chapter text track, taking the language from `mdhd`, and returns each track's names separately. FFmpeg reads only the track named last in the `chap` reference. An `elng` box makes Apple's reader list a second locale for the same track, so it is not used. Decision D-121.
+
+**`mkvpropedit --chapters` (replace):** on a file FFmpeg wrote (no spare space), 3 chapters grew the file by 241 bytes, 60 by 4 457 and 400 by 29 571: the chapters were appended at the end, and only the seek head and the segment size changed inside the old part (26 to 119 bytes in total). On a file `mkvmerge` wrote, 3 chapters grew it by 81 bytes (the spare space after the seek head was used); 60 and 400 chapters grew it like the FFmpeg case. No media was moved in any case. `--chapters ''` (an empty name) removed all chapters.
+
+**`EditionDisplay`:** `mkvpropedit` 103.0 wrote an `EditionDisplay` (`EditionString`, `EditionLanguageIETF`) and `mkvextract` returned it intact, so edition names are editable in MKV. To be repeated against 104.0 when the build is next run.
+
+**Chapter-language element names.** The Matroska chapter XML names are `ChapterString`, `ChapterLanguage` and `ChapLanguageIETF` (not `ChapLanguage`, which `mkvmerge` rejects).
+
+**Not measurable here:** how QuickTime Player, the TV app, IINA and VLC show several languages (a person's check, section 6.10); Ogg Vorbis files.
