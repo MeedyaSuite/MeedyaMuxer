@@ -4,7 +4,9 @@ Current state only, overwritten each time; about one screen. Written for any mod
 read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 3 December 2026.
 
 - **Branch:** `feature/audio-formats`, worktree `../MacRemuxHelper-apac`, pushed; HEAD is the newest commit of `git log`.
-  `origin/main` is at `5327eff` and has the APAC fault; pull request #61 (that refusal only) awaits the owner.
+  `origin/main` (including the APAC refusal from PR #61) was merged INTO this branch on 3 Dec 2026 with an ordinary merge
+  commit; the branch now contains all of main. The merge text conflicts were one-sided (this branch already had the same
+  refusal), so no code changed. The final merge of this branch into main (a PR) still needs the owner's approval.
 - **Newest build:** v0.21.0 build 68 (build ID `20261203-180306`, source commit `a195d77`), notarised (submission
   `24e7dc37-8cd9-4063-8619-ce760a1f4104`, Accepted), stapled, and **published as the GitHub pre-release
   [v0.21.0-build68](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build68)** (D-134, #291). ZIP SHA-256
@@ -35,7 +37,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 3 Decem
   - Many old issues keep a stale status label (`on a branch` where the fix is built); the labels are not yet tidied.
 - **Waits on the owner:** click-throughs of the chapter editor (#253), chapter pictures (#275), pictures (#286) and the
   pre-release checks (#196, with #189 and #194); a macOS 13 test machine (#283); merging `feature/audio-formats` into main
-  (PR #61 was merged on 3 Dec 2026 and `main` now has its APAC refusal, which this branch does not contain: reconcile at that merge);
+  (a PR; preview it with `git merge-tree --write-tree origin/main feature/audio-formats`, which should now report no conflicts);
   worktrees: `hdr-merge` and `apac-main` folders removed on 3 Dec 2026 (clean, all commits on GitHub; branches kept), `swift-port` kept;
   the questions #126, #147 and #179; confirming the pinned MKVToolNix signing team `H4MM26UAYB` (D-106) is the
   project's own; a final release, any tag on `main` and every deletion.
