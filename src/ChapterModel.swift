@@ -830,3 +830,129 @@ enum ChapterOutput {
         return nil
     }
 }
+
+// MARK: - Language tags (D-123): the picker's data and rules, with no window
+
+/// What `--language-tags` prints: the registry's languages, scripts, regions and variants, once per app run. The app
+/// keeps no language rules of its own; every typed tag is checked by the worker.
+struct LanguageTagLists: Decodable {
+    struct Language: Decodable, Identifiable {
+        var subtag: String
+        var name: String
+        var native: String
+        var scripts: [String]?
+        var regions: [String]?
+        var id: String { subtag }
+    }
+    struct Subtag: Decodable, Identifiable {
+        var subtag: String
+        var name: String
+        var id: String { subtag }
+    }
+    struct Variant: Decodable, Identifiable {
+        var subtag: String
+        var name: String
+        var prefixes: [String]
+        var id: String { subtag }
+    }
+    var fileDate: String
+    var languages: [Language]
+    var scripts: [Subtag]
+    var regions: [Subtag]
+    var variants: [Variant]
+}
+
+/// What `--check-language` prints for one typed tag.
+struct LanguageCheck: Decodable, Equatable {
+    var valid: Bool
+    var reason: String?
+    var tag: String?
+    var name: String?
+    var legacyCode: String?
+    var mp4Code: String?
+    var script: String?
+    var region: String?
+    var variants: [String]?
+}
+
+/// Pure rules of the language picker: building a tag from its parts, taking one apart, and searching the lists.
+enum LanguageTagComposer {
+    /// language, then script, region and variant, in the case RFC 5646 recommends (en-ZA, zh-Hant-TW, es-419).
+    /// Empty parts are left out.
+    static func compose(language: String, script: String = "", region: String = "", variant: String = "") -> String {
+        var parts = [language.lowercased()]
+        if !script.isEmpty { parts.append(script.prefix(1).uppercased() + script.dropFirst().lowercased()) }
+        if !region.isEmpty { parts.append(region.uppercased()) }
+        if !variant.isEmpty { parts.append(variant.lowercased()) }
+        return parts.joined(separator: "-")
+    }
+
+    /// A tag taken apart by the shape of its parts (a four-letter part is a script; two letters or three digits a
+    /// region; five to eight characters a variant). Anything that does not fit stays in `rest` and the picker then
+    /// treats the tag as custom.
+    static func split(_ tag: String) -> (language: String, script: String, region: String, variant: String, rest: [String]) {
+        var pieces = tag.split(separator: "-").map(String.init)
+        guard !pieces.isEmpty else { return ("", "", "", "", []) }
+        let language = pieces.removeFirst().lowercased()
+        var script = "", region = "", variant = ""
+        if let first = pieces.first, first.count == 4, first.allSatisfy(\.isLetter) {
+            script = first.prefix(1).uppercased() + first.dropFirst().lowercased(); pieces.removeFirst()
+        }
+        if let first = pieces.first, (first.count == 2 && first.allSatisfy(\.isLetter)) || (first.count == 3 && first.allSatisfy(\.isNumber)) {
+            region = first.uppercased(); pieces.removeFirst()
+        }
+        if let first = pieces.first, first.count >= 4, first.count <= 8 {
+            variant = first.lowercased(); pieces.removeFirst()
+        }
+        return (language, script, region, variant, pieces)
+    }
+
+    /// True when the picker's three menus can show this tag exactly (no extensions, no private use, one variant).
+    static func fitsTheMenus(_ tag: String) -> Bool {
+        let parts = split(tag)
+        return parts.rest.isEmpty && !parts.language.isEmpty && parts.language != "x" && parts.language.count <= 3
+    }
+
+    /// Languages matching a search: an exact code first, then names that start with the text, then names or native
+    /// names that contain it. Case and accents do not matter. At most `limit` are returned.
+    static func search(_ lists: LanguageTagLists, _ query: String, limit: Int = 80) -> [LanguageTagLists.Language] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        if needle.isEmpty { return Array(lists.languages.prefix(limit)) }
+        var exact: [LanguageTagLists.Language] = [], starts: [LanguageTagLists.Language] = [], inside: [LanguageTagLists.Language] = []
+        for language in lists.languages {
+            let name = language.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            let native = language.native.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            if language.subtag == needle { exact.append(language) }
+            else if name.hasPrefix(needle) || native.hasPrefix(needle) { starts.append(language) }
+            else if name.contains(needle) || native.contains(needle) { inside.append(language) }
+        }
+        return Array((exact + starts + inside).prefix(limit))
+    }
+
+    /// The scripts to offer for a language: those the app's own list knows for it first, then the rest.
+    static func scripts(_ lists: LanguageTagLists, for language: String) -> (first: [LanguageTagLists.Subtag], others: [LanguageTagLists.Subtag]) {
+        let known = Set(lists.languages.first { $0.subtag == language }?.scripts ?? [])
+        return (lists.scripts.filter { known.contains($0.subtag) }, lists.scripts.filter { !known.contains($0.subtag) })
+    }
+
+    /// The regions to offer for a language: those the app's own list knows for it first, then the rest.
+    static func regions(_ lists: LanguageTagLists, for language: String) -> (first: [LanguageTagLists.Subtag], others: [LanguageTagLists.Subtag]) {
+        let known = Set(lists.languages.first { $0.subtag == language }?.regions ?? [])
+        return (lists.regions.filter { known.contains($0.subtag) }, lists.regions.filter { !known.contains($0.subtag) })
+    }
+
+    /// The variants whose prefix fits the tag so far (a variant with no prefix fits any).
+    static func variants(_ lists: LanguageTagLists, after tag: String) -> [LanguageTagLists.Variant] {
+        let lower = tag.lowercased()
+        return lists.variants.filter { variant in
+            variant.prefixes.isEmpty || variant.prefixes.contains { lower == $0 || lower.hasPrefix($0 + "-") }
+        }
+    }
+
+    /// The most recent tags first, without repeats (case-insensitive), at most `limit`.
+    static func remember(_ tag: String, in recent: [String], limit: Int = 8) -> [String] {
+        let trimmed = tag.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed.lowercased() != "und" else { return recent }
+        return Array(([trimmed] + recent.filter { $0.lowercased() != trimmed.lowercased() }).prefix(limit))
+    }
+}

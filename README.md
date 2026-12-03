@@ -260,6 +260,10 @@ An exact full-tag entry takes precedence. Prefer a conventional native regional 
 
 For auto-titles, the app reads the extended tag from an MP4 or MOV source when present. When `mkvmerge` from MKVToolNix is installed, the app can also read the full Matroska tag in cases where FFprobe reports only the legacy language code. These lookups affect generated titles only. Fallback matching and muxer language metadata are unchanged.
 
+### Language tags and the bundled registry
+
+`language-names.txt` only supplies display names. Which tags are valid is decided by `src/language_tags.py` against a verbatim copy of the [IANA Language Subtag Registry](https://www.iana.org/assignments/language-subtag-registry/language-subtag-registry) in `src/language-subtag-registry.txt` (its first line, `File-Date`, says which version) and the ISO 639-2 code list in `src/iso-639-2.txt`. The registry is one of IANA's Protocol Registries, which IANA and the IETF release for any use under the CC0 1.0 dedication ([licensing terms](https://www.iana.org/help/licensing-terms); recorded in `third_party/iana-language-registry/NOTICE.txt`). Refresh the copy by hand with `python3 tools/update_language_registry.py` (`--check` only prints its age); a release build prints the date and warns when it is over 180 days old, and never downloads anything. Decisions D-123 and D-124 explain how tags are stored and written per format.
+
 ### MP4 fallback links
 
 When an original and its new AAC companion are both retained, the app writes and verifies explicit MP4 or MOV `fall` references in the same audio alternate group. The AAC is the final option in the chain. Existing candidate tracks must match language and role. When exactly one candidate fits a rule, the app asks you to confirm that it contains the same mix before linking it. MP4 and MOV library packaging verifies that existing fallback references and their alternate groups survive. Player support for automatic fallback varies.

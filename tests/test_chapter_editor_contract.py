@@ -123,6 +123,14 @@ class FromTheWorker(unittest.TestCase):
     def test_the_fixed_rules_of_the_model(self):
         self.swift('rules')
 
+    def test_the_language_picker_rules_against_the_workers_lists(self):
+        reply = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--language-tags', '-'],
+                               capture_output=True, text=True, timeout=120).stdout
+        line = next(line for line in reply.splitlines() if line.startswith('MEEDYA_CHAPTERS='))
+        file = self.folder / 'lists.json'
+        file.write_text(line.removeprefix('MEEDYA_CHAPTERS='), encoding='utf-8')
+        self.swift('languages', file)
+
     def read_reply(self, path):
         """What `--read-chapters` prints, through the worker's own command function."""
         reply = chapter_files.inspect_job(str(path), self.saver.tools)

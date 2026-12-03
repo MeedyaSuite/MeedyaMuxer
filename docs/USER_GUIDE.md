@@ -525,7 +525,13 @@ Click a chapter and the player goes to its start. For a file with pictures the p
 
 ### Names in several languages
 
-Each chapter has a table of names with a language for each. Type a language code or choose a common one; a code that is not in the app's list is marked and stops Save. MKV, WebM, MP4, M4A and MOV hold names in several languages; MP3, FLAC and Ogg keep the main language only, and the rest are listed before saving.
+Each chapter has a table of names with a language for each. Type a language tag, or click the arrow beside the box to open the picker. MKV, WebM, MP4, M4A and MOV hold names in several languages; MP3, FLAC and Ogg keep the main language only, and the rest are listed before saving.
+
+### Languages and regions
+
+A language tag can say more than the language: `en-ZA` is English as used in South Africa, `zh-Hant-TW` is Chinese in the Traditional script as used in Taiwan, and `sr-Latn` is Serbian in Latin letters. In the picker, search for the language by its English or its own name or by its code, then choose a script, a region and a variant if you want them. The line under the picker shows the tag and its name, or says why it is not valid, for example that a region is not in the official list. **Custom Tag…** takes a tag typed by hand, such as `de-CH-1996` or `x-private`. The tags you used lately are at the top of the list. Every tag is checked against the official language registry of IANA, and is stored the way MKVToolNix stores it (for example `hbs` becomes `sh`, and `en-za` becomes `en-ZA`). The Metadata tab uses the same picker for a track's language.
+
+MKV and MKA keep the whole tag. MP4, M4A and MOV keep the whole tag too: the track's language field gets the closest three-letter code, and an extra box holds the full tag only when the tag says more than that code (a region, a script, or a language such as Cantonese with no code of its own). Apple's players then show the bare language beside the full one, for example "English" beside "English (South Africa)". A plain English track beside an English (United States) track is kept in the file, but Apple's players show the United States names under "English", so the plain track is listed before saving. WebM keeps only the three-letter code, and MP3, FLAC and Ogg chapter names carry no language at all, so each of those losses is listed before you save.
 
 ### Chapter sets and sub-chapters
 
@@ -545,7 +551,7 @@ Rows the chosen output cannot keep carry a warning mark, and the checks list say
 
 ### Checks before saving
 
-Errors stop Save; warnings do not. The checks cover an end before a start, a start after the end of the file, two chapters starting together, a chapter running into the next, a sub-chapter outside its parent, an empty set, a missing name, two names in one language, a language not in the list, duplicate identifiers, and times not on a picture. Several have a safe fix button. Files stored in pieces (fragmented MP4), files that keep their chapters as pictures, and an MP4 with a chapter track in another language that does not line up with the main one are refused with the reason, because saving would lose that track.
+Errors stop Save; warnings do not. The checks cover an end before a start, a start after the end of the file, two chapters starting together, a chapter running into the next, a sub-chapter outside its parent, an empty set, a missing name, two names in one language, a language tag that is not valid, duplicate identifiers, and times not on a picture. Several have a safe fix button. Files stored in pieces (fragmented MP4), files that keep their chapters as pictures, and an MP4 with a chapter track in another language that does not line up with the main one are refused with the reason, because saving would lose that track.
 
 ## Stopping, notifications and logs
 

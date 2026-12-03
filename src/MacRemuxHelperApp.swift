@@ -3547,97 +3547,15 @@ private struct TrackLanguage: Identifiable {
     }
 }
 
-/// Keeps the search and custom code fields scoped to one picker.
-private final class TrackLanguagePickerState: ObservableObject {
-    @Published var showing = false
-    @Published var query = ""
-    @Published var custom = false
-    @Published var code = ""
-}
-
-/// Lets the user select an existing language name or enter a custom code.
+/// The track's language: the shared picker (language, script and region, checked by the worker against the IANA
+/// registry), the same one the chapter editor uses (D-123).
 private struct TrackLanguagePicker: View {
     @Binding var selection: String
-    @StateObject private var state = TrackLanguagePickerState()
-
-    /// Commit the selected code to the metadata draft and dismiss the picker.
-    private func choose(_ code: String) {
-        selection = code
-        state.showing = false
-    }
 
     var body: some View {
         LabeledContent("Language") {
-            Button {
-                state.query = ""
-                state.custom = false
-                state.showing = true
-            } label: {
-                HStack {
-                    Text(TrackLanguage.displayName(for: selection))
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2)
-                }
-            }
-            .accessibilityValue(selection)
-            .popover(isPresented: $state.showing, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 10) {
-                    if state.custom {
-                        TextField("Custom language code", text: $state.code, prompt: Text("e.g. en-GB"))
-                            // Return that confirms a word being composed with an input method (for example Japanese)
-                            // is not a request to use the code (#175).
-                            .onSubmit {
-                                let composing = (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
-                                if !state.code.isEmpty && !composing { choose(state.code) }
-                            }
-                        HStack {
-                            Button("Back") { state.custom = false }
-                            Spacer()
-                            Button("Use Code") { choose(state.code) }
-                                .disabled(state.code.isEmpty)
-                        }
-                    } else {
-                        TextField("Search languages", text: $state.query, prompt: Text("Name or code"))
-                        let query = state.query.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let choices = query.isEmpty ? TrackLanguage.choices : TrackLanguage.choices.filter {
-                            $0.name.localizedStandardContains(query) || $0.code.localizedCaseInsensitiveContains(query)
-                        }
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 0) {
-                                languageRow("Undetermined", code: "und")
-                                ForEach(choices) { item in languageRow(item.name, code: item.code) }
-                            }
-                        }
-                        .frame(height: 245)
-                        Button("Custom Code…") {
-                            state.code = selection
-                            state.custom = true
-                        }
-                    }
-                }
-                .padding(12)
-                .frame(width: 340)
-            }
+            LanguageTagField(language: $selection)
         }
-    }
-
-    /// Show a language name alongside its exact stored code and selection state.
-    private func languageRow(_ name: String, code: String) -> some View {
-        Button {
-            choose(code)
-        } label: {
-            HStack {
-                Text(name).lineLimit(1)
-                Spacer()
-                Text(code).foregroundStyle(.secondary).monospaced()
-                if selection.caseInsensitiveCompare(code) == .orderedSame {
-                    Image(systemName: "checkmark").accessibilityLabel("Selected")
-                }
-            }
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 

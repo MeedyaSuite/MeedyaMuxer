@@ -153,9 +153,79 @@ enum ChapterLanguages {
         return tags
     }()
 
-    static func isValid(_ tag: String) -> Bool {
+    /// True when the worker has said the tag is valid (D-123); until it has answered, the common languages and the
+    /// app's own list stand in. The worker checks every tag again when the chapters are checked.
+    static func isValid(_ tag: String) -> Bool { LanguageTagService.shared.isValid(tag) }
+}
+
+/// The language lists and the check of each typed tag, both asked of the worker once and kept. The app holds no
+/// language rules of its own (D-123).
+final class LanguageTagService: ObservableObject {
+    static let shared = LanguageTagService()
+
+    @Published private(set) var lists: LanguageTagLists?
+    @Published private(set) var listsProblem: String?
+    /// Worker answers by the typed text in lower case.
+    @Published private(set) var checks: [String: LanguageCheck] = [:]
+    private var loading = false
+    private var asking = Set<String>()
+    private let lock = NSLock()
+
+    private var script: URL? { Bundle.main.url(forResource: "remux_helper", withExtension: "py") }
+
+    func loadLists() {
+        let start = lock.withLock { () -> Bool in
+            guard lists == nil, !loading, script != nil else { return false }
+            loading = true
+            return true
+        }
+        guard start, let script else { return }
+        Task {
+            do {
+                let data = try await ChapterWorker.reply(script: script, mode: "--language-tags", argument: "-")
+                let decoded = try JSONDecoder().decode(LanguageTagLists.self, from: data)
+                await MainActor.run { self.lists = decoded; self.listsProblem = nil }
+            } catch {
+                let text = (error as? ChapterWorker.Failure)?.message ?? "The language lists could not be read."
+                await MainActor.run { self.listsProblem = text }
+            }
+            lock.withLock { loading = false }
+        }
+    }
+
+    func cached(_ tag: String) -> LanguageCheck? { checks[tag.lowercased()] }
+
+    /// Ask the worker about a typed tag, unless it has already answered.
+    func ask(_ tag: String) {
+        let key = tag.lowercased()
+        let skip = lock.withLock { () -> Bool in
+            let skip = key.isEmpty || checks[key] != nil || asking.contains(key) || script == nil
+            if !skip { asking.insert(key) }
+            return skip
+        }
+        guard !skip, let script else { return }
+        Task {
+            if let data = try? await ChapterWorker.reply(script: script, mode: "--check-language", argument: tag),
+               let check = try? JSONDecoder().decode(LanguageCheck.self, from: data) {
+                await MainActor.run { self.checks[key] = check }
+            }
+            lock.withLock { _ = asking.remove(key) }
+        }
+    }
+
+    func isValid(_ tag: String) -> Bool {
+        if let check = cached(tag) { return check.valid }
         let lower = tag.lowercased()
-        return common.contains { $0.code == lower } || listed.contains(lower)
+        return ChapterLanguages.common.contains { $0.code == lower } || ChapterLanguages.listed.contains(lower)
+    }
+
+    private static let recentKey = "RecentLanguageTags"
+
+    /// The tags used lately (a per-viewer convenience kept in the app's settings).
+    var recent: [String] { UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? [] }
+
+    func remember(_ tag: String) {
+        UserDefaults.standard.set(LanguageTagComposer.remember(tag, in: recent), forKey: Self.recentKey)
     }
 }
 
@@ -1412,27 +1482,175 @@ private struct ChapterTimeField: View {
     }
 }
 
-/// A language tag: typed (checked against the app's list) or chosen from the common ones.
-private struct LanguageField: View {
+/// A language tag: typed, or chosen with the picker (language, then script and region). The worker checks it against
+/// the IANA registry; a tag that is not valid shows why.
+struct LanguageTagField: View {
     @Binding var language: String
     var disabled = false
+    @ObservedObject private var service = LanguageTagService.shared
+    @State private var showing = false
 
     var body: some View {
         HStack(spacing: 2) {
-            TextField("Language", text: $language).frame(width: 70).textFieldStyle(.roundedBorder).disabled(disabled)
-                .accessibilityLabel("Language code")
-            if !ChapterLanguages.isValid(language) {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(.red).help("This is not a language in the list.")
-                    .accessibilityLabel("Not a language in the list")
+            TextField("Language", text: $language).frame(width: 96).textFieldStyle(.roundedBorder).disabled(disabled)
+                .accessibilityLabel("Language tag")
+                .help(service.cached(language)?.name ?? "A language tag such as en, en-ZA or zh-Hant-TW.")
+                .onChange(of: language) { service.ask($0) }
+            if let check = service.cached(language), !check.valid {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.red).help(check.reason ?? "This is not a valid language tag.")
+                    .accessibilityLabel("Not a valid language tag. \(check.reason ?? "")")
             }
-            Menu {
-                ForEach(ChapterLanguages.common, id: \.code) { entry in
-                    Button("\(entry.name) (\(entry.code))") { language = entry.code }
-                }
-            } label: { Image(systemName: "chevron.down.circle") }
-            .menuStyle(.borderlessButton).fixedSize().disabled(disabled)
-            .accessibilityLabel("Choose a common language")
+            Button { showing = true } label: { Image(systemName: "chevron.down.circle") }
+                .buttonStyle(.borderless).disabled(disabled)
+                .accessibilityLabel("Choose a language, script and region")
+                .popover(isPresented: $showing, arrowEdge: .bottom) { LanguageTagPopover(tag: $language, showing: $showing) }
         }
+        .onAppear { service.ask(language); service.loadLists() }
+    }
+}
+
+/// The picker: one search for the language, then optional script, region and variant, and the tag it makes in words.
+struct LanguageTagPopover: View {
+    @Binding var tag: String
+    @Binding var showing: Bool
+    @ObservedObject private var service = LanguageTagService.shared
+    @State private var query = ""
+    @State private var language = ""
+    @State private var script = ""
+    @State private var region = ""
+    @State private var variant = ""
+    @State private var custom = false
+    @State private var typed = ""
+
+    private var composed: String {
+        custom ? typed.trimmingCharacters(in: .whitespaces)
+               : LanguageTagComposer.compose(language: language, script: script, region: region, variant: variant)
+    }
+
+    private func choose(_ chosen: String) {
+        tag = chosen
+        service.remember(chosen)
+        showing = false
+    }
+
+    private func start() {
+        let current = tag.trimmingCharacters(in: .whitespaces)
+        if current.isEmpty || current.lowercased() == "und" { return }
+        if LanguageTagComposer.fitsTheMenus(current) {
+            let parts = LanguageTagComposer.split(current)
+            language = parts.language; script = parts.script; region = parts.region; variant = parts.variant
+        } else {
+            custom = true; typed = current
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if custom {
+                TextField("Language tag", text: $typed, prompt: Text("e.g. de-CH-1996 or x-private"))
+                    .textFieldStyle(.roundedBorder).accessibilityLabel("Custom language tag")
+                    .onChange(of: typed) { service.ask($0) }
+                Button("Back to the Pickers") { custom = false }.buttonStyle(.link)
+            } else {
+                TextField("Search languages", text: $query, prompt: Text("Name or code"))
+                    .textFieldStyle(.roundedBorder).accessibilityLabel("Search languages")
+                languageList
+                if !language.isEmpty { partMenus }
+            }
+            readout
+            HStack {
+                Button("Custom Tag…") { typed = composed; custom = true; service.ask(typed) }.disabled(custom)
+                Spacer()
+                Button("Cancel") { showing = false }.keyboardShortcut(.cancelAction)
+                Button("Use Tag") { choose(service.cached(composed)?.tag ?? composed) }
+                    .keyboardShortcut(.defaultAction).disabled(!(service.cached(composed)?.valid ?? false))
+            }
+        }
+        .padding(12).frame(width: 380)
+        .onAppear { service.loadLists(); start(); service.ask(composed) }
+        .onChange(of: composed) { service.ask($0) }
+    }
+
+    @ViewBuilder private var languageList: some View {
+        if let lists = service.lists {
+            let found = LanguageTagComposer.search(lists, query)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if query.isEmpty {
+                        row("Undetermined", "und", selected: false) { choose("und") }
+                        ForEach(service.recent, id: \.self) { recent in row("Recent", recent, selected: false) { choose(recent) } }
+                    }
+                    ForEach(found) { item in
+                        row(item.native.isEmpty || item.native == item.name ? item.name : "\(item.name) · \(item.native)",
+                            item.subtag, selected: item.subtag == language) {
+                            language = item.subtag; script = ""; region = ""; variant = ""
+                        }
+                    }
+                    if found.isEmpty { Text("No language matches.").foregroundStyle(.secondary).padding(.vertical, 4) }
+                }
+            }
+            .frame(height: 170)
+        } else if let problem = service.listsProblem {
+            Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout)
+        } else {
+            ProgressView("Loading the language list…").frame(height: 60)
+        }
+    }
+
+    @ViewBuilder private var partMenus: some View {
+        if let lists = service.lists {
+            let scripts = LanguageTagComposer.scripts(lists, for: language)
+            let regions = LanguageTagComposer.regions(lists, for: language)
+            Picker("Script", selection: $script) {
+                Text("None").tag("")
+                ForEach(scripts.first) { Text("\($0.name) (\($0.subtag))").tag($0.subtag) }
+                Divider()
+                ForEach(scripts.others) { Text("\($0.name) (\($0.subtag))").tag($0.subtag) }
+            }
+            Picker("Region", selection: $region) {
+                Text("None").tag("")
+                ForEach(regions.first) { Text("\($0.name) (\($0.subtag))").tag($0.subtag) }
+                Divider()
+                ForEach(regions.others) { Text("\($0.name) (\($0.subtag))").tag($0.subtag) }
+            }
+            let variants = LanguageTagComposer.variants(lists, after: LanguageTagComposer.compose(language: language, script: script, region: region))
+            if !variants.isEmpty {
+                Picker("Variant", selection: $variant) {
+                    Text("None").tag("")
+                    ForEach(variants) { Text("\($0.name) (\($0.subtag))").tag($0.subtag) }
+                }
+            }
+        }
+    }
+
+    /// The tag the choices make, in words, or why it is not valid.
+    @ViewBuilder private var readout: some View {
+        if composed.isEmpty {
+            Text("Choose a language.").font(.callout).foregroundStyle(.secondary)
+        } else if let check = service.cached(composed) {
+            if check.valid {
+                Label("\(check.tag ?? composed) · \(check.name ?? "")", systemImage: "checkmark.circle.fill")
+                    .font(.callout).foregroundStyle(.green).accessibilityLabel("\(check.tag ?? composed), \(check.name ?? "")")
+            } else {
+                Label(check.reason ?? "This is not a valid language tag.", systemImage: "xmark.circle.fill")
+                    .font(.callout).foregroundStyle(.red)
+            }
+        } else {
+            Text(composed).font(.callout.monospaced()).foregroundStyle(.secondary)
+        }
+    }
+
+    private func row(_ title: String, _ code: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title).lineLimit(1)
+                Spacer()
+                Text(code).foregroundStyle(.secondary).monospaced()
+                if selected { Image(systemName: "checkmark").accessibilityLabel("Selected") }
+            }
+            .padding(.vertical, 3).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -1454,7 +1672,7 @@ private struct ChapterNamesView: View {
                                                     set: { if names.indices.contains(index) { names[index].name = $0 } }))
                         .textFieldStyle(.roundedBorder).disabled(disabled)
                         .accessibilityLabel("Name \(index + 1)")
-                    LanguageField(language: Binding(get: { names.indices.contains(index) ? names[index].language : "und" },
+                    LanguageTagField(language: Binding(get: { names.indices.contains(index) ? names[index].language : "und" },
                                                     set: { if names.indices.contains(index) { names[index].language = $0 } }),
                                   disabled: disabled)
                     Button { if names.indices.contains(index) { names.remove(at: index) } } label: { Image(systemName: "minus.circle") }
@@ -1791,7 +2009,7 @@ private struct ChapterBulkSheet: View {
                         TextField("New length of the file (h:mm:ss.mmm)", text: $newLength)
                     }
                 case .language:
-                    HStack { Text("Language of every name"); LanguageField(language: $language) }
+                    HStack { Text("Language of every name"); LanguageTagField(language: $language) }
                 case .rename, .renumber:
                     TextField("Name pattern", text: $pattern)
                     Text("{n} is the position, {nn} with two digits, {nnn} with three. Only the first name of each chapter is renamed.")
@@ -1803,7 +2021,7 @@ private struct ChapterBulkSheet: View {
                         .pickerStyle(.segmented)
                     if generateBy == "step" { TextField("Step in minutes", text: $minutes) } else { TextField("Number of parts", text: $parts) }
                     TextField("Name pattern", text: $pattern)
-                    HStack { Text("Language of the names"); LanguageField(language: $language) }
+                    HStack { Text("Language of the names"); LanguageTagField(language: $language) }
                     Text("The chapter needs an end time. Existing sub-chapters stay.").font(.caption).foregroundStyle(.secondary)
                 }
             }

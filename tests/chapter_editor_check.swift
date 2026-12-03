@@ -47,6 +47,7 @@ struct ChapterEditorCheck {
         case "edit": edit(arguments[2], arguments[3])
         case "checked": checked(arguments[2])
         case "savejob": savejob(arguments[2], arguments[3], arguments[4])
+        case "languages": languages(arguments[2])
         default:
             print("FAIL: unknown mode")
             failures += 1
@@ -112,6 +113,46 @@ struct ChapterEditorCheck {
     }
 
     // MARK: Fixed rules
+
+    /// The picker's rules against the lists the worker really prints (`--language-tags`).
+    static func languages(_ path: String) {
+        let lists = try! JSONDecoder().decode(LanguageTagLists.self, from: read(path))
+        expect(lists.languages.count > 7000 && lists.scripts.count > 100 && lists.regions.count > 200, "the lists are decoded")
+        typealias C = LanguageTagComposer
+        expect(C.compose(language: "EN", region: "za") == "en-ZA", "language and region")
+        expect(C.compose(language: "zh", script: "hANT", region: "tw") == "zh-Hant-TW", "language, script and region")
+        expect(C.compose(language: "es", region: "419") == "es-419", "a number region")
+        expect(C.compose(language: "de", region: "ch", variant: "1996") == "de-CH-1996", "a variant")
+        expect(C.compose(language: "sr", script: "Latn") == "sr-Latn", "language and script")
+        let zh = C.split("zh-Hant-TW")
+        expect(zh.language == "zh" && zh.script == "Hant" && zh.region == "TW" && zh.variant == "" && zh.rest.isEmpty, "split script and region")
+        let de = C.split("de-CH-1996")
+        expect(de.region == "CH" && de.variant == "1996", "split region and variant")
+        let es = C.split("es-419")
+        expect(es.region == "419" && es.script == "", "split a number region")
+        expect(!C.fitsTheMenus("en-u-ca-gregory") && !C.fitsTheMenus("x-private") && C.fitsTheMenus("en-ZA"), "which tags the menus can show")
+        let english = C.search(lists, "english")
+        expect(english.first?.subtag == "en", "searching by name finds English first")
+        expect(C.search(lists, "ENG").contains { $0.subtag == "en" }, "case does not matter")
+        expect(C.search(lists, "fr").first?.subtag == "fr", "an exact code comes first")
+        expect(C.search(lists, "français").contains { $0.subtag == "fr" }, "a native name finds French, accents ignored")
+        expect(C.search(lists, "zzzzzzzz").isEmpty, "no match gives nothing")
+        expect(C.search(lists, "a", limit: 5).count == 5, "the limit applies")
+        let scripts = C.scripts(lists, for: "zh")
+        expect(scripts.first.contains { $0.subtag == "Hant" } && scripts.first.contains { $0.subtag == "Hans" }, "Chinese scripts come first")
+        expect(!scripts.others.contains { $0.subtag == "Hant" } && !scripts.others.isEmpty, "other scripts follow")
+        let regions = C.regions(lists, for: "en")
+        expect(regions.first.contains { $0.subtag == "ZA" } && regions.others.contains { $0.subtag == "KP" }, "English regions first")
+        let variants = C.variants(lists, after: "de-CH")
+        expect(variants.contains { $0.subtag == "1996" } && !variants.contains { $0.subtag == "rozaj" }, "variants follow their prefix")
+        expect(C.remember("en-ZA", in: ["fr", "EN-za", "de"]) == ["en-ZA", "fr", "de"], "recent tags move to the top")
+        expect(C.remember("und", in: ["fr"]) == ["fr"], "und is not remembered")
+        expect(C.remember("a", in: (0..<8).map { "x\($0)" }).count == 8, "recent tags are limited")
+        let check = try! JSONDecoder().decode(LanguageCheck.self, from: Data(#"{"valid": true, "tag": "en-ZA", "name": "English (South Africa)", "legacyCode": "eng", "mp4Code": "eng", "script": "", "region": "ZA", "variants": []}"#.utf8))
+        expect(check.valid && check.tag == "en-ZA" && check.reason == nil, "a check reply is decoded")
+        let bad = try! JSONDecoder().decode(LanguageCheck.self, from: Data(#"{"valid": false, "reason": "\"WW\" is not a registered region."}"#.utf8))
+        expect(!bad.valid && bad.reason?.contains("WW") == true, "a refusal is decoded")
+    }
 
     static func rules() {
         // Times
