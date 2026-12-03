@@ -54,6 +54,9 @@ KINDS = {
                                 'names are in.'),
     'chapter-pictures': ('Chapter picture', COSMETIC,
                          'Not kept in {c}. Players will show this chapter without its picture.'),
+    'cover-converted': ('Cover picture converted', COSMETIC,
+                        'Changed so that {c} can hold it. The picture looks the same apart from the change named; the '
+                        'original file is not touched.'),
     'tag-frames': ('Tag frame', COSMETIC,
                    'Not kept in {c}. The tag is written as version 2.3 so that players find the chapters, and 2.3 has no '
                    'form for this frame.'),
@@ -116,6 +119,8 @@ PREDICTION = {
     'chapter-nesting': ('predicted', 'chapters.losses_for: each top-level chapter that has sub-chapters, same outputs'),
     'chapter-languages': ('predicted', 'chapters.losses_for: names in a language the output cannot hold (D-121)'),
     'chapter-language-detail': ('predicted', 'chapters.losses_for: the language, region or script of chapter names that WebM, MP3, FLAC and Ogg cannot hold'),
+    'cover-converted': ('predicted', 'remux and audio export: a carried cover the output cannot hold, converted by '
+                                      'image_rules.prepare (IL6, D-131)'),
     'chapter-pictures': ('predicted', 'chapters.losses_for: one for each chapter picture the output cannot hold (D-125)'),
     'tag-frames': ('predicted', 'chapter_files.check_job: each frame of a version 2.4 MP3 tag that has no 2.3 form (D-127)'),
     'chapter-hidden': ('predicted', 'chapters.losses_for: hidden or disabled chapters of the first set'),
@@ -189,7 +194,7 @@ def classify(phrase):
         return 'track-flag', None, int(found[2]), text
     if re.match(r'^\d+ video track\(s\) of the first clip became \d+', low):
         return 'video-track-count', 'video', None, text
-    for start, kind in (('chapter set ', 'chapter-sets'), ('chapter nesting:', 'chapter-nesting'),
+    for start, kind in (('cover picture converted:', 'cover-converted'), ('chapter set ', 'chapter-sets'), ('chapter nesting:', 'chapter-nesting'),
                         ('chapter languages:', 'chapter-languages'), ('chapter picture:', 'chapter-pictures'), ('chapter language detail:', 'chapter-language-detail'),
                         ('chapter hidden:', 'chapter-hidden'),
                         ('chapter ids ', 'chapter-ids'), ('chapter pictures:', 'chapter-parts'), ('tag frame:', 'tag-frames')):
@@ -248,6 +253,8 @@ def _value(kind, rest, stream):
         return held or (((stream or {}).get('tags') or {}).get(kind, ''))
     if kind == 'reel-name':
         return held
+    if kind == 'cover-converted':
+        return rest.split(':', 1)[-1].strip()
     if kind in ('file-tag', 'timecode-tag'):
         return rest.split(':', 1)[-1].strip() if kind == 'timecode-tag' else rest.removeprefix('file tag ').strip()
     return ''
