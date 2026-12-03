@@ -3045,6 +3045,7 @@ def export_audio(source, destination, report, update_progress=None):
     before = probe(source)
     source_type = source.suffix.lower()
     kept, left_out = audio_export.plan(before, extension, source_type)
+    left_out += audio_chapter_picture_left_out(source, extension, before)
     # Sound that plays several stretches or at another speed is not copied as the file plays it (#164, #160).
     if not audio_export.has_apac(before):
         kept_indices = {stream['index'] for stream in kept}
@@ -3075,6 +3076,9 @@ def export_audio(source, destination, report, update_progress=None):
             mark_described_audio(partial, kept)
             if not recording_details.applies(source):
                 write_back_m4a_details(source, partial, kept, report)
+            # FFmpeg leaves out the hidden picture track of chapter pictures; M4A holds it, so it is put back (D-125).
+            if source_type in CHAPTER_PICTURE_SOURCES:
+                carry_chapter_pictures(source, partial, report)
         written_roles = plain_copy.media_tracks(probe(partial))
         keep_recording_details(source, partial, report, [
             f'{role.replace("_", " ")} flag on audio track {number}'
@@ -4426,9 +4430,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             # Remuxing, Chapters…: the output carries the edited chapters in place of the source's (plan section 6.4).
             written = chapter_save.apply_to_output(partial, edited_chapters, chapter_tools(), report)
             report(f'Wrote {written} edited chapters into the new file and checked them.')
-        elif extension in QUICKTIME_EXTENSIONS and source.suffix.lower() in ('.mp4', '.m4v', '.mov', '.m4a'):
+        elif extension in QUICKTIME_EXTENSIONS and source.suffix.lower() in CHAPTER_PICTURE_SOURCES:
             carry_chapter_pictures(source, partial, report)
-        elif source.suffix.lower() in ('.mp4', '.m4v', '.mov', '.m4a') and (kept := chapter_picture_losses(source)):
+        elif source.suffix.lower() in CHAPTER_PICTURE_SOURCES and (kept := chapter_picture_losses(source)):
             report(f'{len(kept)} chapter picture(s) of the source are not kept in {extension.upper().lstrip(".")} files.')
         if extension in QUICKTIME_EXTENSIONS:
             # Read last, from the finished index, whatever the source: FFmpeg's reading of both files can agree
@@ -9241,6 +9245,9 @@ def predicted_inventory_loss(path, errors, for_join=False):
 
 # A remux of an MP4, M4A or MOV that has chapter pictures: the copy by FFmpeg leaves out the hidden picture track, so the
 # finished output gets the source's pictures through the chapter writer, when its chapters are the same ones (D-125).
+CHAPTER_PICTURE_SOURCES = ('.mp4', '.m4v', '.mov', '.m4a', '.m4b')
+
+
 def carry_chapter_pictures(source, partial, report):
     folder = tempfile.mkdtemp(prefix='meedya-chapter-pictures-')
     try:
@@ -9274,7 +9281,7 @@ def _carry_chapter_pictures(source, partial, report, folder):
 
 # Chapter pictures a source MP4, M4A or MOV holds that an MKV cannot (D-125): one phrase for each picture.
 def chapter_picture_losses(path):
-    if Path(path).suffix.lower() not in ('.mp4', '.m4v', '.mov', '.m4a'):
+    if Path(path).suffix.lower() not in CHAPTER_PICTURE_SOURCES:
         return []
     try:
         document, _ = chapter_files.read_mp4(path)
@@ -9333,6 +9340,15 @@ def predicted_recording_loss(path, errors):
     return result
 
 
+# The chapter pictures of an M4A, M4B, MP4 or MOV source that an audio output cannot hold, as one item for the lists of what
+# is left out (before and after saving). M4A holds them; MP3 (ID3 version 2.3), FLAC, OGG and the rest do not here.
+def audio_chapter_picture_left_out(path, extension, movie=None):
+    if extension == '.m4a' and not (movie is not None and audio_export.has_apac(movie)):
+        return []
+    held = len(chapter_picture_losses(path))
+    return [f'{held} chapter picture(s)'] if held else []
+
+
 # Which audio-only outputs a file can have, and what each would leave out.
 def audio_format_choices(movie, path):
     errors, left_out = {}, {}
@@ -9341,6 +9357,8 @@ def audio_format_choices(movie, path):
         try:
             left_out[container] = audio_export.plan(movie, extension,
                                                     None if path is None else Path(path).suffix.lower())[1]
+            if path is not None:
+                left_out[container] += audio_chapter_picture_left_out(path, extension, movie)
             errors[container] = {}
         except RuntimeError as error:
             errors[container] = dict.fromkeys(('keep', 'omit'), str(error))
