@@ -2,7 +2,7 @@
 
 Current state only, overwritten each time. Written for any model or tool
 picking the project up cold: read [plans/resume-guide.md](plans/resume-guide.md)
-next. Last refreshed 3 December 2026 (chapter editor review fixes, not yet re-reviewed).
+next. Last refreshed 3 December 2026 (chapter editor re-check fixes, not yet reviewed).
 
 - **Branch:** `feature/audio-formats`, worktree `../MacRemuxHelper-apac`,
   pushed; HEAD is the newest commit of `git log`. `main` is at `5327eff` and
@@ -33,7 +33,15 @@ next. Last refreshed 3 December 2026 (chapter editor review fixes, not yet re-re
   round: quit asks about unsaved chapters, bulk-change numbers and UIDs checked, U+2028/2029 refused, edited remux
   output staged in a swept folder, staging cleanup leaves the published file's mode alone, FLAC with a leading ID3 tag,
   900 KB guard on the remux job's chapter list (type-checked only), a CHAP frame FFmpeg cannot read refuses the save.
-  Open from that review: #254 (picture numbers copied between files), #255 (output format changed after Use These
+  Second round (Opus re-check, commits `ccc5a51` and the one after it, not yet reviewed): (a) a new chapter with no
+  frame id no longer takes a deleted chapter's picture and link (the same-millisecond fallback is only for callers that
+  track no ids at all), and a copied chapter loses its frame id; (b) only a save or the check before using the list
+  blocks quitting or closing; the alert says what is running and offers Quit Anyway (stops the helper, waits up to 5
+  seconds; a save holds back the stop during its swap-in step, so the file ends as it was or fully saved), and a tab
+  that is only reading can be closed (its read is stopped). Focused tests after these commits passed
+  (`test_chapters_sound_review`, `test_chapter_editor_session`, `test_chapter_editor_contract`, swiftc type-check of
+  the app sources); the full suite was not re-run (1386 OK, 3 skipped was at `c69e167`). Smaller items filed: #257 to #264.
+  Open from the first review: #254 (picture numbers copied between files), #255 (output format changed after Use These
   Chapters), #256 (yue and hbs are not ISO 639-2; MKVToolNix 103.0 accepts both). Earlier deferrals #241 to #252.
 - **Next:** (1) Opus re-check of the review fixes (commits after `f06bdbe`). (2) Owner's click-through (#253). (3) Opus
   review of R9 re-check fixes, R19-A and B6 to B8; left of #215, Auro-3D (#153, #216); P3-B, P3-A, P1-B, P3-C.
