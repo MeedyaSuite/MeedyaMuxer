@@ -33,7 +33,8 @@ class LanguageCodes(unittest.TestCase):
             terminologic = chapters.iso_639_2(tag, terminologic=True)
             self.assertRegex(code, '^[a-z]{3}$', tag)
             self.assertRegex(terminologic, '^[a-z]{3}$', tag)
-            self.assertNotEqual(code, 'und', f'{tag} lost its language')
+            if tag != 'sh':   # Serbo-Croatian has no ISO 639-2 code; its tag is kept by the BCP 47 element (D-125)
+                self.assertNotEqual(code, 'und', f'{tag} lost its language')
 
     def test_the_languages_that_crashed_have_the_right_codes(self):
         expected = {'he': 'heb', 'id': 'ind', 'la': 'lat', 'ji': 'yid', 'aa': 'aar', 'ab': 'abk', 'vo': 'vol',
@@ -45,13 +46,21 @@ class LanguageCodes(unittest.TestCase):
             self.assertEqual(chapters.tag_from_iso(chapters.iso_639_2(tag)), tag if tag != 'ji' else 'ji')
 
     def test_three_letter_only_languages_are_kept(self):
-        for tag in ('haw', 'fil', 'gsw', 'yue'):
+        for tag in ('haw', 'fil', 'gsw'):
             self.assertTrue(chapters.valid_language(tag))
             self.assertEqual(chapters.iso_639_2(tag), tag)
             self.assertEqual(chapters.tag_from_iso(tag), tag)
             packed = chapter_mp4.packed_language(tag)
             letters = ''.join(chr(((packed >> shift) & 31) + 0x60) for shift in (10, 5, 0))
             self.assertEqual(letters, tag)
+
+    def test_yue_and_sh_have_no_code_of_their_own(self):
+        # Not ISO 639-2 (#256): the code is the macrolanguage's (yue gives chi, or zho in MP4), else 'und'.
+        self.assertTrue(chapters.valid_language('yue'))
+        self.assertEqual(chapters.iso_639_2('yue'), 'chi')
+        self.assertEqual(chapters.iso_639_2('yue', terminologic=True), 'zho')
+        self.assertEqual(chapters.iso_639_2('sh'), 'und')
+        self.assertEqual(chapters.iso_639_2('hbs'), 'und')
 
     def test_matroska_xml_and_mp4_plans_work_for_every_language(self):
         for tag in sorted(chapters._language_table()[0]):

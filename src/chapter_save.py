@@ -113,15 +113,25 @@ WEBM_DROPPED = {'EditionUID', 'EditionFlagDefault', 'EditionFlagHidden', 'Editio
 
 
 def _canonical(element, webm=False):
+    # RFC 9559: where a BCP 47 element is present the legacy language and country elements MUST be ignored, and
+    # MKVToolNix works them out itself (it adds ChapterCountry and picks its own three-letter code), so they are
+    # not compared. The BCP 47 text is compared in the case convention, as MKVToolNix stores it.
+    has_tag = not webm and any(child.tag in ('ChapLanguageIETF', 'EditionLanguageIETF') for child in element)
+
     def kept(child):
         if child.tag == 'ChapLanguageIETF' and (child.text or '').strip() == 'und':
+            return False
+        if has_tag and child.tag in ('ChapterLanguage', 'ChapterCountry'):
             return False
         if webm and (child.tag in WEBM_DROPPED or (child.tag == 'ChapterLanguage' and (child.text or '').strip() == 'eng')):
             return False
         return True
     others = sorted(_canonical(child, webm) for child in element if child.tag not in ORDERED_TAGS and kept(child))
     ordered = [_canonical(child, webm) for child in element if child.tag in ORDERED_TAGS and kept(child)]
-    return (element.tag, (element.text or '').strip(), tuple(others), tuple(ordered))
+    text = (element.text or '').strip()
+    if element.tag in ('ChapLanguageIETF', 'EditionLanguageIETF'):
+        text = chapters.case_tag(text)
+    return (element.tag, text, tuple(others), tuple(ordered))
 
 
 # ---------------------------------------------------------------- MKV and WebM (package C3)

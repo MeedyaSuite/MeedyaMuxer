@@ -72,7 +72,7 @@ def _language_table():
 
 # Languages the app lists by a three-letter tag only, that Matroska and the MP4 track header can still hold. A
 # language with a longer or unlisted code has no ISO 639-2 code and is carried by its BCP 47 tag alone.
-THREE_LETTER_ONLY = {'haw', 'fil', 'gsw', 'yue', 'ceb', 'hsb', 'dsb', 'nds', 'sco', 'fur', 'lad', 'mul', 'zxx', 'mis'}
+THREE_LETTER_ONLY = {'haw', 'fil', 'gsw', 'ceb', 'hsb', 'dsb', 'nds', 'sco', 'fur', 'lad', 'mul', 'zxx', 'mis'}
 
 # Two-letter languages whose line in language-names.txt carries no three-letter code (ISO 639-2, the bibliographic
 # form where there are two, as Matroska writes it). 'ji' is the old code for Yiddish.
@@ -89,6 +89,36 @@ BIBLIOGRAPHIC = dict(zip('sqi hye eus mya zho ces nld fra kat deu ell isl mkd mr
 TERMINOLOGIC = {value: key for key, value in BIBLIOGRAPHIC.items()}
 
 
+# Languages that have no ISO 639-2 code of their own but belong to a macrolanguage that has one: the three-letter code
+# of the parent is the most compatible one (D-125 rule: own code, else the parent's, else 'und'; MKVToolNix does the
+# same, measured). 'yue' (Cantonese) is ISO 639-3 only. The full tag is kept wherever the format can hold it.
+PARENT_LANGUAGE = {'yue': 'zh', 'cmn': 'zh', 'wuu': 'zh', 'hak': 'zh', 'nan': 'zh', 'gan': 'zh', 'hsn': 'zh',
+                   'cdo': 'zh', 'cjy': 'zh', 'cpx': 'zh', 'czh': 'zh', 'czo': 'zh', 'mnp': 'zh'}
+
+# Registered tags that replace a tag the app lists: 'hbs' (Serbo-Croatian) is not in the IANA registry, 'sh' is.
+REPLACED_TAGS = {'hbs': 'sh'}
+
+
+def case_tag(tag):
+    """A tag in the case RFC 5646 recommends (en-ZA, zh-Hant-TW, es-419) with 'hbs' replaced by its registered 'sh',
+    the form MKVToolNix stores. Anything that is not a plain tag is returned as it was."""
+    text = str(tag or 'und')
+    parts = text.split('-')
+    if not all(re.fullmatch(r'[A-Za-z0-9]{1,8}', part) for part in parts):
+        return text
+    result = [REPLACED_TAGS.get(parts[0].casefold(), parts[0].casefold())]
+    for position, part in enumerate(parts[1:], 1):
+        if result[0] in ('x', 'i') or any(len(earlier) == 1 for earlier in parts[1:position]):
+            result.append(part.casefold())   # private use and extensions are lower case
+        elif len(part) == 4 and part.isalpha():
+            result.append(part.title())
+        elif len(part) == 2 and part.isalpha():
+            result.append(part.upper())
+        else:
+            result.append(part.casefold())
+    return '-'.join(result)
+
+
 def valid_language(tag):
     return isinstance(tag, str) and tag.casefold() in _language_table()[0]
 
@@ -101,9 +131,11 @@ def iso_639_2(tag, terminologic=False):
     """The three-letter ISO 639-2 code of a tag's language, or 'und' where the language has none (it is then
     carried by the BCP 47 tag alone, which is what MKVToolNix does)."""
     language = primary(tag)
-    if language == 'und':
-        return 'und'
+    if language in ('und', 'sh', 'hbs'):
+        return 'und'   # Serbo-Croatian is a macrolanguage with no ISO 639-2 code (D-125 rule)
     pairs = _language_table()[1]
+    if language not in {code for codes in pairs.values() for code in codes} and language in PARENT_LANGUAGE:
+        language = PARENT_LANGUAGE[language]
     if len(language) == 2 and pairs.get(language):
         code = pairs[language][0]
     elif len(language) == 3 and language.isalpha() and (any(language in codes for codes in pairs.values())
@@ -278,7 +310,7 @@ def _write_names(parent, names, wrapper, string_tag, language_tag):
     for entry in names:
         display = ElementTree.SubElement(parent, wrapper)
         _add(display, string_tag, entry['name'])
-        language = entry.get('language') or 'und'
+        language = case_tag(entry.get('language') or 'und')
         if language_tag == 'ChapterLanguage':
             _add(display, 'ChapterLanguage', iso_639_2(language))
             _add(display, 'ChapLanguageIETF', language)

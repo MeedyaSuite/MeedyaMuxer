@@ -54,6 +54,33 @@ class SaveMkvTests(unittest.TestCase):
         self.saver.save(path, change)
         return self.saver.read(path)[0]
 
+    # Region, script, Cantonese and Serbo-Croatian tags (LT0, measured refusals of 3 December 2026) ----------------
+    def test_language_tags_with_region_script_yue_and_sh_save_and_read_back(self):
+        # The new tag 'sr-Latn-RS' and 'es-419' and 'de-CH-1996' are checked in LT1 against the registry; here the
+        # tags the app listed already, in the case the picker stored (lower case) and the proper case.
+        wanted = {'en-ZA': 'en-ZA', 'en-za': 'en-ZA', 'zh-Hant-TW': 'zh-Hant-TW', 'zh-hant-tw': 'zh-Hant-TW',
+                  'sr-latn': 'sr-Latn', 'es-419': 'es-419', 'yue': 'yue', 'sh': 'sh', 'hbs': 'sh'}
+        for tag, expected in wanted.items():
+            with self.subTest(tag=tag):
+                path = self.rich(f'tag-{tag}.mkv')
+
+                def change(document, tag=tag):
+                    self.tops(document, 1)[0]['names'].append(name('Tagged', tag))
+                document = self.saved(path, change)
+                languages = [n['language'] for n in self.tops(document, 1)[0]['names']]
+                self.assertIn(expected, languages)
+                self.assertEqual(self.saver.leftovers(path), [])
+
+    def test_the_legacy_code_follows_own_code_then_parent_then_und(self):
+        self.assertEqual(chapters.iso_639_2('yue'), 'chi')
+        self.assertEqual(chapters.iso_639_2('yue', terminologic=True), 'zho')
+        self.assertEqual(chapters.iso_639_2('sh'), 'und')
+        self.assertEqual(chapters.iso_639_2('hbs'), 'und')
+        self.assertEqual(chapters.iso_639_2('en-ZA'), 'eng')
+        self.assertEqual(chapters.case_tag('zh-hant-tw'), 'zh-Hant-TW')
+        self.assertEqual(chapters.case_tag('hbs'), 'sh')
+        self.assertEqual(chapters.case_tag('es-419'), 'es-419')
+
     # Adding and editing --------------------------------------------------------------------------------------
     def test_add_before_after_at_the_start_and_at_the_end(self):
         path = self.rich()
