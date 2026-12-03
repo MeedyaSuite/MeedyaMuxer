@@ -69,6 +69,10 @@ def _language_table():
     return tags, pairs
 
 
+# Languages the app lists by a three-letter tag only, that Matroska and the MP4 track header can still hold. A
+# language with a longer or unlisted code has no ISO 639-2 code and is carried by its BCP 47 tag alone.
+THREE_LETTER_ONLY = {'haw', 'fil', 'gsw', 'yue', 'ceb', 'hsb', 'dsb', 'nds', 'sco', 'fur', 'lad', 'mul', 'zxx', 'mis'}
+
 # Two-letter languages whose line in language-names.txt carries no three-letter code (ISO 639-2, the bibliographic
 # form where there are two, as Matroska writes it). 'ji' is the old code for Yiddish.
 TWO_TO_THREE = {'he': 'heb', 'id': 'ind', 'la': 'lat', 'ji': 'yid', 'aa': 'aar', 'ab': 'abk', 'ae': 'ave',
@@ -102,7 +106,7 @@ def iso_639_2(tag, terminologic=False):
     if len(language) == 2 and pairs.get(language):
         code = pairs[language][0]
     elif len(language) == 3 and language.isalpha() and (any(language in codes for codes in pairs.values())
-                                                         or language in _language_table()[0]):
+                                                         or language in THREE_LETTER_ONLY):
         code = language   # a language that has only a three-letter tag (haw, fil, gsw, yue) keeps it
     else:
         return 'und'
