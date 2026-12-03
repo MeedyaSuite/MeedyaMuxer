@@ -1,6 +1,6 @@
 # Resume guide
 
-For any model or tool (Claude, Codex, Ollama, Grok, Gemini or another) that has never seen this project. Plain English. Nothing here depends on one tool's memory. Written 2 December 2026.
+For any model or tool (Claude, Codex, Ollama, Grok, Gemini or another) that has never seen this project. Plain English. Nothing here depends on one tool's memory. Last refreshed 3 December 2026.
 
 ## What the project is
 
@@ -10,9 +10,9 @@ MeedyaMuxer (repository name MacRemuxHelper) is a Mac app that copies, remuxes, 
 
 1. `docs/HANDOFF.md`: where the work is now.
 2. `docs/plans/run-plan.md`: the whole run, package by package, and the release procedure (section 7).
-3. `docs/plans/issues-187-196.md`: the current design, bundle by bundle (B1 to B8), and `docs/plans/chapter-editor-and-release-items.md` for the next block of work, and `docs/plans/chapter-pictures-and-language-tags.md` for chapter pictures and language tags.
+3. `docs/plans/ux-design-217-219.md`: the one design whose work is only partly built (P3-A, P3-B, P1-B, P3-C are not built). The finished plans are in `docs/plans/history/` (issues-187-196, chapter-editor-and-release-items, chapter-pictures-and-language-tags, image-limits-and-conversion, and older ones), each with a one-line status at the top; read them for background only. `docs/plans/register-check.md` and `docs/plans/security-scan-report.md` are dated reports kept in place because issues link to them.
 4. `docs/decisions/README.md`: every recorded decision, one file each. Search it before asking the owner anything.
-5. `docs/plans/history/`: finished plans, for background only.
+5. `docs/plans/history/`: finished plans, for background only. A few decision records and code comments still name the old place (`docs/plans/<name>.md`); look in `history/`.
 6. `docs/USER_GUIDE.md` and `docs/PROJECT_PLAN.md` (last section): what users are told and what was built.
 
 ## Working rules, in short
@@ -31,9 +31,9 @@ MeedyaMuxer (repository name MacRemuxHelper) is a Mac app that copies, remuxes, 
 
 ## How to run things
 
-- Full tests: `python3 -m unittest discover -s tests -q`, about 25 minutes. Run it in the background. Set `HOME` and `TMPDIR` to scratch folders first, so nothing is written to the real `~/Library/Logs`.
+- Full tests: `python3 -m unittest discover -s tests -q`, 30 to 45 minutes (1671 tests at the last full run, `2bcb0f8`, with `/usr/bin/python3` 3.9.6, which is the Python the app uses). Run it in the background. Set `HOME` and `TMPDIR` to scratch folders first, so nothing is written to the real `~/Library/Logs`.
 - One test file: `python3 -m unittest tests.test_shape_joins_b6 -q`.
-- Decision check: `python3 tools/audit-checks/check_decisions_recorded.py`.
+- Decision check: `python3 tools/audit-checks/check_decisions_recorded.py`. Guide checks: `python3 -m unittest tests.test_user_guide tests.test_guide_text_181 tests.test_broadcast_guide` (a few seconds; run with `PYTHONPATH=src`). The guide's rules: only `##` and `###` headings, paragraphs and single-level lists.
 - Swift type-check: the `swiftc` lines in `BuildApp.command` (flags `-parse-as-library -swift-version 5 -O -target <arch>-apple-macos13.0 -module-cache-path <scratch>`), pointed at the files in `src/`. Do not run a release build for this.
 - GitHub: `gh issue comment` may fail; the fallback is `gh api repos/MeedyaSuite/MacRemuxHelper/issues/N/comments -f body="..." --jq .html_url`. `gh` may need the real home folder, so use it only for those calls.
 - Scratch work and frozen review copies live in the session's scratch folder (outside the repository), never in the work tree. Delete your own large test files when done.

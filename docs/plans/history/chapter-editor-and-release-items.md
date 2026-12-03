@@ -1,5 +1,8 @@
 # Plan: web-optimised files, FDK AAC on the user's Mac, the Qt inside MKVToolNix, and a chapter editor
 
+**Terminal status (3 December 2026): shipped. Built on `feature/audio-formats` and released as the pre-release v0.21.0 build 68 (source commit `a195d77`, D-116 to D-122, D-134); what is still open (the click-through #253 and the deferrals #230 to #265) is in the tracker, not here.**
+
+
 Written 2 December 2026 on Opus at high effort, as a plan only. Nothing here is built yet. Branch `feature/audio-formats`, HEAD `f719fa6` (build 66, v0.20.0, notarised, not reviewed). This plan is for any model or tool. It names files, issue numbers and commits, never line numbers, except where a line number shows where a fact was read on that date.
 
 The owner asked for five things on 2 December 2026:

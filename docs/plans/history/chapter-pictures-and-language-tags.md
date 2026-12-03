@@ -1,5 +1,8 @@
 # Plan: chapter pictures, and full language tags for chapters
 
+**Terminal status (3 December 2026): shipped. Built and released in v0.21.0 build 68 (source commit `a195d77`, D-123 to D-128); open follow-ups are tracker issues (#275 click-through, #272 to #274, #276 to #279).**
+
+
 Written 3 December 2026 by the planner (Opus, high effort) for two owner requests of the same day. Analysis and design.
 **Built 3 December 2026** (all packages, not yet reviewed; owner answers Q-A1 = (a) and Q-B1 = (a); what was
 measured and what changed while building is in section 11 and in D-123 to D-128 and `docs/plans/run-plan.md`).

@@ -1,5 +1,8 @@
 # Plan: picture size limits, accepted picture formats and conversion (cover art and chapter pictures)
 
+**Terminal status (3 December 2026): shipped, with one gap. Packages IL1 to IL8 are built and released in v0.21.0 build 68 (source commit `a195d77`, D-129 to D-133); the macOS 13 measurements (IL0) are still open as issue #283, and the click-through as #286.**
+
+
 Written 3 December 2026 by the planner (Opus, high effort) for the owner's request of the same day. Analysis and
 design only: nothing here is built. Branch `feature/audio-formats`. Read with
 [chapter-pictures-and-language-tags.md](chapter-pictures-and-language-tags.md) (sections 4 and 11) and decisions
