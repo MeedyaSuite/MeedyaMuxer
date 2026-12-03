@@ -10,3 +10,5 @@
 **Supersedes:** nothing.
 
 **Issue:** [#225](https://github.com/MeedyaSuite/MacRemuxHelper/issues/225)
+
+**Superseded in part by:** D-122 (its sentence that edits of an existing file keep their layout; everything else in this decision stands)
