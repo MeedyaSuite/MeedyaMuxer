@@ -4,9 +4,9 @@ Current state only, overwritten each time; about one screen. Written for any mod
 read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 3 December 2026.
 
 - **Branch:** `feature/audio-formats`, worktree `../MacRemuxHelper-apac`, pushed; HEAD is the newest commit of `git log`.
-  `origin/main` (including the APAC refusal from PR #61) was merged INTO this branch on 3 Dec 2026 with an ordinary merge
-  commit; the branch now contains all of main. The merge text conflicts were one-sided (this branch already had the same
-  refusal), so no code changed. The final merge of this branch into main (a PR) still needs the owner's approval.
+  **`main` now holds all of this work:** on 3 Dec 2026 `origin/main` was merged into this branch (807c5b0, no code change:
+  the APAC refusal from PR #61 was already here), then PR #292 merged this branch into `main` (merge commit 1a060b4,
+  approved by the owner). New work should branch from `main`; this branch is now only a record of the 442 commits.
 - **Newest build:** v0.21.0 build 68 (build ID `20261203-180306`, source commit `a195d77`), notarised (submission
   `24e7dc37-8cd9-4063-8619-ce760a1f4104`, Accepted), stapled, and **published as the GitHub pre-release
   [v0.21.0-build68](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build68)** (D-134, #291). ZIP SHA-256
@@ -36,9 +36,9 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 3 Decem
     #561 and #562, MeedyaDL #1550, MeedyaManager #273 and #274, MeedyaSuite-core #136 and #137, MeedyaDB #6 and #7.
   - Many old issues keep a stale status label (`on a branch` where the fix is built); the labels are not yet tidied.
 - **Waits on the owner:** click-throughs of the chapter editor (#253), chapter pictures (#275), pictures (#286) and the
-  pre-release checks (#196, with #189 and #194); a macOS 13 test machine (#283); merging `feature/audio-formats` into main
-  (a PR; preview it with `git merge-tree --write-tree origin/main feature/audio-formats`, which should now report no conflicts);
-  worktrees: `hdr-merge` and `apac-main` folders removed on 3 Dec 2026 (clean, all commits on GitHub; branches kept), `swift-port` kept;
+  pre-release checks (#196, with #189 and #194); a macOS 13 test machine (#283);
+  worktrees: `hdr-merge` and `apac-main` folders removed on 3 Dec 2026 (clean, all commits on GitHub; branches kept);
+  surplus branches and the `swift-port` and old checkout folders are all inside `main` now: remove only after the owner agrees;
   the questions #126, #147 and #179; confirming the pinned MKVToolNix signing team `H4MM26UAYB` (D-106) is the
   project's own; a final release, any tag on `main` and every deletion.
 - **Next (no owner needed):** Opus re-check of the picture and chapter-picture fixes; Opus review of D-122 and the shape
