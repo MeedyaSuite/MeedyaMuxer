@@ -21,8 +21,6 @@ enum ChapterWorker {
 
     private static let prefix = "MEEDYA_CHAPTERS="
 
-    private final class Collected: @unchecked Sendable { var data = Data() }
-
     /// The reply JSON of one command. `argument` is a file path (`--read-chapters`) or a JSON job.
     static func reply(script: URL, mode: String, argument: String) async throws -> Data {
         guard argument.utf8.count < 900_000 else {
@@ -30,7 +28,7 @@ enum ChapterWorker {
         }
         return try await Task.detached(priority: .userInitiated) {
             let worker = Process()
-            let output = Pipe(), problems = Pipe()
+            let output = Pipe()
             worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
             worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, mode, argument]
             var environment = ProcessInfo.processInfo.environment
@@ -38,31 +36,23 @@ enum ChapterWorker {
             environment["MEEDYA_APP_VERSION"] = "v" + (info["CFBundleShortVersionString"] as? String ?? "unknown")
             worker.environment = environment
             worker.currentDirectoryURL = script.deletingLastPathComponent()
+            // One stream for both: the worker prints its reply on standard output and one plain failure line on
+            // standard error, and a failure line starts with "Chapters: ".
             worker.standardOutput = output
-            worker.standardError = problems
+            worker.standardError = output
             do { try worker.run() } catch { throw Failure(message: "The chapter helper could not be started.") }
             try? output.fileHandleForWriting.close()
-            try? problems.fileHandleForWriting.close()
-            let errors = Collected()
-            let group = DispatchGroup()
-            group.enter()
-            DispatchQueue.global().async {
-                errors.data = problems.fileHandleForReading.readDataToEndOfFile()
-                group.leave()
-            }
             let printed = output.fileHandleForReading.readDataToEndOfFile()
-            group.wait()
             worker.waitUntilExit()
-            let lines = String(decoding: printed, as: UTF8.self).split(separator: "\n")
+            let lines = String(decoding: printed, as: UTF8.self).split(separator: "\n").map(String.init)
             if worker.terminationStatus == 0, let line = lines.last(where: { $0.hasPrefix(prefix) }) {
                 return Data(line.dropFirst(prefix.count).utf8)
             }
-            let complaints = String(decoding: errors.data, as: UTF8.self).split(separator: "\n").map(String.init)
-            if let line = complaints.last(where: { $0.hasPrefix("Chapters: ") }) {
+            if let line = lines.last(where: { $0.hasPrefix("Chapters: ") }) {
                 throw Failure(message: String(line.dropFirst("Chapters: ".count)))
             }
-            if let line = lines.last(where: { $0.hasPrefix("Stopped at your request") }) { throw Failure(message: String(line)) }
-            throw Failure(message: complaints.last { !$0.isEmpty } ?? "The chapter helper stopped without an answer.")
+            if let line = lines.last(where: { $0.hasPrefix("Stopped at your request") }) { throw Failure(message: line) }
+            throw Failure(message: lines.last { !$0.isEmpty && !$0.hasPrefix(prefix) } ?? "The chapter helper stopped without an answer.")
         }.value
     }
 
@@ -137,6 +127,10 @@ enum ChapterPurpose: Equatable {
 }
 
 struct ChapterTarget: Identifiable {
+    /// Files whose chapters can be saved in place: what the worker's `--save-chapters` takes.
+    static let editable: Set<String> = ["mkv", "mka", "mk3d", "webm", "mp4", "m4a", "m4v", "mov", "mp3", "flac", "ogg", "opus", "oga"]
+    static func canEdit(_ url: URL) -> Bool { editable.contains(url.pathExtension.lowercased()) }
+
     let id = UUID()
     let source: URL
     let purpose: ChapterPurpose
@@ -327,7 +321,6 @@ final class ChapterSession: ObservableObject, Identifiable {
                 notes = reply.notes
                 if let exact = document.takingTimes(from: reply.document), exact != document {
                     document = exact
-                    if sent == fileDocument || fileDocumentTimesMatch(exact) { fileDocument = exact }
                 }
                 if messageIsError, message.hasPrefix("The checks could not") { message = "" }
             }
@@ -340,9 +333,6 @@ final class ChapterSession: ObservableObject, Identifiable {
             return nil
         }
     }
-
-    /// True when the file's own list differs from `exact` only in how its times were first written.
-    private func fileDocumentTimesMatch(_ exact: ChapterDocument) -> Bool { false }
 
     // MARK: Collapsing
 
@@ -769,6 +759,1168 @@ final class ChapterSession: ObservableObject, Identifiable {
             message = "Not saved: \(error.localizedDescription) The file is unchanged."
             messageIsError = true
             return false
+        }
+    }
+}
+
+// MARK: - Changes the views make to one chapter
+
+extension ChapterSession {
+    /// A binding to one chapter, for the details pane. Every change is an undo step; quick changes of one field join.
+    func chapterBinding(_ path: ChapterPath, _ name: String, group: String? = nil) -> Binding<Chapter> {
+        Binding(get: { self.document.chapter(at: path) ?? Chapter() },
+                set: { new in self.change(name, group: group) { $0.update(path) { $0 = new } } })
+    }
+
+    /// A binding to the names of a chapter or a set.
+    func namesBinding(_ path: ChapterPath) -> Binding<[ChapterName]> {
+        let key = "names:\(path.id)"
+        return Binding(
+            get: { path.isEdition ? (self.document.edition(path)?.names ?? []) : (self.document.chapter(at: path)?.names ?? []) },
+            set: { new in
+                self.change("Edit Names", group: key) { document in
+                    if path.isEdition { document.updateEdition(path.edition) { $0.names = new } } else { document.update(path) { $0.names = new } }
+                }
+            })
+    }
+
+    func setTimes(_ path: ChapterPath, start: ChapterTime? = nil, end: ChapterTime?? = nil, name: String) {
+        let uid = document.chapter(at: path)?.uid
+        change(name, group: "time:\(path.id)") { document in
+            document.update(path) { chapter in
+                if let start { chapter.start = start }
+                if let end { chapter.end = end }
+            }
+            document.sortByTime { self.knownNs($0) }
+        }
+        if let uid, let moved = document.path(ofChapter: uid) { selection = moved }
+    }
+
+    func isEditable(_ path: ChapterPath) -> Bool { document.isEditable(path) }
+
+    /// The words VoiceOver reads for a row: one sentence.
+    func spoken(_ path: ChapterPath) -> String {
+        if path.isEdition {
+            guard let edition = document.edition(path) else { return "" }
+            var parts = ["Chapter set \(path.edition + 1) of \(document.editions.count)",
+                         edition.firstName.isEmpty ? "no name" : edition.firstName]
+            if edition.isDefault { parts.append("default") }
+            if edition.hidden { parts.append("hidden") }
+            if edition.ordered { parts.append("ordered") }
+            if edition.readOnly { parts.append("cannot be edited") }
+            parts.append("\(edition.chapters.count) chapters")
+            return parts.joined(separator: ", ")
+        }
+        guard let chapter = document.chapter(at: path), let parent = path.parent else { return "" }
+        let count = (parent.isEdition ? document.edition(parent)?.chapters.count : document.chapter(at: parent)?.children.count) ?? 0
+        let position = (path.chapter.last ?? 0) + 1
+        var parts = ["\(path.depth == 1 ? "Chapter" : "Sub-chapter") \(position) of \(count)",
+                     chapter.firstName.isEmpty ? "no name" : chapter.firstName, "starts \(timeText(chapter.start))"]
+        if let end = chapter.end { parts.append("ends \(timeText(end))") }
+        if chapter.hidden { parts.append("hidden") }
+        if !chapter.enabled { parts.append("disabled") }
+        if let mark = ChapterOutput.leftOut(document, path, output: output) { parts.append(mark) }
+        return parts.joined(separator: ", ")
+    }
+
+    func flags(_ path: ChapterPath) -> String {
+        if path.isEdition {
+            guard let edition = document.edition(path) else { return "" }
+            return [edition.isDefault ? "Default" : nil, edition.hidden ? "Hidden" : nil, edition.ordered ? "Ordered" : nil,
+                    edition.readOnly ? "Read-only" : nil].compactMap { $0 }.joined(separator: ", ")
+        }
+        guard let chapter = document.chapter(at: path) else { return "" }
+        return [chapter.hidden ? "Hidden" : nil, chapter.enabled ? nil : "Disabled"].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    func displayName(_ path: ChapterPath) -> String {
+        if path.isEdition {
+            let name = document.edition(path)?.firstName ?? ""
+            return name.isEmpty ? "Chapter set \(path.edition + 1)" : name
+        }
+        let name = document.chapter(at: path)?.firstName ?? ""
+        return name.isEmpty ? "(no name)" : name
+    }
+}
+
+// MARK: - The window's model
+
+/// Holds the files open in the editor (one tab each, so a chapter can be copied to another file) and the one player.
+@MainActor
+final class ChapterEditorModel: ObservableObject {
+    let target: ChapterTarget
+    let player = ChapterPlayerModel()
+    @Published private(set) var sessions: [ChapterSession] = []
+    @Published var activeID: UUID?
+    private(set) var savedFile: URL?
+
+    var undoManager: UndoManager? {
+        didSet { sessions.forEach { $0.undoManager = undoManager } }
+    }
+
+    init(target: ChapterTarget) {
+        self.target = target
+        let first = ChapterSession(source: target.source, purpose: target.purpose, script: target.script, starting: target.existing)
+        sessions = [first]
+        activeID = first.id
+        wire(first)
+    }
+
+    var active: ChapterSession { sessions.first { $0.id == activeID } ?? sessions[0] }
+    var anyDirty: Bool { sessions.contains { $0.dirty } }
+
+    private func wire(_ session: ChapterSession) {
+        session.undoManager = undoManager
+        let source = session.source
+        session.timeResolver = { [weak self] time in
+            if let known = time.knownNanoseconds { return known }
+            if case .frame(let number) = time, let player = self?.player, player.source == source {
+                return player.nanoseconds(ofFrame: number)
+            }
+            return nil
+        }
+    }
+
+    func start() async {
+        await active.load()
+        activate(active)
+    }
+
+    func activate(_ session: ChapterSession) {
+        activeID = session.id
+        guard let info = session.info, player.source != session.source else { return }
+        player.load(session.source, hasVideo: info.hasVideo, durationNanoseconds: info.duration)
+    }
+
+    /// The player's position, when it is showing this session's file.
+    func playerPosition(for session: ChapterSession) -> Int64? {
+        player.source == session.source ? player.positionNanoseconds : nil
+    }
+
+    func openAnother() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose a file whose chapters you want to edit or copy from"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if let found = sessions.first(where: { $0.source == url }) { activate(found); return }
+        let session = ChapterSession(source: url, purpose: .replaceFile, script: target.script)
+        wire(session)
+        sessions.append(session)
+        Task {
+            await session.load()
+            if session.loaded { activate(session) } else { activeID = session.id }
+        }
+    }
+
+    func close(_ session: ChapterSession) {
+        guard sessions.count > 1, session.id != sessions.first?.id else { return }
+        if session.dirty {
+            let alert = NSAlert()
+            alert.messageText = "Close \(session.name) without saving?"
+            alert.informativeText = "Its chapter changes are lost."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Close Without Saving").hasDestructiveAction = true
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        sessions.removeAll { $0.id == session.id }
+        if let first = sessions.first { activate(first) }
+    }
+
+    func copy(_ path: ChapterPath, from session: ChapterSession, to other: ChapterSession) {
+        guard let clip = session.clip(path) else { return }
+        other.receive(clip)
+        activate(other)
+    }
+
+    func noteSaved(_ session: ChapterSession) { savedFile = session.source }
+
+    // MARK: Player actions
+
+    func actions(for session: ChapterSession) -> ChapterPlayerActions {
+        let selected = session.selection
+        let editableChapter = selected.map { !$0.isEdition && session.isEditable($0) } ?? false
+        return ChapterPlayerActions(
+            setStart: { [weak self, weak session] in
+                guard let self, let session, let path = session.selection, !path.isEdition, let time = self.player.startTime() else { return }
+                session.setTimes(path, start: time, name: "Set Chapter Start")
+            },
+            setEnd: { [weak self, weak session] in
+                guard let self, let session, let path = session.selection, !path.isEdition, let time = self.player.endTime() else { return }
+                session.setTimes(path, end: .some(time), name: "Set Chapter End")
+            },
+            addHere: { [weak self, weak session] in
+                guard let self, let session else { return }
+                session.addAtPlayer(self.player.startTime())
+            },
+            goToStart: { [weak self, weak session] in
+                guard let self, let session, let path = session.selection, let chapter = session.document.chapter(at: path) else { return }
+                self.player.seek(toNanoseconds: session.ns(chapter.start))
+            },
+            canSet: editableChapter,
+            canAdd: session.loaded,
+            canGo: selected.map { !$0.isEdition } ?? false)
+    }
+
+    /// Marks on the slider: every chapter start of the active file.
+    func marks(for session: ChapterSession) -> [Int64] {
+        session.document.allPaths.compactMap { path in
+            path.isEdition ? nil : session.document.chapter(at: path).flatMap { session.knownNs($0.start) }
+        }
+    }
+}
+
+// MARK: - What the menu bar can reach
+
+struct ChapterActions {
+    var canUse = false
+    var canAdd = false
+    var canSet = false
+    var canGo = false
+    var canSave = false
+    var addAtPlayer: () -> Void = {}
+    var addAtStart: () -> Void = {}
+    var addAtEnd: () -> Void = {}
+    var setStart: () -> Void = {}
+    var setEnd: () -> Void = {}
+    var goToStart: () -> Void = {}
+    var playPause: () -> Void = {}
+    var stepBack: () -> Void = {}
+    var stepForward: () -> Void = {}
+    var bigStepBack: () -> Void = {}
+    var bigStepForward: () -> Void = {}
+    var expandAll: () -> Void = {}
+    var collapseAll: () -> Void = {}
+    var importChapters: () -> Void = {}
+    var exportChapters: () -> Void = {}
+    var revert: () -> Void = {}
+    var save: () -> Void = {}
+}
+
+private struct ChapterActionsKey: FocusedValueKey { typealias Value = ChapterActions }
+
+extension FocusedValues {
+    var chapterActions: ChapterActions? {
+        get { self[ChapterActionsKey.self] }
+        set { self[ChapterActionsKey.self] = newValue }
+    }
+}
+
+/// The Chapters menu: every action of the editor, with a shortcut, for people who do not use the mouse. The single
+/// letters I, O, N and G work in the player too; these use Option and Command so that they never clash with typing.
+struct ChapterCommands: Commands {
+    @FocusedValue(\.chapterActions) private var actions
+
+    var body: some Commands {
+        CommandMenu("Chapters") {
+            Button("Add Chapter at Player Position") { actions?.addAtPlayer() }
+                .keyboardShortcut("n", modifiers: [.option, .command]).disabled(actions?.canAdd != true)
+            Button("Add Chapter at Start") { actions?.addAtStart() }.disabled(actions?.canAdd != true)
+            Button("Add Chapter at End") { actions?.addAtEnd() }.disabled(actions?.canAdd != true)
+            Divider()
+            Button("Set Start from Player") { actions?.setStart() }
+                .keyboardShortcut("i", modifiers: [.option, .command]).disabled(actions?.canSet != true)
+            Button("Set End from Player") { actions?.setEnd() }
+                .keyboardShortcut("o", modifiers: [.option, .command]).disabled(actions?.canSet != true)
+            Button("Go to Chapter Start") { actions?.goToStart() }
+                .keyboardShortcut("g", modifiers: [.option, .command]).disabled(actions?.canGo != true)
+            Divider()
+            Button("Play or Pause") { actions?.playPause() }
+                .keyboardShortcut("p", modifiers: [.option, .command]).disabled(actions?.canUse != true)
+            Button("Step Back") { actions?.stepBack() }
+                .keyboardShortcut(.leftArrow, modifiers: [.option, .command]).disabled(actions?.canUse != true)
+            Button("Step Forward") { actions?.stepForward() }
+                .keyboardShortcut(.rightArrow, modifiers: [.option, .command]).disabled(actions?.canUse != true)
+            Button("Step Back by Ten") { actions?.bigStepBack() }
+                .keyboardShortcut(.leftArrow, modifiers: [.option, .command, .shift]).disabled(actions?.canUse != true)
+            Button("Step Forward by Ten") { actions?.bigStepForward() }
+                .keyboardShortcut(.rightArrow, modifiers: [.option, .command, .shift]).disabled(actions?.canUse != true)
+            Divider()
+            Button("Expand All") { actions?.expandAll() }.disabled(actions?.canUse != true)
+            Button("Collapse All") { actions?.collapseAll() }.disabled(actions?.canUse != true)
+            Divider()
+            Button("Import Chapters…") { actions?.importChapters() }.disabled(actions?.canUse != true)
+            Button("Export Chapters…") { actions?.exportChapters() }.disabled(actions?.canUse != true)
+            Button("Revert to File") { actions?.revert() }.disabled(actions?.canUse != true)
+            Button("Save Chapters…") { actions?.save() }
+                .keyboardShortcut("s", modifiers: [.option, .command]).disabled(actions?.canSave != true)
+        }
+    }
+}
+
+// MARK: - The tree
+
+/// The right-click menu on the tree, and the same actions under the Edit button, so that they can be reached without a
+/// mouse. `path` is the row it was opened on (nil for the empty part of the tree).
+private struct ChapterMenuContent: View {
+    @ObservedObject var session: ChapterSession
+    let model: ChapterEditorModel
+    let path: ChapterPath?
+
+    private var isChapter: Bool { path.map { !$0.isEdition } ?? false }
+    private var editable: Bool { path.map { session.document.isEditable($0) } ?? true }
+    private var hasChildren: Bool { path.flatMap { session.document.chapter(at: $0) }.map { !$0.children.isEmpty } ?? false }
+    private var player: Int64? { model.playerPosition(for: session) }
+
+    var body: some View {
+        Button("Add New Edition Before") { session.addEdition(before: true, relativeTo: path) }.disabled(path == nil)
+        Button("Add New Edition After") { session.addEdition(before: false, relativeTo: path) }
+        Divider()
+        Button("Add New Chapter Before") { session.addChapter(before: true, relativeTo: path, player: player) }
+            .disabled(path != nil && !editable)
+        Button("Add New Chapter After") { session.addChapter(before: false, relativeTo: path, player: player) }
+            .disabled(path != nil && !editable)
+        Button("Add New Sub-chapter Inside") { if let path { session.addSubChapter(into: path, player: player) } }
+            .disabled(!isChapter || !editable)
+        Button("Generate Sub-chapters…") { session.bulk = ChapterBulkRequest(kind: .generate, selection: path) }
+            .disabled(!isChapter || !editable)
+        Divider()
+        Button("Duplicate Selected Edition or Chapter") { if let path { session.duplicate(path) } }
+            .disabled(path == nil || !editable)
+        Menu("Copy to Another File") {
+            ForEach(model.sessions.filter { $0.id != session.id }) { other in
+                Button(other.name) { if let path { model.copy(path, from: session, to: other) } }
+            }
+            Button("Open Another File…") { model.openAnother() }
+        }
+        .disabled(path == nil)
+        Button("Remove Selected Edition or Chapter") { if let path { session.remove(path) } }
+            .disabled(path == nil || !editable)
+        Button("Renumber Sub-chapters…") { session.bulk = ChapterBulkRequest(kind: .renumber, selection: path) }
+            .disabled(!isChapter || !hasChildren || !editable)
+        Button("Additional Modifications…") { session.bulk = ChapterBulkRequest(kind: .shift, selection: path) }
+        Divider()
+        Button("Expand All") { session.expandAll() }
+        Button("Collapse All") { session.collapseAll() }
+    }
+}
+
+private struct ChapterRowView: View {
+    @ObservedObject var session: ChapterSession
+    let row: ChapterSession.Row
+
+    var body: some View {
+        let path = row.path
+        let mark = ChapterOutput.leftOut(session.document, path, output: session.output)
+        let chapter = session.document.chapter(at: path)
+        HStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Color.clear.frame(width: CGFloat(path.depth) * 14, height: 1)
+                if row.hasChildren {
+                    Button { session.toggle(path) } label: {
+                        Image(systemName: row.collapsed ? "chevron.right" : "chevron.down").frame(width: 12)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHidden(true)
+                } else {
+                    Color.clear.frame(width: 12, height: 1)
+                }
+                Image(systemName: path.isEdition ? "rectangle.stack" : (path.depth > 1 ? "bookmark.circle" : "bookmark"))
+                    .foregroundStyle(.secondary).accessibilityHidden(true)
+                Text(session.displayName(path))
+                    .fontWeight(path.isEdition ? .semibold : .regular)
+                    .foregroundStyle(session.displayName(path) == "(no name)" ? .secondary : .primary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(chapter.map { session.timeText($0.start) } ?? "").monospacedDigit().frame(width: 104, alignment: .leading)
+            Text(chapter?.end.map { session.timeText($0) } ?? "").monospacedDigit().frame(width: 104, alignment: .leading)
+            Text(session.flags(path)).foregroundStyle(.secondary).lineLimit(1).frame(width: 130, alignment: .leading)
+            Group {
+                if let mark {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help(mark)
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: 22)
+        }
+        .font(.callout)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(session.spoken(path))
+        .accessibilityAction(named: row.collapsed ? "Expand" : "Collapse") { if row.hasChildren { session.toggle(path) } }
+    }
+}
+
+private struct ChapterTreeView: View {
+    @ObservedObject var session: ChapterSession
+    let model: ChapterEditorModel
+
+    private var selection: Binding<Set<ChapterPath>> {
+        Binding(get: { session.selection.map { [$0] } ?? [] },
+                set: { new in session.selection = new.first { $0 != session.selection } ?? new.first })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text("Name").frame(maxWidth: .infinity, alignment: .leading)
+                Text("Start").frame(width: 104, alignment: .leading)
+                Text("End").frame(width: 104, alignment: .leading)
+                Text("Flags").frame(width: 130, alignment: .leading)
+                Color.clear.frame(width: 22)
+            }
+            .font(.caption.bold()).foregroundStyle(.secondary)
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .accessibilityHidden(true)
+            Divider()
+            List(selection: selection) {
+                ForEach(session.visibleRows) { row in
+                    ChapterRowView(session: session, row: row).tag(row.path)
+                }
+            }
+            .contextMenu(forSelectionType: ChapterPath.self) { items in
+                ChapterMenuContent(session: session, model: model, path: items.first)
+            }
+            .accessibilityLabel("Chapters")
+            if session.document.editions.isEmpty {
+                Text("This file has no chapters. Use Add Chapter at Player Position, or the Edit menu, to make some.")
+                    .font(.callout).foregroundStyle(.secondary).padding(8)
+            }
+        }
+        .background(.background)
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+    }
+}
+
+// MARK: - The details pane
+
+/// A time typed as text, with Set from Player. Committed on Return or when the field loses the keyboard.
+private struct ChapterTimeField: View {
+    let title: String
+    let text: String
+    var hint: String?
+    var readOnly = false
+    var allowsNone = false
+    let commit: (String) -> Bool
+    var setFromPlayer: (() -> Void)?
+
+    @State private var draft = ""
+    @State private var bad = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                TextField(title, text: $draft, prompt: Text(allowsNone ? "None" : "0:00:00.000"))
+                    .textFieldStyle(.roundedBorder)
+                    .monospacedDigit()
+                    .focused($focused)
+                    .disabled(readOnly)
+                    .onSubmit { bad = !commit(draft) }
+                    .accessibilityLabel(title)
+                if let setFromPlayer {
+                    Button("Set from Player", action: setFromPlayer).disabled(readOnly)
+                        .accessibilityLabel("Set \(title.lowercased()) from the player")
+                }
+            }
+            if bad {
+                Label("That is not a time. Use hours:minutes:seconds.milliseconds.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.red)
+            } else if let hint {
+                Label(hint, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { draft = text }
+        .onChange(of: text) { new in if !focused { draft = new }; bad = false }
+        .onChange(of: focused) { now in
+            if !now && draft != text {
+                if commit(draft) { bad = false } else { draft = text; bad = false }
+            }
+        }
+    }
+}
+
+/// A language tag: typed (checked against the app's list) or chosen from the common ones.
+private struct LanguageField: View {
+    @Binding var language: String
+    var disabled = false
+
+    var body: some View {
+        HStack(spacing: 2) {
+            TextField("Language", text: $language).frame(width: 70).textFieldStyle(.roundedBorder).disabled(disabled)
+                .accessibilityLabel("Language code")
+            if !ChapterLanguages.isValid(language) {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.red).help("This is not a language in the list.")
+                    .accessibilityLabel("Not a language in the list")
+            }
+            Menu {
+                ForEach(ChapterLanguages.common, id: \.code) { entry in
+                    Button("\(entry.name) (\(entry.code))") { language = entry.code }
+                }
+            } label: { Image(systemName: "chevron.down.circle") }
+            .menuStyle(.borderlessButton).fixedSize().disabled(disabled)
+            .accessibilityLabel("Choose a common language")
+        }
+    }
+}
+
+private struct ChapterNamesView: View {
+    @Binding var names: [ChapterName]
+    var disabled = false
+
+    private func addName() {
+        let used = Set(names.map { $0.language.lowercased() })
+        let language = ChapterLanguages.common.map(\.code).first { !used.contains($0) } ?? "und"
+        names.append(ChapterName(name: "", language: names.first?.language == "und" || names.isEmpty ? language : language))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(names.indices, id: \.self) { index in
+                HStack {
+                    TextField("Name", text: Binding(get: { names.indices.contains(index) ? names[index].name : "" },
+                                                    set: { if names.indices.contains(index) { names[index].name = $0 } }))
+                        .textFieldStyle(.roundedBorder).disabled(disabled)
+                        .accessibilityLabel("Name \(index + 1)")
+                    LanguageField(language: Binding(get: { names.indices.contains(index) ? names[index].language : "und" },
+                                                    set: { if names.indices.contains(index) { names[index].language = $0 } }),
+                                  disabled: disabled)
+                    Button { if names.indices.contains(index) { names.remove(at: index) } } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless).disabled(disabled)
+                        .accessibilityLabel("Remove name \(index + 1)")
+                }
+            }
+            Button { addName() } label: { Label("Add Name", systemImage: "plus.circle") }
+                .buttonStyle(.borderless).disabled(disabled)
+                .accessibilityLabel("Add a name in another language")
+        }
+    }
+}
+
+private struct ChapterDetailView: View {
+    @ObservedObject var session: ChapterSession
+    let model: ChapterEditorModel
+    /// Observed so that picture numbers follow the player when its table has been read.
+    @ObservedObject var video: TrimModel
+    @AppStorage("chapterTimeUnit") private var unit = "time"
+
+    private var player: ChapterPlayerModel { model.player }
+    private var usesFrames: Bool { unit == "frames" && session.hasVideo && video.timeline != nil && player.source == session.source }
+
+    private func shown(_ time: ChapterTime?, end: Bool) -> String {
+        guard let time else { return "" }
+        guard usesFrames else { return session.timeText(time) }
+        if case .frame(let number) = time { return String(end ? number : number + 1) }
+        guard let value = session.knownNs(time), let found = player.frame(atNanoseconds: end ? max(value - 500_000, 0) : value) else {
+            return session.timeText(time)
+        }
+        return String(found.number + 1)
+    }
+
+    private func parsed(_ text: String, end: Bool) -> ChapterTime?? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return end ? .some(nil) : nil }
+        if usesFrames {
+            guard let number = Int(trimmed), let count = video.timeline?.count, (1...count).contains(number) else { return nil }
+            if !end { return .some(.frame(number - 1)) }
+            if number < count { return .some(.frame(number)) }
+            return .some(player.endTime().flatMap { time -> ChapterTime? in
+                if case .frame = time { return .milliseconds(((video.timeline!.pictures[count - 1].time + video.timeline!.pictures[count - 1].duration) * 1000).rounded()) }
+                return time
+            })
+        }
+        guard let value = ChapterClock.parse(trimmed) else { return nil }
+        return .some(.nanoseconds(value))
+    }
+
+    private func hint(_ chapter: Chapter, _ time: ChapterTime?) -> String? {
+        guard session.hasVideo, let time, let value = session.knownNs(time), let found = player.frame(atNanoseconds: value),
+              player.source == session.source else { return nil }
+        return found.exact ? nil : "This time is not on a picture. Use Snap to Picture in the checks to move it."
+    }
+
+    var body: some View {
+        if let path = session.selection, session.document.exists(path) {
+            let editable = session.isEditable(path)
+            Form {
+                if !editable, let reason = session.document.edition(path)?.readOnlyReason {
+                    Section { Label(reason, systemImage: "lock").font(.callout) }
+                }
+                if path.isEdition { editionSection(path, editable) } else { chapterSections(path, editable) }
+            }
+            .formStyle(.grouped)
+            .id(path.id)
+        } else {
+            VStack { Spacer(); Text("Choose a chapter set or a chapter to see its details.").foregroundStyle(.secondary); Spacer() }
+                .frame(maxWidth: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private func editionSection(_ path: ChapterPath, _ editable: Bool) -> some View {
+        let edition = session.document.edition(path) ?? ChapterEdition()
+        Section("Chapter set") {
+            Toggle("Default", isOn: Binding(get: { edition.isDefault }, set: { if $0 { session.makeDefault(path.edition) } }))
+                .disabled(!editable || edition.isDefault)
+            Toggle("Hidden", isOn: Binding(get: { edition.hidden },
+                                           set: { value in session.change("Hide Chapter Set") { $0.updateEdition(path.edition) { $0.hidden = value } } }))
+                .disabled(!editable)
+            LabeledContent("Ordered", value: edition.ordered ? "Yes (cannot be changed here)" : "No")
+            uidRow("UID", edition.uid, path, editable)
+            HStack {
+                Button("Move Up") { session.moveEdition(path.edition, by: -1) }.disabled(!editable || path.edition == 0)
+                Button("Move Down") { session.moveEdition(path.edition, by: 1) }
+                    .disabled(!editable || path.edition >= session.document.editions.count - 1)
+            }
+        }
+        Section("Names of the set") { ChapterNamesView(names: session.namesBinding(path), disabled: !editable) }
+    }
+
+    @ViewBuilder
+    private func chapterSections(_ path: ChapterPath, _ editable: Bool) -> some View {
+        let chapter = session.document.chapter(at: path) ?? Chapter()
+        let live = player.source == session.source && player.isReady
+        Section("Start and end") {
+            if session.hasVideo && video.timeline != nil {
+                Picker("Show as", selection: $unit) {
+                    Text("Time").tag("time")
+                    Text("Picture number").tag("frames")
+                }
+                .pickerStyle(.segmented)
+            }
+            ChapterTimeField(title: usesFrames ? "Start (picture number)" : "Start", text: shown(chapter.start, end: false),
+                             hint: hint(chapter, chapter.start), readOnly: !editable,
+                             commit: { text in
+                                 guard let value = parsed(text, end: false), let time = value else { return false }
+                                 session.setTimes(path, start: time, name: "Set Chapter Start")
+                                 return true
+                             },
+                             setFromPlayer: live ? { if let time = player.startTime() { session.setTimes(path, start: time, name: "Set Chapter Start") } } : nil)
+            ChapterTimeField(title: usesFrames ? "End (last picture)" : "End", text: shown(chapter.end, end: true),
+                             hint: nil, readOnly: !editable, allowsNone: true,
+                             commit: { text in
+                                 guard let value = parsed(text, end: true) else { return false }
+                                 session.setTimes(path, end: .some(value), name: "Set Chapter End")
+                                 return true
+                             },
+                             setFromPlayer: live ? { if let time = player.endTime() { session.setTimes(path, end: .some(time), name: "Set Chapter End") } } : nil)
+        }
+        Section("Flags") {
+            Toggle("Enabled", isOn: Binding(get: { chapter.enabled },
+                                            set: { value in session.change("Enable Chapter") { $0.update(path) { $0.enabled = value } } }))
+                .disabled(!editable)
+            Toggle("Hidden", isOn: Binding(get: { chapter.hidden },
+                                           set: { value in session.change("Hide Chapter") { $0.update(path) { $0.hidden = value } } }))
+                .disabled(!editable)
+        }
+        Section("Identifiers") {
+            uidRow("UID", chapter.uid, path, editable)
+            LabeledContent("Segment UID") { Text(chapter.segmentUid ?? "None").textSelection(.enabled).foregroundStyle(.secondary) }
+            LabeledContent("Segment edition UID") {
+                Text(chapter.segmentEditionUid.map(String.init) ?? "None").textSelection(.enabled).foregroundStyle(.secondary)
+            }
+        }
+        Section("Names") { ChapterNamesView(names: session.namesBinding(path), disabled: !editable) }
+    }
+
+    private func uidRow(_ title: String, _ uid: UInt64, _ path: ChapterPath, _ editable: Bool) -> some View {
+        LabeledContent(title) {
+            HStack {
+                Text(uid == 0 ? "None yet" : String(uid)).textSelection(.enabled).foregroundStyle(.secondary).lineLimit(1)
+                Button("New UID") { session.newUID(path) }.disabled(!editable)
+            }
+        }
+    }
+}
+
+// MARK: - The checks
+
+private struct ChapterChecksView: View {
+    @ObservedObject var session: ChapterSession
+    let model: ChapterEditorModel
+
+    private var summary: String {
+        let errors = session.problems.filter(\.isError).count
+        let warnings = session.problems.count - errors
+        if errors == 0 && warnings == 0 { return "No problems found." }
+        return [errors > 0 ? "\(errors) error\(errors == 1 ? "" : "s") (they stop Save)" : nil,
+                warnings > 0 ? "\(warnings) warning\(warnings == 1 ? "" : "s")" : nil].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Checks").font(.headline)
+            Text(summary).font(.caption).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(session.problems) { problem in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: problem.isError ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(problem.isError ? .red : .orange).accessibilityHidden(true)
+                            Text(problem.message).font(.callout).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            if let title = problem.fixTitle {
+                                Button(title) { session.fix(problem, player: model.player) }
+                                    .controlSize(.small)
+                                    .accessibilityLabel("Fix: \(title). \(problem.message)")
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture { if let place = problem.location, session.document.exists(place) { session.selection = place } }
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("\(problem.isError ? "Error" : "Warning"): \(problem.message)")
+                    }
+                    if !session.losses.isEmpty {
+                        Text("What \(ChapterOutput.marksName(session.output)) cannot keep").font(.subheadline.bold()).padding(.top, 4)
+                        ForEach(session.losses) { item in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Image(systemName: item.severity.symbol).foregroundStyle(.secondary).accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(LossNotice.displayed(item.detail + (item.value.isEmpty ? "" : ": \(item.value)"))).font(.callout)
+                                    Text(LossNotice.displayed(item.effect)).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(LossNotice.spoken(item))
+                        }
+                    }
+                    ForEach(Array(session.notes.enumerated()), id: \.offset) { _, note in
+                        Label(note, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+// MARK: - Bulk changes
+
+/// The questions for Generate, Renumber and Additional Modifications. The worker does the change.
+private struct ChapterBulkSheet: View {
+    @ObservedObject var session: ChapterSession
+    let request: ChapterBulkRequest
+    let close: () -> Void
+
+    @State private var kind: ChapterBulkKind
+    @State private var inside = false
+    @State private var offset = "0"
+    @State private var stretchBy = "factor"
+    @State private var factor = "1.001"
+    @State private var newLength = ""
+    @State private var language = "en"
+    @State private var pattern = "Chapter {n}"
+    @State private var generateBy = "step"
+    @State private var minutes = "5"
+    @State private var parts = "4"
+    @State private var working = false
+    @State private var problem = ""
+
+    init(session: ChapterSession, request: ChapterBulkRequest, close: @escaping () -> Void) {
+        self.session = session
+        self.request = request
+        self.close = close
+        _kind = State(initialValue: request.kind)
+        _inside = State(initialValue: request.kind == .generate || request.kind == .renumber)
+    }
+
+    private var chosenKinds: [ChapterBulkKind] { [.shift, .stretch, .language, .rename, .sort] }
+    private var fixedKind: Bool { request.kind == .generate || request.kind == .renumber }
+    private var selectedChapter: ChapterPath? { request.selection.flatMap { $0.isEdition ? nil : $0 } }
+
+    private func run() {
+        guard let selection = request.selection ?? (session.document.editions.isEmpty ? nil : ChapterPath(edition: 0)) else {
+            problem = "There is no chapter set to change."
+            return
+        }
+        let useChapter = (fixedKind || inside) && selectedChapter != nil
+        var job = ChapterModifyJob(document: session.document, action: "sort", edition: selection.edition,
+                                   path: useChapter ? selection.chapter : [])
+        switch kind {
+        case .shift:
+            guard let seconds = Double(offset.replacingOccurrences(of: ",", with: ".")), seconds.isFinite, abs(seconds) < 1e7 else {
+                problem = "Enter the shift in seconds, such as 2.5 or -1."
+                return
+            }
+            job.action = "shift"
+            job.offsetMs = seconds * 1000
+        case .stretch:
+            job.action = "stretch"
+            if stretchBy == "factor" {
+                guard let value = Double(factor.replacingOccurrences(of: ",", with: ".")), value > 0, value.isFinite else {
+                    problem = "Enter a factor above zero, such as 1.001."
+                    return
+                }
+                job.factor = factor.replacingOccurrences(of: ",", with: ".")
+            } else {
+                guard let wanted = ChapterClock.parse(newLength), wanted > 0, let length = session.info?.duration, length > 0 else {
+                    problem = "Enter the new length as hours:minutes:seconds.milliseconds."
+                    return
+                }
+                job.factor = "\(wanted)/\(length)"
+            }
+        case .language:
+            guard ChapterLanguages.isValid(language) else { problem = "That is not a language in the list."; return }
+            job.action = "language"
+            job.language = language
+        case .rename, .renumber:
+            job.action = "renumber"
+            job.pattern = pattern
+        case .sort:
+            job.action = "sort"
+        case .generate:
+            guard selectedChapter != nil else { problem = "Choose the chapter to add sub-chapters to."; return }
+            job.action = "generate"
+            job.pattern = pattern
+            job.language = ChapterLanguages.isValid(language) ? language : "und"
+            if generateBy == "step" {
+                guard let value = Double(minutes.replacingOccurrences(of: ",", with: ".")), value > 0 else {
+                    problem = "Enter the step in minutes, such as 5."
+                    return
+                }
+                job.stepMs = value * 60_000
+            } else {
+                guard let count = Int(parts), (1...10_000).contains(count) else { problem = "Enter a number of parts from 1 to 10000."; return }
+                job.parts = count
+            }
+        }
+        working = true
+        problem = ""
+        Task {
+            let failure = await session.runBulk(job, name: kind.title)
+            working = false
+            if let failure { problem = failure } else { close() }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(fixedKind ? request.kind.title : "Additional Modifications").font(.headline)
+            if !fixedKind {
+                Picker("Change", selection: $kind) { ForEach(chosenKinds) { Text($0.title).tag($0) } }
+                if selectedChapter != nil {
+                    Picker("Apply to", selection: $inside) {
+                        Text("The whole chapter set").tag(false)
+                        Text("Inside the selected chapter").tag(true)
+                    }
+                    .pickerStyle(.radioGroup)
+                }
+            }
+            Group {
+                switch kind {
+                case .shift:
+                    TextField("Move every time by (seconds, negative for earlier)", text: $offset)
+                case .stretch:
+                    Picker("By", selection: $stretchBy) { Text("A factor").tag("factor"); Text("Fit a new length").tag("length") }
+                        .pickerStyle(.segmented)
+                    if stretchBy == "factor" {
+                        TextField("Multiply every time by", text: $factor)
+                    } else {
+                        TextField("New length of the file (h:mm:ss.mmm)", text: $newLength)
+                    }
+                case .language:
+                    HStack { Text("Language of every name"); LanguageField(language: $language) }
+                case .rename, .renumber:
+                    TextField("Name pattern", text: $pattern)
+                    Text("{n} is the position, {nn} with two digits, {nnn} with three. Only the first name of each chapter is renamed.")
+                        .font(.caption).foregroundStyle(.secondary)
+                case .sort:
+                    Text("Puts the chapters of each list in order of their start times.").foregroundStyle(.secondary)
+                case .generate:
+                    Picker("Make", selection: $generateBy) { Text("One every").tag("step"); Text("Equal parts").tag("parts") }
+                        .pickerStyle(.segmented)
+                    if generateBy == "step" { TextField("Step in minutes", text: $minutes) } else { TextField("Number of parts", text: $parts) }
+                    TextField("Name pattern", text: $pattern)
+                    HStack { Text("Language of the names"); LanguageField(language: $language) }
+                    Text("The chapter needs an end time. Existing sub-chapters stay.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+            if !problem.isEmpty { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout) }
+            HStack {
+                if working { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel", action: close).keyboardShortcut(.cancelAction)
+                Button("Apply", action: run).keyboardShortcut(.defaultAction).disabled(working)
+            }
+        }
+        .padding(18)
+        .frame(width: 440)
+    }
+}
+
+// MARK: - The window
+
+/// The chapter editor sheet. Open it with `ChapterTarget`; `finish` is called once when it closes.
+struct ChapterEditorView: View {
+    @StateObject private var model: ChapterEditorModel
+    let finish: (ChapterOutcome) -> Void
+    @Environment(\.undoManager) private var undoManager
+
+    init(target: ChapterTarget, finish: @escaping (ChapterOutcome) -> Void) {
+        _model = StateObject(wrappedValue: ChapterEditorModel(target: target))
+        self.finish = finish
+    }
+
+    var body: some View {
+        ChapterEditorBody(model: model, session: model.active, finish: finish)
+            .task { model.undoManager = undoManager; await model.start() }
+            .onAppear { model.undoManager = undoManager }
+            .onDisappear { model.player.close() }
+    }
+}
+
+private struct ChapterEditorBody: View {
+    @ObservedObject var model: ChapterEditorModel
+    @ObservedObject var session: ChapterSession
+    let finish: (ChapterOutcome) -> Void
+    @Environment(\.undoManager) private var undoManager
+
+    private var player: ChapterPlayerModel { model.player }
+    private var isOutput: Bool { if case .newOutput = session.purpose { return true } else { return false } }
+    private var outputName: String { if case .newOutput(let format) = session.purpose { return format } else { return "" } }
+
+    // MARK: Actions
+
+    private func close() {
+        if model.anyDirty {
+            let alert = NSAlert()
+            alert.messageText = "Close the chapter editor?"
+            alert.informativeText = "Your chapter changes have not been saved. They are lost if you close now."
+            alert.addButton(withTitle: "Keep Editing")
+            alert.addButton(withTitle: "Close Without Saving").hasDestructiveAction = true
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        finish(model.savedFile.map { .saved($0) } ?? .closed)
+    }
+
+    private func save() {
+        Task {
+            if await session.save() {
+                model.noteSaved(session)
+                model.activate(session)
+            }
+        }
+    }
+
+    private func use(own: Bool) {
+        Task {
+            if own {
+                finish(.use(nil))
+                return
+            }
+            guard let reply = await session.approve(goOnTitle: "Use These Chapters") else { return }
+            // Chapters equal to the file's own are not sent: the remux then copies them as it always did.
+            finish(.use(reply.document == session.fileDocument ? nil : reply.document))
+        }
+    }
+
+    private func revert() {
+        guard session.dirty else { return }
+        let alert = NSAlert()
+        alert.messageText = "Go back to the chapters in the file?"
+        alert.informativeText = "Your changes in this window are undone. You can undo this."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Revert")
+        if alert.runModal() == .alertSecondButtonReturn { session.revert() }
+    }
+
+    private func report(_ failure: String?) {
+        guard let failure else { return }
+        session.message = failure
+        session.messageIsError = true
+    }
+
+    private func importChapters() {
+        let panel = NSOpenPanel()
+        panel.title = "Import chapters from a chapter file or another media file"
+        panel.message = "Matroska chapter XML, an OGM text file, a CUE sheet, a plain list of times and names, or any media file."
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let ordinary = ["xml", "txt", "cue", "chapters", "ogm", "text"].contains(url.pathExtension.lowercased())
+        let alert = NSAlert()
+        alert.messageText = "Import these chapters"
+        let canAdd = session.output == "mkv" || session.output == "webm"
+        alert.informativeText = canAdd
+            ? "Replace the chapters in this window, or add them as a new chapter set next to the ones you have?"
+            : "This format keeps one chapter set, so the imported chapters replace the ones in this window."
+        alert.addButton(withTitle: "Replace")
+        if canAdd { alert.addButton(withTitle: "Add as New Set") }
+        alert.addButton(withTitle: "Cancel")
+        let answer = alert.runModal()
+        let adding = canAdd && answer == .alertSecondButtonReturn
+        guard answer == .alertFirstButtonReturn || adding else { return }
+        Task {
+            report(ordinary ? await session.importFile(path: url.path, kind: nil, adding: adding)
+                   : await session.importFromOtherFile(url, adding: adding))
+        }
+    }
+
+    private func exportChapters() {
+        let alert = NSAlert()
+        alert.messageText = "Export the chapters"
+        alert.informativeText = "Matroska XML keeps everything. The OGM text file and the plain list keep the first set's top-level chapters, one name each."
+        alert.addButton(withTitle: "Matroska XML")
+        alert.addButton(withTitle: "OGM Text")
+        alert.addButton(withTitle: "Plain List")
+        alert.addButton(withTitle: "Cancel")
+        let kinds: [(String, String)] = [("xml", "xml"), ("ogm", "txt"), ("plain", "txt")]
+        let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        guard kinds.indices.contains(index) else { return }
+        let panel = NSSavePanel()
+        panel.title = "Save the chapters"
+        panel.nameFieldStringValue = session.source.deletingPathExtension().lastPathComponent + " chapters." + kinds[index].1
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { report(await session.export(kind: kinds[index].0, to: url)) }
+    }
+
+    private func menuActions() -> ChapterActions {
+        let chosen = model.actions(for: session)
+        var actions = ChapterActions()
+        actions.canUse = session.loaded && !session.busy
+        actions.canAdd = chosen.canAdd && !session.busy
+        actions.canSet = chosen.canSet && player.isReady
+        actions.canGo = chosen.canGo && player.isReady
+        actions.canSave = !isOutput && session.dirty && !session.hasErrors && !session.busy
+        actions.addAtPlayer = { chosen.addHere() }
+        actions.addAtStart = { session.addAtStart() }
+        actions.addAtEnd = { session.addAtEnd() }
+        actions.setStart = { chosen.setStart() }
+        actions.setEnd = { chosen.setEnd() }
+        actions.goToStart = { chosen.goToStart() }
+        actions.playPause = { player.togglePlay() }
+        actions.stepBack = { player.step(forward: false, shift: false, option: false) }
+        actions.stepForward = { player.step(forward: true, shift: false, option: false) }
+        actions.bigStepBack = { player.step(forward: false, shift: true, option: false) }
+        actions.bigStepForward = { player.step(forward: true, shift: true, option: false) }
+        actions.expandAll = { session.expandAll() }
+        actions.collapseAll = { session.collapseAll() }
+        actions.importChapters = { importChapters() }
+        actions.exportChapters = { exportChapters() }
+        actions.revert = { revert() }
+        actions.save = { save() }
+        return actions
+    }
+
+    // MARK: Layout
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(isOutput ? "Chapters for the new \(outputName) file" : "Chapters of \(session.name)").font(.headline)
+                Spacer()
+                if let info = session.info {
+                    Text("\(info.format.uppercased()) · \(session.document.chapterCount) chapters"
+                         + (info.duration.map { " · " + ChapterClock.label($0) } ?? ""))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if model.sessions.count > 1 {
+                HStack {
+                    Picker("File", selection: Binding(get: { model.activeID ?? session.id },
+                                                      set: { id in if let next = model.sessions.first(where: { $0.id == id }) { model.activate(next) } })) {
+                        ForEach(model.sessions) { Text($0.name + ($0.dirty ? " •" : "")).tag($0.id) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden()
+                    Button("Close This File") { model.close(session) }
+                        .disabled(session.id == model.sessions.first?.id)
+                }
+            }
+            if isOutput {
+                Text("These chapters are written into the new file the remux makes. The file you are remuxing is not changed.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("Saving puts the new chapters in a checked copy that replaces this file. The pictures and sound are not changed, and the old file goes to the Trash.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            Button { undoManager?.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
+                .disabled(!(undoManager?.canUndo ?? false)).help("Undo (Command-Z)")
+            Button { undoManager?.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
+                .disabled(!(undoManager?.canRedo ?? false)).help("Redo (Shift-Command-Z)")
+            Divider().frame(height: 16)
+            Button("Add Chapter at Player Position") { menuActions().addAtPlayer() }
+                .disabled(!session.loaded).help("Option-Command-N, or N in the player")
+            Menu("Edit") { ChapterMenuContent(session: session, model: model, path: session.selection) }
+                .menuStyle(.borderlessButton).fixedSize().disabled(!session.loaded)
+                .accessibilityLabel("Edit the chapter list: add, duplicate, remove and more")
+            Spacer()
+            Button("Expand All") { session.expandAll() }.controlSize(.small)
+            Button("Collapse All") { session.collapseAll() }.controlSize(.small)
+        }
+        .labelStyle(.titleAndIcon)
+    }
+
+    private var content: some View {
+        VStack(spacing: 10) {
+            toolbar
+            HStack(alignment: .top, spacing: 10) {
+                ChapterTreeView(session: session, model: model).frame(minWidth: 480)
+                ChapterDetailView(session: session, model: model, video: player.video).frame(width: 360)
+            }
+            .frame(minHeight: 220)
+            HStack(alignment: .top, spacing: 10) {
+                ChapterPlayerView(player: player, video: player.video, sound: player.sound, marks: model.marks(for: session),
+                                  actions: model.actions(for: session))
+                    .frame(minWidth: 480, maxWidth: .infinity)
+                ChapterChecksView(session: session, model: model).frame(width: 360)
+            }
+            .frame(height: 280)
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            Button("Open Another File…") { model.openAnother() }
+                .help("Open a second file, to copy chapters between them")
+            Button("Import…") { importChapters() }.disabled(!session.loaded)
+            Button("Export…") { exportChapters() }.disabled(!session.loaded)
+            Button("Revert to File") { revert() }.disabled(!session.dirty)
+            if session.busy { ProgressView().controlSize(.small) }
+            Text(session.message).font(.caption).foregroundStyle(session.messageIsError ? Color.red : Color.secondary).lineLimit(2)
+                .accessibilityLabel(session.message)
+            Spacer()
+            Button("Close", action: close).keyboardShortcut(.cancelAction)
+            if isOutput {
+                Button("Use the File's Own Chapters") { use(own: true) }
+                Button("Use These Chapters") { use(own: false) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!session.loaded || session.hasErrors || session.busy)
+            } else {
+                Button("Save…") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!session.loaded || !session.dirty || session.hasErrors || session.busy)
+                    .help(session.hasErrors ? "Fix the errors in the checks first" : "Save the chapters in a checked copy that replaces this file")
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header
+            if session.loaded {
+                content
+            } else if session.busy {
+                VStack { Spacer(); ProgressView("Reading the chapters…"); Spacer() }.frame(maxWidth: .infinity, minHeight: 300)
+            } else {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Label(session.message.isEmpty ? "The chapters could not be read." : session.message, systemImage: "exclamationmark.triangle")
+                    Text("Nothing was changed.").foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, minHeight: 300)
+            }
+            Divider()
+            footer
+        }
+        .padding(16)
+        .frame(minWidth: 1000, idealWidth: 1100, minHeight: 760)
+        .focusedSceneValue(\.chapterActions, menuActions())
+        .onChange(of: session.selection) { new in
+            // Clicking a chapter moves the player to its start (plan section 6.3).
+            guard let new, !new.isEdition, let chapter = session.document.chapter(at: new), player.isReady,
+                  player.source == session.source, let time = session.knownNs(chapter.start) else { return }
+            player.seek(toNanoseconds: time)
+        }
+        .sheet(item: $session.bulk) { request in
+            ChapterBulkSheet(session: session, request: request) { session.bulk = nil }
         }
     }
 }

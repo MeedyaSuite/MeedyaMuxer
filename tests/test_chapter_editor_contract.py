@@ -1,0 +1,172 @@
+# The chapter editor's app side against the worker's real output (package C6, C7).
+# Copyright © 2026 MWBM Partners. All rights reserved.
+"""The app is Swift and is not launched here, so nothing in the window was clicked. What is checked is the part that
+can be: every Swift file of the app type-checks as BuildApp.command lists them, and the editor's data model
+(src/ChapterModel.swift, built with tests/chapter_editor_check.swift and no window) reads what `--read-chapters`,
+`--check-chapters` and `--save-chapters` really produce, writes it back without losing a field, and sends a job the
+worker accepts. Generated files only; the Trash is a folder.
+
+HOME and TMPDIR must be scratch folders when this runs. Skipped without swiftc, FFmpeg and MKVToolNix."""
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import chapter_files
+import chapter_fixtures as fx
+import chapter_saving as saving
+import chapters
+import media_fixtures as media
+import remux_helper as worker
+
+SWIFTC = shutil.which('swiftc')
+BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
+NEW_FILES = ('ChapterModel.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift')
+MODEL_FILES = ('ChapterModel.swift', 'LossNotice.swift')
+ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
+
+
+def app_sources():
+    line = next(line for line in BUILD.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
+    return re.findall(r'"\$sources/([A-Za-z]+\.swift)"', line)
+
+
+@unittest.skipUnless(SWIFTC, 'swiftc is needed')
+class AppBuild(unittest.TestCase):
+    def test_the_chapter_files_are_in_the_build_list_and_every_app_file_type_checks(self):
+        listed = app_sources()
+        for name in NEW_FILES:
+            self.assertIn(name, listed, f'{name} is not in the BuildApp.command source list')
+        with tempfile.TemporaryDirectory() as folder:
+            built = subprocess.run(
+                ['/usr/bin/xcrun', 'swiftc', '-typecheck', '-parse-as-library', '-swift-version', '5',
+                 '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
+                 *[str(ROOT / 'src' / name) for name in listed]], capture_output=True, text=True, timeout=900)
+        self.assertEqual(built.returncode, 0, built.stderr[-3000:])
+
+    def test_the_worker_files_the_chapter_commands_need_are_copied_into_the_app(self):
+        for name in ('chapters.py', 'chapter_files.py', 'chapter_save.py', 'chapter_sound.py', 'chapter_mp4.py',
+                     'language-names.txt'):
+            self.assertIn(name, BUILD)
+
+
+@unittest.skipUnless(SWIFTC and media.FFMPEG and fx.HAVE_MKV, 'swiftc, FFmpeg and MKVToolNix are needed')
+class FromTheWorker(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        holder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(holder.cleanup)
+        cls.root = Path(holder.name).resolve()
+        cls.program = cls.root / 'chapter-editor-check'
+        built = subprocess.run(
+            ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
+             '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(cls.root / 'cache'),
+             *[str(ROOT / 'src' / name) for name in MODEL_FILES], str(ROOT / 'tests' / 'chapter_editor_check.swift'),
+             '-o', str(cls.program)], capture_output=True, text=True, timeout=900)
+        if built.returncode:
+            raise RuntimeError(built.stderr[-3000:])
+        cls.base = fx.clip(cls.root, 'base.mp4', seconds=6)
+        cls.number = 0
+
+    def setUp(self):
+        FromTheWorker.number += 1
+        self.folder = self.root / f'case{self.number}'
+        self.folder.mkdir()
+        self.saver = saving.Saver(self.folder)
+
+    def swift(self, *arguments):
+        done = subprocess.run([str(self.program), *map(str, arguments)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        lines = done.stdout.strip().splitlines()
+        self.assertEqual(lines[-1], 'PASSED', done.stdout)
+        return '\n'.join(lines[:-1])
+
+    def test_the_fixed_rules_of_the_model(self):
+        self.swift('rules')
+
+    def read_reply(self, path):
+        """What `--read-chapters` prints, through the worker's own command function."""
+        reply = chapter_files.inspect_job(str(path), self.saver.tools)
+        file = self.folder / f'{Path(path).name}.read.json'
+        file.write_text(json.dumps(reply), encoding='utf-8')
+        return reply, file
+
+    def test_every_field_of_a_read_reply_survives_the_app_unchanged(self):
+        cases = [fx.with_xml(self.folder, fx.RICH, 'rich.mkv', source=self.base),
+                 fx.with_xml(self.folder, fx.ORDERED, 'ordered.mkv', source=self.base),
+                 fx.flat_mp4(self.folder, 'flat.mp4')]
+        for path in cases:
+            with self.subTest(path.name):
+                reply, file = self.read_reply(path)
+                echoed = json.loads(self.swift('echo', file))
+                self.assertEqual(echoed, reply['document'])
+                summary = json.loads(self.swift('summary', file))
+                self.assertEqual(summary['chapters'], chapters.count_chapters(reply['document']))
+                self.assertEqual(summary['editions'], len(reply['document']['editions']))
+                self.assertEqual(summary['revision'], reply['info']['revision'])
+                self.assertEqual(summary['problems'], [p['code'] for p in reply['problems']])
+                self.assertEqual(summary['losses'], [item['kind'] for item in reply['losses']])
+        ordered = json.loads(self.swift('summary', self.folder / 'ordered.mkv.read.json'))
+        self.assertGreaterEqual(ordered['readOnlySets'], 1)
+
+    def edited_job(self, path, output):
+        reply, file = self.read_reply(path)
+        job_file = self.folder / 'job.json'
+        job_file.write_text(self.swift('edit', file, output), encoding='utf-8')
+        job = json.loads(job_file.read_text(encoding='utf-8'))
+        job['source'] = str(path)
+        job['checkFrames'] = True
+        return reply, file, job
+
+    def test_the_jobs_the_app_makes_are_accepted_checked_and_saved_by_the_worker_in_mkv(self):
+        path = fx.with_xml(self.folder, fx.RICH, 'rich.mkv', source=self.base)
+        reply, read_file, job = self.edited_job(path, 'mkv')
+        self.assertTrue(any(isinstance(c['start'], dict) and 'frame' in c['start']
+                            for e in job['document']['editions'] for c in e['chapters']), 'the job sends a picture number')
+        self.assertTrue(any(isinstance(c['start'], dict) and 'ms' in c['start']
+                            for e in job['document']['editions'] for c in e['chapters']), 'the job sends milliseconds')
+        checked = chapter_files.check_job(json.loads(json.dumps(job)), self.saver.tools)
+        check_file = self.folder / 'checked.json'
+        check_file.write_text(json.dumps(checked), encoding='utf-8')
+        seen = json.loads(self.swift('checked', check_file))
+        self.assertEqual(seen['chapters'], checked['hasErrors'] * 0 + chapters.count_chapters(checked['document']))
+        self.assertIn(3_250_000_000, seen['times'])   # {"ms": 3250} became exactly this
+        before = saving.sha(path)
+        save_file = self.folder / 'save.json'
+        save_file.write_text(self.swift('savejob', check_file, path, read_file), encoding='utf-8')
+        save = json.loads(save_file.read_text(encoding='utf-8'))
+        self.assertEqual(save['revision'], reply['info']['revision'])
+        self.assertTrue(save['replaceOriginal'])
+        with patch.object(worker, 'trash_original', side_effect=self.saver.fake_trash), patch('builtins.print'):
+            worker.save_chapters(save, self.saver.tools)
+        saved = self.saver.read(path)[0]
+        names = [c['names'][0]['name'] for c in saved['editions'][0]['chapters']]
+        self.assertIn('Renamed in the app', names)
+        self.assertIn('Added at 3.25 s', names)
+        self.assertIn('Added at picture 3', names)
+        self.assertEqual(len(saved['editions']), len(reply['document']['editions']) + 1)
+        sub = saved['editions'][0]['chapters'][0]['children']
+        self.assertEqual([c['names'][0]['name'] for c in sub][:1], ['Sub-chapter from the app'])
+        self.assertEqual(saving.sha(self.saver.trash / f'1-{path.name}'), before)   # the old file, untouched, in the Trash
+
+    def test_the_same_edit_for_an_mp4_is_checked_with_its_losses_listed(self):
+        path = fx.flat_mp4(self.folder, 'flat.mp4')
+        reply, read_file, job = self.edited_job(path, 'mp4')
+        checked = chapter_files.check_job(json.loads(json.dumps(job)), self.saver.tools)
+        check_file = self.folder / 'checked.json'
+        check_file.write_text(json.dumps(checked), encoding='utf-8')
+        seen = json.loads(self.swift('checked', check_file))
+        self.assertIn('chapter-nesting', seen['losses'])   # the sub-chapter and the new set are not kept in MP4
+        self.assertIn('chapter-sets', seen['losses'])
+
+
+if __name__ == '__main__':
+    unittest.main()

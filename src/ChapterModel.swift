@@ -130,7 +130,7 @@ enum ChapterClock {
     /// "h:mm:ss.mmm", cut and not rounded, as `chapters.format_time` does.
     static func label(_ nanoseconds: Int64) -> String {
         let value = max(nanoseconds, 0)
-        let seconds = value / second, rest = value % second
+        let seconds = Int(value / second), rest = Int(value % second)
         return String(format: "%d:%02d:%02d.%03d", seconds / 3600, seconds / 60 % 60, seconds % 60, rest / 1_000_000)
     }
 

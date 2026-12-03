@@ -288,6 +288,8 @@ private struct RemuxJob: Encodable {
     let pictureShape: String
     /// Keep data tracks the output cannot hold in a transport stream file beside it.
     let dataSidecar: Bool
+    /// The chapters the person edited for this output (docs/PROJECT_PLAN.md, chapter editor). Nil keeps the file's own.
+    let chapters: ChapterDocument?
 }
 
 /// Identifies the video stream and the exact HDR operations planned for it.
@@ -1276,6 +1278,9 @@ final class Workflow: ObservableObject {
     // A file added on another tab, waiting for Properties or Metadata to be opened.
     private var pendingProperties: URL?
     private var pendingMetadata: URL?
+    // The chapter editor, and the chapters edited for a remux (by source file), written into its new output.
+    @Published fileprivate var chapterTarget: ChapterTarget?
+    @Published fileprivate var editedChapters: [URL: ChapterDocument] = [:]
     @Published fileprivate var metadataSource: URL?
     @Published fileprivate var metadataStatus = ""
     @Published fileprivate var metadataDocument: MetadataDocument?
@@ -1807,6 +1812,7 @@ final class Workflow: ObservableObject {
         inspections.removeAll()
         overrides.removeAll()
         alacOverrides.removeAll()
+        editedChapters.removeAll()
         inspectionFailures.removeAll()
         if !running {
             status = pendingJobs.isEmpty ? "Add video or audio files to begin." : "Queue ready."
@@ -1976,6 +1982,31 @@ final class Workflow: ObservableObject {
     }
 
     /// Open a listed file on the Metadata tab.
+    /// Open the chapter editor on a file: to edit its own chapters (Metadata) or the chapters its remux will write.
+    fileprivate func showChapters(of source: URL, forRemux: Bool) {
+        guard let script = engine, !running, !inspecting, !joining else { return }
+        if forRemux {
+            let format = (overrides[source] ?? options).format
+            chapterTarget = ChapterTarget(source: source, purpose: .newOutput(format), script: script,
+                                          existing: editedChapters[source])
+        } else {
+            chapterTarget = ChapterTarget(source: source, purpose: .replaceFile, script: script, existing: nil)
+        }
+    }
+
+    /// What the editor decided. Chapters for a remux are kept with the file; a saved file is read again.
+    fileprivate func finishChapters(_ target: ChapterTarget, _ outcome: ChapterOutcome) {
+        chapterTarget = nil
+        switch outcome {
+        case .closed:
+            break
+        case .saved(let file):
+            if file == metadataSource { viewMetadata(afterSave: "Chapters saved. The previous file is in Trash.") }
+        case .use(let document):
+            if case .newOutput = target.purpose { editedChapters[target.source] = document }
+        }
+    }
+
     fileprivate func showMetadata(of source: URL) {
         pendingMetadata = source
         tab = .metadata
@@ -2525,7 +2556,8 @@ final class Workflow: ObservableObject {
                                pictureShape: shapeChoices[source] ?? PictureShapeChoice.forWorker(
                                    selected.pictureShape ?? PictureShapeChoice.setting(),
                                    shapes: info.pictureShapes?.count ?? 0),
-                               dataSidecar: RemuxSettings.keepsDataSidecar)
+                               dataSidecar: RemuxSettings.keepsDataSidecar,
+                               chapters: editedChapters[source])
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 return nil
             }
@@ -3806,6 +3838,9 @@ private struct MetadataEditor: View {
                     Button("Choose File…", action: workflow.chooseMetadataSource)
                     Button("Look Up & Tag…", action: workflow.searchAndTag)
                         .disabled(document.readOnlyReason != nil)
+                    Button("Chapters…") { if let source = workflow.metadataSource { workflow.showChapters(of: source, forRemux: false) } }
+                        .disabled(workflow.metadataSource.map { !ChapterTarget.canEdit($0) } ?? true)
+                        .help("Edit this file's chapters without remuxing. Works for MKV, WebM, MP4, M4A, M4V, MOV, MP3, FLAC and Ogg files.")
                     Spacer()
                     if let reason = document.readOnlyReason {
                         Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(3)
@@ -4047,7 +4082,7 @@ private struct AppCommands: Commands {
     @ObservedObject var workflow: Workflow
 
     // The per-file options sheet is editing a listed file, so job commands wait for it to close.
-    private var editing: Bool { workflow.editor != nil || workflow.trimming != nil }
+    private var editing: Bool { workflow.editor != nil || workflow.trimming != nil || workflow.chapterTarget != nil }
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -4210,6 +4245,13 @@ struct MacRemuxHelperApp: App {
     @ViewBuilder
     private func fileMenu(_ source: URL) -> some View {
         Button("Show Properties") { workflow.showProperties(of: source) }
+        Button(workflow.editedChapters[source] == nil ? "Chapters…" : "Chapters… (edited)") {
+            workflow.showChapters(of: source, forRemux: true)
+        }
+        .disabled(workflow.running || workflow.inspecting || workflow.inspections[source] == nil)
+        if workflow.editedChapters[source] != nil {
+            Button("Use the File's Own Chapters Again") { workflow.editedChapters[source] = nil }
+        }
         Button("View Metadata") { workflow.showMetadata(of: source) }
             .disabled(workflow.metadataDraft.editing || !MediaTypes.fileTabs.contains(source.pathExtension.lowercased()))
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) }
@@ -4270,6 +4312,12 @@ struct MacRemuxHelperApp: App {
                                                       + "lossy copy is made from it. See Settings, under Audio, "
                                                       + "for tracks that cannot be checked.")
                                         }
+                                        if let edited = workflow.editedChapters[source] {
+                                            Text("Edited chapters (\(edited.chapterCount)) will be written")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
                                         if let note = workflow.hdrApplicability(for: source) {
                                             Text(note)
                                                 .font(.caption)
@@ -4291,6 +4339,9 @@ struct MacRemuxHelperApp: App {
                                         }
                                     }
                                     Spacer()
+                                    Button("Chapters…") { workflow.showChapters(of: source, forRemux: true) }
+                                        .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting)
+                                        .accessibilityLabel("Edit the chapters of the new file made from \(source.lastPathComponent)")
                                     Button("Edit Options…") {
                                         workflow.draft = workflow.overrides[source] ?? workflow.options
                                         workflow.editor = QueueEditorSelection(source: source)
@@ -5056,6 +5107,9 @@ struct MacRemuxHelperApp: App {
             }
             .frame(minWidth: 580, minHeight: 500, alignment: .topLeading)
             .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: workflow.dropFiles)
+            .sheet(item: $workflow.chapterTarget) { target in
+                ChapterEditorView(target: target) { workflow.finishChapters(target, $0) }
+            }
             .sheet(item: $workflow.editor) { selection in
                 if let inspection = workflow.inspections[selection.source] {
                     QueueFileEditor(source: selection.source, inspection: inspection,
@@ -5066,7 +5120,10 @@ struct MacRemuxHelperApp: App {
             }
         }
         .defaultSize(width: 760, height: 620)
-        .commands { AppCommands(workflow: workflow) }
+        .commands {
+            AppCommands(workflow: workflow)
+            ChapterCommands()
+        }
         Window("MeedyaMuxer Guide", id: GuideSelection.window) { GuideView() }
             .defaultSize(width: 820, height: 600)
         Settings {
