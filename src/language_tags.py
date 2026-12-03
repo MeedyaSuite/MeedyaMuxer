@@ -148,6 +148,16 @@ def _prefix_fits(entry, so_far):
     return any(so_far == prefix or so_far.startswith(prefix + '-') for prefix in entry['prefix'])
 
 
+def _two_letter_form(code):
+    """The registered two-letter tag of a three-letter ISO 639-2 code ('fra' gives 'fr'), or None."""
+    try:
+        import chapters
+        short = chapters.tag_from_iso(code)
+    except (ImportError, ValueError, KeyError, AttributeError):
+        return None
+    return short if short and short != code and len(short) == 2 and _lookup('language', short) is not None else None
+
+
 def parse(tag):
     """The parts of a well-formed, fully registered tag as a dict, or ValueError with the reason.
 
@@ -189,6 +199,9 @@ def parse(tag):
     if len(language) > 3:
         _fail(f'"{subtags[0]}" is too long for a language: MKVToolNix accepts two or three letters only.')
     if _lookup('language', language) is None:
+        short = _two_letter_form(language)
+        if short:
+            _fail(f'"{subtags[0]}" is a three-letter code; the registered tag for this language is "{short}". Use "{short}".')
         _fail(f'"{subtags[0]}" is not a language in the IANA registry.')
     result['language'] = language
     position = 1

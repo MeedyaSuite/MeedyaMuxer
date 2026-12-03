@@ -385,14 +385,21 @@ def read_chapters(head):
     return result
 
 
+MAX_TAG_BYTES = 256_000_000   # a larger ID3 tag is refused up front rather than read whole into memory
+
+
 def tag_head(path):
     """The bytes of the ID3v2 tag at the start of a file ('' when it has none or its size is not plain)."""
     with open(path, 'rb') as file:
         head = file.read(10)
         if head[:3] != b'ID3' or len(head) < 10 or any(byte & 0x80 for byte in head[6:10]):
             return b''
+        size = _syncsafe(head[6:10])
+        if size > MAX_TAG_BYTES:
+            raise ValueError(f'The ID3 tag of this file is {size / 1e6:.0f} MB, larger than the {MAX_TAG_BYTES // 1_000_000} MB '
+                             'the editor reads, so chapters in this file are not read or changed. Nothing was changed.')
         file.seek(0)
-        return file.read(10 + _syncsafe(head[6:10]))
+        return file.read(10 + size)
 
 
 def chapter_frames(rows, old_frames, version, say=None, elements=None, pictures=None, source_version=None):

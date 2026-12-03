@@ -9244,6 +9244,13 @@ def predicted_inventory_loss(path, errors, for_join=False):
 def carry_chapter_pictures(source, partial, report):
     folder = tempfile.mkdtemp(prefix='meedya-chapter-pictures-')
     try:
+        _carry_chapter_pictures(source, partial, report, folder)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)   # the pictures are in the new file now (or were not carried)
+
+
+def _carry_chapter_pictures(source, partial, report, folder):
+    try:
         document, _ = chapter_files.read_mp4(source, folder)
     except (OSError, ValueError, struct.error, KeyError):
         return

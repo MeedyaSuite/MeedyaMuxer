@@ -165,13 +165,14 @@ def store(folder, data, origin, label=''):
     if len(data) > limit:
         raise ValueError(f'The picture is {len(data) / 1e6:.1f} MB; the largest stored is {limit / 1e6:.0f} MB.')
     digest = hashlib.sha256(data).hexdigest()
-    folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
-    target = store_path(folder, digest)
-    if not target.exists():
-        part = target.with_name(f'.{digest}.part')
-        part.write_bytes(data)
-        part.replace(target)
+    if folder is not None:   # no folder: the picture is described, not stored (a reader that only needs to know it is there)
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        target = store_path(folder, digest)
+        if not target.exists():
+            part = target.with_name(f'.{digest}.part')
+            part.write_bytes(data)
+            part.replace(target)
     return {'sha256': digest, 'width': info['width'], 'height': info['height'], 'bytes': len(data),
             'origin': origin, 'label': str(label)[:300], 'format': kind}
 
@@ -226,10 +227,10 @@ def _limit_side(width, height, limit):
 def _still_filter(side, flatten=False):
     """The FFmpeg filters for one still: transparency flattened onto black, scaled down (never up) to `side` pixels on
     the longest side, in the pixel format JPEG wants. FFmpeg turns the picture as its metadata says."""
-    filters = []
+    filters = [f"scale=w='min({side},iw)':h='min({side},ih)':force_original_aspect_ratio=decrease"]
     if flatten:
+        # Scaled first, so a very large picture is flattened at the size that is kept, not at its full size.
         filters.append('format=rgba,split[a][b];[a]drawbox=c=black:t=fill[bg];[bg][b]overlay=format=auto')
-    filters.append(f"scale=w='min({side},iw)':h='min({side},ih)':force_original_aspect_ratio=decrease")
     filters.append('format=yuvj420p')
     return ','.join(filters)
 
@@ -268,7 +269,8 @@ def convert_image(path, folder, has_video, tools):
             vf = _still_filter(side, flatten=facts['alpha'])
             data = None
             for quality in (3, 5, 8, 12, 16):
-                done = _run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-y', '-i', str(path), '-frames:v', '1', '-vf',
+                done = _run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-y', '-f', 'image2', '-pattern_type', 'none',
+                             '-i', str(path), '-frames:v', '1', '-vf',
                              vf, '-q:v', str(quality), str(out)], 'FFmpeg')
                 if done.returncode or not out.exists():
                     raise ValueError('This file is not a picture the app can read.')

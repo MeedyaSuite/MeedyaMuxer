@@ -18,7 +18,6 @@ from pathlib import Path
 import re
 import struct
 import subprocess
-import tempfile
 
 import chapter_mp4
 import chapter_sound
@@ -253,8 +252,7 @@ def read_mp4(path, picture_folder=None):
             del starts
             pictures = mp4_chapter_pictures(file, movie)
             if pictures:
-                _keep_pictures(rows, pictures, picture_folder or tempfile.mkdtemp(prefix='meedya-chapter-pictures-'),
-                               notes)
+                _keep_pictures(rows, pictures, picture_folder, notes)   # no folder: described only, nothing is left behind
         else:
             rows = []
             udta = _children(dict(movie).get(b'udta', b''))
@@ -373,8 +371,7 @@ def read_mp3(path, tools, picture_folder=None):
         found = None
     rows = []
     if found is not None:
-        folder = picture_folder or (tempfile.mkdtemp(prefix='meedya-chapter-pictures-')
-                                    if any(item['picture'] for item in found) else None)
+        folder = picture_folder   # no folder: pictures are described only, nothing is left behind
         for item in found:
             chapter = chapters.new_chapter(item['start'] * 1_000_000, [{'name': item['title'], 'language': 'und'}],
                                            end=item['end'] * 1_000_000)
@@ -420,7 +417,7 @@ def read_matroska(path, tools):
 
 def read_document(path, tools, picture_folder=None):
     """(document, info) for a file. info: format, duration, frameRate, frameNs, hasVideo, notes, size. The chapter
-    pictures the file holds are stored in `picture_folder` (a new temporary folder when none is given)."""
+    pictures the file holds are stored in `picture_folder` (none given: they are described only, and nothing is stored or left behind)."""
     path = Path(path).expanduser().absolute()   # never a bare name a tool could read as an option
     if not path.is_file():
         raise ValueError('The file does not exist.')
