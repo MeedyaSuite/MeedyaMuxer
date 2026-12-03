@@ -551,6 +551,9 @@ struct ChapterDocument: Codable, Equatable {
         func renew(_ chapter: Chapter) -> Chapter {
             var clone = chapter
             clone.uid = Self.newUID(avoiding: &used)
+            // A copy is not the chapter its MP3 frame belongs to: it loses the frame's id (so it never takes the
+            // original's picture or link) but keeps the list of parts, so the checks can say it gets none.
+            clone.rest.removeValue(forKey: "id3Element")
             clone.children = chapter.children.map(renew)
             return clone
         }

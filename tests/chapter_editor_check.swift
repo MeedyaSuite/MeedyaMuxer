@@ -177,6 +177,22 @@ struct ChapterEditorCheck {
         } else {
             expect(false, "copy of a set")
         }
+        // A copy of an MP3 chapter loses the frame id (so it never takes the original's picture) but keeps its parts list
+        var framed = ChapterDocument()
+        framed.addEdition(at: 0)
+        var original = framed.makeChapter(start: .nanoseconds(0), name: "Framed")
+        original.rest["id3Element"] = .string("chp0")
+        original.rest["id3"] = .array([.string("APIC")])
+        framed.insert(original, into: ChapterPath(edition: 0), at: 0)
+        if case .chapter(let copied)? = framed.copy(of: ChapterPath(edition: 0, chapter: [0])) {
+            expect(copied.rest["id3Element"] == nil, "a copied chapter has no MP3 frame id")
+            expect(copied.rest["id3"] == .array([.string("APIC")]), "a copied chapter keeps its parts list for the checks")
+            var target = framed
+            target.paste(.chapter(copied))
+            expect(target.editions[0].chapters.count == 2 && target.editions[0].chapters[0].rest["id3Element"] != nil, "the original keeps its frame id")
+        } else {
+            expect(false, "copy of a framed chapter")
+        }
         var other = ChapterDocument()
         if let clip { other.paste(clip) }
         expect(other.editions.count == 1 && other.editions[0].isDefault, "pasted into an empty list, it is the default")

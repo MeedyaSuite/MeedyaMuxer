@@ -754,7 +754,7 @@ def losses_for(document, output):
         seen = set()
         for position, chapter in enumerate(plain_chapters(document), 1):
             key = chapter.get('id3Element')
-            if key and key in seen and chapter.get('id3'):
+            if chapter.get('id3') and (not key or key in seen):
                 name = _first_name(chapter) or f'number {position}'
                 phrases.append(f'chapter pictures: chapter {position} ({name}) is a copy, so its picture and link are '
                                'left out; only the original chapter keeps them')

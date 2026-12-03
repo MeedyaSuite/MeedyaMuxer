@@ -114,6 +114,61 @@ class PartsFollowTheirChapter(unittest.TestCase):
         raws = self.chaps(path)
         self.assertEqual(sum(b'ONE-PICTURE' in raw for raw in raws), 1)
 
+    def test_a_new_chapter_with_no_id_at_the_deleted_ones_time_gets_no_picture_or_link(self):
+        # The app sends no id for a chapter it creates, but ids for those read from the file.
+        path = self.two_chapters()
+        document = self.saver.read(path)[0]
+        second = document['editions'][0]['chapters'][1]
+
+        def change(doc):
+            rows = doc['editions'][0]['chapters']
+            del rows[0]
+            rows.insert(0, {'uid': 777, 'start': 0, 'end': 1_000_000_000, 'names': [{'name': 'New', 'language': 'eng'}],
+                            'hidden': False, 'enabled': True})
+        self.saver.save(path, change)
+        by_title = {}
+        for raw in self.chaps(path):
+            by_title[b'New' if 'New'.encode('utf-16-le') in raw or b'New' in raw else b'Two'] = raw
+        self.assertNotIn(b'ONE-PICTURE', by_title[b'New'])
+        self.assertNotIn(b'example.org/one', by_title[b'New'])
+        self.assertIn(b'TWO-PICTURE', by_title[b'Two'])
+        self.assertTrue(second['id3Element'])
+
+    def test_a_copy_moved_earlier_without_its_id_does_not_steal_the_originals_picture(self):
+        path = self.two_chapters()
+
+        def change(doc):
+            rows = doc['editions'][0]['chapters']
+            copy = dict(rows[1])
+            copy.pop('id3Element', None)   # what the app's copy does
+            copy.update(uid=999, start=500_000_000, end=900_000_000)
+            rows.insert(0, copy)
+        self.saver.save(path, change)
+        raws = self.chaps(path)
+        self.assertEqual(sum(b'TWO-PICTURE' in raw for raw in raws), 1)
+        starts = [struct.unpack('>I', raw[raw.find(b'\0') + 1 + 10:][:4])[0] for raw in raws]
+        owner = next(raw for raw in raws if b'TWO-PICTURE' in raw)
+        self.assertEqual(struct.unpack('>I', owner[owner.find(b'\0', 10) + 1:][:4])[0], 2000, starts)
+
+    def test_a_copy_without_its_id_is_named_by_the_checks_as_losing_the_picture(self):
+        document = self.saver.read(self.two_chapters())[0]
+        rows = document['editions'][0]['chapters']
+        copy = dict(rows[0])
+        copy.pop('id3Element')
+        copy['names'] = [{'name': 'Copy of One', 'language': 'eng'}]
+        rows.insert(0, copy)
+        phrases, _ = chapters.losses_for(document, 'mp3')
+        self.assertEqual(len([p for p in phrases if p.startswith('chapter pictures:')]), 1, phrases)
+        self.assertIn('Copy of One', phrases[0])
+
+    def test_rows_with_no_ids_at_all_still_match_by_the_same_millisecond(self):
+        # A caller that does not track ids keeps the old behaviour.
+        path = self.two_chapters()
+        raw_frames = frames_of(path)[1]
+        rows = [(0, 2_000_000_000, 'One'), (2_000_000_000, 4_000_000_000, 'Two')]
+        made, _ = chapter_sound.chapter_frames(rows, raw_frames, 4)
+        self.assertTrue(b'ONE-PICTURE' in made[0] and b'TWO-PICTURE' in made[1])
+
     def test_pictures_and_links_are_listed_as_left_out_when_the_output_is_not_mp3(self):
         document = self.saver.read(self.two_chapters())[0]
         for output in ('mkv', 'mp4', 'flac'):

@@ -125,8 +125,8 @@ def chapter_frames(rows, old_frames, version, say=None, elements=None):
     `chap_key`) of the CHAP frame each row came from (the chapter's `id3Element`, carried through the editor), or None for a chapter that did not come
     from this file. An old chapter with that element id keeps its other sub-frames (a picture, a link) and its id, wherever
     it moves to; only its name, start and end are renewed. Each old chapter is used once: a copy of a chapter, or a new
-    chapter, gets nothing of another's. A row with no element id at all (a caller that does not track them) falls back to
-    an old chapter starting at the same millisecond that no element id claimed."""
+    chapter, gets nothing of another's. Only when no row carries an id at all (a caller that does not track them)
+    does a row fall back to an old chapter starting at the same millisecond; otherwise a row with no id is a new chapter."""
     say = say or (lambda text: None)
     elements = list(elements) if elements is not None else [None] * len(rows)
     old = [(identifier, raw) for identifier, raw in old_frames if identifier == 'CHAP']
@@ -137,6 +137,7 @@ def chapter_frames(rows, old_frames, version, say=None, elements=None):
     parsed = [(raw, *_chap_parts(raw, version)) for _, raw in old]
     taken, used_ids, made, ids = set(), {p[1].decode('latin-1') for p in parsed}, [], []
     claimed = {}
+    tracked = any(elements)
     for number, wanted in enumerate(elements):
         if wanted:
             hit = next((i for i, p in enumerate(parsed)
@@ -149,8 +150,8 @@ def chapter_frames(rows, old_frames, version, say=None, elements=None):
             raise ValueError('A chapter time is longer than an MP3 chapter frame can hold (about 49 days).')
         if number in claimed:
             match = claimed[number]
-        elif elements[number]:
-            match = None   # an id that no old chapter has (or one already used): a new or copied chapter
+        elif tracked:
+            match = None   # the caller tracks ids and this row has none, or one no old chapter has: a new or copied chapter
         else:
             match = next((i for i, p in enumerate(parsed)
                           if i not in taken and i not in claimed.values() and p[2] == start_ms), None)
