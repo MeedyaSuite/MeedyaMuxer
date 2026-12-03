@@ -315,7 +315,7 @@ HEVC video is sometimes copied once more first, so that every keyframe carries t
 
 ### Chapters
 
-Chapters from every clip are kept and moved to their new times. MP4 and MOV hold a plain list, so the app asks before simplifying a more detailed one.
+Chapters from every clip are kept and moved to their new times. MP4 and MOV hold a plain list, so the app asks before simplifying a more detailed one. To change chapters, edit the joined file from Metadata (see **Chapter editor**).
 
 MP4 and MOV also cannot hold a gap between one chapter and the next, in a remux or a join. A chapter before a gap then ends where the next one starts, and the Run Log names it and the length of the gap. Small gaps are usual in joins, where a clip's sound runs slightly past its last chapter. Chapter names and starts are kept. Choose **MKV** to keep the gaps. Apple players show the last chapter as running to the end of the file, even where the file says it ends sooner.
 
@@ -375,7 +375,7 @@ The last two take longer. **Stop** ends a measurement. Nothing in the file is ch
 
 Drop one MKV, MP4, M4V or MOV file. Its tags and tracks are listed. A television recording can be opened, but only read: copy it to MKV, MP4 or MOV from Remuxing first if you want to edit it.
 
-Click **Edit** to change the title, description, dates, genres, credits, rating, episode details, the video quality label, and track settings such as language and default track.
+Click **Chapters…** to edit the file's chapters (see **Chapter editor**). Click **Edit** to change the title, description, dates, genres, credits, rating, episode details, the video quality label, and track settings such as language and default track.
 
 - **Save Changes…** checks the edited file, keeps its name and place, and moves the earlier version to the Trash after you agree.
 - **Export Library Package…** saves a separate copy with sidecars.
@@ -505,19 +505,47 @@ This was tested on generated files only, not on real recordings. Shape changes a
 
 ## Chapter editor
 
-The chapter editor window and its player are not in the app yet. The part that does the work is built and was tested on generated files only, not on real recordings and not through any window, so this topic says what the app will do and what it already refuses.
+The chapter editor changes the chapters of a file without remuxing it, or chooses the chapters a remux writes into its new file. It was built and checked on generated files and through the worker; the window itself has not yet been clicked through by a person, so tell us about anything that behaves oddly.
 
-### What it will keep and what it leaves out
+### Opening the editor
 
-MKV and WebM files hold several chapter sets, chapters inside chapters, names in several languages, and hidden or disabled chapters. MP4, M4A and MOV files keep the first chapter set only, and only its top-level chapters, with each language's names as a chapter track of its own; hidden and disabled chapters are left out, and the first chapter starts at 0. MP3, FLAC and Ogg files keep the first set's top level and one language. Everything left out is listed before you save, with how much it matters. A WebM file cannot hold the hidden flag, the set names or the region of a language, so it refuses hidden chapters.
+On **Metadata**, with a file open, click **Chapters…** to edit that file's own chapters. It works for MKV, WebM, MP4, M4A, M4V, MOV, MP3, FLAC and Ogg files. On **Remuxing**, right-click a file and choose **Chapters…**, or click **Chapters…** on its row, to choose the chapters of the new file; the row then says "Edited chapters will be written", and **Use the File's Own Chapters Again** undoes that. Joins keep their automatic chapter plan: join first, then edit the joined file from Metadata.
+
+The window shows the chapter sets and chapters as a tree with their start, end and flags, the details of the selected row on the right, the player and the list of checks below. Undo and Redo work back to the chapters the file had when you opened it.
+
+### Adding and moving chapters
+
+Right-click the tree, or use the **Edit** menu above it, for these actions: Add New Edition Before or After; Add New Chapter Before or After; Add New Sub-chapter Inside; Generate Sub-chapters, at a regular step or as equal parts; Duplicate Selected Edition or Chapter; Copy to Another File; Remove Selected Edition or Chapter; Renumber Sub-chapters (only when the chapter has some); Additional Modifications, which shift all times, stretch them, set one language on all names, rename by a pattern such as Chapter {n}, or sort; and Expand All and Collapse All. Chapters of one list always stay in time order. A set can be moved up or down in the details; moving a single chapter is not built, because its time decides its place.
+
+Copy to Another File works between files open in the editor: use **Open Another File…** to add a second file, which gets its own tab.
+
+### Picking times with the player
+
+Click a chapter and the player goes to its start. For a file with pictures the player steps one picture at a time and sends the picture number to the worker, which works out the exact time from the file's own picture times. For a sound file it steps by one millisecond and sends milliseconds. The editor shows the time the worker will write. The buttons are **Set Start Here**, **Set End Here**, **Add Chapter Here** and **Go to Start**, also on the Chapters menu. A file that cannot be previewed says so, and you can still type the times. A time that is not on a picture is marked, and **Snap to Picture** in the checks moves it; nothing is moved silently.
+
+### Names in several languages
+
+Each chapter has a table of names with a language for each. Type a language code or choose a common one; a code that is not in the app's list is marked and stops Save. MKV, WebM, MP4, M4A and MOV hold names in several languages; MP3, FLAC and Ogg keep the main language only, and the rest are listed before saving.
+
+### Chapter sets and sub-chapters
+
+A set (edition) is one chapter list. MKV and WebM hold several, with chapters inside chapters up to eight levels deep, and one set marked default. A sub-chapter must lie inside its parent's times. Sets that play parts of the file or of other files in an order (ordered chapters and segment links) are kept exactly but are read-only, and the editor says so.
+
+### What each format keeps
+
+Rows the chosen output cannot keep carry a warning mark, and the checks list says what is left out and how much it matters. MP4, M4A and MOV keep the first set and its top-level chapters only, drop hidden and disabled chapters, and start the first chapter at 0. MP3, FLAC and Ogg keep the first set's top level and one language. MKV keeps everything. A WebM file cannot hold hidden or disabled chapters.
 
 ### Saving without remuxing
 
-Saving works on a copy of the file made beside it, and your original is never written to. The copy is checked (the chapters, the tracks and every picture and sound packet) and then replaces the original, which goes to the Trash after you agree. MKV and WebM are edited in place on the copy. MP4, M4A and MOV get their movie index rewritten, and no picture or sound byte moves when the index fits in the space the app reserves after it; otherwise the file is rewritten once, which needs free room on the drive. MP3, FLAC and Ogg are rewritten whole, with the sound copied unchanged. If the drive cannot make instant copies and has no room for a full copy, the save is refused with the amounts.
+**Save…** checks the chapters, shows anything the format would leave out, and asks before replacing the file. The new chapters are written into a copy beside the file, the copy is checked (the chapters, the tracks, every picture and sound packet and, for MP3 and FLAC, every other tag), and only then does it replace the original, which goes to the Trash. MKV and WebM are edited in place on the copy. MP4, M4A and MOV get their movie index rewritten. MP3 and FLAC change only their chapter frames or comments and copy every other tag and every sound byte exactly; a file whose tag the app cannot rewrite safely is refused with the reason. Ogg is rewritten whole with the sound copied. If the drive has no room for a copy, the save is refused with the amounts, and nothing is written.
 
-### What it refuses
+### Importing and exporting
 
-Chapter sets that play parts of the file, or of other files, in an order (ordered chapters and segment links) are kept exactly but cannot be changed yet. Files stored in pieces (fragmented MP4), files that keep their chapters as pictures, and chapters that start outside their parent chapter are refused with the reason. Importing accepts Matroska XML, OGM text, CUE sheets and plain lists of times and names, as UTF-8 text only.
+**Import…** reads Matroska chapter XML, OGM text, CUE sheets, plain lists of times and names, or the chapters of another media file, as UTF-8 text. For MKV you choose whether the imported chapters replace the list or are added as a new set. **Export…** writes Matroska XML (everything), an OGM text file or a plain list (first set, top level) as a new file.
+
+### Checks before saving
+
+Errors stop Save; warnings do not. The checks cover an end before a start, a start after the end of the file, two chapters starting together, a chapter running into the next, a sub-chapter outside its parent, an empty set, a missing name, two names in one language, a language not in the list, duplicate identifiers, and times not on a picture. Several have a safe fix button. Files stored in pieces (fragmented MP4), files that keep their chapters as pictures, and an MP4 with a chapter track in another language that does not line up with the main one are refused with the reason, because saving would lose that track.
 
 ## Stopping, notifications and logs
 
@@ -536,6 +564,7 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 - **Command-J**: join clips
 - **Command-T**: preview and trim the selected clip
 - **Command-.**: stop the running job
+- **Option-Command-N**, **I**, **O**, **G**, **S**: in the chapter editor, add a chapter at the player position, set the start, set the end, go to the chapter's start, and save; **P** plays or pauses, and **Option-Command** with the arrow keys steps (Shift for ten). In the player the single keys **I**, **O**, **N** and **G** do the first four, and **Space**, the arrow keys, **Shift**, **Option** step and play when the player has the keyboard
 - **Command-F**: find in the Properties report
 - **Command-S**: save the Properties report
 - **Command-comma**: settings
@@ -551,7 +580,7 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 - **Catalogs**: keys for online catalogs and the IMDb data folder.
 - **Credits**: the services and programs the app uses, including MKVToolNix.
 
-The app also remembers the last tab, output folder, join output format, join save folder and whether you enter times or frames.
+The app also remembers the last tab, output folder, join output format, join save folder, whether you enter times or frames, and whether the chapter editor shows times or picture numbers. The chapter editor has no settings of its own.
 
 ## When something goes wrong
 
