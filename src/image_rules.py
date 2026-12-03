@@ -607,3 +607,41 @@ def _private(data, strip, keep):
         return data, []
     data, removed = strip(data)
     return data, (["The place this picture was taken and the camera's serial number were removed."] if removed else [])
+
+
+# ---------------------------------------------------------------- black bars (IR-11): offered, never done by themselves
+def bars_offer(bars, width, height):
+    """None, or {'crop': {'x','y','w','h'}, 'text': plain sentence} for the black bars the helper found on a picture of
+    `width` by `height` pixels (`bars`: {'top','bottom','left','right'} in pixels). The offer is made only when bars lie on two
+    opposite sides, each at least 2% of that dimension, the two within 2% (or 4 pixels) of each other, and at least half of
+    the picture remains. Bars on all four sides ("a window box") are offered as one crop when both pairs qualify. Nothing is
+    ever cropped because of this: the person sees before and after first (D-133)."""
+    bars = {side: int(bars.get(side) or 0) for side in ('top', 'bottom', 'left', 'right')}
+
+    def pair(low, high, length):
+        return (min(low, high) >= max(1, length * 0.02) and abs(low - high) <= max(4, length * 0.02))
+
+    vertical = pair(bars['top'], bars['bottom'], height)
+    horizontal = pair(bars['left'], bars['right'], width)
+    if not vertical and not horizontal:
+        return None
+    x, y = (bars['left'] if horizontal else 0), (bars['top'] if vertical else 0)
+    w, h = width - (bars['left'] + bars['right'] if horizontal else 0), height - (bars['top'] + bars['bottom'] if vertical else 0)
+    if w <= 0 or h <= 0 or w * h * 2 < width * height:
+        return None
+    where = 'above and below' if vertical and not horizontal else 'on both sides' if horizontal and not vertical else 'all round'
+    sizes = []
+    if vertical:
+        sizes.append(f'{bars["top"]} pixels above and {bars["bottom"]} below' if bars['top'] != bars['bottom']
+                     else f'{bars["top"]} pixels each')
+    if horizontal:
+        sizes.append(f'{bars["left"]} pixels on the left and {bars["right"]} on the right' if bars['left'] != bars['right']
+                     else f'{bars["left"]} pixels each')
+    return {'crop': {'x': x, 'y': y, 'w': w, 'h': h},
+            'text': f'Black bars found {where} ({"; ".join(sizes)}).'}
+
+
+def offer_bars(environ=None):
+    """The setting "Offer to remove black bars" (on unless switched off). It only decides whether the offer is made."""
+    environ = os.environ if environ is None else environ
+    return str(environ.get('MEEDYA_OFFER_BARS', '1')).strip() != '0'

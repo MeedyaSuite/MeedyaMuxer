@@ -716,6 +716,17 @@ def picture_job(job, tools):
     raise ValueError('Give a picture number (frame) or a picture file (image).')
 
 
+def bars_job(job):
+    """`--chapter-bars`: look for black bars on a stored chapter picture and, when there are some to offer, make the cropped
+    picture so that the person can see both. job: {'pictureFolder', 'picture'}. Changes nothing in the chapters."""
+    import chapter_pictures
+    folder = job.get('pictureFolder')
+    if not isinstance(folder, str) or not folder:
+        raise ValueError('The picture folder is needed.')
+    chapter_pictures.check_picture(job.get('picture'))
+    return chapter_pictures.bars_preview(folder, job['picture'])
+
+
 def modify_job(job):
     """`--modify-chapters`: one bulk change of the editor's menu, done here so the app and the worker agree on it.
 

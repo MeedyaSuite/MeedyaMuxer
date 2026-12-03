@@ -1078,3 +1078,26 @@ enum LanguageTagComposer {
         return Array(([trimmed] + recent.filter { $0.lowercased() != trimmed.lowercased() }).prefix(limit))
     }
 }
+
+
+/// `--chapter-bars`: look for black bars on a stored picture and make the cropped picture for the sheet (D-133).
+struct ChapterBarsJob: Encodable {
+    var pictureFolder: String
+    var picture: ChapterPicture
+}
+
+struct ChapterBarsOffer: Decodable {
+    var text: String
+    var before: ChapterPicture
+    var after: ChapterPicture
+}
+
+struct ChapterBarsReply: Decodable { var offer: ChapterBarsOffer? }
+
+/// What the black-bars sheet shows. The chapter is found again by its UID when the person answers.
+struct BarsPreview: Identifiable {
+    let id = UUID()
+    let path: ChapterPath
+    let uid: UInt64
+    let offer: ChapterBarsOffer
+}

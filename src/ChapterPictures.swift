@@ -61,6 +61,32 @@ enum ChapterPictureSettings {
     static var showColumn: Bool { UserDefaults.standard.object(forKey: showKey) as? Bool ?? true }
 }
 
+/// Settings, Pictures (D-129, D-131, D-133). The picture sizes can only be lowered from the owner's numbers; the worker clamps
+/// whatever it is sent, so a hand-edited preference cannot raise them.
+enum PictureSettings {
+    static let coverKey = "pictureCoverSide"
+    static let chapterKey = "pictureChapterSide"
+    static let barsKey = "pictureOfferBlackBars"
+    static let locationKey = "pictureKeepLocation"
+    static let coverCeiling = 5000, coverFloor = 600
+    static let chapterCeiling = 2160, chapterFloor = 640
+
+    private static func side(_ key: String, floor: Int, ceiling: Int) -> Int {
+        let stored = UserDefaults.standard.object(forKey: key) as? Int ?? ceiling
+        return min(max(stored, floor), ceiling)
+    }
+    static var coverSide: Int { side(coverKey, floor: coverFloor, ceiling: coverCeiling) }
+    static var chapterSide: Int { side(chapterKey, floor: chapterFloor, ceiling: chapterCeiling) }
+    static var offerBars: Bool { UserDefaults.standard.object(forKey: barsKey) as? Bool ?? true }
+    static var keepLocation: Bool { UserDefaults.standard.bool(forKey: locationKey) }
+
+    /// What the worker is told, as MEEDYA_COVER_SIDE and the rest.
+    static var environment: [String: String] {
+        ["MEEDYA_COVER_SIDE": String(coverSide), "MEEDYA_CHAPTER_SIDE": String(chapterSide),
+         "MEEDYA_KEEP_LOCATION": keepLocation ? "1" : "0", "MEEDYA_OFFER_BARS": offerBars ? "1" : "0"]
+    }
+}
+
 /// "Make MP4 and MOV files web-optimised" (Settings, Remuxing; D-116). On unless switched off. The main worker launch and
 /// the chapter helper launch both pass it to the worker as MEEDYA_WEB_OPTIMISED (the worker treats a missing value as on).
 enum WebOptimisedSetting {
@@ -320,5 +346,83 @@ extension ChapterSession {
             Task { @MainActor in await self.choosePicture(file: url, for: path) }
         }
         return true
+    }
+}
+
+
+extension ChapterSession {
+    /// Look for black bars on a chapter's picture. Nothing is changed: when there is something to offer the sheet shows the
+    /// picture before and after, and only "Remove Bars" there changes the chapter (D-133).
+    func findBlackBars(at path: ChapterPath) async {
+        guard !locked, !picturesWorking, isEditable(path), !path.isEdition,
+              let chapter = document.chapter(at: path), let picture = chapter.picture else { return }
+        picturesWorking = true
+        defer { picturesWorking = false }
+        let uid = chapter.uid
+        do {
+            let reply: ChapterBarsReply = try await ChapterWorker.call(
+                ChapterBarsReply.self, script: script, mode: "--chapter-bars",
+                job: ChapterBarsJob(pictureFolder: pictureFolder.path, picture: picture), owner: self)
+            guard let offer = reply.offer else {
+                message = "No black bars were found above and below, or on both sides of, this chapter's picture."
+                messageIsError = false
+                return
+            }
+            barsPreview = BarsPreview(path: path, uid: uid, offer: offer)
+        } catch {
+            message = "Black bars could not be looked for: \(error.localizedDescription)"
+            messageIsError = true
+        }
+    }
+
+    /// "Remove Bars" in the sheet: the cropped picture becomes the chapter's picture (one undo step).
+    func removeBars(_ preview: BarsPreview) {
+        barsPreview = nil
+        guard let target = stillThere(preview.uid, was: preview.path) else { return }
+        setPicture(preview.offer.after, at: target, name: "Remove Black Bars")
+        message = "Black bars removed from the picture of \(chapterLabel(target))."
+        messageIsError = false
+    }
+
+    /// "Keep as It Is" (the default button): nothing changes.
+    func keepBars() { barsPreview = nil }
+}
+
+/// The before-and-after sheet of the black-bar offer. "Keep as It Is" is the default button.
+struct BlackBarsSheet: View {
+    @ObservedObject var session: ChapterSession
+    let preview: BarsPreview
+
+    private func panel(_ title: String, _ picture: ChapterPicture) -> some View {
+        VStack(spacing: 6) {
+            Text(title).font(.headline)
+            if let image = ChapterThumbnails.image(folder: session.pictureFolder, picture: picture) {
+                Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 340, maxHeight: 240)
+                    .border(Color.secondary.opacity(0.4))
+            } else {
+                Text("This picture cannot be shown.").foregroundStyle(.secondary).frame(width: 340, height: 240)
+            }
+            Text("\(picture.width) × \(picture.height) pixels").font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Remove Black Bars").font(.title3.bold())
+            Text(preview.offer.text)
+            HStack(alignment: .top, spacing: 20) {
+                panel("Before", preview.offer.before)
+                panel("After", preview.offer.after)
+            }
+            Text("Dark pictures can look like bars, so nothing is cropped unless you choose Remove Bars.")
+                .font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Remove Bars") { session.removeBars(preview) }
+                Button("Keep as It Is") { session.keepBars() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 780)
     }
 }

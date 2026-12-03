@@ -308,6 +308,31 @@ def choose_image(path, folder):
     return store(folder, done['data'], 'file', label), lines
 
 
+def bars_preview(folder, picture):
+    """The black-bar offer for a stored chapter picture (D-133): {'offer': None} when there is nothing to offer, else
+    {'offer': {'text', 'crop', 'before': description, 'after': description}} where `after` is the cropped picture, already
+    in the picture folder so that the window can show both. Nothing is changed: the chapter keeps its picture until the person
+    chooses "Remove Bars". The picture is read by the picture helper like any other."""
+    data = load(folder, picture)
+    kind = 'png' if image_kind(data) == 'png' else 'jpeg'
+    with tempfile.TemporaryDirectory(prefix='.chapter-picture-') as scratch:
+        path = Path(scratch) / ('p.png' if kind == 'png' else 'p.jpg')
+        path.write_bytes(data)
+        try:
+            found = image_rules.prepare(path, 'chapter', fmt=kind, detect_bars=True, max_bytes=MAX_NEW_PNG_BYTES)
+            offer = image_rules.bars_offer(found.get('bars') or {}, found['width'], found['height'])
+            if not offer or (found['width'], found['height']) != (picture['width'], picture['height']):
+                return {'offer': None}
+            cropped = image_rules.prepare(path, 'chapter', fmt=kind, crop=offer['crop'],
+                                          max_bytes=MAX_NEW_PNG_BYTES if kind == 'png' else MAX_BYTES)
+        except image_rules.PictureRefused as refused:
+            raise ValueError(str(refused)) from None
+    label = (picture.get('label') or '') + (' ' if picture.get('label') else '') + '(black bars removed)'
+    after = store(folder, cropped['data'], picture.get('origin') if picture.get('origin') in ('file', 'frame') else 'file',
+                  label, kind)
+    return {'offer': {'text': offer['text'], 'crop': offer['crop'], 'before': picture, 'after': after}}
+
+
 def convert_image(path, folder, has_video=None, tools=None):
     """`choose_image` without the lines. (`has_video` and `tools` are no longer needed: the chapter size is 2160 for every file
     and the picture helper reads the file.)"""

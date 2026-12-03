@@ -75,6 +75,8 @@ enum ChapterWorker {
             // The setting "Make MP4 and MOV files web-optimised" governs a chapter save too (D-116, D-122); the worker
             // treats a missing value as on, so it is always passed, exactly as the main worker launch does.
             environment["MEEDYA_WEB_OPTIMISED"] = WebOptimisedSetting.isOn ? "1" : "0"
+            // The picture limits and the location setting (Settings, Pictures; D-129, D-131), as the main launch passes them.
+            environment.merge(PictureSettings.environment) { _, new in new }
             worker.environment = environment
             worker.currentDirectoryURL = script.deletingLastPathComponent()
             // One stream for both: the worker prints its reply on standard output and one plain failure line on
@@ -317,6 +319,8 @@ final class ChapterSession: ObservableObject, Identifiable {
     @Published private(set) var busy = false
     @Published private(set) var loaded = false
     @Published var bulk: ChapterBulkRequest?
+    /// The black-bar offer being looked at (D-133): nothing is cropped until the person chooses "Remove Bars" in its sheet.
+    @Published var barsPreview: BarsPreview?
     /// Where this session's chapter pictures are kept (the worker reads them from here), and whether a picture is being made.
     let pictureFolder: URL
     @Published var picturesWorking = false
@@ -1391,6 +1395,11 @@ private struct ChapterMenuContent: View {
             .disabled(path == nil || !editable)
         Button("Choose Chapter Picture…") { if let path { session.chooseImage(for: path) } }
             .disabled(!isChapter || !editable)
+        if PictureSettings.offerBars {
+            Button("Remove Black Bars…") { if let path { Task { await session.findBlackBars(at: path) } } }
+                .disabled(!isChapter || !editable || session.picturesWorking
+                          || path.flatMap { session.document.chapter(at: $0)?.picture } == nil)
+        }
         Button("Remove Chapter Picture") { if let path { session.removePicture(at: path) } }
             .disabled(!isChapter || !editable || path.flatMap { session.document.chapter(at: $0)?.picture } == nil)
         Menu("Copy to Another File") {
@@ -2405,6 +2414,9 @@ private struct ChapterEditorBody: View {
         }
         .sheet(item: $session.bulk) { request in
             ChapterBulkSheet(session: session, request: request) { session.bulk = nil }
+        }
+        .sheet(item: $session.barsPreview) { preview in
+            BlackBarsSheet(session: session, preview: preview)
         }
     }
 }

@@ -261,6 +261,47 @@ private struct ChapterSettings: View {
     }
 }
 
+/// Settings, Pictures (D-129, D-131, D-133): the picture sizes can only be LOWERED from the owner's numbers (5000 and 2160
+/// pixels on the longest side), the offer to remove black bars, and whether the place a picture was taken is kept.
+private struct PictureLimitSettings: View {
+    @AppStorage(PictureSettings.coverKey) private var cover = PictureSettings.coverCeiling
+    @AppStorage(PictureSettings.chapterKey) private var chapter = PictureSettings.chapterCeiling
+    @AppStorage(PictureSettings.barsKey) private var bars = true
+    @AppStorage(PictureSettings.locationKey) private var location = false
+
+    var body: some View {
+        Form {
+            Stepper(value: $cover, in: PictureSettings.coverFloor...PictureSettings.coverCeiling, step: 100) {
+                Text("Largest cover picture: \(cover) pixels")
+            }
+            Stepper(value: $chapter, in: PictureSettings.chapterFloor...PictureSettings.chapterCeiling, step: 80) {
+                Text("Largest chapter picture: \(chapter) pixels")
+            }
+            Text("The longest side of a picture the app makes is at most this many pixels, and its shape is kept. The numbers "
+                 + "start at their largest, \(PictureSettings.coverCeiling) for cover art and \(PictureSettings.chapterCeiling) for "
+                 + "chapter pictures, and can only be made smaller: they keep reading a picture from running the Mac short of "
+                 + "memory. Pictures that are already inside a file are copied as they are.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Offer to remove black bars from chapter pictures", isOn: $bars)
+            Text("Adds Remove Black Bars… to a chapter's menu. It shows the picture before and after, and nothing is cropped "
+                 + "unless you choose Remove Bars.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Keep the place a picture was taken", isOn: $location)
+            Text("Off by default. A picture you choose normally loses its location (GPS) and the camera's serial number, and "
+                 + "nothing else in it changes. A picture that has to be converted never keeps them.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+}
+
 private let appTitle = "MeedyaMuxer"
 
 private let appVersion: String = {
@@ -3315,6 +3356,7 @@ final class Workflow: ObservableObject {
         environment["MEEDYA_APP_VERSION"] = appVersion
         environment["MEEDYA_PROTECT_UNCHECKED_AURO"] = AudioSettings.protectsUnchecked ? "1" : "0"
         environment["MEEDYA_WEB_OPTIMISED"] = RemuxSettings.makesWebOptimised ? "1" : "0"
+        environment.merge(PictureSettings.environment) { _, new in new }
         worker.environment = environment
         worker.currentDirectoryURL = script.deletingLastPathComponent()
         worker.standardInput = settingsPipe
@@ -5100,6 +5142,7 @@ struct MacRemuxHelperApp: App {
                 JoiningSettings().tabItem { Label("Joining", systemImage: "rectangle.stack") }
                 TrackTitleSettings().tabItem { Label("Track Titles", systemImage: "tag") }
                 ChapterSettings().tabItem { Label("Chapters", systemImage: "list.bullet.indent") }
+                PictureLimitSettings().tabItem { Label("Pictures", systemImage: "photo") }
                 SubtitleSettings().tabItem { Label("Subtitles", systemImage: "captions.bubble") }
                 AudioSettings().tabItem { Label("Audio", systemImage: "waveform") }
                 CatalogSettings().tabItem { Label("Catalogs", systemImage: "tv") }

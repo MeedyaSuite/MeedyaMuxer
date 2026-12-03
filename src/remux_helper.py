@@ -16069,6 +16069,7 @@ def run_chapter_command(mode, argument):
         job['tools'] = tools   # never the caller's: the worker runs only the tools it found itself
         runners = {'--check-chapters': lambda: chapter_files.check_job(job, tools),
                    '--chapter-picture': lambda: chapter_files.picture_job(job, tools),
+                   '--chapter-bars': lambda: chapter_files.bars_job(job),
                    '--import-chapters': lambda: chapter_files.import_job(job),
                    '--export-chapters': lambda: chapter_files.export_job(job),
                    '--modify-chapters': lambda: chapter_files.modify_job(job)}
@@ -16077,7 +16078,8 @@ def run_chapter_command(mode, argument):
 
 
 CHAPTER_COMMANDS = ('--read-chapters', '--check-chapters', '--import-chapters', '--export-chapters',
-                    '--modify-chapters', '--save-chapters', '--language-tags', '--check-language', '--chapter-picture')
+                    '--modify-chapters', '--save-chapters', '--language-tags', '--check-language', '--chapter-picture',
+                    '--chapter-bars')
 
 
 # Replace a file with a copy that has the edited chapters (plan section 6.4). The person has agreed to the original
