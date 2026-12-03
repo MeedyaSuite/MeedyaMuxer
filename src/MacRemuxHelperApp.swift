@@ -2561,6 +2561,13 @@ final class Workflow: ObservableObject {
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 return nil
             }
+            // The job travels as one command-line argument, which macOS limits to about 1 MB for everything. A very long
+            // chapter list could not be passed, so it is refused here, in words, instead of failing as the job starts.
+            if data.count > 900_000 {
+                status = "\(source.lastPathComponent) was not queued: its edited chapter list is too large to pass to the remux (the limit is about 900 KB)."
+                transcript.append(status + " Remove some chapters or use fewer, shorter names, then queue it again.\n")
+                return nil
+            }
             let name = replacesOriginal ? source.lastPathComponent : filename
             let destinationKey = folderKey + "/" + name.lowercased()
             reservedDestinations.insert(destinationKey)

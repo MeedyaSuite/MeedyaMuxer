@@ -11,6 +11,7 @@ to stop, and the job finishes normally.
 from contextlib import contextmanager
 import os
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -98,6 +99,43 @@ def staging(prefix, folder):
 # Remove a staging folder even when something in it cannot be deleted at first (a "deny delete" access rule, or a
 # locked flag). A folder that still cannot be removed is reported plainly and never hides the error that ended the
 # job, which a failure raised from here would do.
+def _unlock(path, subprocess):
+    """Clear access rules, locked flags and missing permissions on what is inside a staging folder, but never on a file with
+    another name elsewhere (a hard link to the file that was published): its mode and flags belong to that file, so changing
+    them from here would change the person's published file. Such an entry is only unlinked by the removal itself."""
+    def run(command, targets):
+        for start in range(0, len(targets), 100):
+            try:
+                subprocess.run(command + targets[start:start + 100], capture_output=True, timeout=60)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    def clear(targets):
+        run(['/bin/chmod', '-N'], targets)
+        run(['/usr/bin/chflags', 'nouchg,noschg'], targets)
+        run(['/bin/chmod', 'u+rwX'], targets)
+
+    def visit(folder):
+        clear([folder])   # first, so that the folder can be listed
+        files = []
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return
+        for entry in entries:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                visit(entry.path)
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                files.append(entry.path)
+        clear(files)
+
+    visit(str(path))
+
+
 def remove_folder(path):
     import shutil
     import subprocess
@@ -109,12 +147,7 @@ def remove_folder(path):
             return True
         except OSError:
             if attempt == 0:
-                for command in (['/bin/chmod', '-R', '-N', str(path)], ['/usr/bin/chflags', '-R', 'nouchg,noschg', str(path)],
-                                ['/bin/chmod', '-R', 'u+rwX', str(path)]):
-                    try:
-                        subprocess.run(command, capture_output=True, timeout=60)
-                    except (OSError, subprocess.SubprocessError):
-                        pass
+                _unlock(path, subprocess)
     _say(f'The temporary folder {path} could not be removed. It holds only copies; you can move it to the Trash.')
     return False
 

@@ -252,6 +252,12 @@ def vorbis_comments(path):
     """The 'NAME=value' comments of a FLAC, Ogg Vorbis or Ogg Opus file."""
     with open(path, 'rb') as file:
         head = file.read(4)
+        if head[:3] == b'ID3':   # some FLAC files start with an ID3 tag; the FLAC data follows it
+            more = file.read(6)
+            if len(more) == 6 and head[3] in (2, 3, 4) and not any(byte & 0x80 for byte in more[2:6]):
+                size = (more[2] << 21) | (more[3] << 14) | (more[4] << 7) | more[5]
+                file.seek(10 + size + (10 if head[3] == 4 and more[1] & 0x10 else 0))
+                head = file.read(4)
         if head == b'fLaC':
             while True:
                 block = file.read(4)
@@ -422,6 +428,12 @@ def check_job(job, tools):
             'hasErrors': bool(chapters.blocking(problems)), 'info': {k: info[k] for k in ('duration', 'frameNs')}}
 
 
+def _valid_uid(value):
+    """A UID is a whole number from 0 (none yet) to 2^64 - 1; anything else would not be held by the app or by Matroska."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 2 ** 64 - 1:
+        raise ValueError('A chapter or chapter set has a UID that is not a whole number from 0 to 18446744073709551615.')
+
+
 def validate_shape(document):
     """Refuse a document that is not shaped like the model, before anything reads its fields (ValueError)."""
     if not isinstance(document, dict) or not isinstance(document.get('editions'), list):
@@ -431,6 +443,7 @@ def validate_shape(document):
             raise ValueError('A chapter set is not in the expected form.')
         edition.setdefault('names', [])
         edition.setdefault('extra', [])
+        _valid_uid(edition.get('uid', 0))
         _validate_list(edition['chapters'], 1)
 
 
@@ -446,6 +459,9 @@ def _validate_list(items, depth):
         chapter.setdefault('enabled', True)
         chapter.setdefault('hidden', False)
         chapter.setdefault('uid', 0)
+        _valid_uid(chapter['uid'])
+        if chapter.get('segmentEditionUid') is not None:
+            _valid_uid(chapter['segmentEditionUid'])
         chapter.setdefault('end', None)
         if 'start' not in chapter:
             raise ValueError('A chapter has no start time.')
@@ -485,6 +501,22 @@ def export_job(job):
     return {'path': str(path), 'bytes': len(text.encode('utf-8'))}
 
 
+def _exact(value, what):
+    """A number from a job as a Fraction: a whole or decimal number, or 'n/d'. Refused in plain words when it is missing,
+    not a number, infinite, not a number at all (NaN), a fraction with nothing to divide by, or past a trillion."""
+    try:
+        if isinstance(value, bool) or value is None:
+            raise ValueError
+        if isinstance(value, float) and (value != value or value in (float('inf'), float('-inf'))):
+            raise ValueError
+        result = Fraction(value.strip() if isinstance(value, str) else repr(value) if isinstance(value, float) else value)
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError):
+        raise ValueError(f'{what} must be a number (or a fraction such as 25/24 whose bottom part is not zero).') from None
+    if abs(result) > 10 ** 12:
+        raise ValueError(f'{what} is too large.')
+    return result
+
+
 def modify_job(job):
     """`--modify-chapters`: one bulk change of the editor's menu, done here so the app and the worker agree on it.
 
@@ -511,9 +543,9 @@ def modify_job(job):
         node = target[position]
         target = node['children']
     if action == 'shift':
-        chapters.shift_times(target, round(Fraction(job['offsetMs']) * 1_000_000))
+        chapters.shift_times(target, round(_exact(job.get('offsetMs'), 'The shift') * 1_000_000))
     elif action == 'stretch':
-        chapters.stretch_times(target, Fraction(str(job['factor'])))
+        chapters.stretch_times(target, _exact(job.get('factor'), 'The factor'))
     elif action == 'language':
         chapters.set_language(target, job['language'])
     elif action == 'renumber':
@@ -523,7 +555,7 @@ def modify_job(job):
     elif action == 'generate':
         if node is None:
             raise ValueError('Choose the chapter to add sub-chapters to.')
-        step = round(Fraction(job['stepMs']) * 1_000_000) if job.get('stepMs') else None
+        step = round(_exact(job['stepMs'], 'The step') * 1_000_000) if job.get('stepMs') else None
         chapters.generate_sub_chapters(node, step, job.get('parts'), job.get('pattern', 'Chapter {n}'),
                                        job.get('language', 'und'), chapters.used_uids(document))
     elif action == 'duplicate-edition':

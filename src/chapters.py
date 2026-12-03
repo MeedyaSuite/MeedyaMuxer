@@ -423,11 +423,21 @@ def _renew(chapter, used):
         _renew(child, used)
 
 
+LARGEST_TIME = 2 ** 62   # nanoseconds: far past any file, and a whole number every reader of the chapters can hold
+
+
+def _within(value):
+    if abs(value) > LARGEST_TIME:
+        raise ValueError('That change would make a chapter time larger than any file can have. Nothing was changed.')
+    return value
+
+
 def shift_times(chapters, offset):
+    _within(offset)
     for _, chapter, _ in walk(chapters):
-        chapter['start'] += offset
+        chapter['start'] = _within(chapter['start'] + offset)
         if chapter.get('end') is not None:
-            chapter['end'] += offset
+            chapter['end'] = _within(chapter['end'] + offset)
 
 
 def stretch_times(chapters, factor):
@@ -435,9 +445,9 @@ def stretch_times(chapters, factor):
     if factor <= 0:
         raise ValueError('The factor must be more than zero.')
     for _, chapter, _ in walk(chapters):
-        chapter['start'] = round(chapter['start'] * factor)
+        chapter['start'] = _within(round(chapter['start'] * factor))
         if chapter.get('end') is not None:
-            chapter['end'] = round(chapter['end'] * factor)
+            chapter['end'] = _within(round(chapter['end'] * factor))
 
 
 def set_language(chapters, language):
@@ -648,9 +658,10 @@ def _check_list(problems, chapters, path, edition, plain_output, output, shortes
                 problems.append(_problem('error', 'duplicate-language', f'{label} has two names in one language.',
                                          here, edition=edition))
             seen_languages.add(language.casefold())
-            if any(unicodedata.category(c) == 'Cc' and c != '\t' for c in entry.get('name', '')):
-                problems.append(_problem('error', 'bad-name', f'{label} has a name with a line break or a control '
-                                         'character.', here, edition=edition))
+            if any((unicodedata.category(c) == 'Cc' and c != '\t') or unicodedata.category(c) in ('Zl', 'Zp')
+                   for c in entry.get('name', '')):
+                problems.append(_problem('error', 'bad-name', f'{label} has a name with a line break, a paragraph break '
+                                         'or a control character.', here, edition=edition))
         if on_frame is not None and start not in on_frame:
             problems.append(_problem('warning', 'not-on-a-frame', f'{label} does not start on a picture.', here,
                                      'snap-to-frame', edition))

@@ -26,6 +26,7 @@ import chapter_files
 import chapter_mp4
 import chapter_sound
 import chapters
+import job_control
 import mp4_edits
 import library_metadata as library
 import safe_xml
@@ -384,7 +385,6 @@ def apply_to_output(partial, document, tools, say=None, free_bytes=None):
     """Give a finished, not yet published remux output the edited chapters (Remuxing, Chapters…). The output is the
     app's own staged file, so it is changed through a second staged copy and checked like a saved file: the chapters
     equal the edited ones and nothing else changed. Returns the number of chapters written."""
-    import tempfile
     partial = Path(partial)
     kind = chapter_files.family(partial)
     chapter_files.validate_shape(document)
@@ -394,7 +394,10 @@ def apply_to_output(partial, document, tools, say=None, free_bytes=None):
     errors = chapters.blocking(chapters.check(document, kind, info['duration'], info['frameNs']))
     if errors:
         raise ValueError(f'The edited chapters have a problem: {errors[0]["message"]}')
-    with tempfile.TemporaryDirectory(prefix='.chap-', dir=partial.parent) as folder:
+    # The same private folder as a saved file: one that cannot be deleted at first (a deny-delete rule, a locked flag) is
+    # still removed, and one a crash left behind is swept once it is a day old.
+    job_control.sweep_staging('.chap-', partial.parent)
+    with job_control.staging('.chap-', partial.parent) as folder:
         staged = stage(partial, Path(folder), document, kind, tools, say, free_bytes)
         library.copy_file_attributes(partial, staged)
         os.replace(staged, partial)
