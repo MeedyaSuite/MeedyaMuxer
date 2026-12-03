@@ -108,7 +108,8 @@ class KeptPictures(unittest.TestCase):
         self.assertEqual(self.sample_entry(path), b'png ')
         self.assertEqual(self.saver.read(path)[0]['editions'][0]['chapters'][1]['names'][0]['name'], 'Renamed')
 
-    def test_a_jpeg_picture_cannot_be_added_next_to_png_ones_and_the_check_says_so_before_saving(self):
+    def test_a_jpeg_picture_beside_png_ones_is_made_png_and_the_check_says_so_before_saving(self):
+        # Superseded: this was a refusal. A JPEG the person chose is now made PNG (see test_chapter_pictures_audio_formats).
         path, padded = self.png_movie()
 
         def mixed(doc):
@@ -117,12 +118,13 @@ class KeptPictures(unittest.TestCase):
         mixed(document)
         result = chapter_files.check_job({'source': str(path), 'document': document, 'pictureFolder': str(self.saver.pictures)},
                                          self.saver.tools)
-        self.assertIn('picture-formats-mixed', [p['code'] for p in result['problems']])
-        self.assertTrue(result['hasErrors'])
-        with self.assertRaises(ValueError) as caught:
-            self.saver.save(path, mixed)
-        self.assertIn('PNG', str(caught.exception))
-        self.assertEqual([sha(d) for d in self.held(path)], [sha(d) for d in padded])   # nothing was changed
+        self.assertNotIn('picture-formats-mixed', [p['code'] for p in result['problems']])
+        self.assertFalse(result['hasErrors'])
+        self.assertTrue(any('made PNG' in note for note in result['notes']), result['notes'])
+        self.saver.save(path, mixed)
+        got = self.held(path)
+        self.assertEqual([sha(d) for d in got[1:]], [sha(d) for d in padded[1:]])
+        self.assertTrue(got[0][:8] == pictures.PNG_SIGNATURE)
 
     # Pictures over 2 MB ---------------------------------------------------------------------------------------
     def test_a_chapter_picture_over_2_mb_in_an_mp4_family_file_survives_a_rename(self):

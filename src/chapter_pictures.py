@@ -93,6 +93,7 @@ def _exif_orientation(tiff):
 
 
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+MAX_NEW_PNG_BYTES = 16_000_000     # a new picture made as PNG (to sit beside the PNG pictures a file already holds)
 MAX_KEPT_BYTES = 256_000_000      # a picture already in a file is kept whatever its size, up to a sanity limit
 
 
@@ -125,6 +126,57 @@ def format_conflict(datas):
     return None
 
 
+def document_format(document):
+    """'png' when the chapters already hold a PNG picture that the file keeps (new pictures are then made as PNG, so that
+    the one picture track holds one kind), else 'jpeg'."""
+    import chapters
+    kept = [c['picture'].get('format', 'jpeg') for c in chapters.plain_chapters(document)
+            if c.get('picture') and c['picture'].get('origin') == 'kept']
+    return 'png' if 'png' in kept else 'jpeg'
+
+
+def format_plan(document):
+    """(chapters whose picture is made PNG, conflict sentence or None) for what the save will write. The check and the save
+    both ask this, so a promise before saving is never one the save then breaks. A picture the person chose or grabbed as
+    JPEG beside the PNG pictures of the file is converted to PNG (the decoded picture, nothing cropped); two kinds that
+    cannot be made one (the file's own JPEG and PNG pictures together) stay a refusal."""
+    import chapters
+    pictured = [c for c in chapters.plain_chapters(document) if c.get('picture')]
+    kinds = {c['picture'].get('format', 'jpeg') for c in pictured}
+    if len(kinds) < 2:
+        return [], None
+    kept = {c['picture'].get('format', 'jpeg') for c in pictured if c['picture'].get('origin') == 'kept'}
+    if kept == {'png'}:
+        return [c for c in pictured if c['picture'].get('format', 'jpeg') != 'png'], None
+    return [], format_conflict([b'\x89PNG\r\n\x1a\n' if k == 'png' else b'\xff\xd8\xff' for k in kinds])
+
+
+def unify_formats(document, tools):
+    """Carry out `format_plan`: make the pictures it names PNG, in the picture folder. Returns how many."""
+    convert, conflict = format_plan(document)
+    if conflict:
+        raise ValueError(conflict)
+    folder = document.get('pictureFolder') or ''
+    for chapter in convert:
+        old = chapter['picture']
+        data = to_png(load(folder, old), tools)
+        new = store(folder, data, old['origin'], old.get('label', ''), 'png')
+        chapter['picture'] = new
+    return len(convert)
+
+
+def to_png(data, tools):
+    """PNG bytes of the decoded picture `data` (a JPEG): the one place a PNG is made from a picture."""
+    with tempfile.TemporaryDirectory(prefix='.chapter-picture-') as scratch:
+        source, out = Path(scratch) / 'in.jpg', Path(scratch) / 'out.png'
+        source.write_bytes(data)
+        done = _run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-y', '-i', str(source), '-frames:v', '1', '-vf',
+                     'format=rgb24', str(out)], 'FFmpeg')
+        if done.returncode or not out.exists():
+            raise ValueError('A picture could not be made into a PNG to match the file. Nothing was changed.')
+        return out.read_bytes()
+
+
 def check_picture(picture):
     """ValueError unless `picture` has the small shape the app and the worker share."""
     if not isinstance(picture, dict):
@@ -151,17 +203,19 @@ def store_path(folder, digest):
     return Path(folder) / f'{digest}.jpg'
 
 
-def store(folder, data, origin, label=''):
+def store(folder, data, origin, label='', kind=None):
     """Write picture bytes into the picture folder and return their description. A picture of origin 'kept' (already in
     the file) is a JPEG or a PNG of any size and is stored byte for byte; every other picture is a JPEG within the size
-    limit. ValueError otherwise."""
-    kind = image_kind(data)
-    if origin == 'kept' and kind == 'png':
+    limit. `kind='png'` stores a new picture as a PNG, which is only for a file whose own pictures are PNG (a picture track
+    holds one kind). ValueError otherwise."""
+    found = image_kind(data)
+    if found == 'png' and (origin == 'kept' or kind == 'png'):
         info = png_info(data)
+        kind = 'png'
     else:
         info = jpeg_info(data)
         kind = 'jpeg'
-    limit = MAX_KEPT_BYTES if origin == 'kept' else MAX_BYTES
+    limit = MAX_KEPT_BYTES if origin == 'kept' else MAX_NEW_PNG_BYTES if kind == 'png' else MAX_BYTES
     if len(data) > limit:
         raise ValueError(f'The picture is {len(data) / 1e6:.1f} MB; the largest stored is {limit / 1e6:.0f} MB.')
     digest = hashlib.sha256(data).hexdigest()
@@ -366,7 +420,7 @@ def automatic_unavailable(path, tools, info=None):
     return None
 
 
-def grab_frame(path, frame, folder, tools, info=None):
+def grab_frame(path, frame, folder, tools, info=None, kind='jpeg'):
     """Store picture number `frame` (counting from 0) of the file as a chapter picture. The frame is found by its exact
     presentation time, made square, turned as the file says, and scaled to at most 1280 pixels (D-126). Refuses HDR
     pictures unless this FFmpeg can tone-map them, and Dolby Vision profile 5."""
@@ -401,14 +455,15 @@ def grab_frame(path, frame, folder, tools, info=None):
     square = "scale=w='trunc(iw*sar/2)*2':h=ih,setsar=1"
     filters = ','.join(filter(None, [tone, square]))
     with tempfile.TemporaryDirectory(prefix='.chapter-picture-') as scratch:
-        out = Path(scratch) / 'frame.jpg'
+        png = kind == 'png'
+        out = Path(scratch) / ('frame.png' if png else 'frame.jpg')
         data = None
-        for quality in (3, 5, 8, 12, 16):
+        for quality in ((None,) if png else (3, 5, 8, 12, 16)):
             command = [tools['ffmpeg'], '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}',
                        '-i', str(path), '-map', f'0:{info["videoIndex"]}', '-frames:v', '1', '-vf',
                        f"select='gte(t\\,{at - 0.0004:.6f})',showinfo,{filters},"
                        f"scale=w='min({GRAB_SIDE},iw)':h='min({GRAB_SIDE},ih)':force_original_aspect_ratio=decrease,"
-                       'format=yuvj420p', '-q:v', str(quality), str(out)]
+                       + ('format=rgb24' if png else 'format=yuvj420p'), *(() if png else ('-q:v', str(quality))), str(out)]
             done = _run(command, 'FFmpeg')
             text = done.stderr.decode(errors='replace')
             if done.returncode or not out.exists():
@@ -421,10 +476,10 @@ def grab_frame(path, frame, folder, tools, info=None):
                                  f'picture at {shown.group(1) if shown else "an unknown time"} seconds instead, so none '
                                  'was stored. Choose an image file instead.')
             data = out.read_bytes()
-            if len(data) <= MAX_BYTES:
+            if len(data) <= (MAX_NEW_PNG_BYTES if png else MAX_BYTES):
                 break
             out.unlink()
-        return store(folder, data, 'frame', f'picture {frame}')
+        return store(folder, data, 'frame', f'picture {frame}', kind)
 
 
 def first_frames(document, path, folder, tools, only_missing=True, origin='automatic'):
@@ -438,13 +493,14 @@ def first_frames(document, path, folder, tools, only_missing=True, origin='autom
     times = chapter_files.frame_times(path, tools, info['videoIndex'])
     if not document['editions'] or not times:
         return 0
+    kind = document_format(document)   # PNG beside the PNG pictures of the file, so that a chapter can be added
     added = 0
     for chapter in chapters.plain_chapters(document):
         if only_missing and chapter.get('picture'):
             continue
         start = chapter['start'] / chapters.NS
         number = max((i for i, t in enumerate(times) if float(t) <= start + 0.0005), default=0)
-        picture = grab_frame(path, number, folder, tools, info)
+        picture = grab_frame(path, number, folder, tools, info, kind)
         picture['origin'] = origin
         picture['label'] = f'first frame, picture {number}'
         chapter['picture'] = picture

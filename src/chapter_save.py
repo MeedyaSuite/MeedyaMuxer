@@ -204,10 +204,8 @@ def prepare(job, tools):
     for _, chapter in chapter_pictures.pictured(document):
         chapter_pictures.load(document['pictureFolder'], chapter['picture'])   # missing or changed: stop before any work
     if kind in chapters.MP4_FAMILY:
-        mixed = chapter_pictures.format_conflict([chapter_pictures.load(document['pictureFolder'], c['picture'])
-                                                  for _, c in chapter_pictures.pictured(document)])
-        if mixed:
-            raise ValueError(mixed)
+        # A JPEG the person chose beside the PNG pictures the file keeps is made PNG; the check predicts the same.
+        chapter_pictures.unify_formats(document, tools)
     frames, _ = chapter_files._resolver(source, tools, info)
     chapters.resolve_times(document, frames)
     chapters.fill_uids(document)  # a chapter or set made in the editor has none yet

@@ -114,5 +114,96 @@ class AudioFormats(unittest.TestCase):
         self.assertIn('3 chapter picture(s)', choices['FLAC'])
 
 
+@unittest.skipUnless(media.FFMPEG and fx.HAVE_MKV, 'FFmpeg and MKVToolNix are needed')
+class PngPictures(unittest.TestCase):
+    """A file whose chapter pictures are PNG takes new pictures as PNG, and the check says what the save will do."""
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.root = Path(folder.name)
+        cls.number = 0
+        cls.base = fx.clip(cls.root, 'base.mp4', seconds=6)
+        cls.pngs = [make_png(cls.root, f's{i}.png', c) for i, c in enumerate(('red', 'green', 'blue'))]
+        cls.jpegs = [make_jpeg(cls.root, f'p{i}.jpg', c) for i, c in enumerate(('red', 'green', 'blue'))]
+
+    def setUp(self):
+        PngPictures.number += 1
+        self.folder = self.root / f'case{self.number}'
+        self.folder.mkdir()
+        self.saver = saving.Saver(self.folder)
+
+    def make(self, pictures_list):
+        src = fx.flat_mp4(self.folder, 'src.mp4', THREE, source=self.base)
+        rows = [(s * 1_000_000, e * 1_000_000, {'und': n}) for s, e, n in THREE]
+        chapter_mp4.write_chapters(src, rows, ['und'], pictures=pictures_list)
+        return src
+
+    @staticmethod
+    def add_chapter(document):
+        chapters_ = document['editions'][0]['chapters']
+        new = copy.deepcopy(chapters_[-1])
+        new.update(uid=0, start=3_000_000_000, end=None, names=[{'name': 'Added', 'language': 'en'}], picture=None)
+        chapters_.append(new)
+
+    def job(self, src, document, automatic):
+        return {'source': str(src), 'document': document, 'pictureFolder': str(self.saver.pictures),
+                'automaticPictures': automatic}
+
+    def test_a_chapter_added_to_a_png_pictured_file_gets_a_png_and_the_check_said_so(self):
+        for automatic in (True, False):
+            with self.subTest(automatic=automatic):
+                self.folder = self.root / f'png-{automatic}'
+                self.folder.mkdir(exist_ok=True)
+                self.saver = saving.Saver(self.folder)
+                src = self.make(self.pngs)
+                document, _ = self.saver.read(src)
+                self.add_chapter(document)
+                check = chapter_files.check_job(self.job(src, document, automatic), fx.TOOLS)
+                codes = [p['code'] for p in check['problems']]
+                if automatic:
+                    # What the check promises is exactly what the save does.
+                    self.assertNotIn('picture-formats-mixed', codes)
+                    self.assertTrue(any('1 chapter picture(s) will be added' in n and 'PNG' in n for n in check['notes']),
+                                    check['notes'])
+                    self.saver.save(src, self.add_chapter, automaticPictures=True)
+                    got = held(src)
+                    self.assertEqual(got[:3], self.pngs)
+                    self.assertEqual(len(got), 4)
+                    self.assertTrue(got[3].startswith(pictures.PNG_SIGNATURE))
+                else:
+                    # A picture is still missing for the new chapter: that stays shown in the check, not found at save.
+                    self.assertIn('mixed-pictures', codes)
+
+    def test_a_chosen_jpeg_beside_png_pictures_is_made_png_and_the_check_says_so(self):
+        src = self.make(self.pngs)
+        jpeg = self.folder / 'j.jpg'
+        jpeg.write_bytes(self.jpegs[0])
+        chosen = pictures.convert_image(str(jpeg), str(self.saver.pictures), True, fx.TOOLS)
+        self.assertEqual(chosen['format'], 'jpeg')
+
+        def replace(document):
+            document['editions'][0]['chapters'][1]['picture'] = chosen
+        document, _ = self.saver.read(src)
+        replace(document)
+        check = chapter_files.check_job(self.job(src, document, False), fx.TOOLS)
+        self.assertNotIn('picture-formats-mixed', [p['code'] for p in check['problems']])
+        self.assertTrue(any('made PNG' in n for n in check['notes']), check['notes'])
+        self.saver.save(src, replace)
+        got = held(src)
+        self.assertEqual(got[0], self.pngs[0])
+        self.assertEqual(got[2], self.pngs[2])
+        self.assertTrue(got[1].startswith(pictures.PNG_SIGNATURE) and got[1] != self.pngs[1])
+
+    def test_a_jpeg_pictured_file_is_unchanged(self):
+        src = self.make(self.jpegs)
+        self.saver.save(src, self.add_chapter, automaticPictures=True)
+        got = held(src)
+        self.assertEqual(got[:3], self.jpegs)
+        self.assertEqual(len(got), 4)
+        self.assertTrue(got[3].startswith(b'\xff\xd8\xff'))
+        self.assertEqual(pictures.format_plan({'editions': []}), ([], None))
+
+
 if __name__ == '__main__':
     unittest.main()

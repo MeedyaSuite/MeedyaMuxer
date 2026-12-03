@@ -204,7 +204,8 @@ def mp4_chapter_pictures(file, movie):
         return []
     result = []
     for decode, _, offset, size, _ in mp4_edits.text_samples(tracks[images[0]]):
-        if size > 20_000_000:
+        import chapter_pictures
+        if size > chapter_pictures.MAX_KEPT_BYTES:
             raise ValueError('A chapter picture in this file is too large to be real.')
         file.seek(offset)
         data = file.read(size)
@@ -539,13 +540,12 @@ def _picture_checks(job, document, output, info, problems, notes, tools):
                 problems.append(chapters._problem('error', 'picture-missing', f'{chapters._label(chapter, path)}: {error}',
                                                   path, fix='remove-picture', edition=number))
     if output in chapters.MP4_FAMILY:
-        try:
-            mixed = chapter_pictures.format_conflict([chapter_pictures.load(folder, c['picture']) for c in
-                                                      chapters.plain_chapters(document) if c.get('picture')])
-        except ValueError:
-            mixed = None   # a missing picture is reported above
+        convert, mixed = chapter_pictures.format_plan(document)   # the save asks the same, so it does what is said here
         if mixed:
             problems.append(chapters._problem('error', 'picture-formats-mixed', mixed))
+        elif convert:
+            notes = notes + [f'{len(convert)} chapter picture(s) will be made PNG to match the PNG pictures the file '
+                             'keeps (a picture track holds one kind).']
     automatic = job.get('automaticPictures') is True and info.get('hasVideo') and output in chapters.MP4_FAMILY \
         and output != 'm4a'
     if automatic:
@@ -560,7 +560,9 @@ def _picture_checks(job, document, output, info, problems, notes, tools):
             problems = [problem for problem in problems if problem['code'] != 'mixed-pictures']
             if missing:
                 notes = notes + [f'{missing} chapter picture(s) will be added (the frame at the start of each chapter '
-                                 f'without one), about {missing * 0.3:.0f} MB.']
+                                 f'without one), about {missing * 0.3:.0f} MB.'
+                         + (' They are PNG, like the pictures the file keeps.'
+                            if chapter_pictures.document_format(document) == 'png' else '')]
     return problems, notes
 
 
@@ -676,7 +678,8 @@ def picture_job(job, tools):
     if not isinstance(folder, str) or not folder:
         raise ValueError('The picture folder is needed.')
     if job.get('frame') is not None:
-        return {'picture': chapter_pictures.grab_frame(job.get('path') or '', job['frame'], folder, tools)}
+        return {'picture': chapter_pictures.grab_frame(
+            job.get('path') or '', job['frame'], folder, tools, kind='png' if job.get('format') == 'png' else 'jpeg')}
     if isinstance(job.get('image'), str) and job['image']:
         has_video = job.get('hasVideo') is True
         return {'picture': chapter_pictures.convert_image(job['image'], folder, has_video, tools)}
