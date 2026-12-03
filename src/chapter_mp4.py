@@ -110,6 +110,69 @@ def chapter_track(number, tag, texts, starts, total, movie_duration, chunk_offse
     return library.box(b'trak', tkhd + library.box(b'mdia', mdhd + elng_box(tag) + HDLR + minf)), b''.join(samples)
 
 
+# After its duration, the picture track's header: no layer, group or volume, the plain matrix (width and height follow).
+IMAGE_TKHD_TAIL = (bytes(8) + struct.pack('>HHHH', 0, 0, 0, 0)
+                   + struct.pack('>9I', 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000))
+VMHD = bytes.fromhex('00000014766d6864000000010000000000000000')
+IMAGE_HDLR_MP4 = bytes.fromhex('0000002d68646c72000000000000000076696465000000000000000000000000566964656f48616e646c657200')
+IMAGE_HDLR_MOV = bytes.fromhex('0000002d68646c72000000006d686c72766964650000000000000000000000000c566964656f48616e646c6572')
+IMAGE_DINF = DINF
+
+
+def image_sample_entry(width, height, quicktime, bitrate=0):
+    """The sample description of a track of JPEG pictures: `jpeg` in MOV, `mp4v` with an `esds` naming JPEG (object
+    type 0x6C) in the MP4 brands, as FFmpeg writes them (measured with FFmpeg 9.0.2)."""
+    head = (bytes(6) + struct.pack('>H', 1) + bytes(16) + struct.pack('>HH', width, height)
+            + struct.pack('>II', 0x480000, 0x480000) + bytes(4) + struct.pack('>H', 1) + bytes([4]) + b'mjpg'
+            + bytes(27) + struct.pack('>Hh', 0x18, -1))
+    if quicktime:
+        return struct.pack('>I4s', 8 + len(head), b'jpeg') + head
+    descriptor = (b'\x03\x80\x80\x80\x1b\x00\x01\x00' + b'\x04\x80\x80\x80\x0d\x6c\x11' + bytes(3)
+                  + struct.pack('>II', min(bitrate * 2 + 1, LARGEST_32), min(bitrate, LARGEST_32))
+                  + b'\x06\x80\x80\x80\x01\x02')
+    esds = struct.pack('>I4sI', 12 + len(descriptor), b'esds', 0) + descriptor
+    return struct.pack('>I4s', 8 + len(head) + len(esds), b'mp4v') + head + esds
+
+
+def image_track(number, pictures, starts, total, movie_duration, chunk_offset, quicktime, size):
+    """The hidden picture track of chapter pictures as bytes, and its samples. pictures is one entry for each chapter:
+    JPEG bytes, or None for a chapter with no picture of its own (the sample before it then lasts through that
+    chapter). starts and total are in TICKS. size is (width, height) of the track. The track is in the movie but not
+    enabled, so players do not show it as a second video."""
+    entries = [(starts[i], data) for i, data in enumerate(pictures) if data]
+    if not entries:
+        raise ValueError('There are no chapter pictures to write.')
+    if entries[0][0] > 0:
+        entries[0] = (0, entries[0][1])   # the first sample starts the track
+    samples = [data for _, data in entries]
+    durations = [(entries[i + 1][0] if i + 1 < len(entries) else total) - at for i, (at, _) in enumerate(entries)]
+    if any(duration <= 0 for duration in durations) or total > LARGEST_32:
+        raise ValueError('The chapter pictures cannot be written: two chapters start at the same instant, or the file '
+                         'is longer than a picture track can describe (about 13 hours).')
+    runs = []
+    for duration in durations:
+        if runs and runs[-1][1] == duration:
+            runs[-1][0] += 1
+        else:
+            runs.append([1, duration])
+    wide = chunk_offset + sum(map(len, samples)) > LARGEST_32
+    tkhd = struct.pack('>I4sI', 92, b'tkhd', 2) + struct.pack('>IIII', 0, 0, number, 0) \
+        + struct.pack('>I', min(movie_duration, LARGEST_32)) + IMAGE_TKHD_TAIL \
+        + struct.pack('>II', size[0] << 16, size[1] << 16)
+    mdhd = library.box(b'mdhd', struct.pack('>IIIIIHH', 0, 0, 0, TICKS, total, 0x55C4, 0))   # language und
+    bitrate = sum(map(len, samples)) * 8 * TICKS // max(total, 1)
+    stsd = full(b'stsd', 0, struct.pack('>I', 1) + image_sample_entry(size[0], size[1], quicktime, bitrate))
+    stbl = library.box(b'stbl', b''.join((
+        stsd,
+        full(b'stts', 0, struct.pack('>I', len(runs)) + b''.join(struct.pack('>II', *run) for run in runs)),
+        full(b'stsc', 0, struct.pack('>IIII', 1, 1, len(samples), 1)),
+        full(b'stsz', 0, struct.pack('>II', 0, len(samples)) + b''.join(struct.pack('>I', len(s)) for s in samples)),
+        full(b'co64' if wide else b'stco', 0, struct.pack('>I' + ('Q' if wide else 'I'), 1, chunk_offset)))))
+    hdlr = IMAGE_HDLR_MOV if quicktime else IMAGE_HDLR_MP4
+    minf = library.box(b'minf', VMHD + IMAGE_DINF + stbl)
+    return library.box(b'trak', tkhd + library.box(b'mdia', mdhd + hdlr + minf)), b''.join(samples)
+
+
 def chpl_box(rows):
     """The Nero chapter list (main language), or None when there are more than 255 chapters."""
     if len(rows) > chapters.NERO_LIMIT:

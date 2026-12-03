@@ -71,6 +71,21 @@ class SaveMkvTests(unittest.TestCase):
                 self.assertIn(expected, languages)
                 self.assertEqual(self.saver.leftovers(path), [])
 
+    def test_a_webm_with_a_regional_tag_saves_and_keeps_only_the_code_and_country(self):
+        # Measured with MKVToolNix 103.0 and 104.0: WebM keeps no ChapLanguageIETF, but mkvpropedit adds ChapterCountry.
+        webm = self.folder / 'regional.webm'
+        if not media.has_encoder('libvpx-vp9') or not media.has_encoder('libopus'):
+            self.skipTest('VP9 and Opus are needed')
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', self.base, '-c:v', 'libvpx-vp9', '-b:v', '200k',
+                  '-c:a', 'libopus', webm)
+
+        def change(document):
+            document['editions'].append(chapters.new_edition([chapters.new_chapter(0, [name('Tagged', 'en-ZA')])], True))
+        document = self.saved(webm, change)
+        entry = self.tops(document)[0]['names'][0]
+        self.assertEqual(entry['language'], 'en')   # the region is kept only as a country; the script would go
+        self.assertEqual(entry.get('country'), 'za')
+
     def test_the_legacy_code_follows_own_code_then_parent_then_und(self):
         self.assertEqual(chapters.iso_639_2('yue'), 'chi')
         self.assertEqual(chapters.iso_639_2('yue', terminologic=True), 'zho')

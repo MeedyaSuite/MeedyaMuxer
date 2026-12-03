@@ -254,7 +254,7 @@ class CheckTests(unittest.TestCase):
         document['editions'][0]['chapters'][0]['names'] = [{'name': 'One', 'language': 'en-ZA'}]
         document['editions'][0]['chapters'][1]['names'] = [{'name': 'Two', 'language': 'en-ZA'}]
         phrases = self.detail(document, 'webm')
-        self.assertEqual(phrases, ['chapter language detail: the tag en-ZA is kept only as the code eng'])
+        self.assertEqual(phrases, ['chapter language detail: the tag en-ZA is kept only as the code eng and the country ZA'])
         self.assertEqual(chapters.losses_for(document, 'mkv'), ([], []))
         for output in ('mp3', 'flac', 'ogg'):
             phrases = self.detail(document, output)

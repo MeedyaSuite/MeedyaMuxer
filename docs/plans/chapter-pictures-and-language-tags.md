@@ -863,41 +863,22 @@ The general rules are those of run-plan section 1:
 
 ---
 
-## 8. Decisions to record (search the register first; numbers are the next free ones at the time of writing)
+## 8. Decisions recorded (numbers corrected 3 December 2026)
 
-- **The next free number:**
-  - D-115 is reserved by `docs/plans/ux-design-217-219.md` (settings move to the main window);
-  - the register's last row is D-121, so the new numbers start at **D-122**;
-  - another agent is committing on this branch, so check `docs/decisions/README.md` again just before recording and
-    take the next free numbers in this order.
-- **D-122. Chapter pictures:**
-  - where they are stored per format (section 2, point 2);
-  - MP4-family image track layout;
-  - MP3 APIC in ID3v2.3;
-  - not stored in MKV (Q-A1), WebM, FLAC and Ogg, and listed;
-  - pictures are kept and carried through remuxes;
-  - the `chapter-pictures` loss kind.
-  - Applied from measurements and D-113; Q-A1 recorded as the owner's answer.
-- **D-123. Chapter picture rules:**
-  - JPEG only, kept byte for byte when within limits;
-  - the size limits;
-  - frame grabs exact by frame number, square pixels, rotation, HDR handling;
-  - the automatic first-frame picture is a setting, off by default.
-- **D-124. MP3 chapter tags with pictures or long chapter names are written as ID3v2.3.** A version 2.4 tag is
-  converted only with its unconvertible frames listed and agreed. Source: the measured reader fault.
-- **D-125. Language tags:**
-  - full BCP 47 tags checked against the bundled IANA registry, in MKVToolNix's canonical form;
-  - the legacy-code rule (settles #256);
-  - per-format mapping and the `chapter-language-detail` loss kind;
-  - the MKV check ignores legacy elements when the BCP 47 element is present (RFC 9559).
-- **D-126 (owner answer to Q-B1):** `elng` on MP4 chapter tracks, written only when the tag says more than its
-  three-letter code. If the answer is (a), it supersedes D-121 point 4 and its "Rules out: writing an `elng` box" for
-  this case; it does not change the rest of D-121. If the answer is (b), it records that D-121 stands, with the new
-  measurement, and the loss items.
-- **Register upkeep:**
-  - each record gets a README row, and `MINIMUM_ROWS` in the decision check is raised;
-  - D-121's file is **not edited**; if it is superseded, that is visible through D-126;
-  - D-119's list of chapter losses gains pictures by reference, through D-122.
+The plan first used D-122 to D-126; D-122 was taken meanwhile (edits follow fast start), so the register's next free
+numbers were used, one file for each decision (`docs/decisions/README.md` is the index):
+
+- **D-123. Language tags** (LT0 to LT2): full BCP 47 tags checked against the bundled IANA registry in MKVToolNix's
+  canonical form, the legacy-code rule (settles #256), the MKV save check, the registry update tool.
+- **D-124. `elng` on MP4, M4A and MOV chapter tracks** (owner answer Q-B1 = a): only when a tag says more than its
+  three-letter code; replaces D-121 point 4 for that case (D-121 carries the "Superseded in part by" note).
+- **D-125. Chapter pictures: where they are stored** (owner answer Q-A1 = a: not in MKV), the image-track layout, the
+  loss kind `chapter-pictures`, pictures carried through remuxes.
+- **D-126. Chapter picture rules**: JPEG only, limits, exact frame grabs, HDR, the automatic first-frame picture as a
+  setting (off), and chapters without a picture in MP4-family files (from CP0).
+- **D-127. MP3 chapter tags with pictures or long chapter names are written as ID3v2.3.**
+- **Register upkeep:** each record has its README row, and `MINIMUM_ROWS` is raised. D-121's file only gained its
+  "Superseded in part by" note, as the owner allowed.
 
 ---
 
@@ -992,3 +973,45 @@ land (what is built, tested, not tested, and what waits on the owner).
 
 **`docs/plans/resume-guide.md`,** "How to start", item 3: add "and
 `docs/plans/chapter-pictures-and-language-tags.md` for chapter pictures and language tags".
+
+---
+
+## 11. Facts added by package CP0 (measured 3 December 2026, generated clips only)
+
+Tools: FFmpeg and FFprobe 9.0.2; the **official MKVToolNix 104.0** (DMG `MKVToolNix-104.0-1-arm64.dmg`, SHA-256
+`ce350923...3bd5`, read-only mount; the three programs and Qt Core match `third_party/mkvtoolnix/SHA256SUMS`, signer
+team H4MM26UAYB; copied to a scratch folder and the image detached; `/Applications/MKVToolNix.app`, which is 103.0, was
+not touched); Apple's reader through scratch Swift programs; a scratch picture-track writer (now
+`chapter_mp4.image_track`). Nothing was played, no app was launched.
+
+- **MKVToolNix 104.0 behaves as 103.0** for everything in 1.5: the table of canonical tags and legacy codes, the
+  refusals (`english`, `e`, `en-ZZZZZ`, legacy-only `yue`, `hbs`, `xxx`), `es-419` with no country, `hbs` stored as `sh`.
+  203 tags compared: 10 differences, all explained in D-123. New: **WebM** gets `ChapterCountry` (`za` for `en-ZA`),
+  though it drops `ChapLanguageIETF`; so WebM keeps the three-letter code and a two-letter country, and loses script
+  and variant (narrows the WebM line of D-124).
+- **MKV attachments (104.0):** four image attachments named `chapter-N.jpg` show in FFprobe as four `attached_pic`
+  streams; `ffmpeg -map 0 -c copy` to MP4 gives four cover pictures in one `covr` box. `mkvpropedit` adds an attachment
+  to a `.webm`, and `mkvmerge` then reports the container as Matroska. Same as 103.0, so Q-A1 (a) stands.
+- **Image track layout confirmed** for MP4, M4A (and `.m4b` by extension) and MOV with the writer of
+  `chapter_mp4.image_track` (`mp4v` + `esds` 0x6C in MP4 and M4A, `jpeg` in MOV, `vide` handler, not enabled): Apple's
+  reader returns each chapter's artwork as JPEG with the exact byte count. FFprobe still reads the main-language names
+  whether the image id comes **first or last** in `chap`, so it goes first (the main text track stays last, D-121).
+  Not measured: the M4B file brand (only the extension), `png ` entries (moot: pictures are JPEG only, D-126).
+- **Chapters without a picture, in an MP4-family file:** Apple's reader **repeats the previous picture** for a chapter
+  with none (chapter B shows chapter A's picture), shows the first picture on a chapter before it, and with one picture
+  only shows it on every chapter. So a mix is wrong in Apple's players: the check of 4.4 is an **error** with the
+  fixes "Use First Frame for the Others" (video) and "Remove All Pictures" (D-126).
+- **ID3v2.3 with chapter pictures** (generated MP3): FFprobe reads the chapters, Apple's reader returns every picture
+  with its exact bytes, for picture type 0 (Other) and 3 (Cover), for pictures of 1.6 KB and of **1.5 MB**. Version 2.4
+  with a picture: **neither reader finds any chapter** (confirmed); version 2.4 without pictures and short names works.
+  Type 0 is written (a type 3 picture could be taken for the file's cover).
+- **HEIC:** FFmpeg 9.0.2 decodes a HEIC grid whole (6016 x 6016 test file from the system's desktop pictures), but it
+  does no colour conversion (an iPhone's Display P3 would be taken as sRGB). `sips` reads HEIC and converts to sRGB, in
+  about 0.3 seconds. So `sips` is the reader of picture files, FFmpeg the fallback and the frame grabber.
+- **HDR:** this FFmpeg has no `zscale` and no `libplacebo`; only the plain `tonemap` filter, which expects linear
+  light, so PQ and HLG frames cannot be tone-mapped correctly. HDR grabs are refused with the reason; the worker looks
+  for `zscale` at run time, so a build that has it can map them (not tested here).
+- **Real picture sizes** (JPEG quality 90 through `sips`, three of the system's desktop pictures): 640 px: 52 to 146 KB;
+  1280 px: 153 to 422 KB; 1920 px: 314 to 808 KB; 3000 px: 0.8 to 1.8 MB. So the table of 4.6 is low for photographs:
+  100 chapters at 1280 px are about 15 to 42 MB. The warning at 50 MB added stands; a 3000 px picture can reach the
+  2 MB limit and is then saved at lower quality.

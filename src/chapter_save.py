@@ -109,7 +109,7 @@ def packet_digest(path, tools):
 # What a WebM file cannot hold (measured with mkvpropedit 103.0: it writes none of these, and leaves out an English
 # language element because English is the default): both sides are compared without them.
 WEBM_DROPPED = {'EditionUID', 'EditionFlagDefault', 'EditionFlagHidden', 'EditionFlagOrdered', 'ChapterFlagHidden',
-                'ChapterFlagEnabled', 'ChapLanguageIETF', 'EditionDisplay'}
+                'ChapterFlagEnabled', 'ChapLanguageIETF', 'EditionDisplay', 'ChapterCountry'}   # country: mkvpropedit adds it (measured with 104.0)
 
 
 def _canonical(element, webm=False):

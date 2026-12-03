@@ -743,8 +743,10 @@ def losses_for(document, output):
                 tag = entry.get('language') or 'und'
                 if says_more(tag) and case_tag(tag) not in shown:
                     shown.add(case_tag(tag))
+                    region = (language_tags.parts(tag)['region'] or {}).get('subtag', '') if valid_language(tag) else ''
+                    country = f' and the country {region}' if len(region) == 2 else ''   # mkvpropedit keeps ChapterCountry
                     phrases.append(f'chapter language detail: the tag {case_tag(tag)} is kept only as the code '
-                                   f'{iso_639_2(tag)}')
+                                   f'{iso_639_2(tag)}{country}')
     if output in MATROSKA_FAMILY:
         return phrases, notes
     editions = document['editions']
