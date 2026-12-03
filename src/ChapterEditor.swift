@@ -72,6 +72,9 @@ enum ChapterWorker {
             var environment = ProcessInfo.processInfo.environment
             let info = Bundle.main.infoDictionary ?? [:]
             environment["MEEDYA_APP_VERSION"] = "v" + (info["CFBundleShortVersionString"] as? String ?? "unknown")
+            // The setting "Make MP4 and MOV files web-optimised" governs a chapter save too (D-116, D-122); the worker
+            // treats a missing value as on, so it is always passed, exactly as the main worker launch does.
+            environment["MEEDYA_WEB_OPTIMISED"] = RemuxSettings.makesWebOptimised ? "1" : "0"
             worker.environment = environment
             worker.currentDirectoryURL = script.deletingLastPathComponent()
             // One stream for both: the worker prints its reply on standard output and one plain failure line on
