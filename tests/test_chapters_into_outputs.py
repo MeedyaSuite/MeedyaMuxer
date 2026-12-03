@@ -128,7 +128,8 @@ class SoundSaveTests(unittest.TestCase):
                        'output': 'mp3' if extension == 'mp3' else 'flac' if extension == 'flac' else 'ogg'}
                 result = chapter_files.check_job(job, fx.TOOLS)
                 kinds = [item['kind'] for item in result['losses']]
-                for kind in ('chapter-sets', 'chapter-nesting', 'chapter-hidden', 'chapter-languages', 'chapter-ids'):
+                for kind in ('chapter-sets', 'chapter-nesting', 'chapter-hidden', 'chapter-languages', 'chapter-ids',
+                             'chapter-language-detail'):
                     self.assertIn(kind, kinds)
                 self.saver.save(path, lambda d: d['editions'].extend(rich['editions']))
                 rows = self.tops(path)

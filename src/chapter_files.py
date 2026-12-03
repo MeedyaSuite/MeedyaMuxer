@@ -166,6 +166,12 @@ def mp4_chapter_tracks(file, movie):
                 raise ValueError('The file ends inside a chapter name.')
             rows.append((chapters.seconds_to_ns(Fraction(decode, scale)), _text_of(sample)))
         language = library_language(packed)
+        extended = _children(track[b'mdia']).get(b'elng')
+        if extended and len(extended) > 5 and extended[:4] == bytes(4):
+            # The full tag of a track (D-124) takes the place of the three-letter code, when it is a valid tag.
+            text = extended[4:].split(b'\0')[0].decode('ascii', 'replace')
+            if chapters.valid_language(text):
+                language = chapters.case_tag(text)
         result.append((number, language, rows))
     return result
 

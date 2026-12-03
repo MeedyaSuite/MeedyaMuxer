@@ -10,3 +10,5 @@
 **Supersedes:** nothing (the answer to the open language point that the chapter-editor scope record left for this measurement).
 
 **Issue:** [#227](https://github.com/MeedyaSuite/MacRemuxHelper/issues/227)
+
+**Superseded in part by:** D-124 (point 4 only, for tags that say more than their three-letter code: `elng` is then written)

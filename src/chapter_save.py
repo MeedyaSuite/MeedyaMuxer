@@ -255,8 +255,7 @@ def verify_quicktime(path, rows, languages, tools):
             raise ValueError('A chapter in the copy starts at a different time than was asked for. Nothing was changed.')
         found = {entry['language']: entry['name'] for entry in chapter['names']}
         for tag in languages:
-            code = chapters.tag_from_iso(chapters.iso_639_2(tag, terminologic=True))
-            if found.get(code, found.get(tag)) != names[tag]:
+            if found.get(chapters.case_tag(tag)) != names[tag]:
                 raise ValueError('A chapter name in the copy is not the name that was asked for. Nothing was '
                                  'changed.')
     probed = json.loads(run_tool([tools['ffprobe'], '-v', 'error', '-show_chapters', '-of', 'json', path]).stdout)

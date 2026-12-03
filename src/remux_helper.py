@@ -15744,7 +15744,28 @@ def chapter_tools():
     return tools
 
 
+def check_language_tag(tag):
+    """The answer to --check-language for one typed tag (D-123): valid or not, the stored form, the tag in words, the
+    old three-letter codes, and the plain reason when it is not valid."""
+    import language_tags
+    reason = language_tags.problem(tag)
+    if reason:
+        return {'valid': False, 'reason': reason}
+    parts = language_tags.parts(tag)
+    return {'valid': True, 'tag': parts['tag'], 'name': parts['name'], 'legacyCode': language_tags.legacy_code(tag),
+            'mp4Code': language_tags.legacy_code(tag, 'terminologic'),
+            'script': (parts['script'] or {}).get('subtag', ''), 'region': (parts['region'] or {}).get('subtag', ''),
+            'variants': [item['subtag'] for item in parts['variants']]}
+
+
 def run_chapter_command(mode, argument):
+    if mode == '--language-tags':   # no tools needed: the app asks once per run for the picker's lists
+        import language_tags
+        print('MEEDYA_CHAPTERS=' + json.dumps(language_tags.lists(), ensure_ascii=False), flush=True)
+        return
+    if mode == '--check-language':
+        print('MEEDYA_CHAPTERS=' + json.dumps(check_language_tag(argument), ensure_ascii=False), flush=True)
+        return
     tools = chapter_tools()
     if mode == '--save-chapters':
         job = json.loads(argument)
@@ -15768,7 +15789,7 @@ def run_chapter_command(mode, argument):
 
 
 CHAPTER_COMMANDS = ('--read-chapters', '--check-chapters', '--import-chapters', '--export-chapters',
-                    '--modify-chapters', '--save-chapters')
+                    '--modify-chapters', '--save-chapters', '--language-tags', '--check-language')
 
 
 # Replace a file with a copy that has the edited chapters (plan section 6.4). The person has agreed to the original

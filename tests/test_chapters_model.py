@@ -229,16 +229,53 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(any(p.startswith('chapter languages:') for p in phrases))
         self.assertEqual(chapters.losses_for(rich, 'mkv'), ([], []))
 
-    def test_regional_duplicates_are_left_out_in_mp4(self):
+    def test_regional_variants_are_kept_in_mp4_and_only_true_duplicates_are_left_out(self):
+        # D-124: the elng box tells en and en-US apart, so both are kept; the same tag in another case is a duplicate.
         document = self.doc(self.ch(0))
         document['origin'] = 'mp4'
         document['editions'][0]['chapters'][0]['names'] = [
             {'name': 'Colour', 'language': 'en'}, {'name': 'Color', 'language': 'en-US'}]
         phrases, _ = chapters.losses_for(document, 'mp4')
-        self.assertEqual(phrases, ['chapter languages: names in en-US left out'])
+        self.assertEqual(phrases, ['chapter language detail: Apple players show the en-US names under en, so the '
+                                   'names in en are not shown separately'])
         rows, languages = chapters.plain_list(document, 'mp4')
-        self.assertEqual(languages, ['en'])
-        self.assertEqual(rows[0][2], {'en': 'Colour'})
+        self.assertEqual(languages, ['en', 'en-US'])
+        self.assertEqual(rows[0][2], {'en': 'Colour', 'en-US': 'Color'})
+        # the same tag in another case is the same language: the document check refuses two of them in one chapter
+        document['editions'][0]['chapters'][0]['names'].append({'name': 'Again', 'language': 'en-us'})
+        codes = [problem['code'] for problem in chapters.check(document, output='mp4')]
+        self.assertIn('duplicate-language', codes)
+
+    def detail(self, document, output):
+        return [p for p in chapters.losses_for(document, output)[0] if p.startswith('chapter language detail:')]
+
+    def test_language_detail_loss_items_for_webm_and_sound_formats(self):
+        document = self.doc(self.ch(0), self.ch(5))
+        document['editions'][0]['chapters'][0]['names'] = [{'name': 'One', 'language': 'en-ZA'}]
+        document['editions'][0]['chapters'][1]['names'] = [{'name': 'Two', 'language': 'en-ZA'}]
+        phrases = self.detail(document, 'webm')
+        self.assertEqual(phrases, ['chapter language detail: the tag en-ZA is kept only as the code eng'])
+        self.assertEqual(chapters.losses_for(document, 'mkv'), ([], []))
+        for output in ('mp3', 'flac', 'ogg'):
+            phrases = self.detail(document, output)
+            self.assertEqual(phrases, ['chapter language detail: the language en-ZA of 2 chapter name(s) is not kept'],
+                             output)
+        phrases = self.detail(document, 'mp4')
+        self.assertEqual(phrases, [])
+        # und loses nothing anywhere; a plain en still loses its language in a format with no language field
+        for chapter in document['editions'][0]['chapters']:
+            chapter['names'][0]['language'] = 'und'
+        for output in ('webm', 'mp3', 'flac', 'ogg', 'mp4'):
+            self.assertEqual(self.detail(document, output), [], output)
+        document['editions'][0]['chapters'][0]['names'][0]['language'] = 'en'
+        self.assertEqual(self.detail(document, 'webm'), [])   # en is fully kept as eng
+        self.assertEqual(len(self.detail(document, 'flac')), 1)
+
+    def test_says_more_than_its_code(self):
+        for tag in ('en-ZA', 'zh-Hant-TW', 'yue', 'sh', 'hbs', 'es-419', 'x-private', 'en-Latn'):
+            self.assertTrue(chapters.says_more(tag), tag)
+        for tag in ('en', 'fr', 'und', 'fil', 'haw', 'he', 'zh', 'sr'):
+            self.assertFalse(chapters.says_more(tag), tag)
 
     def test_modifications(self):
         document = chapters.from_matroska_xml(fx.RICH)

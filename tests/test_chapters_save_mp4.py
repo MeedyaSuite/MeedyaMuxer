@@ -329,18 +329,96 @@ class SaveQuickTimeTests(unittest.TestCase):
                 titles = [title for _, title in next(iter(found.values()))]
                 self.assertEqual(titles, ['Intro', 'Main', 'Added at three'])
 
-    def test_regional_names_with_the_same_language_code_are_listed_as_left_out(self):
+    def elng_of(self, path):
+        """{track number: (mdhd letters, elng tag or None)} of every chapter text track."""
+        movie = mp4_edits.read_movie(path)
+        text, _, _ = chapter_mp4.chapter_plan(movie)
+        result = {}
+        for kind, payload in movie:
+            if kind != b'trak':
+                continue
+            boxes = chapter_files._children(payload)
+            number = mp4_edits._track_number(boxes)
+            if number not in text:
+                continue
+            media_boxes = chapter_files._children(boxes[b'mdia'])
+            packed = struct.unpack('>H', chapter_files._mdhd(boxes)[2])[0]
+            letters = ''.join(chr(((packed >> shift) & 31) + 0x60) for shift in (10, 5, 0))
+            extended = media_boxes.get(b'elng')
+            result[number] = (letters, extended[4:].rstrip(b'\0').decode() if extended else None)
+        return result
+
+    def test_regional_names_are_kept_with_an_elng_box_and_a_plain_tag_gets_none(self):
+        # Q-B1 (a), D-124: elng only when the tag says more than its three-letter code.
         path = self.flat('regional.mp4')
 
         def change(document):
-            document['editions'][0]['chapters'][0]['names'] = [name('Colour', 'en'), name('Color', 'en-US')]
+            document['editions'][0]['chapters'][0]['names'] = [name('Colour', 'en-GB'), name('Color', 'en-ZA'),
+                                                                name('Couleur', 'fr')]
+            document['editions'][0]['chapters'][1]['names'] = [name('Main', 'en-GB')]
         self.save(path, change)
-        self.assertEqual(self.rows(path)[0]['names'], [name('Colour', 'en')])
+        self.assertEqual(sorted(self.elng_of(path).values()), [('eng', 'en-GB'), ('eng', 'en-ZA'), ('fra', None)])
+        names = self.rows(path)[0]['names']
+        self.assertEqual({n['language']: n['name'] for n in names}, {'en-GB': 'Colour', 'en-ZA': 'Color', 'fr': 'Couleur'})
+        document = chapters.from_matroska_xml(fx.RICH)
+        document['editions'][0]['chapters'][0]['names'] = [name('Colour', 'en-GB'), name('Color', 'en-ZA')]
+        result = chapter_files.check_job({'source': str(path), 'document': document, 'output': 'mp4'}, fx.TOOLS)
+        self.assertEqual([i for i in result['losses'] if i['kind'] in ('chapter-languages', 'chapter-language-detail')], [])
+        probed = json.loads(subprocess.run([fx.TOOLS['ffprobe'], '-v', 'error', '-show_chapters', '-of', 'json', str(path)],
+                                           capture_output=True, text=True).stdout)
+        self.assertEqual(probed['chapters'][0]['tags']['title'], 'Colour')   # FFmpeg reads the main language
+
+    def test_zh_hant_tw_yue_and_sh_get_the_most_compatible_code_and_the_full_tag(self):
+        path = self.flat('scripts.mp4')
+
+        def change(document):
+            first = document['editions'][0]['chapters']
+            first[0]['names'] = [name('One', 'en'), name('Eins', 'zh-Hant-TW'), name('Yi', 'yue'), name('Jedan', 'sh')]
+        self.save(path, change)
+        found = sorted(self.elng_of(path).values(), key=str)
+        self.assertEqual(found, [('eng', None), ('und', 'sh'), ('zho', 'yue'), ('zho', 'zh-Hant-TW')])
+        read = {n['language']: n['name'] for n in self.rows(path)[0]['names']}
+        self.assertEqual(read, {'en': 'One', 'zh-Hant-TW': 'Eins', 'yue': 'Yi', 'sh': 'Jedan'})
+
+    @unittest.skipUnless(chapter_apple.available(), 'swiftc is needed for Apple\'s reader')
+    def test_apple_lists_each_regional_track_as_measured(self):
+        # Plan section 1.7: with elng, en-GB and en-ZA both reach Apple's reader, each with its own names.
+        path = self.flat('apple-regional.mp4')
+
+        def change(document):
+            document['editions'][0]['chapters'][0]['names'] = [name('Colour', 'en-GB'), name('Color', 'en-ZA')]
+            document['editions'][0]['chapters'][1]['names'] = [name('Main GB', 'en-GB'), name('Main ZA', 'en-ZA')]
+        self.save(path, change)
+        found = chapter_apple.chapters(path)
+        self.assertEqual([t for _, t in found['en-GB']], ['Colour', 'Main GB'])
+        self.assertEqual([t for _, t in found['en-ZA']], ['Color', 'Main ZA'])
+        self.assertIn('en', found)   # the one extra, bare-language entry the owner accepted (Q-B1)
+
+    @unittest.skipUnless(chapter_apple.available(), 'swiftc is needed for Apple\'s reader')
+    def test_apple_with_a_plain_tag_beside_a_regional_one(self):
+        path = self.flat('apple-mixed.mp4')
+
+        def change(document):
+            document['editions'][0]['chapters'][0]['names'] = [name('Colour', 'en'), name('Color', 'en-US')]
+            document['editions'][0]['chapters'][1]['names'] = [name('Main', 'en'), name('Main US', 'en-US')]
+        self.save(path, change)
+        found = chapter_apple.chapters(path)
+        self.assertEqual([t for _, t in found['en-US']], ['Color', 'Main US'])
+        # Measured 3 December 2026: Apple lists the bare language as an alias of the regional track, so the plain
+        # track's own names are not reachable; the check lists that as a language-detail item.
+        self.assertEqual([t for _, t in found['en']], ['Color', 'Main US'])
         document = chapters.from_matroska_xml(fx.RICH)
         document['editions'][0]['chapters'][0]['names'] = [name('Colour', 'en'), name('Color', 'en-US')]
         result = chapter_files.check_job({'source': str(path), 'document': document, 'output': 'mp4'}, fx.TOOLS)
-        left = [item['id'] for item in result['losses'] if item['kind'] == 'chapter-languages']
-        self.assertEqual(left, ['chapter languages: names in en-US left out'])
+        detail = [i['id'] for i in result['losses'] if i['kind'] == 'chapter-language-detail']
+        self.assertEqual(detail, ['chapter language detail: Apple players show the en-US names under en, so the '
+                                  'names in en are not shown separately'])
+
+    def test_a_file_with_elng_written_elsewhere_is_read_with_its_full_tag(self):
+        path = self.flat('elsewhere.mp4')
+        self.save(path, lambda d: d['editions'][0]['chapters'][0]['names'].__setitem__(0, name('Intro', 'en-ZA')))
+        document, _ = chapter_files.read_document(path, fx.TOOLS)
+        self.assertEqual(document['editions'][0]['chapters'][0]['names'][0]['language'], 'en-ZA')
 
     # D-120: first set, top level only --------------------------------------------------------------------
     def test_a_file_with_two_sets_and_nested_chapters_keeps_only_the_first_sets_top_level(self):

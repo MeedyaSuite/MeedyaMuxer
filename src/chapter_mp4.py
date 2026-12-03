@@ -66,6 +66,15 @@ def packed_language(tag):
     return ((ord(letters[0]) - 0x60) << 10) | ((ord(letters[1]) - 0x60) << 5) | (ord(letters[2]) - 0x60)
 
 
+def elng_box(tag):
+    """The QuickTime extended-language box with the full BCP 47 tag, only when the tag says more than the
+    three-letter code in `mdhd` (a region, script or variant, or a language such as yue with no code of its own).
+    Apple's reader then lists the track under the full tag and the bare language; FFmpeg ignores the box (D-124)."""
+    if not chapters.says_more(tag):
+        return b''
+    return library.box(b'elng', bytes(4) + chapters.case_tag(tag).encode('ascii') + b'\0')
+
+
 def ticks(nanoseconds):
     return round(nanoseconds * TICKS / chapters.NS)
 
@@ -98,7 +107,7 @@ def chapter_track(number, tag, texts, starts, total, movie_duration, chunk_offse
         full(b'stsz', 0, struct.pack('>II', 0, len(samples)) + b''.join(struct.pack('>I', len(s)) for s in samples)),
         full(b'co64' if wide else b'stco', 0, struct.pack('>I' + ('Q' if wide else 'I'), 1, chunk_offset)))))
     minf = library.box(b'minf', GMHD + DINF + stbl)
-    return library.box(b'trak', tkhd + library.box(b'mdia', mdhd + HDLR + minf)), b''.join(samples)
+    return library.box(b'trak', tkhd + library.box(b'mdia', mdhd + elng_box(tag) + HDLR + minf)), b''.join(samples)
 
 
 def chpl_box(rows):

@@ -89,6 +89,13 @@ def iso_639_2(tag, terminologic=False):
     return language_tags.legacy_code(tag, 'terminologic' if terminologic else 'bibliographic')
 
 
+def says_more(tag):
+    """True when a tag says more than its three-letter code can: a region, script or variant, or a language with no
+    ISO 639-2 code of its own (yue, sh). MP4 and MOV then get an `elng` box with the full tag (D-124)."""
+    canonical = case_tag(tag)
+    return canonical != 'und' and tag_from_iso(iso_639_2(canonical, True)) != canonical
+
+
 def tag_from_iso(code):
     """The tag for a three-letter code read from a file ('eng' gives 'en'), or 'und'."""
     return language_tags.tag_from_code(code)
@@ -163,7 +170,7 @@ def _names(parent, string_tag, wrapper, default_code='und'):
     for display in parent.findall(wrapper):
         language = (_text(display, 'ChapLanguageIETF') or _text(display, 'EditionLanguageIETF')
                     or tag_from_iso(_text(display, 'ChapterLanguage', default_code)))
-        entry = {'name': _text(display, string_tag), 'language': language}
+        entry = {'name': _text(display, string_tag), 'language': case_tag(language)}
         if display.find('ChapterCountry') is not None:
             entry['country'] = _text(display, 'ChapterCountry')
         names.append(entry)
@@ -728,6 +735,16 @@ def losses_for(document, output):
                                'left out; only the original chapter keeps them')
             if key:
                 seen.add(key)
+    if output == 'webm':
+        # mkvpropedit writes only the three-letter ChapterLanguage into WebM (#243), so the rest of the tag is lost.
+        shown = set()
+        for _, _, chapter, _ in every_chapter(document):
+            for entry in chapter.get('names', []):
+                tag = entry.get('language') or 'und'
+                if says_more(tag) and case_tag(tag) not in shown:
+                    shown.add(case_tag(tag))
+                    phrases.append(f'chapter language detail: the tag {case_tag(tag)} is kept only as the code '
+                                   f'{iso_639_2(tag)}')
     if output in MATROSKA_FAMILY:
         return phrases, notes
     editions = document['editions']
@@ -752,9 +769,27 @@ def losses_for(document, output):
             languages.setdefault(entry.get('language') or 'und', 0)
             languages[entry.get('language') or 'und'] += 1
     held = plain_languages(kept, output)
+    held_full = {case_tag(tag) for tag in held}
     for tag in sorted(languages):
-        if tag not in held:
+        if case_tag(tag) not in held_full:
             phrases.append(f'chapter languages: names in {tag} left out')
+    if output in MP4_FAMILY:
+        # Measured with Apple's reader (D-124): beside a regional track (en-US) the bare language's track (en) is in
+        # the file, but Apple lists "en" as an alias of the regional track and shows that track's names under it.
+        for tag in held:
+            if not says_more(tag) and case_tag(tag) != 'und':
+                regional = [other for other in held if says_more(other) and primary(other) == primary(tag)
+                            and iso_639_2(other, True) == iso_639_2(tag, True)]
+                if regional:
+                    phrases.append(f'chapter language detail: Apple players show the {case_tag(regional[0])} names '
+                                   f'under {case_tag(tag)}, so the names in {case_tag(tag)} are not shown separately')
+    if output not in MP4_FAMILY:
+        # MP3, FLAC and Ogg chapter names carry no language at all: what is kept has none (only 'und' loses nothing).
+        main = case_tag(held[0])
+        count = sum(1 for chapter in kept for entry in chapter.get('names', [])
+                    if case_tag(entry.get('language') or 'und') == main)
+        if main != 'und' and count:
+            phrases.append(f'chapter language detail: the language {main} of {count} chapter name(s) is not kept')
     if kept:
         if output in MP4_FAMILY and kept[0]['start'] > 0:
             notes.append(f'The first chapter started at {format_time(kept[0]["start"])}; it starts at 0 in '
@@ -789,9 +824,10 @@ def names_in(chapter, tag, fallback_tag):
 
 def plain_languages(chapters, output):
     """The languages a format that holds several chapter tracks keeps: the main language first, then each other
-    language that has a distinct three-letter code. For a one-language format, just the main one."""
+    language that differs in its full tag (the `elng` box tells two regions of one language apart, D-124). For a
+    one-language format, just the main one."""
     main = main_language(chapters)
-    result, codes = [main], {iso_639_2(main, True)}
+    result, kept = [main], {case_tag(main)}
     if output not in MP4_FAMILY:
         return result
     seen = []
@@ -801,10 +837,10 @@ def plain_languages(chapters, output):
             if tag not in seen:
                 seen.append(tag)
     for tag in seen:
-        code = iso_639_2(tag, True)
-        if tag != main and code != 'und' and code not in codes:
+        full = case_tag(tag)
+        if full not in kept and valid_language(tag):
             result.append(tag)
-            codes.add(code)
+            kept.add(full)
     return result
 
 

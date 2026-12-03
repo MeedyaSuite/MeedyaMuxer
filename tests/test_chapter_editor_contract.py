@@ -54,8 +54,39 @@ class AppBuild(unittest.TestCase):
 
     def test_the_worker_files_the_chapter_commands_need_are_copied_into_the_app(self):
         for name in ('chapters.py', 'chapter_files.py', 'chapter_save.py', 'chapter_sound.py', 'chapter_mp4.py',
-                     'language-names.txt'):
+                     'language-names.txt', 'language_tags.py', 'language-subtag-registry.txt', 'iso-639-2.txt'):
             self.assertIn(name, BUILD)
+
+
+class LanguageCommands(unittest.TestCase):
+    """`--language-tags` and `--check-language` (D-123): the app holds no language rules of its own."""
+
+    def run_worker(self, *arguments):
+        done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), *arguments],
+                              capture_output=True, text=True, timeout=120)
+        line = next(line for line in done.stdout.splitlines() if line.startswith('MEEDYA_CHAPTERS='))
+        return json.loads(line.removeprefix('MEEDYA_CHAPTERS='))
+
+    def test_the_lists_for_the_picker(self):
+        reply = self.run_worker('--language-tags', '-')
+        self.assertRegex(reply['fileDate'], r'^\d{4}-\d{2}-\d{2}$')
+        for key in ('languages', 'scripts', 'regions', 'variants'):
+            self.assertTrue(reply[key], key)
+        english = next(item for item in reply['languages'] if item['subtag'] == 'en')
+        self.assertEqual(english['name'], 'English')
+        self.assertIn('ZA', english['regions'])
+        self.assertEqual(set(reply['scripts'][0]), {'subtag', 'name'})
+        self.assertEqual(set(reply['variants'][0]), {'subtag', 'name', 'prefixes'})
+
+    def test_one_tag_checked(self):
+        good = self.run_worker('--check-language', 'zh-hant-tw')
+        self.assertEqual(good, {'valid': True, 'tag': 'zh-Hant-TW', 'name': good['name'], 'legacyCode': 'chi',
+                                'mp4Code': 'zho', 'script': 'Hant', 'region': 'TW', 'variants': []})
+        self.assertIn('Taiwan', good['name'])
+        bad = self.run_worker('--check-language', 'en-WW')
+        self.assertEqual(bad['valid'], False)
+        self.assertIn('"WW" is not a registered region', bad['reason'])
+        self.assertFalse(self.run_worker('--check-language', '')['valid'])
 
 
 @unittest.skipUnless(SWIFTC and media.FFMPEG and fx.HAVE_MKV, 'swiftc, FFmpeg and MKVToolNix are needed')
