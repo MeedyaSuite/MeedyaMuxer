@@ -62,8 +62,20 @@ def _language_table():
         keys = [key for key in keys if re.fullmatch(r'[a-z]{2,8}(?:-[a-z0-9]{1,8})*', key)]
         tags.update(keys)
         if keys and len(keys[0]) == 2 and all(len(key) == 3 for key in keys[1:]):
-            pairs[keys[0]] = tuple(keys[1:])
+            # A line with no three-letter code of its own gets the ISO 639-2 code from the table below.
+            codes = tuple(keys[1:]) or ((TWO_TO_THREE[keys[0]],) if keys[0] in TWO_TO_THREE else ())
+            if codes:
+                pairs[keys[0]] = codes
     return tags, pairs
+
+
+# Two-letter languages whose line in language-names.txt carries no three-letter code (ISO 639-2, the bibliographic
+# form where there are two, as Matroska writes it). 'ji' is the old code for Yiddish.
+TWO_TO_THREE = {'he': 'heb', 'id': 'ind', 'la': 'lat', 'ji': 'yid', 'aa': 'aar', 'ab': 'abk', 'ae': 'ave',
+                'an': 'arg', 'av': 'ava', 'ay': 'aym', 'bh': 'bih', 'bi': 'bis', 'ch': 'cha', 'cu': 'chu',
+                'fj': 'fij', 'ho': 'hmo', 'hz': 'her', 'ik': 'ipk', 'kg': 'kon', 'kj': 'kua', 'kr': 'kau',
+                'kv': 'kom', 'li': 'lim', 'mh': 'mah', 'na': 'nau', 'ng': 'ndo', 'nr': 'nbl', 'oj': 'oji',
+                'pi': 'pli', 'tw': 'twi', 'ty': 'tah', 'vo': 'vol'}
 
 
 # ISO 639-2 gives 20 languages two three-letter codes; Matroska writes the first (bibliographic) one.
@@ -87,10 +99,11 @@ def iso_639_2(tag, terminologic=False):
     if language == 'und':
         return 'und'
     pairs = _language_table()[1]
-    if len(language) == 2 and language in pairs:
+    if len(language) == 2 and pairs.get(language):
         code = pairs[language][0]
-    elif len(language) == 3 and any(language in codes for codes in pairs.values()):
-        code = language
+    elif len(language) == 3 and language.isalpha() and (any(language in codes for codes in pairs.values())
+                                                         or language in _language_table()[0]):
+        code = language   # a language that has only a three-letter tag (haw, fil, gsw, yue) keeps it
     else:
         return 'und'
     if terminologic:
@@ -482,7 +495,8 @@ def resolve_times(document, frames=None):
                     if frames is None:
                         raise ValueError('This file has no pictures, so a time cannot be given as a picture number.')
                     chapter[key] = frames(value['frame'])
-                elif 'ms' in value and isinstance(value['ms'], (int, float)) and not isinstance(value['ms'], bool):
+                elif ('ms' in value and isinstance(value['ms'], (int, float)) and not isinstance(value['ms'], bool)
+                      and abs(value['ms']) < 1e12 and value['ms'] == value['ms']):   # not NaN, Infinity or absurd
                     chapter[key] = round(Fraction(value['ms']) * 1_000_000)
                 else:
                     raise ValueError('A chapter time must be nanoseconds, {"frame": N} or {"ms": T}.')

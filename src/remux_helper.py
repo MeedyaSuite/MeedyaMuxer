@@ -15829,8 +15829,11 @@ def dispatch():
     elif len(sys.argv) == 3 and sys.argv[1] in CHAPTER_COMMANDS:
         try:
             run_chapter_command(sys.argv[1], sys.argv[2])
-        except (ValueError, RuntimeError, OSError, KeyError, TypeError, json.JSONDecodeError) as error:
-            print(f'Chapters: {error}' if str(error) else 'Chapters: the request could not be read.',
+        except (ValueError, RuntimeError, OSError, LookupError, TypeError, ArithmeticError, AttributeError,
+                UnicodeError) as error:
+            # One plain line: a line break in the text (a chapter name can hold one) must not forge a reply line.
+            text = ' '.join(''.join(c if c.isprintable() else ' ' for c in str(error)).split())
+            print(f'Chapters: {text[:2000]}' if text else 'Chapters: the request could not be read.',
                   file=sys.stderr, flush=True)
             raise SystemExit(1)
     elif len(sys.argv) == 3 and sys.argv[1] == '--join':
