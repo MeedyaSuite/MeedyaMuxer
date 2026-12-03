@@ -19,10 +19,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 
 import chapter_files
 import chapter_mp4
+import chapter_sound
 import chapters
 import mp4_edits
 import library_metadata as library
@@ -303,12 +305,28 @@ def stage_sound(source, folder, document, kind, tools, say=None, free_bytes=None
     for note in chapters.losses_for(document, kind)[1]:
         say(note)
     target = Path(folder) / Path(source).name
-    say('Rewriting the file with its new chapters (the sound is copied, not changed)…')
-    command = sound_command(source, target, rows, kind, tools, folder)
-    result = subprocess.run(command, capture_output=True)
-    if result.returncode:
-        target.unlink(missing_ok=True)
-        raise ValueError('FFmpeg could not write the file: ' + result.stderr.decode(errors='replace').strip()[-300:])
+    say('Rewriting the file with its new chapters (the sound and every other tag are copied, not changed)…')
+    if kind in ('mp3', 'flac'):
+        # Only the chapter frames or comments are rewritten; FFmpeg would drop frames and blocks it cannot carry.
+        before = chapter_sound.mp3_inventory(source) if kind == 'mp3' else chapter_sound.flac_inventory(source)
+        try:
+            if kind == 'mp3':
+                end_of_file = chapter_files.probe_summary(source, tools)['duration'] or 0
+                filled = [(start, end if end is not None else max(end_of_file, start + 1_000_000), text)
+                          for start, end, text in rows]
+                chapter_sound.write_mp3(source, target, filled, say)
+            else:
+                chapter_sound.write_flac(source, target, rows)
+        except (ValueError, OSError, struct.error):
+            Path(target).unlink(missing_ok=True)
+            raise
+    else:
+        before = None
+        command = sound_command(source, target, rows, kind, tools, folder)
+        result = subprocess.run(command, capture_output=True)
+        if result.returncode:
+            target.unlink(missing_ok=True)
+            raise ValueError('FFmpeg could not write the file: ' + result.stderr.decode(errors='replace').strip()[-300:])
     say('Checking the copy…')
     read = chapter_files.read_document(target, tools)[0]
     got = [(c['start'], c['names'][0]['name'] if c['names'] else '') for c in
@@ -320,6 +338,17 @@ def stage_sound(source, folder, document, kind, tools, say=None, free_bytes=None
         ends = [round((c.get('end') or 0) / 1e6) for c in read['editions'][0]['chapters']]
         if any(abs(a - round(row[1] / 1e6)) > 1 for a, row in zip(ends, rows) if row[1] is not None):
             raise ValueError('A chapter in the copy ends at a different time than was asked for. Nothing was changed.')
+    after = chapter_sound.mp3_inventory(target) if kind == 'mp3' else chapter_sound.flac_inventory(target) \
+        if kind == 'flac' else None
+    if before is not None and after != before:
+        target.unlink(missing_ok=True)
+        raise ValueError('A tag block or some sound of the copy differs from the original. Nothing was changed.')
+    if kind == 'ogg':
+        keep = lambda path: [line for line in chapter_files.vorbis_comments(path)
+                             if not re.fullmatch(r'(?i)CHAPTER\d+(NAME)?=.*', line, re.S)]
+        if sorted(keep(target)) != sorted(keep(source)):
+            target.unlink(missing_ok=True)
+            raise ValueError('A tag of the copy differs from the original (a comment was lost). Nothing was changed.')
     if sound_description(target, tools) != sound_description(source, tools):
         raise ValueError('The tags or tracks of the copy differ from the original. Nothing was changed.')
     say('Checking every packet of the copy against the original…')

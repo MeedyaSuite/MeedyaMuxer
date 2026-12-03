@@ -136,7 +136,7 @@ class SoundSaveTests(unittest.TestCase):
                 self.assertEqual(len(self.saver.read(path)[0]['editions']), 1)
 
     def test_an_ffmpeg_failure_or_a_wrong_result_changes_nothing(self):
-        path = self.sound('flac')
+        path = self.sound('opus')   # Ogg still goes through FFmpeg; MP3 and FLAC are written by chapter_sound
         before = saving.sha(path)
         real = chapter_save.sound_command
 
