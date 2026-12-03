@@ -8,6 +8,7 @@ re-encoded. M4A and OGG keep every track they can hold and name the rest. MP3 ho
 track, so it is offered only when the file has a single MP3 track.
 """
 from fractions import Fraction
+from pathlib import Path
 
 # Output extension: (muxer, audio formats it can take, most tracks it can hold).
 AUDIO_OUTPUTS = {
@@ -76,9 +77,8 @@ def plan(movie, extension, source_type=None):
         left_out.insert(0, 'the picture')
     if any(stream['codec_type'] == 'subtitle' for stream in movie['streams']):
         left_out.append('subtitles')
-    if covers and extension in {'.ogg', '.flac'}:
-        left_out.append('cover art')
-    elif len(covers) > 1:
+    # FLAC keeps the cover as a picture block and OGG as a METADATA_BLOCK_PICTURE comment (D-131); one cover each.
+    if len(covers) > 1:
         left_out.append('all but the first cover picture')
     # The chapter list is kept in a text track of the movie, so that track is not left out.
     chapters = movie.get('chapters') and extension == '.m4a'
@@ -106,21 +106,54 @@ def lost_tags(before, after, extension, source_type=None):
     return sorted(key for key, value in old.items() if new.get(key) != value)
 
 
-def command(ffmpeg, source, partial, movie, extension):
+def flac_picture_block(data, width, height, mime):
+    """The FLAC picture block (RFC 9639 section 8.8) for a front cover: what an OGG file carries, base64 coded, in its
+    METADATA_BLOCK_PICTURE comment."""
+    import struct
+    mime = mime.encode('ascii')
+    return (struct.pack('>I', 3) + struct.pack('>I', len(mime)) + mime + struct.pack('>I', 0)
+            + struct.pack('>IIII', width, height, 24, 0) + struct.pack('>I', len(data)) + data)
+
+
+def comment_file(path, data, width, height, mime):
+    """Write the metadata file that gives an OGG file its cover picture (a METADATA_BLOCK_PICTURE comment): the FFmpeg
+    metadata text format, one line."""
+    import base64
+    block = flac_picture_block(data, width, height, mime)
+    Path(path).write_text(';FFMETADATA1\nMETADATA_BLOCK_PICTURE=' + base64.b64encode(block).decode('ascii') + '\n')
+
+
+def command(ffmpeg, source, partial, movie, extension, cover=None):
+    """`cover`: None, or {'data', 'width', 'height', 'mime', 'path' (FLAC: a file that holds `data`), 'comment' (OGG: the
+    metadata file of `comment_file`)}: the one cover picture to write when it is not simply copied from the source's picture
+    track (a converted cover; OGG's comment always)."""
     muxer, _, _ = AUDIO_OUTPUTS[extension]
     kept, _ = plan(movie, extension)
     # FFmpeg's M4A writer refuses Dolby Digital Plus, which its MP4 writer accepts.
     if extension == '.m4a' and any(track.get('codec_name') == 'eac3' for track in kept):
         muxer = 'mp4'
-    covers = [] if extension in {'.ogg', '.flac'} else cover_pictures(movie)[:1]
+    covers = [] if extension == '.ogg' else cover_pictures(movie)[:1]
     arguments = [ffmpeg, '-v', 'error', '-xerror', '-nostdin', '-i', str(source)]
+    from_file = bool(cover and extension == '.flac' and cover.get('path'))
+    if from_file:
+        arguments.extend(('-i', str(cover['path'])))
+        covers = []
+    # OGG carries the cover in a comment too long for a command line (a megabyte), so it goes in through a metadata file.
+    comment = bool(cover and extension == '.ogg' and cover.get('comment'))
+    if comment:
+        arguments.extend(('-f', 'ffmetadata', '-i', str(cover['comment'])))
     for stream in kept + covers:
         arguments.extend(('-map', f'0:{stream["index"]}'))
+    if from_file:
+        arguments.extend(('-map', '1:v:0'))
+        covers = [cover]
     arguments.extend(('-c', 'copy', '-map_metadata', '0', '-map_chapters', '0'))
     if covers:
         arguments.extend(('-disposition:v:0', 'attached_pic'))
     if extension == '.mp3':
         arguments.extend(('-id3v2_version', '3'))
+    if comment:
+        arguments.extend(('-map_metadata:s:a:0', '1:g'))
     if extension == '.ogg':
         for position in range(len(kept)):
             for key, value in global_tags(movie, kept).items():

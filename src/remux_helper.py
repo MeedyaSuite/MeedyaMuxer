@@ -376,6 +376,151 @@ def restore_cover_details(path, media):
 PICTURE_TYPES = {'mjpeg': ('image/jpeg', '.jpg'), 'png': ('image/png', '.png'), 'gif': ('image/gif', '.gif'),
                  'bmp': ('image/bmp', '.bmp'), 'webp': ('image/webp', '.webp'), 'tiff': ('image/tiff', '.tif')}
 QUICKTIME_PICTURES = {'mjpeg', 'png', 'bmp'}
+# Pictures MKV holds as plain attachments that FFmpeg does not report as cover pictures (measured: WebP). To MP4 and MOV they are
+# carried as covers after conversion to JPEG (D-131).
+CONVERTIBLE_COVER_MIMES = {'image/webp', 'image/tiff', 'image/avif', 'image/heic', 'image/jxl'}
+COVER_ADVICE = 'Agree to the cover picture being converted, or choose MKV, which keeps it as it is.'
+
+
+def converts_cover(stream, extension):
+    """True when `stream` is a cover picture (or an image attachment taken as one) that an MP4 or MOV cannot hold as it is, and
+    so is converted to JPEG at most 5000 pixels (D-131). MKV keeps carried covers as they are."""
+    if extension not in QUICKTIME_EXTENSIONS:
+        return False
+    if stream.get('disposition', {}).get('attached_pic'):
+        return stream.get('codec_name') not in QUICKTIME_PICTURES
+    return (stream.get('codec_type') == 'attachment'
+            and str(stream.get('tags', {}).get('mimetype', '')).lower() in CONVERTIBLE_COVER_MIMES)
+
+
+def cover_bytes(source, stream):
+    """The bytes of a carried cover: a picture track is copied out, an attachment is dumped."""
+    if stream.get('codec_type') != 'attachment':
+        return picture_bytes(source, stream['index'])
+    with tempfile.TemporaryDirectory(prefix='.cover-') as scratch:
+        target = Path(scratch) / 'attachment'
+        subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-y', f'-dump_attachment:{stream["index"]}', str(target),
+                        '-i', str(source)), capture_output=True)   # FFmpeg exits 1 here: it has no output file
+        try:
+            return target.read_bytes()
+        except OSError:
+            raise RuntimeError(f'The picture on track {stream["index"] + 1} could not be read.') from None
+
+
+def cover_conversion_name(stream):
+    kind = stream.get('codec_name') if stream.get('codec_name') not in (None, 'unknown') else \
+        str(stream.get('tags', {}).get('mimetype', 'image/picture')).split('/')[-1]
+    return {'mjpeg': 'JPEG', 'webp': 'WebP', 'gif': 'GIF', 'tiff': 'TIFF', 'png': 'PNG', 'bmp': 'BMP'}.get(kind, kind.upper())
+
+
+def cover_conversion_phrase(stream, container, before, after):
+    """One loss phrase for a converted cover. Its detail in brackets (the sizes) is left out of its approval name, so the
+    phrase the person approved before the job and the one made at the job are the same item."""
+    return (f'cover picture converted: the cover picture on track {stream["index"] + 1} is converted from '
+            f'{cover_conversion_name(stream)} to JPEG, because {container} files hold JPEG, PNG and BMP cover pictures '
+            f'({before[0]} x {before[1]} to {after[0]} x {after[1]})')
+
+
+def predicted_cover_conversions(path, errors):
+    """{container: [phrase]} for the cover pictures an offered MP4 or MOV would have to convert, from the headers only."""
+    import image_rules
+    try:
+        movie = probe(path)
+    except (RuntimeError, ValueError, OSError):
+        return {}
+    result = {}
+    for container, blockers in errors.items():
+        extension = f'.{container.lower()}'
+        if extension in ('.flac', '.ogg') and not (blockers and 'omit' in blockers):
+            covers = audio_export.cover_pictures(movie)[:1]
+            if covers:
+                try:
+                    data = picture_bytes(path, covers[0]['index'])
+                    limit = image_rules.BYTE_LIMIT['ogg-cover'] if extension == '.ogg' else image_rules.BYTE_LIMIT['cover']
+                    if covers[0].get('codec_name') not in ('mjpeg', 'png') or len(data) > limit:
+                        _, before, after = image_rules.predict_carried_cover(data)
+                        why = (f'{container} files hold JPEG and PNG cover pictures'
+                               if covers[0].get('codec_name') not in ('mjpeg', 'png')
+                               else f'a {container} file holds a cover picture of at most {limit // 1_000_000} MB')
+                        result[container] = [f'cover picture converted: the cover picture on track '
+                                             f'{covers[0]["index"] + 1} is converted from {cover_conversion_name(covers[0])} '
+                                             f'to JPEG, because {why} ({before[0]} x {before[1]} to {after[0]} x {after[1]})']
+                except (image_rules.PictureRefused, RuntimeError, OSError):
+                    LOG.warning('A cover picture could not be read for the prediction.', exc_info=True)
+            continue
+        if extension not in QUICKTIME_EXTENSIONS or (blockers and 'omit' in blockers):
+            continue
+        phrases = []
+        for stream in movie['streams']:
+            if not converts_cover(stream, extension):
+                continue
+            try:
+                _, before, after = image_rules.predict_carried_cover(cover_bytes(path, stream))
+            except (image_rules.PictureRefused, RuntimeError, OSError):
+                LOG.warning('A cover picture could not be read for the prediction.', exc_info=True)
+                continue
+            phrases.append(cover_conversion_phrase(stream, container, before, after))
+        if phrases:
+            result[container] = phrases
+    return result
+
+
+def plan_audio_cover(source, movie, extension, stage, report):
+    """The first cover picture of a file saved as FLAC or OGG, which keep it (D-131): None for other outputs and for a file
+    with no cover, else {'data', 'width', 'height', 'mime', 'path'}. A cover that is not JPEG or PNG, or is too big for the
+    output (FLAC: 8 MB; OGG: 1 MB, because a large comment header can stop hardware players), is converted to JPEG and the
+    change is an item the person approves first."""
+    import chapter_pictures
+    import image_rules
+    covers = audio_export.cover_pictures(movie)[:1]
+    if not covers or extension not in ('.flac', '.ogg'):
+        return None
+    stream = covers[0]
+    data = picture_bytes(source, stream['index'])
+    limit = image_rules.BYTE_LIMIT['ogg-cover'] if extension == '.ogg' else image_rules.BYTE_LIMIT['cover']
+    codec = stream.get('codec_name')
+    if codec in ('mjpeg', 'png') and len(data) <= limit:
+        info = chapter_pictures.jpeg_info(data) if codec == 'mjpeg' else chapter_pictures.png_info(data)
+        mime = 'image/jpeg' if codec == 'mjpeg' else 'image/png'
+        result = {'data': data, 'width': info['width'], 'height': info['height'], 'mime': mime}
+    else:
+        try:
+            done = image_rules.convert_carried_cover(data, max_bytes=limit)
+        except image_rules.PictureRefused as refused:
+            raise RuntimeError(str(refused)) from None
+        container = extension[1:].upper()
+        why = (f'{container} files hold JPEG and PNG cover pictures' if codec not in ('mjpeg', 'png')
+               else f'a {container} file holds a cover picture of at most {limit // 1_000_000} MB')
+        agree_to_losses([f'cover picture converted: the cover picture on track {stream["index"] + 1} is converted from '
+                         f'{cover_conversion_name(stream)} to JPEG, because {why} ({done["source_size"][0]} x '
+                         f'{done["source_size"][1]} to {done["width"]} x {done["height"]})'], report, COVER_ADVICE)
+        result = {'data': done['data'], 'width': done['width'], 'height': done['height'], 'mime': 'image/jpeg'}
+    if extension == '.flac' and result['data'] is not data:
+        path = Path(stage) / 'cover.jpg'
+        path.write_bytes(result['data'])
+        result['path'] = path
+    if extension == '.ogg':
+        result['comment'] = Path(stage) / 'cover.ffmeta'
+        audio_export.comment_file(result['comment'], result['data'], result['width'], result['height'], result['mime'])
+    return result
+
+
+def plan_cover_conversions(source, covers, extension):
+    """{stream index: {'data', 'phrase', 'width', 'height'}} for the carried covers an MP4 or MOV output converts. Raises
+    RuntimeError with a plain sentence when a cover cannot be read."""
+    import image_rules
+    changes = {}
+    for stream in covers:
+        if not converts_cover(stream, extension):
+            continue
+        try:
+            done = image_rules.convert_carried_cover(cover_bytes(source, stream))
+        except image_rules.PictureRefused as refused:
+            raise RuntimeError(str(refused)) from None
+        phrase = cover_conversion_phrase(stream, extension[1:].upper(), done['source_size'], (done['width'], done['height']))
+        changes[stream['index']] = {'data': done['data'], 'phrase': phrase, 'width': done['width'],
+                                    'height': done['height']}
+    return changes
 
 
 # Read one attached picture exactly as it is stored.
@@ -917,8 +1062,9 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False):
         blockers = [s for s in movie['streams'] if (
             s.get('codec_name') in unsupported and not (
                 pgs_sidecars and s.get('codec_name') in BITMAP_SUBTITLE_CODECS))
-            or s['codec_type'] == 'attachment' or (s.get('disposition', {}).get('attached_pic')
-                                                   and s.get('codec_name') not in QUICKTIME_PICTURES)]
+            or (s['codec_type'] == 'attachment' or (s.get('disposition', {}).get('attached_pic')
+                                                    and s.get('codec_name') not in QUICKTIME_PICTURES))
+            and not converts_cover(s, extension)]
         if blockers:
             names = ', '.join(f'{s["index"]+1} ({s.get("codec_name", s["codec_type"])})' for s in blockers)
             raise RuntimeError(f'These tracks cannot be kept in {container}: {names}. Use MKV to retain them.')
@@ -3064,8 +3210,9 @@ def export_audio(source, destination, report, update_progress=None):
             run(apple_audio_copy(), 'copy', str(source), str(partial), 'audio')
             run(apple_audio_copy(), 'decode', str(partial))
         else:
+            cover = plan_audio_cover(source, before, extension, stage, report)
             run(*recording_details.with_program_tags(
-                audio_export.command(tool('ffmpeg'), source, partial, before, extension), source, extension))
+                audio_export.command(tool('ffmpeg'), source, partial, before, extension, cover), source, extension))
         if extension == '.m4a' and not spatial:
             # FFmpeg copies the first cover picture without the name kept for it in MP4 and MOV.
             covers = audio_export.cover_pictures(before)[:1]
@@ -3268,9 +3415,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                             extension, pgs_sidecars)
     source_streams = {stream['index']: stream for stream in before['streams']}
     # Cover pictures are written separately: FFmpeg turns them into video tracks in MKV and drops them from MP4.
-    covers = [stream for stream in before['streams'] if stream.get('disposition', {}).get('attached_pic')
+    covers = [stream for stream in before['streams'] if (stream.get('disposition', {}).get('attached_pic')
+                                                         or converts_cover(stream, extension))
               and stream['index'] not in excluded]
     cover_indices = {stream['index'] for stream in covers}
+    # A cover the output cannot hold is converted once, and the change is an item the person approves first (D-131).
+    cover_changes = plan_cover_conversions(source, covers, extension)
+    if cover_changes:
+        agree_to_losses([change['phrase'] for change in cover_changes.values()], report, COVER_ADVICE)
     alac_replacements = alac_replacements or {}
     valid_replacements = alac_replacement_pairs(before)
     for slot, donor in alac_replacements.items():
@@ -3949,8 +4101,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         for number, stream in enumerate(covers):
             # They come last in the output, after every mapped track.
             index = len(expected['streams'])
-            picture = picture_bytes(source, stream['index'])
+            picture = cover_bytes(source, stream)
             tags = user_tags(stream)
+            if stream['index'] in cover_changes:
+                change = cover_changes[stream['index']]
+                picture = change['data']
+                stream = dict(stream, codec_type='video', codec_name='mjpeg', width=change['width'], height=change['height'],
+                              disposition=dict(stream.get('disposition', {}), attached_pic=1))
+                tags = {key: value for key, value in tags.items() if key.lower() not in ('filename', 'mimetype')}
             if extension == '.mkv':
                 mimetype, suffix = PICTURE_TYPES.get(stream.get('codec_name'), ('application/octet-stream', ''))
                 tags.setdefault('filename', f'cover{f"-{number + 1}" if number else ""}{suffix}')
@@ -4144,6 +4302,17 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             actual['streams'] = match_attachments(expected['streams'], actual['streams'])
         LOG.info('Staged tracks (index, type, codec): %s. Chapter index tracks: %s.',
                  [(s['index'], s['codec_type'], s.get('codec_name')) for s in after['streams']], sorted(output_chapters))
+        # A cover picture converted for this output is not the source's picture, so it takes the written track's own properties
+        # here, and is checked by its bytes and its codec below instead (D-131).
+        if cover_changes and len(actual['streams']) >= len(covers):
+            for number, stream in enumerate(covers):
+                position = len(actual['streams']) - len(covers) + number
+                if stream['index'] in cover_changes and position < len(expected['streams']):
+                    if actual['streams'][position].get('codec_name') != 'mjpeg':
+                        raise RuntimeError(f'The converted cover picture of track {stream["index"] + 1} was not written as JPEG.')
+                    keep = {key: expected['streams'][position][key] for key in ('index', 'tags', 'disposition')
+                            if key in expected['streams'][position]}
+                    expected['streams'][position] = dict(actual['streams'][position], **keep)
         if len(expected['streams']) == len(actual['streams']):
             verify_video_signals(source, partial, before, actual, planned, expected, shape_tracks=set(shapes_kept))
         tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks,
@@ -4268,6 +4437,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 if any(original.get(field) != written.get(field) for field in ('profile', 'extradata_hash')):
                     raise RuntimeError(f'Track {original["index"] + 1} changed its spatial codec configuration.')
         for stream, written in zip(covers, tracks[len(tracks) - len(covers):]):
+            if stream['index'] in cover_changes:
+                if picture_bytes(partial, written['index']) != cover_changes[stream['index']]['data']:
+                    raise RuntimeError(f'The converted cover picture of track {stream["index"] + 1} was not written as made.')
+                continue
             if not source_hash.get(stream['index']) or source_hash[stream['index']] != output_hash.get(written['index']):
                 raise RuntimeError(f'Cover picture on track {stream["index"] + 1} changed.')
         if not source_hash:
@@ -9308,7 +9481,8 @@ def chapter_picture_losses(path):
 def predicted_detail_loss(path, errors):
     if path is None:
         return {}
-    return merge_losses(predicted_recording_loss(path, errors), predicted_inventory_loss(path, errors))
+    return merge_losses(merge_losses(predicted_recording_loss(path, errors), predicted_inventory_loss(path, errors)),
+                        predicted_cover_conversions(path, errors))
 
 
 # The same, as items with a value, an effect and a severity (D-113), and the plain names the app has read until it

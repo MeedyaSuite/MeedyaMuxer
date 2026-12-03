@@ -36,12 +36,14 @@ QUALITIES = (90, 82, 74, 66, 58)
 BYTE_LIMIT = {'chapter': 2_000_000, 'cover': 8_000_000, 'ogg-cover': 1_000_000}
 ROLES = ('cover', 'chapter')
 ACCEPTED_TEXT = 'PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP'
-NAMES = {'png': 'PNG', 'jpeg': 'JPEG', 'webp': 'WebP', 'jxl': 'JPEG XL', 'avif': 'AVIF', 'heic': 'HEIC', 'svg': 'SVG'}
+NAMES = {'png': 'PNG', 'jpeg': 'JPEG', 'webp': 'WebP', 'jxl': 'JPEG XL', 'avif': 'AVIF', 'heic': 'HEIC', 'svg': 'SVG',
+         'gif': 'GIF', 'tiff': 'TIFF', 'bmp': 'BMP'}   # the last three are read only when they are carried inside a file
 # The type identifiers (Apple's uniform types) that must be among those ImageIO reports for each format.
 SYSTEM_TYPES = {'png': ('public.png',), 'jpeg': ('public.jpeg',), 'webp': ('org.webmproject.webp',),
                 'jxl': ('public.jpeg-xl',), 'avif': ('public.avif',),
-                'heic': ('public.heic', 'public.heif', 'public.heics')}
-WHOLE_DECODE = ('webp', 'jxl')
+                'heic': ('public.heic', 'public.heif', 'public.heics'), 'gif': ('com.compuserve.gif',),
+                'tiff': ('public.tiff',), 'bmp': ('com.microsoft.bmp',)}
+WHOLE_DECODE = ('webp', 'jxl', 'gif', 'tiff', 'bmp')
 MOVING_TYPES = ('public.png', 'org.webmproject.webp', 'public.avis', 'public.jpeg-xl', 'public.heics')
 
 
@@ -153,10 +155,12 @@ def _svg_root(text):
     return False
 
 
-def sniff(path):
+def sniff(path, carried=False):
     """The format of the picture file at `path` from its first bytes: 'png', 'jpeg', 'webp', 'jxl', 'avif', 'heic' or 'svg'.
     PictureRefused, naming the format when it is a known one, for everything else (GIF, TIFF, BMP, PDF, PSD, camera RAW,
-    ICO, video, anything unknown). Reads at most 64 KB."""
+    ICO, video, anything unknown). Reads at most 64 KB. A picture that is already carried inside a media file is not an
+    input the person chose, so with `carried=True` GIF, TIFF and BMP are named too ('gif', 'tiff', 'bmp') and left for the
+    conversion to a JPEG (IR-2, IR-8)."""
     try:
         with open(path, 'rb') as file:
             head = file.read(65536)
@@ -179,10 +183,16 @@ def sniff(path):
             return 'heic'
         raise PictureRefused(not_accepted('a video or audio file'))
     if head[:6] in (b'GIF87a', b'GIF89a'):
+        if carried:
+            return 'gif'
         raise PictureRefused(not_accepted('a GIF'))
     if head[:4] in (b'II*\0', b'MM\0*', b'IIU\0', b'IIRO', b'IIRS'):
+        if carried and head[:4] in (b'II*\0', b'MM\0*'):
+            return 'tiff'
         raise PictureRefused(not_accepted('a TIFF or camera RAW file'))
     if head[:2] == b'BM':
+        if carried:
+            return 'bmp'
         raise PictureRefused(not_accepted('a BMP'))
     if head[:4] == b'%PDF':
         raise PictureRefused(not_accepted('a PDF'))
@@ -298,13 +308,13 @@ def check_file(path, kind):
         raise PictureRefused(DAMAGED)
 
 
-def read_header(path):
+def read_header(path, carried=False):
     """(kind, facts) of a picture file after the file size, format, run-time readability and header checks. Nothing is
     decoded and nothing is written. PictureRefused otherwise."""
     path = Path(path).expanduser().absolute()
     if not path.is_file():
         raise PictureRefused(refuse_text('The picture file does not exist.'))
-    kind = sniff(path)
+    kind = sniff(path, carried)
     check_file(path, kind)
     check_readable(kind)
     if kind == 'svg':
@@ -341,7 +351,7 @@ def details(kind, facts, reply, limit_text, svg_notes=()):
     return lines
 
 
-def prepare(path, role, fmt='jpeg', crop=None, detect_bars=False, kind=None, facts=None, max_bytes=None):
+def prepare(path, role, fmt='jpeg', crop=None, detect_bars=False, kind=None, facts=None, max_bytes=None, carried=False):
     """Read the picture file `path` and make it a JPEG (or PNG when `fmt='png'`) of at most the role's longest side.
 
     Returns {'data': bytes, 'width', 'height', 'format', 'kind' (the source format), 'details': [lines], 'bars': {...}?}.
@@ -351,7 +361,7 @@ def prepare(path, role, fmt='jpeg', crop=None, detect_bars=False, kind=None, fac
         raise ValueError('role must be cover or chapter')
     path = Path(path).expanduser().absolute()
     if kind is None:
-        kind, facts = read_header(path)
+        kind, facts = read_header(path, carried)
     side = side_limit(role)
     limit = max_bytes or BYTE_LIMIT[role]
     with tempfile.TemporaryDirectory(prefix='.picture-') as scratch:
@@ -558,6 +568,38 @@ def front_cover(data):
         if done['facts'].get('location') or done['facts'].get('serial'):
             lines.append("The place this picture was taken and the camera's serial number were removed.")
         return done['data'], lines
+
+
+def scaled_size(width, height, side):
+    """(width, height) once scaled by one factor so that the longest side is at most `side` (never enlarged, each side rounded
+    to the nearest whole pixel, at least 1): IR-1."""
+    longest = max(width, height)
+    if longest <= side:
+        return width, height
+    factor = side / longest
+    return max(1, round(width * factor)), max(1, round(height * factor))
+
+
+def convert_carried_cover(data, max_bytes=None):
+    """A cover picture that is carried inside a media file, made into a JPEG of at most the cover size, for an output that
+    cannot hold its format (D-131). The format may be any this module reads, GIF, TIFF and BMP included. Returns
+    {'data', 'width', 'height', 'kind', 'details', 'facts', 'source_size': (w, h)}; PictureRefused when it cannot be read."""
+    with tempfile.TemporaryDirectory(prefix='.cover-') as scratch:
+        path = Path(scratch) / 'cover'
+        path.write_bytes(data)
+        done = prepare(path, 'cover', carried=True, max_bytes=max_bytes)
+    done['source_size'] = (done['facts'].get('width') or 0, done['facts'].get('height') or 0)
+    return done
+
+
+def predict_carried_cover(data):
+    """(kind, source size, size after conversion) from the header only, to say what a conversion would do before the job."""
+    with tempfile.TemporaryDirectory(prefix='.cover-') as scratch:
+        path = Path(scratch) / 'cover'
+        path.write_bytes(data)
+        kind, facts = read_header(path, carried=True)
+    width, height = facts.get('width') or 0, facts.get('height') or 0
+    return kind, (width, height), scaled_size(width, height, side_limit('cover'))
 
 
 def _private(data, strip, keep):
