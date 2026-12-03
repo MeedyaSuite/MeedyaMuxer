@@ -10,3 +10,5 @@
 **Supersedes:** nothing.
 
 **Issue:** [#268](https://github.com/MeedyaSuite/MacRemuxHelper/issues/268)
+
+**Superseded in part by:** D-129 (its sizes: 1920 pixels for a file with pictures, 3000 for a sound file and the 16000 pixel refusal are replaced by 2160 pixels on the longest side and the header-first limits; the rest stands)

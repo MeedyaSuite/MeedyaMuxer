@@ -1,0 +1,12 @@
+# D-130 · Accepted pictures are PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP; the first frame of a moving picture is used; everything else is refused with the list
+
+**Date:** 2026-12-03
+**Status:** in force
+
+**Question:** Which picture files may a person choose for a cover or a chapter, and what happens to moving pictures? (Issue IL-A, #280)
+**Answer:** Owner decision of 3 December 2026. (1) Exactly seven still-picture formats are accepted as pictures the person chooses: PNG, JPEG, SVG (made safe first, D-132), AVIF, HEIC (HEIF), JPEG XL and WebP. The format is told from the file's first bytes, never its name, so a renamed file is read as what it is. Everything else is refused with 'This picture is a GIF. The app accepts PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP pictures. Save it in one of those formats and choose it again. Nothing was changed.': GIF (even a still one), TIFF, BMP, PDF, PSD, camera RAW, icons, video and anything unknown. (2) A moving picture in an accepted format (animated PNG, WebP, AVIF or JPEG XL) uses its FIRST frame and the picture's details say so ('This is a moving picture; only its first frame is used.'); a HEIC holding several pictures uses its main picture ('This HEIC file holds 3 pictures; its main picture is used.'). Applied from the owner's principles, not asked: every viewer shows the first frame as the still, so it is what the person saw when they chose it. (3) The helper asks the running macOS at run time which formats it can read and the app refuses one it cannot, naming it ('This Mac's macOS cannot read JPEG XL pictures...'); nothing is assumed about macOS 13, where AVIF, JPEG XL and SVG could not be measured (issue #283). (4) A picture already carried inside a media file is not an input the person chose: GIF, TIFF and BMP covers inside files are read so that they can be converted for an output that cannot hold them (D-131).
+**Rules out:** accepting GIF, TIFF, BMP, PDF or camera RAW as chosen pictures; trusting a file name or MIME type; assuming macOS can read a format; refusing a moving picture instead of using its first frame.
+**Where:** `src/image_rules.py` (`sniff`, `check_readable`, `details`), `src/image_prepare.swift` (`formats`, `inspect`), `src/ChapterPictures.swift` (`acceptedPictureTypes`), `src/remux_helper.py` (poster choice); tests `tests/test_image_rules.py`, `tests/test_image_prepare.py`, `tests/test_chapter_picture_formats.py`.
+**Supersedes:** nothing.
+
+**Issue:** [#280](https://github.com/MeedyaSuite/MacRemuxHelper/issues/280)

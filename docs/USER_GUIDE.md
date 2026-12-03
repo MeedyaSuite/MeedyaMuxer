@@ -417,7 +417,7 @@ Saving tags in an MKV on the **Metadata** tab, or in a library package, changes 
 
 ### Cover pictures
 
-A remux keeps cover pictures in MKV, MP4 and MOV. MP4 and MOV show only the pictures to other players, so the app stores each picture's file name and description beside them and gives them back in a later remux. A library package keeps them too. A poster you supply for a package, or one downloaded from a catalog, becomes the front (first) cover picture in an MP4 or MOV copy. Every earlier picture, including the old front one, stays after it with its file name and description. If the pictures have names, the new one is named cover.jpg or cover.png, with a number added if an earlier picture has that name. A poster the file already holds further back moves to the front and is not stored twice. In an MKV package the poster is only saved beside the file, and the pictures inside the file stay as they were. MP4 and MOV take JPEG, PNG and BMP covers; for any other kind, use MKV. Joining does not accept files with cover pictures.
+A remux keeps cover pictures in MKV, MP4 and MOV. MP4 and MOV show only the pictures to other players, so the app stores each picture's file name and description beside them and gives them back in a later remux. A library package keeps them too. A poster you supply for a package, or one downloaded from a catalog, becomes the front (first) cover picture in an MP4 or MOV copy. Every earlier picture, including the old front one, stays after it with its file name and description. If the pictures have names, the new one is named cover.jpg or cover.png, with a number added if an earlier picture has that name. A poster the file already holds further back moves to the front and is not stored twice. In an MKV package the poster is only saved beside the file, and the pictures inside the file stay as they were. MP4 and MOV take JPEG, PNG and BMP covers. A cover that is carried in another kind of picture (a GIF, or a WebP stored in an MKV as an attached image) is converted once to a JPEG of at most 5000 pixels when you remux to MP4 or MOV, and the change is listed before the job as a cosmetic detail, "Cover picture converted", that you approve like any other; an MKV copy keeps carried covers exactly as they are. Joining does not accept files with cover pictures. See **Pictures** for the sizes and the accepted formats.
 
 ### Audio files
 
@@ -535,9 +535,9 @@ MKV and MKA keep the whole tag. MP4, M4A and MOV keep the whole tag too: the tra
 
 ### Chapter pictures
 
-A chapter can have a picture. The chapter list has a **Picture** column with a small thumbnail (a dash when there is none, an A on a picture the app added itself), and the details of a chapter have a **Picture** section with a preview, its size, where it came from and these buttons: **Choose Image…** (JPEG, PNG, HEIC, TIFF or WebP), **Use Frame at Marker**, **Remove Picture**, and, when the setting below is on, **Reset to Automatic**. You can also drop a picture file on a row or on the preview. In the player, **Use Frame at Marker (P)** takes the shown picture of the video. It goes to the chapter you selected when the shown time lies inside it, otherwise to the top-level chapter that holds that time, and the status line names the chapter. Every change is one undo step. The same actions are in the Chapters menu and the right-click menu, and **Show Chapter Pictures** turns the column on or off.
+A chapter can have a picture. The chapter list has a **Picture** column with a small thumbnail (a dash when there is none, an A on a picture the app added itself), and the details of a chapter have a **Picture** section with a preview, its size, where it came from and these buttons: **Choose Image…** (PNG, JPEG, SVG, AVIF, HEIC, JPEG XL or WebP; see **Pictures**), **Use Frame at Marker**, **Remove Picture**, and, when the setting below is on, **Reset to Automatic**. You can also drop a picture file on a row or on the preview. In the player, **Use Frame at Marker (P)** takes the shown picture of the video. It goes to the chapter you selected when the shown time lies inside it, otherwise to the top-level chapter that holds that time, and the status line names the chapter. Every change is one undo step. The same actions are in the Chapters menu and the right-click menu, and **Show Chapter Pictures** turns the column on or off.
 
-A picture is stored as JPEG. A JPEG that is small enough is kept byte for byte; anything else is converted once, in sRGB, with transparency flattened onto black, and made smaller if it is wider than 1920 pixels (3000 for sound files) or larger than 2 MB. A picture is never cropped, stretched or enlarged. A picture taken from the video is exact (the picture is found by its number) and at most 1280 pixels wide. A picture from HDR video is refused with the reason unless the video tools in use can convert HDR to normal colours, and so is Dolby Vision profile 5.
+A picture is stored as JPEG. A JPEG that is small enough is kept byte for byte (without the place it was taken, see **Pictures**); anything else is converted once, in sRGB, with transparency flattened onto black, and made smaller if its longest side is over 2160 pixels (or the lower number you set) or it is larger than 2 MB. A picture is never cropped, stretched or enlarged. A picture taken from the video is exact (the picture is found by its number) and at most 1280 pixels wide. A picture from HDR video is refused with the reason unless the video tools in use can convert HDR to normal colours, and so is Dolby Vision profile 5.
 
 MP4, M4A, M4B, MOV and MP3 files keep chapter pictures; the app reads the pictures a file already has and keeps them when you edit its chapters. MKV, WebM, FLAC and Ogg cannot hold them, so each picture left out is listed before you save. In an MP4, M4A or MOV file either every chapter has a picture or none does, because Apple's players show the picture of the chapter before for a chapter without one; the checks say so and offer **Use First Frame for the Others** or **Remove All Pictures**. In an MP3 file the pictures go inside each chapter, and the file's tag is written as version 2.3, which readers need to find chapter pictures and very long chapter names; a version 2.4 tag is converted frame by frame, and each frame that has no 2.3 form is listed before you save. A remux of an MP4, M4A or MOV that has chapter pictures carries them into MP4 and MOV output and leaves them out of MKV, where each one is predicted in the list of details. Chapter pictures are not carried through audio exports or joins yet.
 
@@ -560,6 +560,42 @@ Rows the chosen output cannot keep carry a warning mark, and the checks list say
 ### Checks before saving
 
 Errors stop Save; warnings do not. The checks cover an end before a start, a start after the end of the file, two chapters starting together, a chapter running into the next, a sub-chapter outside its parent, an empty set, a missing name, two names in one language, a language tag that is not valid, duplicate identifiers, and times not on a picture. Several have a safe fix button. Files stored in pieces (fragmented MP4), files whose picture track for chapters does not match the chapter names, and an MP4 with a chapter track in another language that does not line up with the main one are refused with the reason, because saving would lose that track.
+
+## Pictures
+
+This is how the app treats a picture you choose for a cover, a poster or a chapter, and a cover that a file already carries.
+
+### What is accepted
+
+The app accepts PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP pictures. It tells which one a file is from the file's own first bytes, not from its name. Anything else is refused with the list of accepted formats and nothing changes: GIF (even a still one), TIFF, BMP, PDF, Photoshop and camera RAW files, icons and video. If this Mac's macOS cannot read one of the seven (the app asks the Mac when it needs to), the message names the format. AVIF, JPEG XL and SVG could not be tried on macOS 13, the oldest this app runs on.
+
+A moving picture (animated PNG, WebP, AVIF or JPEG XL) uses its first frame, and the picture's details say so. A HEIC file that holds several pictures uses its main picture.
+
+### Sizes
+
+Cover art is at most 5000 pixels on its longest side and a chapter picture at most 2160. The shape is kept: a widescreen picture becomes at most 2160 by 1215, and a picture is never enlarged, stretched or cropped. **Settings**, under **Pictures**, lets you lower either number; it cannot be raised, because the numbers keep reading a picture from running the Mac short of memory. A picture already inside a file is copied as it is, whatever its size.
+
+Before a picture is opened the app reads only its header and refuses a file over 50 MB (an SVG over 5 MB), a picture wider or taller than 16384 pixels or over 268 million pixels, and a WebP or JPEG XL over 150 million pixels. A PNG that has a colour palette or is interlaced has to be opened whole, so it is refused over 64 million pixels; save it as a plain full-colour PNG or a JPEG instead. Every refusal says what the picture is, which limit it broke and ends with "Nothing was changed."
+
+The picture is shrunk while it is read, by a small helper program that runs on its own. A 16000 by 16000 transparent PNG that used about 1.2 GB before now needs about 140 MB for a chapter picture and about 500 MB for cover art (measured on macOS 27).
+
+### What is changed
+
+A JPEG within the limits (and a PNG within the cover limits) is used exactly as it is. Anything else is converted once to a JPEG in sRGB, with transparency filled with black and the camera's turn applied, and made smaller or less sharp only as far as the size limit needs. The picture's details say what was done, for example "Scaled down from 16000 by 16000 to 2160 by 2160 pixels", "Converted from WebP to JPEG" or "Transparency filled with black". These are not lost details: nothing the file had is lost.
+
+The place a picture was taken (its GPS position) and the camera's serial number are removed from a picture you choose, and nothing else in it changes. A picture that has to be converted carries no camera details at all. **Keep the place a picture was taken** in **Settings** keeps them in a picture that is stored as it is.
+
+### Covers in the other formats
+
+A library package puts its poster in as the front cover of an MP4 or MOV, within the cover limits; the poster file saved beside it is a byte-for-byte copy of what you chose. A poster can be any accepted format; a JPEG or PNG is kept, any other is converted to a JPEG. FLAC and Ogg exports keep the first cover picture: a FLAC keeps it as a picture block, an Ogg as a comment that players read as a cover. A cover that is not a JPEG or PNG, or is over 8 MB for FLAC or 1 MB for Ogg, is converted and listed before the job like the other converted covers.
+
+### SVG pictures
+
+An SVG is checked before it is drawn. A script, an event handler, a declaration of its own entities, or anything that points to another file or a web address makes the app refuse it, naming what it found, because those could run code, read files on this Mac or reach the internet. Save the SVG with the picture built in, or as PNG. Animation in an SVG is removed and the picture shows its starting state, since a still picture shows nothing else. The cleaned copy is drawn by macOS in a separate helper program; tests showed that it fetches nothing.
+
+### Black bars
+
+On a chapter's picture, **Remove Black Bars…** looks for bars above and below, or beside, the picture. When it finds some it shows the picture before and after with their sizes; **Keep as It Is** is the default, and nothing is cropped unless you choose **Remove Bars**. A dark picture can look like bars, which is why the app never removes them by itself. The menu item can be turned off in **Settings**, under **Pictures**.
 
 ## Stopping, notifications and logs
 
@@ -589,6 +625,7 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 - **Remuxing**: whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**), and **Make MP4 and MOV files web-optimised** (on by default; see **Web-optimised MP4 and MOV files** under Remuxing).
 - **Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV (see **Starting a section on any frame** under Joining).
 - **Track Titles**: which kinds of track are renamed by default.
+- **Pictures**: the largest cover picture and the largest chapter picture (they start at 5000 and 2160 pixels and can only be made smaller), whether chapters offer **Remove Black Bars…**, and whether a picture keeps the place it was taken (off by default; see **Pictures**).
 - **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only).
 - **Subtitles**: whether subtitles are kept, and whether captions are created.
 - **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing).

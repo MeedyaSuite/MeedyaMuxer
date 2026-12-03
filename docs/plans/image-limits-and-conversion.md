@@ -842,3 +842,24 @@ cited, the canonical copy is proposed for `MeedyaSuite-core` (public), so that p
 > rules: content sniffing, header-first limits, decode-time downscaling to the display size, first frame of moving
 > pictures, SVG only after cleaning with a renderer that fetches nothing, and clear refusals. Artwork fetched from the
 > network is untrusted and is checked before it is decoded.
+
+---
+
+## 14. Build record (3 December 2026, builder: Sonnet, not yet reviewed)
+
+Packages IL1 to IL8 are built on `feature/audio-formats` (commits in `git log`, messages start with the package name). Decisions D-129 to D-133. Issues: IL-A #280, IL-B #281, IL-C #282, IL-D #283, IL-E #284, new IL-F #285 (palette PNG), the human click-through #286.
+
+**Owner decisions of 3 December 2026 (settled, not asked again):** longest side 5000 (cover) and 2160 (chapter), shape kept, read literally (Q1 = a); settings can only be lowered; accepted inputs exactly PNG, JPEG, SVG (sanitised), AVIF, HEIC, JPEG XL, WebP; convert inside the app to a format the output holds at the supported maximum size; black-bar cropping offered with before and after, never automatic; location and camera serial number in a picture the person chooses are removed by default with a setting to keep them (Q2 = a, applied from the privacy principle).
+
+**Applied from the owner's principles, not asked (listed so they can be checked):**
+- Q2 (location) as above, and a converted picture carries no camera details at all, whatever the setting.
+- MKV output keeps carried covers exactly as they are (the plan's table said convert for MKV too): MKV never refused them, and converting would change files that worked ("change nothing when unsure"). Only MP4 and MOV convert. A WebP image attached in an MKV (FFmpeg does not report it as a cover) is taken as a cover for MP4 and MOV.
+- PNG with a palette or interlacing is opened whole by Apple's reader (measured below), so it has its own limit of 64 million pixels, with a message that says what to do. Streaming it would lift this (#285).
+- An SVG smaller than 1024 pixels is drawn at 1024 on its longest side (a drawing has no pixels of its own and loses nothing), at most the role's limit.
+- FLAC keeps a JPEG or PNG cover as it is up to 8 MB; OGG up to 1 MB (a larger one is converted smaller and listed); the OGG comment goes through a metadata file because a megabyte does not fit on a command line (measured: `Argument list too long`).
+- A poster chosen in the package dialog may be any accepted format; a JPEG or PNG poster is kept (the sidecar file is copied byte for byte), other formats become a JPEG poster.
+
+**IL0 (measurements still missing):** done here: peak memory of the helper by `/usr/bin/time -l`, 16000 x 16000 transparent PNG: **141 MB to 2160, 499 MB to 5000, 1250 MB for the old FFmpeg route** (the plan's 132, 515 and 1177 MB were close; the test bounds are 300 and 700 MB). New finding: the same size as a palette PNG (1-bit or 8-bit colormap) or an interlaced RGBA PNG takes **1.07 GB** (opened whole); grey 8-bit 43 MB, grey 1-bit 278 MB, RGB 133 MB, RGBA 141 MB. FFmpeg classes a GIF cover as a picture track but a WebP attachment as a plain attachment (measured). Not available here, so not measured: macOS 13 (ImageIO types, AVIF, JPEG XL, NSImage SVG), a large JPEG XL (no encoder; a staged generated sample is used for the format test only), HDR stills, Display P3 and 16-bit PNG, CMYK with a profile. They stay in #283; the helper asks the running macOS which formats it reads.
+
+**Tests (focused, all passing at the time of each commit):** `tests/test_image_rules.py`, `test_image_prepare.py` (memory, EXIF turn 900 x 1600, moving pictures, HEIC main picture, CMYK, crash and hang messages, build script), `test_svg_clean.py` (a logging server sees no request), `test_chapter_picture_formats.py`, `test_cover_limits.py` (Apple's reader reads the cover), `test_cover_conversion.py`, `test_picture_bars.py`; the older `test_chapter_pictures_*` were updated from 1920 and 3000 to 2160. The windows were not opened (human list #286); the Swift was type-checked with the BuildApp source list.
+
