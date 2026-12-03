@@ -120,6 +120,7 @@ For MKV, "streaming ready" therefore means: a seek head at the start names the C
   - MKVToolNix reads XML with pugixml (`src/common/xml/xml.h`) and JSON with nlohmann-json (`src/common/json.h`). A search of the 104.0 source found no use of `QXmlStream`, `QJson`, `QCbor` or `QDomDocument`.
   - **Measured on this Mac:** `nm -u` on the official 103.0 `mkvmerge`, `mkvpropedit` and `mkvextract` lists 75 imported Qt symbols (strings, dates, byte arrays and similar) and **none** from QJson, QCbor, QXml, QDom or QBinaryJson.
   - So none of the three advisories, nor CVE-2026-16762, can be reached through the bundled tools.
+  - **Limit of the build check (D-118):** `tools/audit-checks/check_mkvtoolnix_qt_imports.py` covers direct imports only. It lists the Qt symbols each of the three programs imports itself. Code reached through another library that the programs load is not seen by it. Added 3 December 2026 as a note; the decision file is unchanged.
 
 ### 1.5 Chapters today
 

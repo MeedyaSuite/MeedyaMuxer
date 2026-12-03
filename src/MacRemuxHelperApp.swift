@@ -151,7 +151,7 @@ private struct RemuxSettings: View {
             Text("Puts the index of every new MP4, M4A and MOV file at the front, so a player reading it over a network "
                  + "can start at once. It takes one extra pass over the file and needs about the file's size in free "
                  + "space; without room, the file is saved as it is and the Run Log says why. Editing an existing file "
-                 + "keeps its layout. MKV files need no such step.")
+                 + "keeps its layout; a new package copy follows this setting. MKV files need no such step.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -21,14 +21,19 @@ next. Last refreshed 2 December 2026 (plan for the chapter editor and release it
   [plans/ux-design-217-219.md](plans/ux-design-217-219.md)), shape work
   (frozen, gaps in #215), R9 part A, B and re-check fixes (#224; tests
   `tests/test_review_r9a.py`, `tests/test_review_r9c.py`).
-- **Tests:** full suite 1181 tests OK (1 skipped) at `9b6cb1b`. Swift is only
-  type-checked; no app launch, no playback.
+- **Tests:** the last complete full run was 1181 tests OK (1 skipped) at
+  `9b6cb1b`, before the MKVToolNix 104.0 and fast-start commits. Since then the
+  test files for that work were run one by one, all green (`test_fast_start`,
+  `test_fast_start_paths`, `test_fast_start_refusals`,
+  `test_web_optimised_attributes`, and others). One later full `discover` run
+  stalled under load (load average 24 to 35); it was not shown to be a hang. A
+  fresh full run is still owed. Swift is only type-checked; no app launch, no playback.
 - **Next:** (1) Opus review of the R9 re-check fixes. (2) Opus review of R19-A and
   B6 to B8. (3) Left of #215 and Auro-3D (#153, #216). (4) P3-B, P3-A, P1-B,
   P3-C of the design. (5) Build 66 with notarisation (P41). (6) Plan
   [plans/chapter-editor-and-release-items.md](plans/chapter-editor-and-release-items.md):
   owner answers of 2 December 2026: Q1 = move to MKVToolNix 104.0 (D-118),
-  Q2 = no FDK offer (D-117, K1 and K2 not built). Q1 is built (pin 104.0, Qt 6.11.2, Qt symbols check) and F1-F3 are built (web-optimised MP4/MOV, `make_fast_start`, `src/web_optimised.py`, the setting; D-116); both not yet reviewed, F needs its own Opus review (writes indexes). Order: Opus review of F, then C0-C8 (chapter editor, D-119; D-120: editions and nested chapters creatable, MP4/MOV keep the first edition's top level only, each loss listed), R-final,
+  Q2 = no FDK offer (D-117, K1 and K2 not built). Q1 is built (pin 104.0, Qt 6.11.2, Qt symbols check) and F1-F3 are built (web-optimised MP4/MOV, `make_fast_start`, `src/web_optimised.py`, the setting; D-116); both not yet reviewed, F needs its own Opus review (writes indexes); the first review found S1 (attributes lost on replace) and S2 (offsets other than chunk tables), both fixed and tested; open issues for the rest: #235 (reserve not used by in-place edits), #236 (`_digest_tracks` cost), #237 (library tab layout check earlier than the old message). Other writers checked: `replace_verified_source` fixed the same way; `picture_shapes` only rewrites staged files. Order: Opus review of F, then C0-C8 (chapter editor, D-119; D-120: editions and nested chapters creatable, MP4/MOV keep the first edition's top level only, each loss listed), R-final,
   then P42 (v0.21.0). After the next release build, the owner wants the project documentation brought fully up to date and the surplus worktrees cleaned up or merged: the lead does it, with a dry run, each worktree clean and fully pushed, nothing lost (candidates: MacRemuxHelper-hdr-merge, MacRemuxHelper-apac-main after PR #61; keep MacRemuxHelper-swift-port and this worktree). Issues #225 to #234. No tag, upload, PR or merge
   without the owner.
 - **Waits on the owner:** the Auro-3D sample path; listening in other players (#189); a real
