@@ -140,7 +140,9 @@ class TrimPlayerStartTests(unittest.TestCase):
                 video, extension, PACKETS, Fraction(frame - 1, 25), None if end is None else Fraction(end, 25),
                 obstacle=obstacle, append_obstacle=worker.append_obstacle([movie]),
                 prefer=flags.get('prefer', 'automatic'))))
-        for row, found, expected in zip(rows, self.player('table', rows), wanted, strict=True):
+        answers = self.player('table', rows)
+        self.assertEqual(len(answers), len(wanted))   # zip(strict=True) needs Python 3.10
+        for row, found, expected in zip(rows, answers, wanted):
             with self.subTest(**row):
                 self.assertEqual(found, expected)
 
@@ -159,7 +161,8 @@ class TrimPlayerStartTests(unittest.TestCase):
                 choice = worker.join_start_choices([clip], [movie], [(Fraction('1.459'), None)], extension, False)[0]
                 wanted.append(self.worker_says(choice))
         found = self.player('clips', cases)
-        for case, got, expected in zip(cases, found, wanted, strict=True):
+        self.assertEqual(len(found), len(wanted))   # zip(strict=True) needs Python 3.10
+        for case, got, expected in zip(cases, found, wanted):
             with self.subTest(clip=Path(case[0]).name, output=case[2]):
                 self.assertEqual(got, expected)
         self.assertEqual({method.split()[0] for method, _ in found}, {'lead-in', 'recompress', 'keyframe'})

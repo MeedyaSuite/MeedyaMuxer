@@ -2,8 +2,10 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """Real FFmpeg and MKVToolNix on generated clips. Nothing here reads a recording of the owner's."""
+import contextlib
 from fractions import Fraction
 import io
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -18,6 +20,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media_fixtures as media
 import remux_helper as worker
+
+@contextlib.contextmanager
+def no_warnings(test, logger):
+    """Fails the test when `logger` logs a warning inside the block (assertNoLogs needs Python 3.10; the app's Python is 3.9)."""
+    records = []
+
+    class Collect(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+    handler, before = Collect(level=logging.WARNING), logger.level
+    logger.addHandler(handler)
+    if not logger.isEnabledFor(logging.WARNING):
+        logger.setLevel(logging.WARNING)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(before)
+    test.assertEqual([record.getMessage() for record in records], [])
+
 
 READY = bool(media.FFMPEG) and bool(shutil.which('mkvmerge')) and media.has_encoder('libx264')
 
@@ -86,7 +108,7 @@ class QuickCutTests(Base):
     def test_the_quick_cut_makes_the_same_section_as_the_whole_file_cut(self):
         for ext in ('mkv', 'mp4'):
             with self.subTest(ext=ext):
-                with self.assertNoLogs(worker.LOG, 'WARNING'):
+                with no_warnings(self, worker.LOG):
                     quick, quick_commands = self.cut(ext, True)
                 whole, whole_commands = self.cut(ext, False)
                 self.assertTrue(any('-ss' in command for command in quick_commands), 'the quick cut did not seek')
@@ -100,7 +122,7 @@ class QuickCutTests(Base):
                   '-output_ts_offset', '7.3', offset)
         self.assertAlmostEqual(float(worker.probe(offset)['format']['start_time']), 7.3, delta=0.05)
         self.clips['offset'] = offset
-        with self.assertNoLogs(worker.LOG, 'WARNING'):
+        with no_warnings(self, worker.LOG):
             quick, commands = self.cut('offset', True)
         whole, _ = self.cut('offset', False)
         self.assertTrue(any('-ss' in command for command in commands), 'the quick cut did not seek')
