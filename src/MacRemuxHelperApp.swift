@@ -2000,8 +2000,8 @@ final class Workflow: ObservableObject {
         switch outcome {
         case .closed:
             break
-        case .saved(let file):
-            if file == metadataSource { viewMetadata(afterSave: "Chapters saved. The previous file is in Trash.") }
+        case .saved(let files):
+            if let shown = metadataSource, files.contains(shown) { viewMetadata(afterSave: "Chapters saved. The previous file is in Trash.") }
         case .use(let document):
             if case .newOutput = target.purpose { editedChapters[target.source] = document }
         }
@@ -3441,6 +3441,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Ask before quitting with a worker operation still running.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let chapters = ChapterEditorModel.unsavedWork
+        if chapters.busy {
+            let alert = NSAlert()
+            alert.messageText = "Chapters are being saved"
+            alert.informativeText = "Wait for the save to finish before quitting."
+            alert.runModal()
+            return .terminateCancel
+        }
+        if chapters.dirty {
+            let alert = NSAlert()
+            alert.messageText = "Quit with unsaved chapter changes?"
+            alert.informativeText = "The chapter editor has changes that are not saved. They are lost if you quit now."
+            alert.addButton(withTitle: "Keep Editing")
+            alert.addButton(withTitle: "Quit Without Saving").hasDestructiveAction = true
+            if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
+        }
         guard Workflow.shared.running else {
             Workflow.shared.stopMeasuring()
             return .terminateNow

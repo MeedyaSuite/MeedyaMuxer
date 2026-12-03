@@ -142,7 +142,7 @@ struct ChapterTarget: Identifiable {
 enum ChapterOutcome {
     case closed
     /// A file was saved with new chapters (the original is in the Trash).
-    case saved(URL)
+    case saved([URL])
     /// The chapters a remux should write, or nil for the file's own.
     case use(ChapterDocument?)
 }
@@ -197,7 +197,15 @@ final class ChapterSession: ObservableObject, Identifiable {
     @Published private(set) var loaded = false
     @Published var bulk: ChapterBulkRequest?
 
-    var undoManager: UndoManager?
+    /// This file's own undo list, so that Undo in one tab never changes another tab. It lives and dies with the session, so
+    /// it can never hold a step for a session that has gone (an UndoManager does not keep its targets alive).
+    let undoManager = UndoManager()
+    /// Counts the jobs (a save, a check before using the list) during which the list must not change.
+    @Published private(set) var lockCount = 0
+    /// True while the list is being checked or saved: nothing can change it, so what is sent is what is kept.
+    var locked: Bool { lockCount > 0 }
+    func lock() { lockCount += 1 }
+    func unlock() { lockCount = max(0, lockCount - 1) }
     /// Turns a picture number into nanoseconds from the player's table, when it has one for this file.
     var timeResolver: (ChapterTime) -> Int64? = { $0.knownNanoseconds }
 
@@ -241,26 +249,40 @@ final class ChapterSession: ObservableObject, Identifiable {
 
     // MARK: Loading
 
-    func load() async {
+    func load(keepingEdits: Bool = false, afterSave: Bool = false) async {
         busy = true
         defer { busy = false }
         do {
             let reply = try await ChapterWorker.read(script: script, path: source.path)
-            info = reply.info
-            fileDocument = reply.document
+            adopt(reply, keepingEdits: keepingEdits)
+        } catch {
+            if afterSave {
+                // The save worked; only the second read failed. Do not look as if nothing happened.
+                loaded = true
+                message = "Saved, but the file could not be read again, so the window may not match it: \(error.localizedDescription)"
+            } else {
+                loaded = false
+                message = error.localizedDescription
+            }
+            messageIsError = true
+        }
+    }
+
+    /// Show what a read of the file found. With `keepingEdits` the list the person is editing stays as it is, so that edits
+    /// made while a save was running are never thrown away; only the file's own list, and what depends on it, is renewed.
+    func adopt(_ reply: ChapterReadReply, keepingEdits: Bool = false) {
+        info = reply.info
+        fileDocument = reply.document
+        if !keepingEdits {
             document = starting ?? reply.document
             problems = reply.problems
             losses = reply.losses
-            notes = reply.info.notes
             selection = document.editions.isEmpty ? nil : ChapterPath(edition: 0)
-            loaded = true
-            message = ""
-            if starting != nil || purpose != .replaceFile { scheduleCheck(after: 0) }
-        } catch {
-            loaded = false
-            message = error.localizedDescription
-            messageIsError = true
         }
+        notes = reply.info.notes
+        loaded = true
+        message = ""
+        if starting != nil || purpose != .replaceFile || keepingEdits { scheduleCheck(after: 0) }
     }
 
     func revert() {
@@ -272,6 +294,7 @@ final class ChapterSession: ObservableObject, Identifiable {
 
     /// Make a change. `group` joins quick changes of one field (typing a name) into one undo step.
     func change(_ name: String, group: String? = nil, select: ChapterPath?? = nil, _ body: (inout ChapterDocument) -> Void) {
+        guard !locked else { return }
         var copy = document
         body(&copy)
         guard copy != document else { return }
@@ -280,14 +303,15 @@ final class ChapterSession: ObservableObject, Identifiable {
     }
 
     private func set(_ new: ChapterDocument, name: String, group: String? = nil) {
+        guard !locked else { return }
         let old = document
-        let during = undoManager?.isUndoing == true || undoManager?.isRedoing == true
+        let during = undoManager.isUndoing || undoManager.isRedoing
         let joined = !during && group != nil && lastGroup?.key == group && Date().timeIntervalSince(lastGroup!.time) < 2
         document = new
         if during { lastGroup = nil } else { lastGroup = group.map { ($0, Date()) } }
         if !joined {
-            undoManager?.registerUndo(withTarget: self) { target in target.set(old, name: name) }
-            undoManager?.setActionName(name)
+            undoManager.registerUndo(withTarget: self) { target in target.set(old, name: name) }
+            undoManager.setActionName(name)
         } else {
             lastGroup = (group!, Date())
         }
@@ -301,14 +325,14 @@ final class ChapterSession: ObservableObject, Identifiable {
         checkTask = Task { [weak self] in
             if milliseconds > 0 { try? await Task.sleep(nanoseconds: milliseconds * 1_000_000) }
             guard !Task.isCancelled else { return }
-            _ = await self?.check()
+            _ = await self?.check(fromTimer: true)
         }
     }
 
     /// Ask the worker to check the list now. Turns picture numbers and milliseconds into the exact times the worker will
     /// write, and shows those. Returns the checked list, or nil when the helper could not be reached.
     @discardableResult
-    func check() async -> ChapterCheckReply? {
+    func check(fromTimer: Bool = false) async -> ChapterCheckReply? {
         guard info != nil else { return nil }
         let sent = document
         let job = ChapterCheckJob(source: source.path, document: sent, output: output, checkFrames: hasVideo)
@@ -319,7 +343,8 @@ final class ChapterSession: ObservableObject, Identifiable {
                 problems = reply.problems
                 losses = reply.losses
                 notes = reply.notes
-                if let exact = document.takingTimes(from: reply.document), exact != document {
+                // A timer's check never rewrites the list while a save or a check for using it has its own copy.
+                if !(fromTimer && locked), let exact = document.takingTimes(from: reply.document), exact != document {
                     document = exact
                 }
                 if messageIsError, message.hasPrefix("The checks could not") { message = "" }
@@ -708,6 +733,9 @@ final class ChapterSession: ObservableObject, Identifiable {
 
     /// Check the list for the output, and show what it cannot hold. True when the person goes on.
     func approve(goOnTitle: String) async -> ChapterCheckReply? {
+        lock()
+        defer { unlock() }
+        let before = document
         guard let reply = await check() else {
             message = "The chapters could not be checked, so nothing was saved. \(message)"
             messageIsError = true
@@ -727,39 +755,63 @@ final class ChapterSession: ObservableObject, Identifiable {
                 items: reply.losses, headings: [:], proceedTitle: goOnTitle, switchTitle: nil, rememberOffered: false)
             guard answer.answer == .proceed else { return nil }
         }
+        // Nothing can change the list while it is locked, so the reply is for the list as it stands now.
+        guard document.takingTimes(from: reply.document) != nil || document == before else {
+            message = "The chapters changed while they were being checked, so nothing was done. Try again."
+            messageIsError = true
+            return nil
+        }
         return reply
     }
 
+    /// Asks the person to agree to replacing the file. A test sets this so that no window opens; nil asks in a window.
+    var confirmReplace: (() -> Bool)?
+
     /// Replace the file with a copy that has these chapters, after the person agrees.
     func save() async -> Bool {
-        guard purpose == .replaceFile, let info, let reply = await approve(goOnTitle: "Continue") else { return false }
-        let alert = NSAlert()
-        alert.messageText = "Replace the original file?"
-        alert.informativeText = "The chapters are saved in a copy of \(source.lastPathComponent), which is checked and then takes its place. "
-            + "The original moves to the system Trash. The sound and pictures are not changed."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Replace Original").hasDestructiveAction = true
-        guard alert.runModal() == .alertSecondButtonReturn else { return false }
+        guard purpose == .replaceFile, let info else { return false }
+        // Locked from the first check to the end: the list sent is the list kept, and nothing typed meanwhile is lost.
+        lock()
+        defer { unlock() }
+        guard let reply = await approve(goOnTitle: "Continue") else { return false }
+        let agreed: Bool
+        if let confirmReplace {
+            agreed = confirmReplace()
+        } else {
+            let alert = NSAlert()
+            alert.messageText = "Replace the original file?"
+            alert.informativeText = "The chapters are saved in a copy of \(source.lastPathComponent), which is checked and then takes its place. "
+                + "The original moves to the system Trash. The sound and pictures are not changed."
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Replace Original").hasDestructiveAction = true
+            agreed = alert.runModal() == .alertSecondButtonReturn
+        }
+        guard agreed else { return false }
         busy = true
         message = "Saving the chapters in a checked copy…"
         messageIsError = false
         defer { busy = false }
+        let atSave = document
         do {
             let job = ChapterSaveJob(source: source.path, document: reply.document, revision: info.revision, replaceOriginal: true)
-            let saved: ChapterSaveReply = try await ChapterWorker.call(ChapterSaveReply.self, script: script,
-                                                                       mode: "--save-chapters", job: job)
-            _ = saved
-            undoManager?.removeAllActions(withTarget: self)
-            await load()
-            message = "Saved. The previous file is in the Trash."
-            messageIsError = false
-            return true
+            let _: ChapterSaveReply = try await ChapterWorker.call(ChapterSaveReply.self, script: script,
+                                                                   mode: "--save-chapters", job: job)
         } catch {
             message = "Not saved: \(error.localizedDescription) The file is unchanged."
             messageIsError = true
             return false
         }
+        // The file is saved. Read it again; if the list in the window is no longer the one that was sent (it should not
+        // be possible while locked), keep the window's list rather than replace it.
+        let newer = document != atSave
+        if !newer { undoManager.removeAllActions(withTarget: self) }
+        await load(keepingEdits: newer, afterSave: true)
+        if messageIsError { return true }
+        message = newer ? "Saved. The changes made while saving are kept in the window and are not saved yet. The previous file is in the Trash."
+                        : "Saved. The previous file is in the Trash."
+        messageIsError = false
+        return true
     }
 }
 
@@ -852,14 +904,23 @@ final class ChapterEditorModel: ObservableObject {
     let player = ChapterPlayerModel()
     @Published private(set) var sessions: [ChapterSession] = []
     @Published var activeID: UUID?
-    private(set) var savedFile: URL?
+    /// Every file saved with new chapters in this window, in the order they were saved, each once.
+    private(set) var savedFiles: [URL] = []
 
-    var undoManager: UndoManager? {
-        didSet { sessions.forEach { $0.undoManager = undoManager } }
+    /// The editors that are open, so that quitting the app can ask about unsaved chapter changes. Held weakly.
+    private static var open: [WeakEditor] = []
+    private final class WeakEditor { weak var model: ChapterEditorModel?; init(_ model: ChapterEditorModel) { self.model = model } }
+
+    /// What quitting would lose or interrupt: chapter changes not saved, and a save in progress.
+    static var unsavedWork: (dirty: Bool, busy: Bool) {
+        open.removeAll { $0.model == nil }
+        let models = open.compactMap(\.model)
+        return (models.contains { $0.anyDirty }, models.contains { $0.anyBusy })
     }
 
     init(target: ChapterTarget) {
         self.target = target
+        Self.open.append(WeakEditor(self))
         let first = ChapterSession(source: target.source, purpose: target.purpose, script: target.script, starting: target.existing)
         sessions = [first]
         activeID = first.id
@@ -868,9 +929,10 @@ final class ChapterEditorModel: ObservableObject {
 
     var active: ChapterSession { sessions.first { $0.id == activeID } ?? sessions[0] }
     var anyDirty: Bool { sessions.contains { $0.dirty } }
+    /// True while any file is being saved, or checked for use: the window must not be closed then.
+    var anyBusy: Bool { sessions.contains { $0.busy || $0.locked } }
 
     private func wire(_ session: ChapterSession) {
-        session.undoManager = undoManager
         let source = session.source
         session.timeResolver = { [weak self] time in
             if let known = time.knownNanoseconds { return known }
@@ -903,19 +965,28 @@ final class ChapterEditorModel: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        openSession(at: url)
+    }
+
+    /// Open `url` in a tab of its own, or go to its tab when it is open already.
+    func openSession(at url: URL) {
         if let found = sessions.first(where: { $0.source == url }) { activate(found); return }
         let session = ChapterSession(source: url, purpose: .replaceFile, script: target.script)
         wire(session)
         sessions.append(session)
-        Task {
+        Task { [weak self, weak session] in
+            guard let session else { return }
             await session.load()
+            guard let self, sessions.contains(where: { $0.id == session.id }) else { return }
             if session.loaded { activate(session) } else { activeID = session.id }
         }
     }
 
-    func close(_ session: ChapterSession) {
-        guard sessions.count > 1, session.id != sessions.first?.id else { return }
-        if session.dirty {
+    /// Close a tab. Its undo list goes with it. Nothing closes while the file is being saved. `askFirst` is false only
+    /// in tests, which have no window to show the question in.
+    func close(_ session: ChapterSession, askFirst: Bool = true) {
+        guard sessions.count > 1, session.id != sessions.first?.id, !session.busy, !session.locked else { return }
+        if session.dirty && askFirst {
             let alert = NSAlert()
             alert.messageText = "Close \(session.name) without saving?"
             alert.informativeText = "Its chapter changes are lost."
@@ -923,17 +994,29 @@ final class ChapterEditorModel: ObservableObject {
             alert.addButton(withTitle: "Close Without Saving").hasDestructiveAction = true
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
+        session.undoManager.removeAllActions(withTarget: session)
+        session.undoManager.removeAllActions()
         sessions.removeAll { $0.id == session.id }
         if let first = sessions.first { activate(first) }
     }
 
+    /// The editor is going away: no tab keeps an undo step.
+    func shutdown() {
+        Self.open.removeAll { $0.model === self || $0.model == nil }
+        for session in sessions {
+            session.undoManager.removeAllActions(withTarget: session)
+            session.undoManager.removeAllActions()
+        }
+        player.close()
+    }
+
     func copy(_ path: ChapterPath, from session: ChapterSession, to other: ChapterSession) {
-        guard let clip = session.clip(path) else { return }
+        guard let clip = session.clip(path), !other.locked else { return }
         other.receive(clip)
         activate(other)
     }
 
-    func noteSaved(_ session: ChapterSession) { savedFile = session.source }
+    func noteSaved(_ session: ChapterSession) { if !savedFiles.contains(session.source) { savedFiles.append(session.source) } }
 
     // MARK: Player actions
 
@@ -957,8 +1040,8 @@ final class ChapterEditorModel: ObservableObject {
                 guard let self, let session, let path = session.selection, let chapter = session.document.chapter(at: path) else { return }
                 self.player.seek(toNanoseconds: session.ns(chapter.start))
             },
-            canSet: editableChapter,
-            canAdd: session.loaded,
+            canSet: editableChapter && !session.locked && !session.busy,
+            canAdd: session.loaded && !session.locked && !session.busy,
             canGo: selected.map { !$0.isEdition } ?? false)
     }
 
@@ -995,6 +1078,11 @@ struct ChapterActions {
     var exportChapters: () -> Void = {}
     var revert: () -> Void = {}
     var save: () -> Void = {}
+    /// Undo and Redo of the file shown now (each tab has its own list).
+    var canUndo = false
+    var canRedo = false
+    var undo: () -> Void = {}
+    var redo: () -> Void = {}
 }
 
 private struct ChapterActionsKey: FocusedValueKey { typealias Value = ChapterActions }
@@ -1011,7 +1099,30 @@ extension FocusedValues {
 struct ChapterCommands: Commands {
     @FocusedValue(\.chapterActions) private var actions
 
+    /// Undo and redo through the responder chain, as the system's own items do.
+    private func sendToResponders(_ name: String) { NSApp.sendAction(Selector((name)), to: nil, from: nil) }
+
+    /// True when a text field is being typed in and has something of its own to undo.
+    private func textFieldCanUndo(redo: Bool) -> Bool {
+        guard let view = NSApp.keyWindow?.firstResponder as? NSTextView, let manager = view.undoManager else { return false }
+        return redo ? manager.canRedo : manager.canUndo
+    }
+
     var body: some Commands {
+        // One undo list per open file: Command-Z undoes the file in front, never one in a hidden tab. Typing in a field still
+        // undoes its own text first, and outside the chapter editor this behaves as the system's Undo and Redo do.
+        CommandGroup(replacing: .undoRedo) {
+            Button("Undo") {
+                if let actions, !textFieldCanUndo(redo: false) { actions.undo() } else { sendToResponders("undo:") }
+            }
+            .keyboardShortcut("z", modifiers: .command)
+            .disabled(actions != nil && !textFieldCanUndo(redo: false) && !(actions?.canUndo ?? false))
+            Button("Redo") {
+                if let actions, !textFieldCanUndo(redo: true) { actions.redo() } else { sendToResponders("redo:") }
+            }
+            .keyboardShortcut("z", modifiers: [.command, .shift])
+            .disabled(actions != nil && !textFieldCanUndo(redo: true) && !(actions?.canRedo ?? false))
+        }
         CommandMenu("Chapters") {
             Button("Add Chapter at Player Position") { actions?.addAtPlayer() }
                 .keyboardShortcut("n", modifiers: [.option, .command]).disabled(actions?.canAdd != true)
@@ -1063,6 +1174,10 @@ private struct ChapterMenuContent: View {
     private var player: Int64? { model.playerPosition(for: session) }
 
     var body: some View {
+        Group { items }.disabled(session.locked || session.busy)
+    }
+
+    @ViewBuilder private var items: some View {
         Button("Add New Edition Before") { session.addEdition(before: true, relativeTo: path) }.disabled(path == nil)
         Button("Add New Edition After") { session.addEdition(before: false, relativeTo: path) }
         Divider()
@@ -1646,7 +1761,6 @@ private struct ChapterBulkSheet: View {
 struct ChapterEditorView: View {
     @StateObject private var model: ChapterEditorModel
     let finish: (ChapterOutcome) -> Void
-    @Environment(\.undoManager) private var undoManager
 
     init(target: ChapterTarget, finish: @escaping (ChapterOutcome) -> Void) {
         _model = StateObject(wrappedValue: ChapterEditorModel(target: target))
@@ -1655,9 +1769,8 @@ struct ChapterEditorView: View {
 
     var body: some View {
         ChapterEditorBody(model: model, session: model.active, finish: finish)
-            .task { model.undoManager = undoManager; await model.start() }
-            .onAppear { model.undoManager = undoManager }
-            .onDisappear { model.player.close() }
+            .task { await model.start() }
+            .onDisappear { model.shutdown() }
     }
 }
 
@@ -1665,7 +1778,8 @@ private struct ChapterEditorBody: View {
     @ObservedObject var model: ChapterEditorModel
     @ObservedObject var session: ChapterSession
     let finish: (ChapterOutcome) -> Void
-    @Environment(\.undoManager) private var undoManager
+
+    private var undoManager: UndoManager { session.undoManager }
 
     private var player: ChapterPlayerModel { model.player }
     private var isOutput: Bool { if case .newOutput = session.purpose { return true } else { return false } }
@@ -1674,6 +1788,7 @@ private struct ChapterEditorBody: View {
     // MARK: Actions
 
     private func close() {
+        guard !model.anyBusy else { return }
         if model.anyDirty {
             let alert = NSAlert()
             alert.messageText = "Close the chapter editor?"
@@ -1682,7 +1797,7 @@ private struct ChapterEditorBody: View {
             alert.addButton(withTitle: "Close Without Saving").hasDestructiveAction = true
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
-        finish(model.savedFile.map { .saved($0) } ?? .closed)
+        finish(model.savedFiles.isEmpty ? .closed : .saved(model.savedFiles))
     }
 
     private func save() {
@@ -1769,11 +1884,15 @@ private struct ChapterEditorBody: View {
     private func menuActions() -> ChapterActions {
         let chosen = model.actions(for: session)
         var actions = ChapterActions()
-        actions.canUse = session.loaded && !session.busy
-        actions.canAdd = chosen.canAdd && !session.busy
-        actions.canSet = chosen.canSet && player.isReady
+        actions.canUse = session.loaded && !session.busy && !session.locked
+        actions.canAdd = chosen.canAdd && !session.busy && !session.locked
+        actions.canSet = chosen.canSet && player.isReady && !session.locked
         actions.canGo = chosen.canGo && player.isReady
-        actions.canSave = !isOutput && session.dirty && !session.hasErrors && !session.busy
+        actions.canSave = !isOutput && session.dirty && !session.hasErrors && !session.busy && !session.locked
+        actions.canUndo = session.undoManager.canUndo && !session.locked
+        actions.canRedo = session.undoManager.canRedo && !session.locked
+        actions.undo = { session.undoManager.undo() }
+        actions.redo = { session.undoManager.redo() }
         actions.addAtPlayer = { chosen.addHere() }
         actions.addAtStart = { session.addAtStart() }
         actions.addAtEnd = { session.addAtEnd() }
@@ -1815,7 +1934,7 @@ private struct ChapterEditorBody: View {
                     }
                     .pickerStyle(.segmented).labelsHidden()
                     Button("Close This File") { model.close(session) }
-                        .disabled(session.id == model.sessions.first?.id)
+                        .disabled(session.id == model.sessions.first?.id || session.busy || session.locked)
                 }
             }
             if isOutput {
@@ -1830,15 +1949,15 @@ private struct ChapterEditorBody: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            Button { undoManager?.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
-                .disabled(!(undoManager?.canUndo ?? false)).help("Undo (Command-Z)")
-            Button { undoManager?.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
-                .disabled(!(undoManager?.canRedo ?? false)).help("Redo (Shift-Command-Z)")
+            Button { undoManager.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
+                .disabled(!undoManager.canUndo || session.locked).help("Undo (Command-Z) in this file")
+            Button { undoManager.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
+                .disabled(!undoManager.canRedo || session.locked).help("Redo (Shift-Command-Z) in this file")
             Divider().frame(height: 16)
             Button("Add Chapter at Player Position") { menuActions().addAtPlayer() }
-                .disabled(!session.loaded).help("Option-Command-N, or N in the player")
+                .disabled(!session.loaded || session.locked || session.busy).help("Option-Command-N, or N in the player")
             Menu("Edit") { ChapterMenuContent(session: session, model: model, path: session.selection) }
-                .menuStyle(.borderlessButton).fixedSize().disabled(!session.loaded)
+                .menuStyle(.borderlessButton).fixedSize().disabled(!session.loaded || session.locked || session.busy)
                 .accessibilityLabel("Edit the chapter list: add, duplicate, remove and more")
             Spacer()
             Button("Expand All") { session.expandAll() }.controlSize(.small)
@@ -1852,7 +1971,9 @@ private struct ChapterEditorBody: View {
             toolbar
             HStack(alignment: .top, spacing: 10) {
                 ChapterTreeView(session: session, model: model).frame(minWidth: 480)
+                    .disabled(session.locked || session.busy)
                 ChapterDetailView(session: session, model: model, video: player.video).frame(width: 360)
+                    .disabled(session.locked || session.busy)
             }
             .frame(minHeight: 220)
             HStack(alignment: .top, spacing: 10) {
@@ -1868,24 +1989,25 @@ private struct ChapterEditorBody: View {
     private var footer: some View {
         HStack {
             Button("Open Another File…") { model.openAnother() }
+                .disabled(model.anyBusy)
                 .help("Open a second file, to copy chapters between them")
-            Button("Import…") { importChapters() }.disabled(!session.loaded)
-            Button("Export…") { exportChapters() }.disabled(!session.loaded)
-            Button("Revert to File") { revert() }.disabled(!session.dirty)
+            Button("Import…") { importChapters() }.disabled(!session.loaded || session.locked || session.busy)
+            Button("Export…") { exportChapters() }.disabled(!session.loaded || session.locked || session.busy)
+            Button("Revert to File") { revert() }.disabled(!session.dirty || session.locked || session.busy)
             if session.busy { ProgressView().controlSize(.small) }
             Text(session.message).font(.caption).foregroundStyle(session.messageIsError ? Color.red : Color.secondary).lineLimit(2)
                 .accessibilityLabel(session.message)
             Spacer()
-            Button("Close", action: close).keyboardShortcut(.cancelAction)
+            Button("Close", action: close).keyboardShortcut(.cancelAction).disabled(model.anyBusy)
             if isOutput {
-                Button("Use the File's Own Chapters") { use(own: true) }
+                Button("Use the File's Own Chapters") { use(own: true) }.disabled(session.locked || session.busy)
                 Button("Use These Chapters") { use(own: false) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!session.loaded || session.hasErrors || session.busy)
+                    .disabled(!session.loaded || session.hasErrors || session.busy || session.locked)
             } else {
                 Button("Save…") { save() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!session.loaded || !session.dirty || session.hasErrors || session.busy)
+                    .disabled(!session.loaded || !session.dirty || session.hasErrors || session.busy || session.locked)
                     .help(session.hasErrors ? "Fix the errors in the checks first" : "Save the chapters in a checked copy that replaces this file")
             }
         }
