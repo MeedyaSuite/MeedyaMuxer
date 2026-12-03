@@ -16,6 +16,15 @@ def packet(pts, duration='0.04', key=False):
     return {'pts': Fraction(pts), 'duration': Fraction(duration), 'key': key, 'hash': str(pts)}
 
 
+class SpatialAudioGuardTests(unittest.TestCase):
+    def test_apac_is_never_rewritten(self):
+        movie = {'streams': [{'index': 0, 'codec_type': 'video'},
+                             {'index': 1, 'codec_type': 'audio', 'codec_tag_string': 'apac'}]}
+        for extension in ('.mkv', '.mp4', '.mov'):
+            with self.assertRaisesRegex(RuntimeError, 'Track 2 is Apple spatial audio'):
+                worker.check_mux_compatibility(movie, extension)
+
+
 def video():
     """An open-GOP layout in decode order: each later keyframe is followed by an earlier picture."""
     order = ((0, True), (2, False), (1, False), (4, True), (3, False), (6, False), (5, False),
