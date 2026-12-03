@@ -204,6 +204,11 @@ def stage_quicktime(source, staged, document, kind, tools, say=None, free_bytes=
     for note in chapters.losses_for(document, kind)[1]:
         say(note)
     layout = chapter_mp4.layout_or_refuse(staged)
+    unmatched = chapter_files.unmatched_chapter_tracks(source)
+    if unmatched:
+        raise ValueError('This file has a chapter track in ' + ', '.join(unmatched) + ' that does not line up with the '
+                         'main chapter track. The editor cannot show or keep it, and saving would delete it. Nothing '
+                         'was changed.')
     before = chapter_mp4.other_tracks(staged)
     say('Writing the chapters into the copy…')
     staged = chapter_mp4.write_chapters(staged, rows, languages, say, free_bytes, report)

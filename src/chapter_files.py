@@ -169,6 +169,20 @@ def mp4_chapter_tracks(file, movie):
     return result
 
 
+def _matches_main(main, other):
+    return len(other) == len(main) and all(abs(a[0] - b[0]) <= 1_000_000 for a, b in zip(other, main))
+
+
+def unmatched_chapter_tracks(path):
+    """The languages of chapter tracks that do not line up with the main one. The editor cannot show or keep them, so
+    a save that rewrites the chapter tracks must refuse rather than delete them (D-113)."""
+    with open(path, 'rb') as file:
+        chapter_mp4.layout_or_refuse(path)
+        _, _, movie = library.mp4_movie_index(file)
+        found = mp4_chapter_tracks(file, movie)
+    return [language for _, language, rows in found[1:] if not _matches_main(found[0][2], rows)] if found else []
+
+
 def library_language(packed):
     import recording_details
     code = recording_details._language(packed)
@@ -191,8 +205,9 @@ def read_mp4(path):
             rows = [chapters.new_chapter(start, [{'name': text, 'language': found[0][1]}]) for start, text in main]
             starts = {chapter['start']: chapter for chapter in rows}
             for _, language, other in found[1:]:
-                if len(other) != len(main) or any(abs(a[0] - b[0]) > 1_000_000 for a, b in zip(other, main)):
-                    notes.append(f'A chapter track in {language} does not match the main one, so it was not read.')
+                if not _matches_main(main, other):
+                    notes.append(f'A chapter track in {language} does not match the main one, so it was not read. '
+                                 'Saving chapters in this file is refused, because the track would be deleted.')
                     continue
                 for chapter, (_, text) in zip(rows, other):
                     chapter['names'].append({'name': text, 'language': language})
