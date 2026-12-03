@@ -1419,6 +1419,46 @@ def _plain_index(path):
     return _remap_offsets(library.encode_boxes(movie), lambda entry: 0, plain=True)
 
 
+def _walk_boxes(body, found, depth=0):
+    """Collect (kind, payload) for the boxes make_fast_start must understand, looking inside the boxes that hold them."""
+    for key, value in library.atoms(body):
+        if key in {b'saio', b'iloc'}:
+            found.append((key, value))
+        elif key == b'dref':
+            found.append((key, value))
+        elif key in CONTAINERS | {b'dinf', b'edts', b'udta', b'meta', b'mvex'} and depth < 12:
+            # A "meta" box is a full box in an MP4 (four bytes of version and flags first) and a plain one in QuickTime.
+            inner = value[4:] if key == b'meta' and value[8:12] == b'hdlr' else value
+            _walk_boxes(inner, found, depth + 1)
+
+
+def _refuse_other_offsets(file, boxes, movie_body):
+    """make_fast_start moves the media data and only rewrites the chunk offset tables. A file that also keeps offsets
+    elsewhere (encryption sample information, item locations, data held in another file) would be left pointing at
+    the wrong bytes, so it is refused and kept as it is."""
+    found = []
+    _walk_boxes(movie_body, found)
+    for kind, start, size, header in boxes:
+        if kind == b'meta':
+            file.seek(start + header)
+            payload = file.read(size - header)
+            _walk_boxes(payload[4:] if payload[8:12] == b'hdlr' else payload, found)
+    for kind, value in found:
+        if kind == b'saio':
+            raise ValueError('The file has encryption or sample information offsets, which moving the index would '
+                             'leave wrong.')
+        if kind == b'iloc':
+            raise ValueError('The file has item locations (such as a still picture), which moving the index would '
+                             'leave wrong.')
+        count = struct.unpack_from('>I', value, 4)[0]
+        for number, (entry, payload) in enumerate(library.atoms(value[8:])):
+            if number >= count:
+                break
+            if not payload[3] & 1:
+                raise ValueError('The file keeps some of its media data in another file, so it cannot be '
+                                 'web-optimised.')
+
+
 @plain_damage('movie index of the file')
 def make_fast_start(source, target, reserve=RESERVE_VIDEO, update_progress=None):
     """Write target as source with the movie index in front of the media data, followed by a free box of at least
@@ -1447,6 +1487,7 @@ def make_fast_start(source, target, reserve=RESERVE_VIDEO, update_progress=None)
         body = file.read(moov_size - moov_header)
         if b'cmov' in dict(library.atoms(body)):
             raise ValueError('A compressed movie index cannot be made web-optimised.')
+        _refuse_other_offsets(file, boxes, body)
         if _web_optimised(boxes, reserve):
             return False
         following = boxes[index_at + 1] if index_at + 1 < len(boxes) and boxes[index_at + 1][0] == b'free' else None
