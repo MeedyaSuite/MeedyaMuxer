@@ -198,8 +198,8 @@ def library_language(packed):
 
 
 def mp4_chapter_pictures(file, movie):
-    """The chapter pictures of the hidden picture track, one entry for each chapter in time order (JPEG bytes, or None
-    for a picture that is not a JPEG), or [] when the file has none."""
+    """The chapter pictures of the hidden picture track, one entry for each chapter in time order (the picture bytes as stored, JPEG
+    or PNG), or [] when the file has none."""
     _, images, _, tracks = chapter_mp4.plan_all(movie)
     if not images:
         return []
@@ -211,7 +211,7 @@ def mp4_chapter_pictures(file, movie):
         data = file.read(size)
         if len(data) != size:
             raise ValueError('The file ends inside a chapter picture.')
-        result.append(data if data[:3] == b'\xff\xd8\xff' else None)
+        result.append(data)
     return result
 
 
@@ -534,6 +534,14 @@ def _picture_checks(job, document, output, info, problems, notes):
             except ValueError as error:
                 problems.append(chapters._problem('error', 'picture-missing', f'{chapters._label(chapter, path)}: {error}',
                                                   path, fix='remove-picture', edition=number))
+    if output in chapters.MP4_FAMILY:
+        try:
+            mixed = chapter_pictures.format_conflict([chapter_pictures.load(folder, c['picture']) for c in
+                                                      chapters.plain_chapters(document) if c.get('picture')])
+        except ValueError:
+            mixed = None   # a missing picture is reported above
+        if mixed:
+            problems.append(chapters._problem('error', 'picture-formats-mixed', mixed))
     automatic = job.get('automaticPictures') is True and info.get('hasVideo') and output in chapters.MP4_FAMILY \
         and output != 'm4a'
     if automatic:

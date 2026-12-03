@@ -119,12 +119,15 @@ IMAGE_HDLR_MOV = bytes.fromhex('0000002d68646c72000000006d686c727669646500000000
 IMAGE_DINF = DINF
 
 
-def image_sample_entry(width, height, quicktime, bitrate=0):
+def image_sample_entry(width, height, quicktime, bitrate=0, kind='jpeg'):
     """The sample description of a track of JPEG pictures: `jpeg` in MOV, `mp4v` with an `esds` naming JPEG (object
     type 0x6C) in the MP4 brands, as FFmpeg writes them (measured with FFmpeg 9.0.2)."""
+    compressor = bytes([3]) + b'png' + bytes(28) if kind == 'png' else bytes([4]) + b'mjpg' + bytes(27)
     head = (bytes(6) + struct.pack('>H', 1) + bytes(16) + struct.pack('>HH', width, height)
-            + struct.pack('>II', 0x480000, 0x480000) + bytes(4) + struct.pack('>H', 1) + bytes([4]) + b'mjpg'
-            + bytes(27) + struct.pack('>Hh', 0x18, -1))
+            + struct.pack('>II', 0x480000, 0x480000) + bytes(4) + struct.pack('>H', 1) + compressor
+            + struct.pack('>Hh', 0x18, -1))
+    if kind == 'png':
+        return struct.pack('>I4s', 8 + len(head), b'png ') + head   # a `png ` entry is read in either brand
     if quicktime:
         return struct.pack('>I4s', 8 + len(head), b'jpeg') + head
     descriptor = (b'\x03\x80\x80\x80\x1b\x00\x01\x00' + b'\x04\x80\x80\x80\x0d\x6c\x11' + bytes(3)
@@ -134,7 +137,7 @@ def image_sample_entry(width, height, quicktime, bitrate=0):
     return struct.pack('>I4s', 8 + len(head) + len(esds), b'mp4v') + head + esds
 
 
-def image_track(number, pictures, starts, total, movie_duration, chunk_offset, quicktime, size):
+def image_track(number, pictures, starts, total, movie_duration, chunk_offset, quicktime, size, kind='jpeg'):
     """The hidden picture track of chapter pictures as bytes, and its samples. pictures is one entry for each chapter:
     JPEG bytes, or None for a chapter with no picture of its own (the sample before it then lasts through that
     chapter). starts and total are in TICKS. size is (width, height) of the track. The track is in the movie but not
@@ -161,7 +164,7 @@ def image_track(number, pictures, starts, total, movie_duration, chunk_offset, q
         + struct.pack('>II', size[0] << 16, size[1] << 16)
     mdhd = library.box(b'mdhd', struct.pack('>IIIIIHH', 0, 0, 0, TICKS, total, 0x55C4, 0))   # language und
     bitrate = sum(map(len, samples)) * 8 * TICKS // max(total, 1)
-    stsd = full(b'stsd', 0, struct.pack('>I', 1) + image_sample_entry(size[0], size[1], quicktime, bitrate))
+    stsd = full(b'stsd', 0, struct.pack('>I', 1) + image_sample_entry(size[0], size[1], quicktime, bitrate, kind))
     stbl = library.box(b'stbl', b''.join((
         stsd,
         full(b'stts', 0, struct.pack('>I', len(runs)) + b''.join(struct.pack('>II', *run) for run in runs)),
@@ -339,9 +342,14 @@ def build_movie(movie, rows, languages, chunk_offset, old_text, referring, track
             offset += len(data)
         if with_pictures:
             import chapter_pictures
-            infos = [chapter_pictures.jpeg_info(data) for data in pictures if data]
+            conflict = chapter_pictures.format_conflict(pictures)
+            if conflict:
+                raise ValueError(conflict)
+            kind = chapter_pictures.image_kind(next(data for data in pictures if data))
+            infos = [chapter_pictures.png_info(data) if kind == 'png' else chapter_pictures.jpeg_info(data)
+                     for data in pictures if data]
             size = (max(info['width'] for info in infos), max(info['height'] for info in infos))
-            trak, data = image_track(image_id, pictures, starts, total, duration, offset, quicktime, size)
+            trak, data = image_track(image_id, pictures, starts, total, duration, offset, quicktime, size, kind)
             new_tracks.append(trak)
             pieces.append(data)
             offset += len(data)

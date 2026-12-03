@@ -92,6 +92,39 @@ def _exif_orientation(tiff):
     return None
 
 
+PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+MAX_KEPT_BYTES = 256_000_000      # a picture already in a file is kept whatever its size, up to a sanity limit
+
+
+def image_kind(data):
+    """'jpeg' or 'png' for picture bytes, else None."""
+    if data[:3] == b'\xff\xd8\xff':
+        return 'jpeg'
+    if data[:8] == PNG_SIGNATURE:
+        return 'png'
+    return None
+
+
+def png_info(data):
+    """{'width', 'height'} of PNG bytes (read from the header only), or ValueError. Bytes after the picture are ignored."""
+    if data[:8] != PNG_SIGNATURE or data[12:16] != b'IHDR' or len(data) < 24:
+        raise ValueError('This is not a PNG picture.')
+    width, height = int.from_bytes(data[16:20], 'big'), int.from_bytes(data[20:24], 'big')
+    if not width or not height:
+        raise ValueError('This PNG picture is damaged.')
+    return {'width': width, 'height': height}
+
+
+def format_conflict(datas):
+    """A plain sentence when the pictures of one file are in two formats (one picture track holds one format), else None."""
+    kinds = {image_kind(data) for data in datas if data}
+    if len(kinds) > 1:
+        return ('This file keeps its chapter pictures as PNG, and a picture track holds only one kind of picture, so a '
+                'JPEG picture cannot be added next to them. Remove the PNG pictures (or the new ones) first. Nothing '
+                'was changed.')
+    return None
+
+
 def check_picture(picture):
     """ValueError unless `picture` has the small shape the app and the worker share."""
     if not isinstance(picture, dict):
@@ -103,6 +136,8 @@ def check_picture(picture):
         value = picture.get(key)
         if not isinstance(value, int) or isinstance(value, bool) or not 0 < value < 1 << 31:
             raise ValueError('A chapter picture has no valid size.')
+    if picture.get('format', 'jpeg') not in ('jpeg', 'png'):
+        raise ValueError('A chapter picture is in a form the app does not hold.')
     if picture.get('origin') not in ORIGINS:
         raise ValueError('A chapter picture has an unknown origin.')
     label = picture.get('label', '')
@@ -117,11 +152,18 @@ def store_path(folder, digest):
 
 
 def store(folder, data, origin, label=''):
-    """Write JPEG bytes into the picture folder and return their description. ValueError if they are not a JPEG or are
-    over the size limit."""
-    info = jpeg_info(data)
-    if len(data) > MAX_BYTES:
-        raise ValueError(f'The picture is {len(data) / 1e6:.1f} MB; the largest stored is {MAX_BYTES / 1e6:.0f} MB.')
+    """Write picture bytes into the picture folder and return their description. A picture of origin 'kept' (already in
+    the file) is a JPEG or a PNG of any size and is stored byte for byte; every other picture is a JPEG within the size
+    limit. ValueError otherwise."""
+    kind = image_kind(data)
+    if origin == 'kept' and kind == 'png':
+        info = png_info(data)
+    else:
+        info = jpeg_info(data)
+        kind = 'jpeg'
+    limit = MAX_KEPT_BYTES if origin == 'kept' else MAX_BYTES
+    if len(data) > limit:
+        raise ValueError(f'The picture is {len(data) / 1e6:.1f} MB; the largest stored is {limit / 1e6:.0f} MB.')
     digest = hashlib.sha256(data).hexdigest()
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
@@ -131,7 +173,7 @@ def store(folder, data, origin, label=''):
         part.write_bytes(data)
         part.replace(target)
     return {'sha256': digest, 'width': info['width'], 'height': info['height'], 'bytes': len(data),
-            'origin': origin, 'label': str(label)[:300]}
+            'origin': origin, 'label': str(label)[:300], 'format': kind}
 
 
 def load(folder, picture):

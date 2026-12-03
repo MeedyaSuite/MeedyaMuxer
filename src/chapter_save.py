@@ -201,6 +201,11 @@ def prepare(job, tools):
     document['automaticPictures'] = job.get('automaticPictures') is True
     for _, chapter in chapter_pictures.pictured(document):
         chapter_pictures.load(document['pictureFolder'], chapter['picture'])   # missing or changed: stop before any work
+    if kind in chapters.MP4_FAMILY:
+        mixed = chapter_pictures.format_conflict([chapter_pictures.load(document['pictureFolder'], c['picture'])
+                                                  for _, c in chapter_pictures.pictured(document)])
+        if mixed:
+            raise ValueError(mixed)
     frames, _ = chapter_files._resolver(source, tools, info)
     chapters.resolve_times(document, frames)
     chapters.fill_uids(document)  # a chapter or set made in the editor has none yet

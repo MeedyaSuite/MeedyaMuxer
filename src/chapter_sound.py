@@ -317,6 +317,18 @@ def _decode_text(body):
     return ''
 
 
+def _readable_picture(data):
+    """True for JPEG bytes the editor holds as the chapter's picture; an APIC the editor could not read stays as it was."""
+    if data is None:
+        return False
+    import chapter_pictures
+    try:
+        chapter_pictures.jpeg_info(data)
+        return True
+    except ValueError:
+        return False
+
+
 def apic_picture(raw):
     """The picture bytes of an APIC sub-frame (with its 10-byte header) when it holds a JPEG, else None."""
     body = raw[10:]
@@ -415,7 +427,7 @@ def chapter_frames(rows, old_frames, version, say=None, elements=None, pictures=
             taken.add(match)
             element = parsed[match][1].decode('latin-1')
             for name, raw in parsed[match][4]:
-                if name == 'TIT2' or (name == 'APIC' and apic_picture(raw) is not None):
+                if name == 'TIT2' or (name == 'APIC' and _readable_picture(apic_picture(raw))):
                     continue   # the title is renewed; a JPEG picture is the document's `picture`
                 if source_version == version:
                     extra.append(raw)
@@ -429,7 +441,8 @@ def chapter_frames(rows, old_frames, version, say=None, elements=None, pictures=
             element = f'chp{counter}'
             used_ids.add(element)
         picture = pictures[number] if number < len(pictures) else None
-        picture_frame = (_frame('APIC', b'\x00image/jpeg\x00\x00\x00' + picture, version),) if picture else ()
+        mime = b'image/png' if picture and picture[:8] == b'\x89PNG\r\n\x1a\n' else b'image/jpeg'
+        picture_frame = (_frame('APIC', b'\x00' + mime + b'\x00\x00\x00' + picture, version),) if picture else ()
         body = (element.encode('latin-1') + b'\0' + struct.pack('>IIII', start_ms, end_ms, 0xFFFFFFFF, 0xFFFFFFFF)
                 + _frame('TIT2', _text_body(text, version), version) + b''.join(picture_frame) + b''.join(extra))
         made.append(_frame('CHAP', body, version))
