@@ -376,7 +376,7 @@ def prepare(path, role, fmt='jpeg', crop=None, detect_bars=False, kind=None, fac
     reply['format'] = 'PNG' if fmt == 'png' else 'JPEG'
     limit_text = 'the largest cover picture' if role == 'cover' else 'the largest chapter picture'
     result = {'data': data, 'width': reply['width'], 'height': reply['height'], 'format': fmt, 'kind': kind,
-              'details': details(kind, facts or {}, reply, limit_text, notes)}
+              'facts': facts or {}, 'details': details(kind, facts or {}, reply, limit_text, notes)}
     if reply.get('bars') is not None:
         result['bars'] = reply['bars']
     return result
@@ -500,3 +500,68 @@ def strip_private(data):
         return data, False
     out += data[at:]
     return bytes(out), True
+
+
+def strip_png_private(data):
+    """(bytes, removed): PNG `data` without an `eXIf` chunk (which can hold the place it was taken) or XMP that names a GPS
+    position. Every other chunk, and so every pixel, stays."""
+    if data[:8] != b'\x89PNG\r\n\x1a\n':
+        return data, False
+    out, at, removed = bytearray(data[:8]), 8, False
+    while at + 12 <= len(data):
+        length = int.from_bytes(data[at:at + 4], 'big')
+        kind = data[at + 4:at + 8]
+        end = at + 12 + length
+        if end > len(data):
+            break
+        chunk = data[at:end]
+        if kind == b'eXIf' or (kind == b'iTXt' and b'XML:com.adobe.xmp' in chunk[8:40] and b'GPS' in chunk):
+            removed = True
+        else:
+            out += chunk
+        at = end
+    if not removed:
+        return data, False
+    out += data[at:]
+    return bytes(out), True
+
+
+MAX_PNG_COVER_BYTES = 16_000_000
+
+
+def front_cover(data):
+    """(bytes, [plain lines]) for the picture to EMBED as a front cover (D-129, D-131). A JPEG or PNG within the cover limits (at
+    most 5000 pixels on the longest side, or the person's lower setting; JPEG at most 8 MB, PNG at most 16 MB; a JPEG with no
+    turn) is used as it is, after the place it was taken and the camera's serial number are taken out of it (a setting keeps
+    them). Anything else is converted once to a JPEG by the picture helper. PictureRefused for what must not be read.
+    Nothing here is decoded for a picture that is kept: only its header is read."""
+    import chapter_pictures
+    with tempfile.TemporaryDirectory(prefix='.cover-') as scratch:
+        path = Path(scratch) / 'cover'
+        path.write_bytes(data)
+        kind = sniff(path)
+        check_file(path, kind)
+        side = side_limit('cover')
+        try:
+            if kind == 'jpeg' and len(data) <= BYTE_LIMIT['cover']:
+                info = chapter_pictures.jpeg_info(data)
+                if info['components'] in (1, 3) and info['orientation'] == 1 and max(info['width'], info['height']) <= side:
+                    return _private(data, strip_private, keep_location())
+            if kind == 'png' and len(data) <= MAX_PNG_COVER_BYTES:
+                info = chapter_pictures.png_info(data)
+                if max(info['width'], info['height']) <= side:
+                    return _private(data, strip_png_private, keep_location())
+        except ValueError:
+            raise PictureRefused(DAMAGED) from None
+        done = prepare(path, 'cover')
+        lines = list(done['details'])
+        if done['facts'].get('location') or done['facts'].get('serial'):
+            lines.append("The place this picture was taken and the camera's serial number were removed.")
+        return done['data'], lines
+
+
+def _private(data, strip, keep):
+    if keep:
+        return data, []
+    data, removed = strip(data)
+    return data, (["The place this picture was taken and the camera's serial number were removed."] if removed else [])

@@ -8228,7 +8228,7 @@ def library_ui(source, log_path, *, metadata_only=False):
     if art_choice is None:
         return
     if art_choice == 'Choose Artwork':
-        artwork_roles = [('poster', 'JPEG or PNG'), ('fanart', 'JPEG'),
+        artwork_roles = [('poster', 'PNG, JPEG, SVG, AVIF, HEIC, JPEG XL or WebP'), ('fanart', 'JPEG'),
                          ('landscape', 'JPEG or PNG'), ('clearlogo', 'PNG')]
         if record['type'] == 'episode' and record.get('season') is not None:
             number = int(record['season'])
@@ -8238,6 +8238,15 @@ def library_ui(source, log_path, *, metadata_only=False):
             selected = dialog('return POSIX path of (choose file with prompt (item 1 of argv))',
                               f'Choose {role} ({hint}), or Cancel to skip.')
             if selected is None:
+                continue
+            if role == 'poster':
+                # The poster may be any accepted picture (D-130); JPEG and PNG are kept, the rest becomes a JPEG (D-131).
+                extension, raw, lines = library.chosen_poster(selected)
+                for line in lines:
+                    progress(f'Poster: {line}')
+                for old_name in (role + '.jpg', role + '.png'):
+                    assets.pop(old_name, None)
+                assets[role + extension] = raw
                 continue
             raw = Path(selected).read_bytes()
             extension = '.jpg' if raw.startswith(b'\xff\xd8') else '.png' if raw.startswith(b'\x89PNG\r\n\x1a\n') else ''
@@ -10210,6 +10219,11 @@ def run_native_job(job, batch=False):
                             progress(f'Could not download {role} artwork. {error}')
                 output = stage / 'package'
                 poster = artwork.get('poster.jpg') or artwork.get('poster.png')
+                if poster:
+                    # The front cover is at most 5000 pixels; the sidecar poster file stays as it is (D-129, D-131).
+                    poster, cover_lines = library.embedded_cover(poster)
+                    for line in cover_lines:
+                        progress(f'Cover picture: {line}')
                 if poster and quicktime:
                     pictures = library.file_pictures(target)
                     if pictures and pictures[0] != poster:

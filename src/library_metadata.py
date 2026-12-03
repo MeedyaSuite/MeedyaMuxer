@@ -1985,6 +1985,36 @@ def tmdb_regional_ratings(entry):
     return ratings
 
 
+# The picture to embed as the front cover of an MP4 or MOV (D-129, D-131): at most 5000 pixels on the longest side, in JPEG or
+# PNG. A picture already within the limits is used as it is; the sidecar poster file is always a byte-for-byte copy.
+def embedded_cover(cover):
+    """(bytes, [plain lines]) for the picture that becomes the front cover, or ValueError with a plain sentence."""
+    if cover is None:
+        return None, []
+    import image_rules
+    try:
+        return image_rules.front_cover(cover)
+    except image_rules.PictureRefused as refused:
+        raise ValueError(str(refused)) from None
+
+
+# A poster the person chose: JPEG and PNG are kept as they are (a sidecar file is copied, never decoded); the other accepted
+# formats (WebP, AVIF, HEIC, JPEG XL, SVG) are converted once to a JPEG, since the sidecar names are poster.jpg and poster.png.
+def chosen_poster(path):
+    """(extension, bytes, [plain lines]) for a poster file, or ValueError with a plain sentence."""
+    import image_rules
+    path = Path(path).expanduser()
+    try:
+        kind = image_rules.sniff(path)
+        image_rules.check_file(path, kind)
+        if kind in ('jpeg', 'png'):
+            return ('.jpg' if kind == 'jpeg' else '.png'), path.read_bytes(), []
+        done = image_rules.prepare(path, 'cover')
+    except image_rules.PictureRefused as refused:
+        raise ValueError(str(refused)) from None
+    return '.jpg', done['data'], done['details']
+
+
 # Download a supported image with bounds checks before packaging it.
 def catalog_artwork(url):
     # Allow artwork requests only to recognized HTTPS hosts and reject embedded credentials.
@@ -2419,7 +2449,7 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
     if record['type'] == 'episode' and any(record.get(k) in (None, '') for k in ('show', 'season', 'episode')):
         raise ValueError('TV episodes need a show name, season and episode number.')
     art = dict(artwork or {})
-    chosen_cover = art.get('poster.jpg') or art.get('poster.png')
+    chosen_cover = embedded_cover(art.get('poster.jpg') or art.get('poster.png'))[0]
     if not matroska and 'poster.jpg' not in art and 'poster.png' not in art:
         pictures = file_pictures(source)
         if pictures and pictures[0].startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')):
