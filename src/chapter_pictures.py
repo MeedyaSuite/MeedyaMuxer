@@ -330,6 +330,15 @@ def tonemapping_available(tools):
     return bool(re.search(rb'\bzscale\b', done.stdout))
 
 
+def _container_start(path, tools):
+    """The start time of the file in seconds (0 when it has none): the amount FFmpeg adds to a seek."""
+    done = _run([tools['ffprobe'], '-v', 'error', '-show_entries', 'format=start_time', '-of', 'json', str(path)], 'FFprobe')
+    try:
+        return float(json.loads(done.stdout or b'{}')['format']['start_time'])
+    except (ValueError, KeyError, TypeError):
+        return 0.0
+
+
 def grab_frame(path, frame, folder, tools, info=None):
     """Store picture number `frame` (counting from 0) of the file as a chapter picture. The frame is found by its exact
     presentation time, made square, turned as the file says, and scaled to at most 1280 pixels (D-126). Refuses HDR
@@ -356,22 +365,34 @@ def grab_frame(path, frame, folder, tools, info=None):
                              'image file instead.')
         tone = ('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,'
                 'zscale=t=bt709:m=bt709:r=tv')
-    at = times[frame]
-    seek = max(float(at) - 0.0004, 0.0)   # a moment before the picture, so that exactly this picture is the first
+    at = float(times[frame])
+    start = _container_start(path, tools)
+    # FFmpeg adds the file's own start time to an input seek, and the packet times above include it, so the seek is the
+    # picture's time minus that start. -copyts keeps the file's times, and the filter lets through only a picture at or
+    # after this time; the first one is then checked against the time asked for, so a wrong picture is never stored.
+    seek = max(at - start - 0.0004, 0.0)
     square = "scale=w='trunc(iw*sar/2)*2':h=ih,setsar=1"
     filters = ','.join(filter(None, [tone, square]))
     with tempfile.TemporaryDirectory(prefix='.chapter-picture-') as scratch:
         out = Path(scratch) / 'frame.jpg'
         data = None
         for quality in (3, 5, 8, 12, 16):
-            command = [tools['ffmpeg'], '-v', 'error', '-nostdin', '-y', '-ss', f'{seek:.6f}', '-i', str(path),
-                       '-map', f'0:{info["videoIndex"]}', '-frames:v', '1', '-vf',
-                       f"{filters},scale=w='min({GRAB_SIDE},iw)':h='min({GRAB_SIDE},ih)':force_original_aspect_ratio=decrease,"
+            command = [tools['ffmpeg'], '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}',
+                       '-i', str(path), '-map', f'0:{info["videoIndex"]}', '-frames:v', '1', '-vf',
+                       f"select='gte(t\\,{at - 0.0004:.6f})',showinfo,{filters},"
+                       f"scale=w='min({GRAB_SIDE},iw)':h='min({GRAB_SIDE},ih)':force_original_aspect_ratio=decrease,"
                        'format=yuvj420p', '-q:v', str(quality), str(out)]
             done = _run(command, 'FFmpeg')
+            text = done.stderr.decode(errors='replace')
             if done.returncode or not out.exists():
-                raise ValueError('The picture could not be taken from the file: '
-                                 + done.stderr.decode(errors='replace').strip()[-200:])
+                lines = [line for line in text.splitlines() if 'showinfo' not in line and line.strip()]
+                raise ValueError(f'Picture {frame} (at {at:.3f} seconds) could not be taken from the file: '
+                                 + (' '.join(lines)[-200:] or 'FFmpeg found no picture at that time.'))
+            shown = re.search(r'pts_time:(-?[0-9.]+)', text)
+            if not shown or abs(float(shown.group(1)) - at) > 0.0006:
+                raise ValueError(f'Picture {frame} (at {at:.3f} seconds) could not be taken exactly: FFmpeg gave the '
+                                 f'picture at {shown.group(1) if shown else "an unknown time"} seconds instead, so none '
+                                 'was stored. Choose an image file instead.')
             data = out.read_bytes()
             if len(data) <= MAX_BYTES:
                 break

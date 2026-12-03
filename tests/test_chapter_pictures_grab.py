@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -121,6 +122,43 @@ class FrameGrabs(unittest.TestCase):
                '-bsf:v', 'h264_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9', hdr)
         with self.assertRaisesRegex(ValueError, 'HDR'):
             pictures.grab_frame(hdr, 1, self.folder, TOOLS)
+
+
+@unittest.skipUnless(HAVE, 'FFmpeg is needed')
+class FramesOnATimelineThatDoesNotStartAtZero(unittest.TestCase):
+    """FFmpeg adds the file's start time to a seek: a grab must still be the picture asked for (review problem 4)."""
+
+    @classmethod
+    def setUpClass(cls):
+        holder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(holder.cleanup)
+        cls.root = Path(holder.name)
+        source = "color=c=black:s=320x180:r=25:d=2,geq=lum='mod(N*13,200)+20':cb=128:cr=128"
+        cls.clips = {
+            'B-frames, start 0.08 s': ['-c:v', 'libx264', '-bf', '3', '-g', '10', '-use_editlist', '0', 'noedit.mp4'],
+            'MKV, start 1.5 s': ['-c:v', 'libx264', '-bf', '3', '-g', '10', '-output_ts_offset', '1.5', 'offset.mkv'],
+            'MP4, start 1.5 s': ['-c:v', 'libx264', '-bf', '0', '-g', '10', '-output_ts_offset', '1.5', 'offset.mp4'],
+        }
+        for name, arguments in cls.clips.items():
+            ffmpeg('-f', 'lavfi', '-i', source, *arguments[:-1], cls.root / arguments[-1])
+        cls.number = 0
+
+    def test_every_grab_is_the_exact_picture_when_the_timeline_starts_late(self):
+        for name, arguments in self.clips.items():
+            clip = self.root / arguments[-1]
+            for frame in (0, 1, 2, 5, 20, 49):
+                with self.subTest(clip=name, frame=frame):
+                    FramesOnATimelineThatDoesNotStartAtZero.number += 1
+                    folder = self.root / f'store{self.number}'
+                    picture = pictures.grab_frame(clip, frame, folder, TOOLS)
+                    self.assertAlmostEqual(luma(pictures.load(folder, picture), self.root), reference(clip, frame), delta=5)
+
+    def test_a_failed_grab_says_why(self):
+        clip = self.root / 'noedit.mp4'
+        with unittest.mock.patch.object(pictures, '_container_start', return_value=-0.5, create=True):   # a wrong start: seeks past it
+            with self.assertRaises(ValueError) as caught:
+                pictures.grab_frame(clip, 5, self.root / 'storeX', TOOLS)
+        self.assertRegex(str(caught.exception), r'Picture 5 \(at [0-9.]+ seconds\) could not be taken exactly')
 
 
 @unittest.skipUnless(HAVE and Path(pictures.SIPS).exists(), 'FFmpeg and sips are needed')
