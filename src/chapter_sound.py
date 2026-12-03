@@ -58,6 +58,186 @@ def read_tag(head):
     return version, frames, end
 
 
+# ---------------------------------------------------------------- version 2.4 to 2.3 (D-127)
+
+# Frames that exist only in version 2.4: they have no 2.3 form, so a conversion leaves them out and lists them.
+V24_ONLY = {'TDEN', 'TDRL', 'TDTG', 'TIPL', 'TMCL', 'TMOO', 'TPRO', 'TSOA', 'TSOP', 'TSOT', 'TSST', 'ASPI', 'EQU2', 'RVA2',
+            'SEEK', 'SIGN'}
+ENCODED_OTHER = {'SYLT', 'USER', 'OWNE', 'COMR'}   # frames with an encoding byte that this module does not re-encode
+
+
+def _terminator(encoding):
+    return b'\0\0' if encoding in (1, 2) else b'\0'
+
+
+def _split_term(data, encoding):
+    """(text, rest) up to the first terminator of the encoding, or (data, b'') when there is none."""
+    unit = len(_terminator(encoding))
+    for at in range(0, len(data) - unit + 1, unit):
+        if data[at:at + unit] == bytes(unit):
+            return data[:at], data[at + unit:]
+    return data, b''
+
+
+def _decode(data, encoding):
+    if encoding == 0:
+        return data.decode('latin-1')
+    if encoding == 3:
+        return data.decode('utf-8')
+    if data[:2] == b'\xff\xfe':
+        return data[2:].decode('utf-16-le')
+    if data[:2] == b'\xfe\xff':
+        return data[2:].decode('utf-16-be')
+    return data.decode('utf-16-be')
+
+
+def _utf16(text):
+    return b'\xff\xfe' + text.encode('utf-16-le') + b'\0\0'
+
+
+def _make23(identifier, body):
+    return identifier.encode('ascii') + struct.pack('>I', len(body)) + b'\0\0' + body
+
+
+def convert_frame_to_23(identifier, raw):
+    """The version 2.3 frames (full bytes) that say exactly what a version 2.4 frame says, or None when there is no
+    exact 2.3 form (a 2.4-only frame, a frame with flags, several text values, a date that does not split)."""
+    body = raw[10:]
+    if raw[8:10] != b'\0\0' or identifier in V24_ONLY:
+        return None
+    try:
+        if identifier in ('TDRC', 'TDOR'):
+            value = _decode(_split_term(body[1:], body[0])[0], body[0]) if body else ''
+            found = re.fullmatch(r'(\d{4})(?:-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?)?', value)
+            if not found or (identifier == 'TDOR' and found[2]):
+                return None
+            year, month, day, hour, minute = found.groups()
+            if identifier == 'TDOR':
+                return [_make23('TORY', b'\x00' + year.encode())]
+            made = [_make23('TYER', b'\x00' + year.encode())]
+            if month:
+                made.append(_make23('TDAT', b'\x00' + (day + month).encode()))
+            if hour:
+                made.append(_make23('TIME', b'\x00' + (hour + minute).encode()))
+            return made
+        if identifier.startswith('T') and identifier != 'TXXX':
+            encoding = body[0]
+            if encoding == 0 or encoding == 1:
+                return [_make23(identifier, body)]
+            parts = [part for part in _decode_all(body[1:], encoding) if part != '']
+            if len(parts) > 1:
+                return None
+            return [_make23(identifier, b'\x01' + _utf16(parts[0] if parts else ''))]
+        if identifier in ('TXXX', 'WXXX', 'COMM', 'USLT', 'APIC', 'GEOB'):
+            encoding = body[0]
+            if encoding in (0, 1):
+                return [_make23(identifier, body)]
+            return _convert_encoded(identifier, body)
+        if identifier in ENCODED_OTHER and body and body[0] in (2, 3):
+            return None
+        return [_make23(identifier, body)]
+    except (UnicodeDecodeError, IndexError, ValueError):
+        return None
+
+
+def _decode_all(data, encoding):
+    unit = len(_terminator(encoding))
+    parts, at, start = [], 0, 0
+    while at <= len(data) - unit:
+        if data[at:at + unit] == bytes(unit):
+            parts.append(_decode(data[start:at], encoding))
+            at += unit
+            start = at
+        else:
+            at += unit
+    if start < len(data):
+        parts.append(_decode(data[start:], encoding))
+    return parts
+
+
+def _convert_encoded(identifier, body):
+    """UTF-8 and UTF-16BE (2.4 only) text re-encoded as UTF-16 with a byte-order mark, in frames with a description."""
+    encoding, data = body[0], body[1:]
+    if identifier == 'TXXX':
+        description, rest = _split_term(data, encoding)
+        values = [part for part in _decode_all(rest, encoding)]
+        if len(values) > 1:
+            return None
+        return [_make23('TXXX', b'\x01' + _utf16(_decode(description, encoding)) + _utf16(values[0] if values else '')[:-2])]
+    if identifier == 'WXXX':
+        description, url = _split_term(data, encoding)
+        return [_make23('WXXX', b'\x01' + _utf16(_decode(description, encoding)) + url)]
+    if identifier in ('COMM', 'USLT'):
+        language, data = data[:3], data[3:]
+        description, text = _split_term(data, encoding)
+        return [_make23(identifier, b'\x01' + language + _utf16(_decode(description, encoding))
+                        + _utf16(_decode(text.rstrip(b'\0') if encoding == 3 else text, encoding))[:-2])]
+    if identifier == 'APIC':
+        mime, data = _split_term(data, 0)
+        picture_type, data = data[:1], data[1:]
+        description, picture = _split_term(data, encoding)
+        return [_make23('APIC', b'\x01' + mime + b'\0' + picture_type + _utf16(_decode(description, encoding)) + picture)]
+    if identifier == 'GEOB':
+        mime, data = _split_term(data, 0)
+        name, data = _split_term(data, encoding)
+        description, payload = _split_term(data, encoding)
+        return [_make23('GEOB', b'\x01' + mime + b'\0' + _utf16(_decode(name, encoding))
+                        + _utf16(_decode(description, encoding)) + payload)]
+    return None
+
+
+def convert_frames_to_23(frames):
+    """([version 2.3 frames], [ids of the frames left out]) for [(id, raw)] of a version 2.4 tag (without CHAP, CTOC)."""
+    made, lost = [], []
+    for identifier, raw in frames:
+        converted = convert_frame_to_23(identifier, raw)
+        if converted is None:
+            lost.append(identifier)
+        else:
+            made.extend(converted)
+    return made, lost
+
+
+def sub_frame_sizes(rows):
+    """The body size of the largest sub-frame a chapter name makes in a version 2.4 tag (name, one terminator)."""
+    return max([2 + len(text.encode('utf-8')) for _, _, text in rows] or [0])
+
+
+def needs_version_3(rows, pictures=None, extras=()):
+    """True when the chapter frames cannot be written as version 2.4 so that readers find them: a picture is held, or
+    a sub-frame (a name, a link) would be 128 bytes or longer, which FFmpeg 9.0.2 cannot read in a version 2.4 tag
+    (measured 3 December 2026; plan section 11)."""
+    if any(pictures or []):
+        return True
+    return sub_frame_sizes(rows) >= 128 or any(len(raw) - 10 >= 128 for raw in extras)
+
+
+def tag_plan(source, rows, pictures=None):
+    """{'version', 'convert' (True when a version 2.4 tag becomes 2.3), 'lost' [frame ids left out]} for saving these
+    rows into the MP3 `source`; shared by the check (which lists the loss) and the save."""
+    head = tag_head(source)
+    version, frames, _ = read_tag(head) if head else (None, [], 0)
+    extras = []
+    if version:
+        for identifier, raw in frames:
+            if identifier == 'CHAP':
+                extras += [sub for name, sub in _chap_parts(raw, version)[3] if name not in ('TIT2', 'APIC')]
+    want3 = needs_version_3(rows, pictures, extras)
+    if version == 3 or (version is None and want3):
+        return {'version': 3, 'convert': False, 'lost': []}
+    if version is None:
+        return {'version': 4, 'convert': False, 'lost': []}
+    if version == 4 and want3:
+        _, lost = convert_frames_to_23([(i, r) for i, r in frames if i not in ('CHAP', 'CTOC')])
+        for identifier, raw in frames:
+            if identifier == 'CHAP':
+                for name, sub in _chap_parts(raw, version)[3]:
+                    if name not in ('TIT2', 'APIC') and convert_frame_to_23(name, sub) is None:
+                        lost.append(f'{name} in a chapter')
+        return {'version': 3, 'convert': True, 'lost': lost}
+    return {'version': 4, 'convert': False, 'lost': []}
+
+
 def _frame(identifier, body, version):
     size = _syncsafe_bytes(len(body)) if version == 4 else struct.pack('>I', len(body))
     return identifier.encode('ascii') + size + b'\0\0' + body
@@ -110,6 +290,74 @@ def chap_details(head):
         return []
 
 
+def _decode_text(body):
+    """The first string of an ID3 text frame body (encoding byte first), or '' when it cannot be decoded."""
+    if not body:
+        return ''
+    encoding, data = body[0], body[1:]
+    try:
+        if encoding == 0:
+            return data.split(b'\0')[0].decode('latin-1')
+        if encoding == 3:
+            return data.split(b'\0')[0].decode('utf-8')
+        if encoding in (1, 2):
+            if data[:2] == b'\xff\xfe':
+                codec, data = 'utf-16-le', data[2:]
+            elif data[:2] == b'\xfe\xff':
+                codec, data = 'utf-16-be', data[2:]
+            else:
+                codec = 'utf-16-be'
+            for at in range(0, len(data) - 1, 2):
+                if data[at:at + 2] == b'\0\0':
+                    data = data[:at]
+                    break
+            return data.decode(codec)
+    except UnicodeDecodeError:
+        return ''
+    return ''
+
+
+def apic_picture(raw):
+    """The picture bytes of an APIC sub-frame (with its 10-byte header) when it holds a JPEG, else None."""
+    body = raw[10:]
+    if len(body) < 4:
+        return None
+    mime_end = body.find(b'\0', 1)
+    if mime_end < 0:
+        return None
+    if body[1:mime_end].lower() not in (b'image/jpeg', b'image/jpg', b'jpeg', b'jpg'):
+        return None
+    at = mime_end + 2   # the picture type byte follows the mime type; then the description, ended by a terminator
+    unit = 2 if body[0] in (1, 2) else 1
+    while at < len(body) and body[at:at + unit] != bytes(unit):
+        at += unit
+    data = body[at + unit:]
+    return data if data[:3] == b'\xff\xd8\xff' else None
+
+
+def read_chapters(head):
+    """[{'key', 'start' ms, 'end' ms, 'title', 'picture' bytes or None, 'parts' [ids of the other sub-frames]}] of the
+    CHAP frames of the tag at the start of `head`, in file order, read here and not by FFmpeg (which reads none of a
+    version 2.4 tag once a sub-frame is 128 bytes or longer). ValueError for a tag this module will not read."""
+    version, frames, _ = read_tag(head)
+    result = []
+    for identifier, raw in frames:
+        if identifier != 'CHAP':
+            continue
+        element, start, end, subs = _chap_parts(raw, version)
+        title, picture, parts = '', None, []
+        for name, sub in subs:
+            if name == 'TIT2' and not title:
+                title = _decode_text(sub[10:])
+            elif name == 'APIC' and picture is None and (found := apic_picture(sub)) is not None:
+                picture = found
+            else:
+                parts.append(name)
+        result.append({'key': chap_key(element.decode('latin-1'), raw), 'start': start, 'end': end, 'title': title,
+                       'picture': picture, 'parts': parts})
+    return result
+
+
 def tag_head(path):
     """The bytes of the ID3v2 tag at the start of a file ('' when it has none or its size is not plain)."""
     with open(path, 'rb') as file:
@@ -120,21 +368,28 @@ def tag_head(path):
         return file.read(10 + _syncsafe(head[6:10]))
 
 
-def chapter_frames(rows, old_frames, version, say=None, elements=None):
+def chapter_frames(rows, old_frames, version, say=None, elements=None, pictures=None, source_version=None):
     """The CHAP frames (and the table of contents) for rows [(start ns, end ns, name)]. `elements` is the key (see
     `chap_key`) of the CHAP frame each row came from (the chapter's `id3Element`, carried through the editor), or None for a chapter that did not come
     from this file. An old chapter with that element id keeps its other sub-frames (a picture, a link) and its id, wherever
     it moves to; only its name, start and end are renewed. Each old chapter is used once: a copy of a chapter, or a new
     chapter, gets nothing of another's. Only when no row carries an id at all (a caller that does not track them)
-    does a row fall back to an old chapter starting at the same millisecond; otherwise a row with no id is a new chapter."""
+    does a row fall back to an old chapter starting at the same millisecond; otherwise a row with no id is a new chapter.
+
+    `pictures` is one JPEG (bytes) or None for each row: it becomes an APIC sub-frame (picture type 0, no description)
+    in that chapter's frame, and a JPEG picture that an old chapter held is not kept as an "other" sub-frame (the
+    document's picture replaces it). `version` is the version written; `source_version` the one `old_frames` are in,
+    and the old chapters' own sub-frames (a link) are converted when they differ."""
     say = say or (lambda text: None)
+    source_version = source_version or version
+    pictures = list(pictures) if pictures is not None else [None] * len(rows)
     elements = list(elements) if elements is not None else [None] * len(rows)
     old = [(identifier, raw) for identifier, raw in old_frames if identifier == 'CHAP']
     tables = [raw for identifier, raw in old_frames if identifier == 'CTOC']
     if len(tables) > 1:
         raise ValueError('This file has several tables of contents (nested chapters), which the chapter editor cannot '
                          'rewrite without losing them. Nothing was changed.')
-    parsed = [(raw, *_chap_parts(raw, version)) for _, raw in old]
+    parsed = [(raw, *_chap_parts(raw, source_version)) for _, raw in old]
     taken, used_ids, made, ids = set(), {p[1].decode('latin-1') for p in parsed}, [], []
     claimed = {}
     tracked = any(elements)
@@ -158,15 +413,25 @@ def chapter_frames(rows, old_frames, version, say=None, elements=None):
         extra, element = [], None
         if match is not None:
             taken.add(match)
-            element, extra = parsed[match][1].decode('latin-1'), [raw for name, raw in parsed[match][4] if name != 'TIT2']
+            element = parsed[match][1].decode('latin-1')
+            for name, raw in parsed[match][4]:
+                if name == 'TIT2' or (name == 'APIC' and apic_picture(raw) is not None):
+                    continue   # the title is renewed; a JPEG picture is the document's `picture`
+                if source_version == version:
+                    extra.append(raw)
+                else:
+                    converted = convert_frame_to_23(name, raw) if version == 3 else None
+                    extra.extend(converted or [])
         if element is None:
             counter = number
             while f'chp{counter}' in used_ids:
                 counter += 1
             element = f'chp{counter}'
             used_ids.add(element)
+        picture = pictures[number] if number < len(pictures) else None
+        picture_frame = (_frame('APIC', b'\x00image/jpeg\x00\x00\x00' + picture, version),) if picture else ()
         body = (element.encode('latin-1') + b'\0' + struct.pack('>IIII', start_ms, end_ms, 0xFFFFFFFF, 0xFFFFFFFF)
-                + _frame('TIT2', _text_body(text, version), version) + b''.join(extra))
+                + _frame('TIT2', _text_body(text, version), version) + b''.join(picture_frame) + b''.join(extra))
         made.append(_frame('CHAP', body, version))
         ids.append(element)
     table = []
@@ -180,7 +445,9 @@ def chapter_frames(rows, old_frames, version, say=None, elements=None):
             at = end + 3
             for _ in range(count):
                 at = body.find(b'\0', at) + 1
-            subframes = [raw for _, raw in _subframes(body[at:], version)]
+            subframes = [raw for _, raw in _subframes(body[at:], source_version)]
+            if source_version != version:
+                subframes = [new for name, raw in _subframes(body[at:], source_version) for new in (convert_frame_to_23(name, raw) or [])]
         body = (name.encode('latin-1') + b'\0' + bytes([3, len(ids)]) + b''.join(i.encode('latin-1') + b'\0' for i in ids)
                 + b''.join(subframes))
         table = [_frame('CTOC', body, version)]
@@ -189,18 +456,28 @@ def chapter_frames(rows, old_frames, version, say=None, elements=None):
     return made, table
 
 
-def write_mp3(source, target, rows, say=None, elements=None):
+def write_mp3(source, target, rows, say=None, elements=None, pictures=None):
     """Copy `source` to `target` with its chapter frames replaced and every other frame and every byte after the tag
-    exactly as it was. Returns the tag's version."""
+    exactly as it was. Chapter pictures go in as APIC sub-frames. A tag with pictures, or with a name or link too long
+    for version 2.4 readers, is written as version 2.3 (D-127); a version 2.4 tag is converted with every frame that
+    has an exact 2.3 form, and the others are left out (`tag_plan` lists them before the save). Returns the version."""
+    plan = tag_plan(source, rows, pictures)
     with open(source, 'rb') as file:
         head = file.read(10)
         size = _syncsafe(head[6:10]) + 10 if head[:3] == b'ID3' and len(head) == 10 and not any(
             byte & 0x80 for byte in head[6:10]) else 0
         file.seek(0)
-        version, frames, end = read_tag(file.read(size))
-        keep = [raw for identifier, raw in frames if identifier not in ('CHAP', 'CTOC')]
-        chapter_list, table = chapter_frames(rows, frames, version or 4, say, elements)
-        version = version or 4
+        old_version, frames, end = read_tag(file.read(size))
+        version = plan['version']
+        others = [(identifier, raw) for identifier, raw in frames if identifier not in ('CHAP', 'CTOC')]
+        if plan['convert']:
+            keep, _ = convert_frames_to_23(others)
+            say and say('The tag is written as version 2.3, because readers find chapter pictures and long chapter names '
+                        'only in version 2.3.' + (f' {len(plan["lost"])} frame(s) have no 2.3 form and are left out.'
+                                                  if plan['lost'] else ''))
+        else:
+            keep = [raw for _, raw in others]
+        chapter_list, table = chapter_frames(rows, frames, version, say, elements, pictures, old_version or version)
         body = b''.join(keep + table + chapter_list)
         padding = 128
         total = len(body) + padding
@@ -230,12 +507,17 @@ def mp3_inventory(path):
 
 def same_apart_from_chapters(before, after):
     """True when two `mp3_inventory` results differ only in what a chapter save may change: the chapter frames (not
-    counted at all) and, for a file that had no ID3v2 tag, the new tag the chapters live in (version 4, no other frame).
-    The sound digest and every other frame must match exactly."""
+    counted at all), for a file that had no ID3v2 tag the new tag the chapters live in (no other frame), and for a
+    version 2.4 tag written as 2.3 (D-127) the frames converted by value: every frame with an exact 2.3 form must be
+    in the new tag as that form, and nothing else may be there. The sound digest must match exactly."""
     if before == after:
         return True
-    if before['version'] is None and after['version'] == 4:
+    if before['version'] is None and after['version'] in (3, 4):
         return before['frames'] == after['frames'] == [] and before['rest'] == after['rest']
+    if before['version'] == 4 and after['version'] == 3:
+        frames = [(raw[:4].decode('latin-1'), raw) for raw in before['frames']]
+        converted, _ = convert_frames_to_23(frames)
+        return converted == after['frames'] and before['rest'] == after['rest']
     return False
 
 

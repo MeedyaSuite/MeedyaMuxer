@@ -24,6 +24,7 @@ import subprocess
 
 import chapter_files
 import chapter_mp4
+import chapter_pictures
 import web_optimised
 import chapter_sound
 import chapters
@@ -92,10 +93,20 @@ def run_tool(arguments, allowed=(0,)):
 
 
 def packet_digest(path, tools):
-    """One digest of every packet (its time, size and bytes) of every picture, sound and subtitle track, in one pass."""
-    process = subprocess.Popen([tools['ffmpeg'], '-v', 'error', '-nostdin', '-i', str(path), '-map', '0:v?', '-map',
-                                '0:a?', '-map', '0:s?', '-c', 'copy', '-f', 'framemd5', '-'], stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL)
+    """One digest of every packet (its time, size and bytes) of every picture, sound and subtitle track, in one pass.
+    The hidden picture track of chapter pictures (FFmpeg lists it as a picture stream marked timed_thumbnails) is not
+    part of the film: it is checked on its own by `verify_pictures`."""
+    probe = subprocess.run([tools['ffprobe'], '-v', 'error', '-show_entries', 'stream=index:stream_disposition=timed_thumbnails',
+                            '-of', 'json', str(path)], capture_output=True)
+    skip = []
+    try:
+        skip = [item['index'] for item in json.loads(probe.stdout or b'{}').get('streams', [])
+                if (item.get('disposition') or {}).get('timed_thumbnails')]
+    except (ValueError, KeyError, TypeError):
+        skip = []
+    maps = ['-map', '0:v?', '-map', '0:a?', '-map', '0:s?'] + [part for index in skip for part in ('-map', f'-0:{index}')]
+    process = subprocess.Popen([tools['ffmpeg'], '-v', 'error', '-nostdin', '-i', str(path), *maps, '-c', 'copy',
+                                '-f', 'framemd5', '-'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     digest = hashlib.sha256()
     with process.stdout:
         for line in process.stdout:
@@ -186,10 +197,16 @@ def prepare(job, tools):
     info = chapter_files.probe_summary(source, tools)
     document = job['document']
     chapter_files.validate_shape(document)
+    document['pictureFolder'] = job.get('pictureFolder') or ''
+    document['automaticPictures'] = job.get('automaticPictures') is True
+    for _, chapter in chapter_pictures.pictured(document):
+        chapter_pictures.load(document['pictureFolder'], chapter['picture'])   # missing or changed: stop before any work
     frames, _ = chapter_files._resolver(source, tools, info)
     chapters.resolve_times(document, frames)
     chapters.fill_uids(document)  # a chapter or set made in the editor has none yet
     errors = chapters.blocking(chapters.check(document, kind, info['duration'], info['frameNs']))
+    if document['automaticPictures'] and info.get('hasVideo') and kind in chapters.MP4_FAMILY and kind != 'm4a':
+        errors = [error for error in errors if error['code'] != 'mixed-pictures']   # the save adds the missing ones
     if errors:
         more = f' (and {len(errors) - 1} more)' if len(errors) > 1 else ''
         raise ValueError(f'The chapters have a problem that must be fixed before saving: {errors[0]["message"]}{more}')
@@ -210,9 +227,28 @@ def intended_rows(document, kind):
     return rows, languages
 
 
+def picture_bytes(document):
+    """One JPEG (bytes) or None for each chapter `plain_list` turns into a row, from the picture folder, checked."""
+    folder = document.get('pictureFolder') or ''
+    return [chapter_pictures.load(folder, chapter['picture']) if chapter.get('picture') else None
+            for chapter in chapters.plain_chapters(document)]
+
+
+def add_automatic_pictures(source, document, kind, tools, say):
+    """With the setting on, give each chapter of a video file that has no picture the frame at its start (D-126)."""
+    if not document.get('automaticPictures') or kind not in chapters.MP4_FAMILY or kind == 'm4a':
+        return 0
+    if not chapter_files.probe_summary(source, tools).get('hasVideo'):
+        return 0
+    say('Taking the first frame of each chapter that has no picture…')
+    return chapter_pictures.first_frames(document, source, document.get('pictureFolder'), tools)
+
+
 def stage_quicktime(source, staged, document, kind, tools, say=None, free_bytes=None, report=None):
     say = say or (lambda text: None)
+    add_automatic_pictures(source, document, kind, tools, say)
     rows, languages = intended_rows(document, kind)
+    pictures = picture_bytes(document)
     for note in chapters.losses_for(document, kind)[1]:
         say(note)
     layout = chapter_mp4.layout_or_refuse(staged)
@@ -223,7 +259,7 @@ def stage_quicktime(source, staged, document, kind, tools, say=None, free_bytes=
                          'was changed.')
     before = chapter_mp4.other_tracks(staged)
     say('Writing the chapters into the copy…')
-    staged = chapter_mp4.write_chapters(staged, rows, languages, say, free_bytes, report)
+    staged = chapter_mp4.write_chapters(staged, rows, languages, say, free_bytes, report, pictures)
     if web_optimised.enabled() and not library.movie_layout(staged)['fast_start']:
         # D-122: with the setting on, a saved edit leaves the file web-optimised. The staged copy is rewritten after
         # the room check; with no room, or if it cannot be done, the layout stays and the Run Log says why.
@@ -237,10 +273,26 @@ def stage_quicktime(source, staged, document, kind, tools, say=None, free_bytes=
     if chapter_mp4.other_tracks(staged) != before:
         raise ValueError('The other tracks of the copy changed. Nothing was changed.')
     verify_quicktime(staged, rows, languages, tools)
+    verify_pictures(staged, pictures)
     say('Checking every packet of the copy against the original…')
     if packet_digest(staged, tools) != packet_digest(source, tools):
         raise ValueError('The pictures or sound of the copy differ from the original. Nothing was changed.')
     return staged
+
+
+def verify_pictures(path, pictures):
+    """The picture track of the copy holds exactly the intended pictures, byte for byte (D-125)."""
+    wanted = [hashlib.sha256(data).hexdigest() if data else None for data in pictures]
+    with open(path, 'rb') as file:
+        _, _, movie = library.mp4_movie_index(file)
+        found = chapter_files.mp4_chapter_pictures(file, movie)
+    got = [hashlib.sha256(data).hexdigest() if data else None for data in found]
+    if any(wanted):
+        if [w for w in wanted if w] != [g for g in got if g]:
+            raise ValueError('The chapter pictures of the copy are not the pictures that were asked for. Nothing was '
+                             'changed.')
+    elif found:
+        raise ValueError('The copy still holds chapter pictures that were taken away. Nothing was changed.')
 
 
 def verify_quicktime(path, rows, languages, tools):
@@ -344,7 +396,8 @@ def stage_sound(source, folder, document, kind, tools, say=None, free_bytes=None
                 filled = [(start, end if end is not None else max(end_of_file, start + 1_000_000), text)
                           for start, end, text in rows]
                 chapter_sound.write_mp3(source, target, filled, say,
-                                        [chapter.get('id3Element') for chapter in chapters.plain_chapters(document)])
+                                        [chapter.get('id3Element') for chapter in chapters.plain_chapters(document)],
+                                        picture_bytes(document))
             else:
                 chapter_sound.write_flac(source, target, rows)
         except (ValueError, OSError, struct.error):
@@ -364,6 +417,8 @@ def stage_sound(source, folder, document, kind, tools, say=None, free_bytes=None
     if len(got) != len(rows) or any(abs(a[0] - b[0]) > 1_000_000 or a[1] != b[2] for a, b in zip(got, rows)):
         target.unlink(missing_ok=True)
         raise ValueError('The chapters of the copy are not the chapters that were asked for. Nothing was changed.')
+    if kind == 'mp3':
+        verify_mp3_pictures(target, picture_bytes(document), tools)
     if kind == 'mp3' and rows:
         ends = [round((c.get('end') or 0) / 1e6) for c in read['editions'][0]['chapters']]
         if any(abs(a - round(row[1] / 1e6)) > 1 for a, row in zip(ends, rows) if row[1] is not None):
@@ -379,12 +434,33 @@ def stage_sound(source, folder, document, kind, tools, say=None, free_bytes=None
         if sorted(keep(target)) != sorted(keep(source)):
             target.unlink(missing_ok=True)
             raise ValueError('A tag of the copy differs from the original (a comment was lost). Nothing was changed.')
-    if sound_description(target, tools) != sound_description(source, tools):
+    converted = kind == 'mp3' and chapter_sound.read_tag(chapter_sound.tag_head(source))[0] == 4 \
+        and chapter_sound.read_tag(chapter_sound.tag_head(target))[0] == 3
+    wanted, written = sound_description(source, tools), sound_description(target, tools)
+    if converted:
+        # A version 2.4 tag written as 2.3 has its frames compared by value (`same_apart_from_chapters`); FFmpeg's own
+        # list of tags may differ where a date was split or a frame had no 2.3 form, so only the tracks are compared.
+        wanted, written = wanted['streams'], written['streams']
+    if wanted != written:
         raise ValueError('The tags or tracks of the copy differ from the original. Nothing was changed.')
     say('Checking every packet of the copy against the original…')
     if packet_digest(target, tools) != packet_digest(source, tools):
         raise ValueError('The sound of the copy differs from the original. Nothing was changed.')
     return target
+
+
+def verify_mp3_pictures(path, pictures, tools):
+    """The chapter pictures of the written MP3 are the intended ones byte for byte (read by this app's own reader), and
+    FFprobe, a second reader, finds the same chapters and names (D-127)."""
+    found = chapter_sound.read_chapters(chapter_sound.tag_head(path))
+    wanted = [hashlib.sha256(data).hexdigest() for data in pictures if data]
+    got = [hashlib.sha256(item['picture']).hexdigest() for item in found if item['picture']]
+    if wanted != got:
+        raise ValueError('The chapter pictures of the copy are not the pictures that were asked for. Nothing was '
+                         'changed.')
+    probed = json.loads(run_tool([tools['ffprobe'], '-v', 'error', '-show_chapters', '-of', 'json', path]).stdout)
+    if [c.get('tags', {}).get('title', '') for c in probed.get('chapters', [])] != [item['title'] for item in found]:
+        raise ValueError('FFmpeg does not read the same chapters from the copy. Nothing was changed.')
 
 
 def sound_description(path, tools):

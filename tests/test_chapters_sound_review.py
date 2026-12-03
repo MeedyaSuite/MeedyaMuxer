@@ -217,7 +217,9 @@ class FirstTag(unittest.TestCase):
         self.assertTrue(chapter_sound.same_apart_from_chapters(none, {'version': 4, 'frames': [], 'rest': 'a'}))
         self.assertFalse(chapter_sound.same_apart_from_chapters(none, {'version': 4, 'frames': [], 'rest': 'b'}))
         self.assertFalse(chapter_sound.same_apart_from_chapters(none, {'version': 4, 'frames': [b'x'], 'rest': 'a'}))
-        self.assertFalse(chapter_sound.same_apart_from_chapters(none, {'version': 3, 'frames': [], 'rest': 'a'}))
+        self.assertTrue(chapter_sound.same_apart_from_chapters(none, {'version': 3, 'frames': [], 'rest': 'a'}))   # D-127
+        self.assertFalse(chapter_sound.same_apart_from_chapters(none, {'version': 3, 'frames': [b'x'], 'rest': 'a'}))
+        self.assertFalse(chapter_sound.same_apart_from_chapters(none, {'version': 2, 'frames': [], 'rest': 'a'}))
         self.assertFalse(chapter_sound.same_apart_from_chapters({'version': 3, 'frames': [], 'rest': 'a'},
                                                                 {'version': 4, 'frames': [], 'rest': 'a'}))
 

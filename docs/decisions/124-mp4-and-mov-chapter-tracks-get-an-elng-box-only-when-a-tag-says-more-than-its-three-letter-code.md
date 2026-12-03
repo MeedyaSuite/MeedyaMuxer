@@ -10,3 +10,5 @@
 **Supersedes:** nothing in whole; it replaces point 4 of D-121 for this case only (D-121 carries a "Superseded in part by" note).
 
 **Issue:** [#270](https://github.com/MeedyaSuite/MacRemuxHelper/issues/270)
+
+**Superseded in part by:** D-125 (its measured limit about a plain track beside a regional one was a measuring fault; nothing is hidden)

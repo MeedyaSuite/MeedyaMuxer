@@ -571,11 +571,46 @@ def check(document, output='mkv', duration=None, frame_ns=None, frame_times=None
                 problems.append(_problem('error', 'duplicate-uid', f'The identifier {uid} is used more than once.',
                                          path=owner[1] if isinstance(owner[1], (list, tuple)) else None,
                                          fix='new-uid', edition=owner[2] if len(owner) > 2 else owner[1]))
+    _picture_problems(problems, document, output, frame_ns)
     if plain_output and output in MP4_FAMILY and count_chapters(document) > NERO_LIMIT:
         problems.append(_problem('warning', 'too-many-for-nero',
                                  f'More than {NERO_LIMIT} chapters: the chapter list that older players read is left '
                                  'out; the chapter track holds them all.'))
     return problems
+
+
+# Formats with no place for a picture that belongs to one chapter (D-125): MKV by the owner's answer (an attached picture
+# would be shown as cover art by FFmpeg-based players), WebM, FLAC and Ogg because no field exists.
+NO_PICTURE_OUTPUTS = ('mkv', 'webm', 'mka', 'flac', 'ogg')
+PICTURE_WARNING_BYTES = 50_000_000
+
+
+def _picture_problems(problems, document, output, frame_ns):
+    pictured = [(number, path, chapter) for number, path, chapter, _ in every_chapter(document) if chapter.get('picture')]
+    if not pictured:
+        return
+    if output in NO_PICTURE_OUTPUTS:
+        problems.append(_problem('warning', 'pictures-not-kept', f'{len(pictured)} chapter picture(s) cannot be kept in '
+                                 f'{output.upper()} files; they are listed before saving.'))
+        return
+    for number, path, chapter in pictured:
+        if number > 0 or len(path) > 1:
+            problems.append(_problem('warning', 'picture-not-kept', f'The picture of {_label(chapter, path)} is left out: '
+                                     f'{output.upper()} files keep pictures for the first set\'s top-level chapters '
+                                     'only.', path, edition=number))
+    total = sum(chapter['picture'].get('bytes', 0) for *_, chapter in pictured if isinstance(chapter['picture'], dict))
+    if total > PICTURE_WARNING_BYTES:
+        problems.append(_problem('warning', 'pictures-large', f'Chapter pictures add about {total / 1e6:.0f} MB to the '
+                                 'file.'))
+    if output in MP4_FAMILY and document['editions']:
+        top = [chapter for chapter in document['editions'][0]['chapters']
+               if not (chapter.get('hidden') or not chapter.get('enabled', True))]
+        with_picture = sum(1 for chapter in top if chapter.get('picture'))
+        if top and 0 < with_picture < len(top):
+            # Measured with Apple's reader (plan section 11): a chapter with no picture shows the one before it.
+            problems.append(_problem('error', 'mixed-pictures', 'Some chapters have a picture and some do not. Apple\'s '
+                                     'players would show the picture of the chapter before for each chapter without one.',
+                                     fix='remove-pictures' if frame_ns is None else 'first-frames'))
 
 
 def primary_key(name):
@@ -666,6 +701,15 @@ def apply_fix(document, problem, frame_times=None):
     if fix == 'remove-edition':
         del document['editions'][edition]
         return document
+    if fix == 'remove-pictures':
+        for *_, chapter, _ in every_chapter(document):
+            chapter.pop('picture', None)
+        return document
+    if fix == 'remove-picture':
+        _chapter_at(document, edition, problem['path']).pop('picture', None)
+        return document
+    if fix == 'first-frames':
+        raise ValueError('Taking the first frame of each chapter needs the file; use the editor\'s command for it.')
     if fix == 'new-uid':
         used = used_uids(document)
         target = _chapter_at(document, edition, problem['path']) if problem['path'] else document['editions'][edition]
@@ -735,6 +779,16 @@ def losses_for(document, output):
                                'left out; only the original chapter keeps them')
             if key:
                 seen.add(key)
+    for number, path, chapter, _ in every_chapter(document):
+        if not chapter.get('picture'):
+            continue
+        # One loss item for each picture left out (D-125): all of them where the format has no place for one, and the
+        # nested and later-edition ones where only the first set's top level is kept.
+        if output in NO_PICTURE_OUTPUTS or number > 0 or len(path) > 1:
+            where = '.'.join(str(step + 1) for step in path)
+            name = _first_name(chapter)
+            phrases.append(f'chapter picture: the picture of chapter {where} ({name or "no name"}) in set {number + 1} '
+                           'is left out')
     if output == 'webm':
         # mkvpropedit writes only the three-letter ChapterLanguage into WebM (#243), so the rest of the tag is lost.
         shown = set()
@@ -775,16 +829,6 @@ def losses_for(document, output):
     for tag in sorted(languages):
         if case_tag(tag) not in held_full:
             phrases.append(f'chapter languages: names in {tag} left out')
-    if output in MP4_FAMILY:
-        # Measured with Apple's reader (D-124): beside a regional track (en-US) the bare language's track (en) is in
-        # the file, but Apple lists "en" as an alias of the regional track and shows that track's names under it.
-        for tag in held:
-            if not says_more(tag) and case_tag(tag) != 'und':
-                regional = [other for other in held if says_more(other) and primary(other) == primary(tag)
-                            and iso_639_2(other, True) == iso_639_2(tag, True)]
-                if regional:
-                    phrases.append(f'chapter language detail: Apple players show the {case_tag(regional[0])} names '
-                                   f'under {case_tag(tag)}, so the names in {case_tag(tag)} are not shown separately')
     if output not in MP4_FAMILY:
         # MP3, FLAC and Ogg chapter names carry no language at all: what is kept has none (only 'und' loses nothing).
         main = case_tag(held[0])

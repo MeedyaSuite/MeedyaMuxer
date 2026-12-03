@@ -22,6 +22,7 @@ class Saver:
 
     def __init__(self, folder):
         self.trash = Path(folder) / 'Trash'
+        self.pictures = Path(folder) / 'pictures'
         self.trash.mkdir(exist_ok=True)
         self.count = 0
         self.tools = dict(fx.TOOLS)
@@ -34,12 +35,13 @@ class Saver:
         return target
 
     def read(self, path):
-        return chapter_files.read_document(path, self.tools)
+        return chapter_files.read_document(path, self.tools, self.pictures)
 
-    def save(self, path, change, replace=True):
+    def save(self, path, change, replace=True, **extra):
         document, info = self.read(path)
         change(document)
-        job = {'source': str(path), 'document': document, 'revision': info['revision'], 'replaceOriginal': replace}
+        job = {'source': str(path), 'document': document, 'revision': info['revision'], 'replaceOriginal': replace,
+               'pictureFolder': str(self.pictures), **extra}
         with patch.object(worker, 'trash_original', side_effect=self.fake_trash), patch('builtins.print'):
             return worker.save_chapters(job, self.tools)
 

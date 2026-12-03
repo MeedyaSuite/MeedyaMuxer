@@ -216,11 +216,44 @@ def movie_header(movie):
     return scale, duration, struct.unpack_from('>I', header, at)[0], at
 
 
-def chapter_plan(movie):
-    """(numbers of the text tracks that hold chapters, numbers of the tracks that refer to them, number -> track).
+def _esds_is_jpeg(description):
+    """True when an `mp4v` sample description's `esds` box names JPEG (object type 0x6C), as FFmpeg writes it."""
+    at = description.find(b'esds')
+    if at < 0:
+        return False
+    body = description[at + 8:]            # after the box name and its version and flags
+    for _ in range(12):
+        position = body.find(b'\x04')
+        if position < 0:
+            return False
+        position += 1
+        while position < len(body) and body[position] & 0x80:
+            position += 1
+        position += 1
+        return position < len(body) and body[position] == 0x6C
+    return False
 
-    A `chap` reference to a track that is not a text track (chapter pictures) is refused: dropping it would lose
-    pictures the editor cannot show."""
+
+def is_image_track(boxes, count):
+    """True for a hidden picture track of chapter pictures: a `vide` track of JPEG (or PNG) pictures with one sample for
+    each of the `count` chapters (D-125)."""
+    try:
+        if _handler(boxes) != b'vide':
+            return False
+        description = mp4_edits._table(boxes).get(b'stsd', b'')
+        kind = description[12:16]
+        if kind not in (b'jpeg', b'png ') and not (kind == b'mp4v' and _esds_is_jpeg(description)):
+            return False
+        return len(mp4_edits.text_samples(boxes)) == count
+    except (ValueError, KeyError, struct.error, IndexError):
+        return False
+
+
+def plan_all(movie):
+    """(text track numbers, picture track numbers, numbers of the tracks that refer to them, number -> track).
+
+    A `chap` reference to a track that is neither a chapter text track nor a picture track of chapter pictures that
+    matches the chapter count is refused: dropping it would lose pictures the editor cannot show."""
     tracks = {}
     for kind, payload in movie:
         if kind == b'trak':
@@ -232,15 +265,32 @@ def chapter_plan(movie):
             if kind == b'chap':
                 referring.append(number)
                 named.extend(struct.unpack(f'>{len(value) // 4}I', value[:len(value) // 4 * 4]))
-    text = []
+    text, others = [], []
     for number in dict.fromkeys(named):
         track = tracks.get(number)
         if track is None:
             continue
-        if not mp4_edits._is_text(_handler(track), track):
-            raise ValueError('This file keeps its chapters as pictures, which the editor cannot change. Nothing was '
-                             'changed.')
-        text.append(number)
+        (text if mp4_edits._is_text(_handler(track), track) else others).append(number)
+    images = []
+    for number in others:
+        count = None
+        if text:
+            try:
+                count = len(mp4_edits.text_samples(tracks[text[0]]))
+            except ValueError:
+                count = None
+        if count is not None and is_image_track(tracks[number], count):
+            images.append(number)
+        else:
+            raise ValueError('This file keeps its chapters as pictures that the editor cannot read (they do not match '
+                             'the chapter names), so they cannot be changed. Nothing was changed.')
+    return text, images, referring, tracks
+
+
+def chapter_plan(movie):
+    """(numbers of the text tracks that hold chapters, numbers of the tracks that refer to them, number -> track).
+    The picture tracks of chapter pictures are not included: see `plan_all`."""
+    text, _, referring, tracks = plan_all(movie)
     return text, referring, tracks
 
 
@@ -254,8 +304,10 @@ def default_referrer(tracks):
     raise ValueError('The file has no picture or sound track to attach chapters to.')
 
 
-def build_movie(movie, rows, languages, chunk_offset, old_text, referring, tracks):
-    """The new moov box, and the bytes of the new chapter samples."""
+def build_movie(movie, rows, languages, chunk_offset, old_text, referring, tracks, pictures=None, old_images=(),
+                quicktime=False):
+    """The new moov box, and the bytes of the new chapter samples. pictures is one entry for each row (JPEG bytes or
+    None); when any chapter has one, a hidden picture track is written and named first in the `chap` reference."""
     scale, duration, next_id, id_at = movie_header(movie)
     total = max(ticks(round(duration * chapters.NS / scale)), 1)
     starts = [ticks(0 if number == 0 else row[0]) for number, row in enumerate(rows)]
@@ -265,8 +317,15 @@ def build_movie(movie, rows, languages, chunk_offset, old_text, referring, track
     ids += [next_id + number for number in range(max(0, len(languages) - len(ids)))]
     ids = ids[:len(languages)]
     new_next = max([next_id] + [number + 1 for number in ids])
-    # The main language is the track named last, which is the one FFmpeg-based players read (D-121).
-    reference = (list(reversed(ids[1:])) + [ids[0]]) if ids else []
+    pictures = list(pictures or [])
+    with_pictures = bool(rows) and len(pictures) == len(rows) and any(pictures)
+    image_id = None
+    if with_pictures:
+        image_id = old_images[0] if old_images else new_next
+        new_next = max(new_next, image_id + 1)
+    # The main language is the track named last, which is the one FFmpeg-based players read (D-121); the picture
+    # track is named first (measured: either order gives Apple's reader the pictures, FFmpeg still reads the names).
+    reference = ([image_id] if with_pictures else []) + ((list(reversed(ids[1:])) + [ids[0]]) if ids else [])
     if rows and len(starts) != len(set(starts)):
         raise ValueError('Two chapters would start at the same instant in this file.')
     referrers = list(dict.fromkeys(referring)) or ([default_referrer(tracks)] if rows else [])
@@ -278,12 +337,20 @@ def build_movie(movie, rows, languages, chunk_offset, old_text, referring, track
             new_tracks.append(trak)
             pieces.append(data)
             offset += len(data)
+        if with_pictures:
+            import chapter_pictures
+            infos = [chapter_pictures.jpeg_info(data) for data in pictures if data]
+            size = (max(info['width'] for info in infos), max(info['height'] for info in infos))
+            trak, data = image_track(image_id, pictures, starts, total, duration, offset, quicktime, size)
+            new_tracks.append(trak)
+            pieces.append(data)
+            offset += len(data)
     body = b''
     for kind, payload in movie:
         if kind == b'trak':
             boxes = _track_boxes(payload)
             number = mp4_edits._track_number(boxes)
-            if number in old_text:
+            if number in old_text or number in old_images:
                 continue
             if number in referrers and rows:
                 payload = _with_reference(payload, reference)
@@ -352,9 +419,9 @@ def _signature(payload):
 def other_tracks(path):
     """Every track that is not a chapter track, as comparable bytes (chapter reference and chunk offsets left out)."""
     movie = mp4_edits.read_movie(path)
-    text, _, tracks = chapter_plan(movie)
+    text, images, _, tracks = plan_all(movie)
     return [_signature(payload) for kind, payload in movie if kind == b'trak'
-            and mp4_edits._track_number(_track_boxes(payload)) not in text]
+            and mp4_edits._track_number(_track_boxes(payload)) not in text + images]
 
 
 def _kinds(boxes):
@@ -381,10 +448,11 @@ def layout_or_refuse(path):
 
 
 @plain_damage('movie index of this file')
-def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=None):
+def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=None, pictures=None):
     """Change the chapters of the staged copy. rows is [(start ns, end ns or None, {tag: name})], languages the
     tags with the main one first; rows == [] removes the chapters. Returns the path of the finished staged file
-    (the same path, or the path of a rewritten file that replaced it)."""
+    (the same path, or the path of a rewritten file that replaced it). pictures is one JPEG (bytes) or None for each
+    row; no chapter pictures given removes the file's own picture track."""
     say = say or (lambda text: None)
     report = report if report is not None else {}
     staged = Path(staged)
@@ -403,9 +471,11 @@ def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=No
         movie = list(library.atoms(file.read(moov_size - moov_header)))
         if b'cmov' in dict(movie):
             raise ValueError('This file has a compressed movie index, so its chapters cannot be edited.')
-        old_text, referring, tracks = chapter_plan(movie)
-        # Overwrite the old chapter samples with zeros, so the old names do not linger.
-        for number in old_text:
+        old_text, old_images, referring, tracks = plan_all(movie)
+        file.seek(0)
+        quicktime = file.read(12)[8:12] == b'qt  '
+        # Overwrite the old chapter samples with zeros, so the old names and pictures do not linger.
+        for number in old_text + old_images:
             for _, _, offset, length, _ in mp4_edits.text_samples(tracks[number]):
                 file.seek(offset)
                 file.write(bytes(length))
@@ -415,7 +485,7 @@ def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=No
         front = b'mdat' in kinds and index < kinds.index(b'mdat')
         if last:
             chunk = moov_at + 8
-            moov, data = build_movie(movie, rows, languages, chunk, old_text, referring, tracks)
+            moov, data = build_movie(movie, rows, languages, chunk, old_text, referring, tracks, pictures, old_images, quicktime)
             file.seek(moov_at)
             if data:
                 file.write(library.box(b'mdat', data))
@@ -424,7 +494,7 @@ def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=No
             report['method'] = 'index at the end'
             return staged
         chunk = size + 8
-        moov, data = build_movie(movie, rows, languages, chunk, old_text, referring, tracks)
+        moov, data = build_movie(movie, rows, languages, chunk, old_text, referring, tracks, pictures, old_images, quicktime)
         if front and fits(room, len(moov)):
             file.seek(moov_at)
             file.write(moov)

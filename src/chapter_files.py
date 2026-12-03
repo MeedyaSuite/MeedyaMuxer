@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import tempfile
 
 import chapter_mp4
 import chapter_sound
@@ -196,9 +197,40 @@ def library_language(packed):
     return chapters.tag_from_iso(code) if code else 'und'
 
 
+def mp4_chapter_pictures(file, movie):
+    """The chapter pictures of the hidden picture track, one entry for each chapter in time order (JPEG bytes, or None
+    for a picture that is not a JPEG), or [] when the file has none."""
+    _, images, _, tracks = chapter_mp4.plan_all(movie)
+    if not images:
+        return []
+    result = []
+    for decode, _, offset, size, _ in mp4_edits.text_samples(tracks[images[0]]):
+        if size > 20_000_000:
+            raise ValueError('A chapter picture in this file is too large to be real.')
+        file.seek(offset)
+        data = file.read(size)
+        if len(data) != size:
+            raise ValueError('The file ends inside a chapter picture.')
+        result.append(data if data[:3] == b'\xff\xd8\xff' else None)
+    return result
+
+
+def _keep_pictures(rows, pictures, folder, notes):
+    """Give each chapter the picture the file holds for it (origin 'kept'), stored in the picture folder."""
+    import chapter_pictures
+    for chapter, data in zip(rows, pictures):
+        if data is None:
+            continue
+        try:
+            chapter['picture'] = chapter_pictures.store(folder, data, 'kept', 'from the file')
+        except ValueError as error:
+            notes.append(f'A chapter picture of the file was not read: {error}')
+
+
 @plain_damage('movie index of this file')
-def read_mp4(path):
-    """A document from an MP4, M4A, M4V or MOV file, and notes about anything odd."""
+def read_mp4(path, picture_folder=None):
+    """A document from an MP4, M4A, M4V or MOV file, and notes about anything odd. The file's chapter pictures are
+    stored in `picture_folder` and described in each chapter's `picture`."""
     notes = []
     with open(path, 'rb') as file:
         header = file.read(8)
@@ -219,6 +251,10 @@ def read_mp4(path):
                 for chapter, (_, text) in zip(rows, other):
                     chapter['names'].append({'name': text, 'language': language})
             del starts
+            pictures = mp4_chapter_pictures(file, movie)
+            if pictures:
+                _keep_pictures(rows, pictures, picture_folder or tempfile.mkdtemp(prefix='meedya-chapter-pictures-'),
+                               notes)
         else:
             rows = []
             udta = _children(dict(movie).get(b'udta', b''))
@@ -326,27 +362,52 @@ def read_vorbis(path):
 
 # ---------------------------------------------------------------- MP3 and Matroska
 
-def read_mp3(path, tools):
-    data = json.loads(_run([tools['ffprobe'], '-v', 'error', '-show_chapters', '-of', 'json', path]))
+def read_mp3(path, tools, picture_folder=None):
+    """The chapters of an MP3, read from its ID3 tag by this app's own reader (FFmpeg reads none of a version 2.4 tag
+    once a chapter sub-frame is 128 bytes or longer); a tag that reader will not take falls back to FFprobe. A chapter
+    picture (a JPEG in an APIC sub-frame) is stored in `picture_folder` and described in the chapter's `picture`."""
+    head = chapter_sound.tag_head(path)
+    try:
+        found = chapter_sound.read_chapters(head) if head else None
+    except (ValueError, struct.error):
+        found = None
     rows = []
-    for item in data.get('chapters', []):
-        title = (item.get('tags') or {}).get('title', '')
-        rows.append(chapters.new_chapter(chapters.seconds_to_ns(Fraction(item['start_time'])),
-                                         [{'name': title, 'language': 'und'}],
-                                         end=chapters.seconds_to_ns(Fraction(item['end_time']))))
-    # Tell each chapter which CHAP frame it came from and what else that frame holds (a picture, a link), so that a save
-    # can give the same chapter the same frame wherever it moves to, and the checks can say what cannot be kept.
-    details = chapter_sound.chap_details(chapter_sound.tag_head(path))
-    for chapter in rows:
-        start_ms, end_ms = round(chapter['start'] / 1e6), round((chapter['end'] or 0) / 1e6)
-        hit = next((d for d in details if d[1] == start_ms and abs(d[2] - end_ms) <= 1), None)
-        if hit is None:
-            hit = next((d for d in details if d[1] == start_ms), None)
-        if hit is not None:
-            details.remove(hit)
-            chapter['id3Element'] = hit[0]
-            if hit[3]:
-                chapter['id3'] = sorted(set(hit[3]))
+    if found is not None:
+        folder = picture_folder or (tempfile.mkdtemp(prefix='meedya-chapter-pictures-')
+                                    if any(item['picture'] for item in found) else None)
+        for item in found:
+            chapter = chapters.new_chapter(item['start'] * 1_000_000, [{'name': item['title'], 'language': 'und'}],
+                                           end=item['end'] * 1_000_000)
+            chapter['id3Element'] = item['key']
+            if item['parts']:
+                chapter['id3'] = sorted(set(item['parts']))
+            if item['picture']:
+                import chapter_pictures
+                try:
+                    chapter['picture'] = chapter_pictures.store(folder, item['picture'], 'kept', 'from the file')
+                except ValueError:
+                    chapter['id3'] = sorted(set(chapter.get('id3', []) + ['APIC']))
+            rows.append(chapter)
+    else:
+        data = json.loads(_run([tools['ffprobe'], '-v', 'error', '-show_chapters', '-of', 'json', path]))
+        for item in data.get('chapters', []):
+            title = (item.get('tags') or {}).get('title', '')
+            rows.append(chapters.new_chapter(chapters.seconds_to_ns(Fraction(item['start_time'])),
+                                             [{'name': title, 'language': 'und'}],
+                                             end=chapters.seconds_to_ns(Fraction(item['end_time']))))
+        # Tell each chapter which CHAP frame it came from and what else that frame holds (a picture, a link), so that a
+        # save can give the same chapter the same frame wherever it moves to.
+        details = chapter_sound.chap_details(head)
+        for chapter in rows:
+            start_ms, end_ms = round(chapter['start'] / 1e6), round((chapter['end'] or 0) / 1e6)
+            hit = next((d for d in details if d[1] == start_ms and abs(d[2] - end_ms) <= 1), None)
+            if hit is None:
+                hit = next((d for d in details if d[1] == start_ms), None)
+            if hit is not None:
+                details.remove(hit)
+                chapter['id3Element'] = hit[0]
+                if hit[3]:
+                    chapter['id3'] = sorted(set(hit[3]))
     rows.sort(key=lambda chapter: chapter['start'])
     document = {'origin': 'mp3', 'editions': [chapters.new_edition(rows, default=True)] if rows else []}
     return chapters.fill_uids(document)
@@ -357,8 +418,9 @@ def read_matroska(path, tools):
     return chapters.from_matroska_xml(data, 'webm' if str(path).lower().endswith('.webm') else 'mkv')
 
 
-def read_document(path, tools):
-    """(document, info) for a file. info: format, duration, frameRate, frameNs, hasVideo, notes, size."""
+def read_document(path, tools, picture_folder=None):
+    """(document, info) for a file. info: format, duration, frameRate, frameNs, hasVideo, notes, size. The chapter
+    pictures the file holds are stored in `picture_folder` (a new temporary folder when none is given)."""
     path = Path(path).expanduser().absolute()   # never a bare name a tool could read as an option
     if not path.is_file():
         raise ValueError('The file does not exist.')
@@ -367,9 +429,9 @@ def read_document(path, tools):
     if suffix in MATROSKA:
         document = read_matroska(path, tools)
     elif suffix in QUICKTIME:
-        document, notes = read_mp4(path)
+        document, notes = read_mp4(path, picture_folder)
     elif suffix in MP3:
-        document = read_mp3(path, tools)
+        document = read_mp3(path, tools, picture_folder)
     else:
         document = read_vorbis(path)
     info = probe_summary(path, tools)
@@ -398,8 +460,15 @@ def _resolver(path, tools, info):
 
 
 def inspect_job(path, tools):
-    """`--read-chapters`: {'document', 'info', 'problems', 'losses', 'notes'} for the file's own format."""
-    document, info = read_document(path, tools)
+    """`--read-chapters`: {'document', 'info', 'problems', 'losses', 'notes'} for the file's own format. The argument
+    is a path, or a JSON object {'path', 'pictureFolder'} when the app wants the file's chapter pictures stored."""
+    folder = None
+    if isinstance(path, str) and path.startswith('{'):
+        job = json.loads(path)
+        if not isinstance(job, dict) or not isinstance(job.get('path'), str):
+            raise ValueError('The read job is not in the expected form.')
+        path, folder = job['path'], job.get('pictureFolder') or None
+    document, info = read_document(path, tools, folder)
     output = info['format']
     problems = chapters.check(document, output, info['duration'], info['frameNs'])
     phrases, notes = chapters.losses_for(document, output)
@@ -430,8 +499,50 @@ def check_job(job, tools):
         grid = [chapters.seconds_to_ns(time) for time in cache['times']]
     problems = chapters.check(document, output, info['duration'], info['frameNs'], grid)
     phrases, notes = chapters.losses_for(document, output)
+    problems, notes = _picture_checks(job, document, output, info, problems, notes)
+    phrases = phrases + _tag_phrases(path, document, output, job)
     return {'document': document, 'problems': problems, 'losses': _loss_items(phrases, output), 'notes': notes,
             'hasErrors': bool(chapters.blocking(problems)), 'info': {k: info[k] for k in ('duration', 'frameNs')}}
+
+
+def _tag_phrases(path, document, output, job):
+    """One phrase for each frame of a version 2.4 MP3 tag that cannot be written in version 2.3, when saving these chapters
+    into this MP3 makes the tag version 2.3 (D-127)."""
+    if output != 'mp3' or family(path) != 'mp3':
+        return []
+    try:
+        import chapter_save
+        rows = [(c['start'], c['end'] or c['start'], next((n['name'] for n in c['names']), ''))
+                for c in chapters.plain_chapters(document)]
+        folder = job.get('pictureFolder') or ''
+        pictures = [bool(c.get('picture')) or None for c in chapters.plain_chapters(document)]
+        plan = chapter_sound.tag_plan(path, rows, [b'1' if p else None for p in pictures])
+    except (ValueError, struct.error):
+        return []
+    return [f'tag frame: {name} has no version 2.3 form and is left out' for name in plan['lost']]
+
+
+def _picture_checks(job, document, output, info, problems, notes):
+    """The checks that need the picture folder (a stored picture missing or changed), and the automatic pictures the
+    save will add when the setting is on (not a loss: the person is told what is added)."""
+    import chapter_pictures
+    folder = job.get('pictureFolder') or ''
+    for number, path, chapter, _ in chapters.every_chapter(document):
+        if chapter.get('picture'):
+            try:
+                chapter_pictures.load(folder, chapter['picture'])
+            except ValueError as error:
+                problems.append(chapters._problem('error', 'picture-missing', f'{chapters._label(chapter, path)}: {error}',
+                                                  path, fix='remove-picture', edition=number))
+    automatic = job.get('automaticPictures') is True and info.get('hasVideo') and output in chapters.MP4_FAMILY \
+        and output != 'm4a'
+    if automatic:
+        problems = [problem for problem in problems if problem['code'] != 'mixed-pictures']
+        missing = sum(1 for chapter in chapters.plain_chapters(document) if not chapter.get('picture'))
+        if missing:
+            notes = notes + [f'{missing} chapter picture(s) will be added (the frame at the start of each chapter without '
+                             f'one), about {missing * 0.3:.0f} MB.']
+    return problems, notes
 
 
 def _valid_uid(value):
@@ -474,6 +585,11 @@ def _validate_list(items, depth):
         for entry in chapter['names']:
             if not isinstance(entry, dict) or not isinstance(entry.get('name', ''), str):
                 raise ValueError('A chapter name is not in the expected form.')
+        if chapter.get('picture') is None:
+            chapter.pop('picture', None)
+        else:
+            import chapter_pictures
+            chapter_pictures.check_picture(chapter['picture'])
         _validate_list(chapter['children'], depth + 1)
 
 
@@ -523,6 +639,31 @@ def _exact(value, what):
     return result
 
 
+def _tools(job):
+    """The tools a job that reads the media file needs; the worker passes them in `job['tools']`."""
+    tools = job.get('tools')
+    if not isinstance(tools, dict) or not tools.get('ffmpeg') or not tools.get('ffprobe'):
+        raise ValueError('The media tools were not given to the job.')
+    return tools
+
+
+def picture_job(job, tools):
+    """`--chapter-picture`: store a chapter picture from a frame of the file or from a picture file.
+
+    job: {'path', 'frame' (a picture number from 0) or 'image' (a picture file), 'pictureFolder', 'hasVideo'}.
+    Returns {'picture': {...}}."""
+    import chapter_pictures
+    folder = job.get('pictureFolder')
+    if not isinstance(folder, str) or not folder:
+        raise ValueError('The picture folder is needed.')
+    if job.get('frame') is not None:
+        return {'picture': chapter_pictures.grab_frame(job.get('path') or '', job['frame'], folder, tools)}
+    if isinstance(job.get('image'), str) and job['image']:
+        has_video = job.get('hasVideo') is True
+        return {'picture': chapter_pictures.convert_image(job['image'], folder, has_video, tools)}
+    raise ValueError('Give a picture number (frame) or a picture file (image).')
+
+
 def modify_job(job):
     """`--modify-chapters`: one bulk change of the editor's menu, done here so the app and the worker agree on it.
 
@@ -564,6 +705,16 @@ def modify_job(job):
         step = round(_exact(job['stepMs'], 'The step') * 1_000_000) if job.get('stepMs') else None
         chapters.generate_sub_chapters(node, step, job.get('parts'), job.get('pattern', 'Chapter {n}'),
                                        job.get('language', 'und'), chapters.used_uids(document))
+    elif action == 'remove-pictures':
+        chapters.apply_fix(document, {'fix': 'remove-pictures', 'path': [], 'edition': number})
+    elif action == 'first-frames':
+        import chapter_pictures
+        source = Path(job.get('source') or '').expanduser().absolute()
+        if not source.is_file() or not job.get('pictureFolder'):
+            raise ValueError('The file and the picture folder are needed to take first frames.')
+        if not chapters.plain_chapters(document):
+            raise ValueError('There are no chapters to take pictures for.')
+        chapter_pictures.first_frames(document, source, job['pictureFolder'], _tools(job), origin='frame')
     elif action == 'duplicate-edition':
         editions.insert(number + 1, chapters.duplicate(edition, chapters.used_uids(document)))
         editions[number + 1]['default'] = False

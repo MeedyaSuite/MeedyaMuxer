@@ -43,6 +43,7 @@ import auro_detect
 import caption_tracks
 import chapter_files
 import chapter_save
+import chapters
 import embedded_captions
 import flac_removal
 import inventory
@@ -326,6 +327,12 @@ def probe(path, timeout=None):
             if track_id in track_metadata:
                 track.setdefault('tags', {}).update(track_metadata[track_id])
         restore_cover_details(path, media)
+    # The hidden picture track of chapter pictures (FFmpeg lists it as a picture stream marked timed_thumbnails) is not a
+    # cover picture or a video: it is carried by the chapter writer (D-125). It is taken out of the list here when it is
+    # the last stream, so that every other stream keeps its position, as the remux finds them by position.
+    streams = media.get('streams', [])
+    while streams and streams[-1].get('disposition', {}).get('timed_thumbnails'):
+        streams.pop()
     return media
 
 
@@ -4401,6 +4408,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             # Remuxing, Chapters…: the output carries the edited chapters in place of the source's (plan section 6.4).
             written = chapter_save.apply_to_output(partial, edited_chapters, chapter_tools(), report)
             report(f'Wrote {written} edited chapters into the new file and checked them.')
+        elif extension in QUICKTIME_EXTENSIONS and source.suffix.lower() in ('.mp4', '.m4v', '.mov', '.m4a'):
+            carry_chapter_pictures(source, partial, report)
+        elif source.suffix.lower() in ('.mp4', '.m4v', '.mov', '.m4a') and (kept := chapter_picture_losses(source)):
+            report(f'{len(kept)} chapter picture(s) of the source are not kept in {extension.upper().lstrip(".")} files.')
         if extension in QUICKTIME_EXTENSIONS:
             # Read last, from the finished index, whatever the source: FFmpeg's reading of both files can agree
             # while players see something else (#151).
@@ -9203,9 +9214,53 @@ def predicted_inventory_loss(path, errors, for_join=False):
                     continue
                 found.append(f'video track {stream["index"] + 1}: chroma location')
         found += timecode_losses(movie, extension)
+        if extension == '.mkv':
+            found += chapter_picture_losses(path)
         if found:
             result[container] = found
     return result
+
+
+# A remux of an MP4, M4A or MOV that has chapter pictures: the copy by FFmpeg leaves out the hidden picture track, so the
+# finished output gets the source's pictures through the chapter writer, when its chapters are the same ones (D-125).
+def carry_chapter_pictures(source, partial, report):
+    folder = tempfile.mkdtemp(prefix='meedya-chapter-pictures-')
+    try:
+        document, _ = chapter_files.read_mp4(source, folder)
+    except (OSError, ValueError, struct.error, KeyError):
+        return
+    held = [chapter for chapter in chapters.plain_chapters(document) if chapter.get('picture')]
+    if not held:
+        return
+    tools = chapter_tools()
+    output, _ = chapter_files.read_document(partial, tools)
+    wanted = chapters.plain_chapters(document)
+    got = chapters.plain_chapters(output)
+    if len(got) != len(wanted) or any(abs(a['start'] - b['start']) > 1_000_000 for a, b in zip(got, wanted)):
+        report(f'{len(held)} chapter picture(s) of the source were not carried: the new file has other chapters.')
+        return
+    for new, old in zip(got, wanted):
+        if old.get('picture'):
+            new['picture'] = old['picture']
+    output['pictureFolder'] = folder
+    written = chapter_save.apply_to_output(partial, output, tools, report)
+    report(f'Carried {len(held)} chapter picture(s) into the new file ({written} chapters checked).')
+
+
+# Chapter pictures a source MP4, M4A or MOV holds that an MKV cannot (D-125): one phrase for each picture.
+def chapter_picture_losses(path):
+    if Path(path).suffix.lower() not in ('.mp4', '.m4v', '.mov', '.m4a'):
+        return []
+    try:
+        document, _ = chapter_files.read_mp4(path)
+    except (OSError, ValueError, struct.error, KeyError):
+        return []
+    phrases = []
+    for position, chapter in enumerate(chapters.plain_chapters(document), 1):
+        if chapter.get('picture'):
+            name = next((entry['name'] for entry in chapter['names'] if entry.get('name')), 'no name')
+            phrases.append(f'chapter picture: the picture of chapter {position} ({name}) in set 1 is left out')
+    return phrases
 
 
 # For each offered format, the recording details it would not keep.
@@ -15780,7 +15835,9 @@ def run_chapter_command(mode, argument):
         job = json.loads(argument)
         if not isinstance(job, dict):
             raise ValueError('The chapter job is not in the expected form.')
+        job['tools'] = tools   # never the caller's: the worker runs only the tools it found itself
         runners = {'--check-chapters': lambda: chapter_files.check_job(job, tools),
+                   '--chapter-picture': lambda: chapter_files.picture_job(job, tools),
                    '--import-chapters': lambda: chapter_files.import_job(job),
                    '--export-chapters': lambda: chapter_files.export_job(job),
                    '--modify-chapters': lambda: chapter_files.modify_job(job)}
@@ -15789,7 +15846,7 @@ def run_chapter_command(mode, argument):
 
 
 CHAPTER_COMMANDS = ('--read-chapters', '--check-chapters', '--import-chapters', '--export-chapters',
-                    '--modify-chapters', '--save-chapters', '--language-tags', '--check-language')
+                    '--modify-chapters', '--save-chapters', '--language-tags', '--check-language', '--chapter-picture')
 
 
 # Replace a file with a copy that has the edited chapters (plan section 6.4). The person has agreed to the original

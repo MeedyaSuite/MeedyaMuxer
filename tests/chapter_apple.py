@@ -38,3 +38,16 @@ def chapters(path):
         locale, start, title = line.split('\t', 2)
         found.setdefault(locale, []).append((float(start), title))
     return found
+
+
+def artwork(path):
+    """{locale identifier: [(title, (sha256 hex, size))]} of the chapter pictures Apple's reader returns, in time order.
+    A chapter with no picture has (None, 0)."""
+    result = subprocess.run((str(tool()), '--artwork', str(path)), capture_output=True, text=True, timeout=120)
+    if result.returncode:
+        raise RuntimeError(f'AVFoundation could not read {Path(path).name}: {result.stderr.strip()}')
+    found = {}
+    for line in result.stdout.splitlines():
+        locale, _, title, *picture = line.split('\t')
+        found.setdefault(locale, []).append((title, (picture[2], int(picture[1])) if len(picture) == 3 else (None, 0)))
+    return found

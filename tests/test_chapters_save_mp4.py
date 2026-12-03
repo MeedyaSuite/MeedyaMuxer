@@ -395,7 +395,7 @@ class SaveQuickTimeTests(unittest.TestCase):
         self.assertIn('en', found)   # the one extra, bare-language entry the owner accepted (Q-B1)
 
     @unittest.skipUnless(chapter_apple.available(), 'swiftc is needed for Apple\'s reader')
-    def test_apple_with_a_plain_tag_beside_a_regional_one(self):
+    def test_apple_finds_a_plain_track_beside_a_regional_one(self):
         path = self.flat('apple-mixed.mp4')
 
         def change(document):
@@ -404,15 +404,13 @@ class SaveQuickTimeTests(unittest.TestCase):
         self.save(path, change)
         found = chapter_apple.chapters(path)
         self.assertEqual([t for _, t in found['en-US']], ['Color', 'Main US'])
-        # Measured 3 December 2026: Apple lists the bare language as an alias of the regional track, so the plain
-        # track's own names are not reachable; the check lists that as a language-detail item.
-        self.assertEqual([t for _, t in found['en']], ['Color', 'Main US'])
+        # A group for the bare language holds the title of each track; the one with its own locale is the plain
+        # track's (measured 3 December 2026; the first test of this kind wrongly took the first item, see D-125).
+        self.assertEqual([t for _, t in found['en']], ['Colour', 'Main'])
         document = chapters.from_matroska_xml(fx.RICH)
         document['editions'][0]['chapters'][0]['names'] = [name('Colour', 'en'), name('Color', 'en-US')]
         result = chapter_files.check_job({'source': str(path), 'document': document, 'output': 'mp4'}, fx.TOOLS)
-        detail = [i['id'] for i in result['losses'] if i['kind'] == 'chapter-language-detail']
-        self.assertEqual(detail, ['chapter language detail: Apple players show the en-US names under en, so the '
-                                  'names in en are not shown separately'])
+        self.assertEqual([i for i in result['losses'] if i['kind'] in ('chapter-languages', 'chapter-language-detail')], [])
 
     def test_a_file_with_elng_written_elsewhere_is_read_with_its_full_tag(self):
         path = self.flat('elsewhere.mp4')

@@ -236,8 +236,7 @@ class CheckTests(unittest.TestCase):
         document['editions'][0]['chapters'][0]['names'] = [
             {'name': 'Colour', 'language': 'en'}, {'name': 'Color', 'language': 'en-US'}]
         phrases, _ = chapters.losses_for(document, 'mp4')
-        self.assertEqual(phrases, ['chapter language detail: Apple players show the en-US names under en, so the '
-                                   'names in en are not shown separately'])
+        self.assertEqual(phrases, [])   # both are kept: the plain track is found by its own locale (D-125)
         rows, languages = chapters.plain_list(document, 'mp4')
         self.assertEqual(languages, ['en', 'en-US'])
         self.assertEqual(rows[0][2], {'en': 'Colour', 'en-US': 'Color'})
