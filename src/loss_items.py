@@ -43,6 +43,16 @@ KINDS = {
     'file-tag': ('Tag', COSMETIC,
                  'Not kept. Library apps will not show it. You can type it back in on the Metadata tab.'),
     'chapters': ('Chapters', PLAYBACK, 'Not kept. Players will show a different list of chapters.'),
+    'chapter-sets': ('Chapter set', PLAYBACK,
+                     'Not kept in {c}. Players will show only the first chapter set; the others are not written.'),
+    'chapter-nesting': ('Sub-chapters', PLAYBACK,
+                        'Not kept in {c}. Players will show only the chapters at the top level.'),
+    'chapter-languages': ('Chapter names in another language', COSMETIC,
+                          'Not kept in {c}. Players will show the chapter names in the main language only.'),
+    'chapter-hidden': ('Hidden or disabled chapters', COSMETIC,
+                       'Not kept in {c}. The chapters you hid or disabled are left out, so players do not show them.'),
+    'chapter-ids': ('Chapter IDs', COSMETIC,
+                    'Not kept in {c}. Tags or links that name a chapter by its ID will not find it.'),
     'programmes': ('Channels in one recording', PLAYBACK,
                    'Not kept. The channels of the recording are mixed into one file.'),
     'longer-sound': ('Sound that runs longer than the first track', PLAYBACK,
@@ -92,6 +102,11 @@ PREDICTION = {
     'track-flag': ('cannot be predicted', 'known only from the written file'),
     'file-tag': ('cannot be predicted', 'which tags a muxer writes is known only from the written file'),
     'chapters': ('predicted', 'joins to MP4 or MOV with chapter structure; remuxes name it only after the copy'),
+    'chapter-sets': ('predicted', 'chapters.losses_for: every chapter set after the first, for MP4, M4A, MOV, MP3, OGG, FLAC'),
+    'chapter-nesting': ('predicted', 'chapters.losses_for: each top-level chapter that has sub-chapters, same outputs'),
+    'chapter-languages': ('predicted', 'chapters.losses_for: names in a language the output cannot hold (D-121)'),
+    'chapter-hidden': ('predicted', 'chapters.losses_for: hidden or disabled chapters of the first set'),
+    'chapter-ids': ('predicted', 'chapters.losses_for: when the chapters came from Matroska'),
     'programmes': ('cannot be predicted', 'a recording with several programmes is split into one file each'),
     'longer-sound': ('predicted', 'joins to MP4 or MOV where a later sound track runs longer'),
     'subtitle-left-out': ('cannot be predicted', 'named by the track plan, not by the check after the copy'),
@@ -160,6 +175,11 @@ def classify(phrase):
         return 'track-flag', None, int(found[2]), text
     if re.match(r'^\d+ video track\(s\) of the first clip became \d+', low):
         return 'video-track-count', 'video', None, text
+    for start, kind in (('chapter set ', 'chapter-sets'), ('chapter nesting:', 'chapter-nesting'),
+                        ('chapter languages:', 'chapter-languages'), ('chapter hidden:', 'chapter-hidden'),
+                        ('chapter ids ', 'chapter-ids')):
+        if low.startswith(start):
+            return kind, None, None, text
     if low in ('chapters', 'the chapters') or low.startswith('chapters'):
         return 'chapters', None, None, text
     if re.match(r'^\d+ programmes', low):
@@ -232,7 +252,8 @@ def make_item(phrase, movie=None, container='', file='', value=None, kind=None):
         detail, shown = f'Tag "{shown}"', (((movie or {}).get('format') or {}).get('tags') or {}).get(shown, '')
     elif kind == 'timecode-tag' and shown:
         detail, shown = f'Time code detail "{shown}"', ''
-    elif kind in ('recording-detail', 'matroska-structure', 'video-units', 'video-track-count', 'other'):
+    elif kind in ('chapter-sets', 'chapter-nesting', 'chapter-languages', 'chapter-hidden', 'chapter-ids',
+                  'recording-detail', 'matroska-structure', 'video-units', 'video-track-count', 'other'):
         detail = named[:1].upper() + named[1:]
     scope = 'track' if number is not None else 'file'
     label = (track_label(stream, number, track_type if track_type != 'time code' else 'time code')

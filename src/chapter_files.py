@@ -1,0 +1,501 @@
+# Read the chapters of a file, and (later packages) save changed chapters without a full remux.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""Package C1 of docs/plans/chapter-editor-and-release-items.md: reading, for every format the editor opens.
+
+MKV, WebM and MKA are read with `mkvextract chapters`; MP4, M4A, M4V and MOV with this module's own box reader (it
+sees every chapter track, one for each language, which FFprobe does not: D-121); MP3 through FFprobe; FLAC and Ogg
+from their Vorbis comments, read here (FFmpeg's own reader loses the name of the last chapter, and its Ogg writer
+writes wrong times: docs/plans/chapter-editor-and-release-items.md section 11).
+
+`tools` is a dictionary of program paths: ffprobe, and mkvextract for Matroska. Nothing is ever written here by the
+reading functions, and the files are only opened for reading.
+"""
+from fractions import Fraction
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+
+import chapters
+import library_metadata as library
+import mp4_edits
+
+MATROSKA = ('.mkv', '.mka', '.mk3d', '.webm')
+QUICKTIME = ('.mp4', '.m4a', '.m4v', '.mov')
+VORBIS = ('.flac', '.ogg', '.oga', '.opus')
+MP3 = ('.mp3',)
+EDITABLE = MATROSKA + QUICKTIME + MP3 + VORBIS
+LARGEST_COMMENT = 8 << 20
+
+
+def family(path):
+    """The short output name the checks and loss lists use: mkv, webm, mp4, m4a, mov, mp3, flac or ogg."""
+    suffix = Path(path).suffix.lower()
+    if suffix == '.webm':
+        return 'webm'
+    if suffix in ('.mkv', '.mka', '.mk3d'):
+        return 'mkv'
+    if suffix == '.m4v':
+        return 'mp4'
+    if suffix in ('.mp4', '.m4a', '.mov'):
+        return suffix[1:]
+    if suffix == '.mp3':
+        return 'mp3'
+    if suffix == '.flac':
+        return 'flac'
+    if suffix in ('.ogg', '.oga', '.opus'):
+        return 'ogg'
+    raise ValueError('Chapters can be edited in MKV, WebM, MP4, M4A, M4V, MOV, MP3, FLAC and Ogg files.')
+
+
+def _run(arguments):
+    result = subprocess.run(list(map(str, arguments)), capture_output=True)
+    if result.returncode:
+        raise ValueError((result.stderr or result.stdout).decode(errors='replace').strip()[-400:]
+                         or f'{Path(str(arguments[0])).name} failed.')
+    return result.stdout
+
+
+def probe_summary(path, tools):
+    """{'duration': ns or None, 'frameRate': 'n/d' or None, 'frameNs': ns or None, 'hasVideo': bool,
+    'timeBase': Fraction} for the first picture track and the file."""
+    data = json.loads(_run([tools['ffprobe'], '-v', 'error', '-show_entries',
+                            'format=duration:stream=index,codec_type,avg_frame_rate,r_frame_rate,time_base,disposition',
+                            '-of', 'json', path]))
+    duration = data.get('format', {}).get('duration')
+    info = {'duration': chapters.seconds_to_ns(Fraction(duration)) if duration not in (None, 'N/A') else None,
+            'frameRate': None, 'frameNs': None, 'hasVideo': False, 'videoIndex': None}
+    for stream in data.get('streams', []):
+        if stream.get('codec_type') == 'video' and not stream.get('disposition', {}).get('attached_pic'):
+            rate = stream.get('avg_frame_rate') or stream.get('r_frame_rate')
+            try:
+                value = Fraction(rate)
+            except (ValueError, ZeroDivisionError, TypeError):
+                value = Fraction(0)
+            info.update(hasVideo=True, videoIndex=stream.get('index'), frameRate=rate if value > 0 else None,
+                        frameNs=round(NS_PER_SECOND / value) if value > 0 else None)
+            break
+    return info
+
+
+NS_PER_SECOND = Fraction(chapters.NS)
+
+
+def frame_times(path, tools, index=None):
+    """The exact presentation time of every picture of the first picture track, as sorted Fractions of a second,
+    from the file's own packet timestamps and time base (never from a rounded display value)."""
+    info = probe_summary(path, tools) if index is None else {'videoIndex': index}
+    if info.get('videoIndex') is None:
+        return []
+    data = json.loads(_run([tools['ffprobe'], '-v', 'error', '-select_streams', str(info['videoIndex']),
+                            '-show_entries', 'stream=time_base:packet=pts', '-of', 'json', path]))
+    base = Fraction(data['streams'][0]['time_base'])
+    return sorted(Fraction(packet['pts']) * base for packet in data.get('packets', []) if packet.get('pts') not in
+                  (None, 'N/A'))
+
+
+# ---------------------------------------------------------------- MP4, M4A, M4V and MOV
+
+def _children(payload):
+    return dict(library.atoms(payload))
+
+
+def _mdhd(track):
+    header = _children(track[b'mdia'])[b'mdhd']
+    if header[0] == 1:
+        scale, duration = struct.unpack_from('>IQ', header, 20)
+        packed = header[32:34]
+    else:
+        scale, duration = struct.unpack_from('>II', header, 12)
+        packed = header[20:22]
+    return scale, duration, packed
+
+
+def _text_of(sample):
+    if len(sample) < 2:
+        return ''
+    length = struct.unpack_from('>H', sample)[0]
+    body = sample[2:2 + length]
+    if body[:2] in (b'\xfe\xff', b'\xff\xfe'):
+        return body.decode('utf-16', errors='replace')
+    return body.decode('utf-8', errors='replace')
+
+
+def mp4_chapter_tracks(file, movie):
+    """[(track number, language tag, [(start ns, text)])] for every chapter track, the track named last in a
+    `chap` reference first (D-121: it is the main language, the one FFmpeg reads)."""
+    tracks = [(mp4_edits._track_number(_children(payload)), _children(payload))
+              for kind, payload in movie if kind == b'trak']
+    named = []
+    for _, boxes in tracks:
+        for kind, value in library.atoms(boxes.get(b'tref', b'')):
+            if kind == b'chap':
+                named.extend(struct.unpack(f'>{len(value) // 4}I', value[:len(value) // 4 * 4]))
+    by_number = dict(tracks)
+    order = []
+    for number in reversed(named):
+        if number in by_number and number not in order:
+            order.append(number)
+    result = []
+    for number in order:
+        track = by_number[number]
+        scale, _, packed = _mdhd(track)
+        if scale <= 0:
+            raise ValueError('A chapter track has no time scale.')
+        rows = []
+        for decode, _, offset, size, _ in mp4_edits.text_samples(track):
+            if size > 1 << 20:
+                raise ValueError('A chapter name is too long to be real.')
+            file.seek(offset)
+            sample = file.read(size)
+            if len(sample) != size:
+                raise ValueError('The file ends inside a chapter name.')
+            rows.append((chapters.seconds_to_ns(Fraction(decode, scale)), _text_of(sample)))
+        language = library_language(packed)
+        result.append((number, language, rows))
+    return result
+
+
+def library_language(packed):
+    import recording_details
+    code = recording_details._language(packed)
+    return chapters.tag_from_iso(code) if code else 'und'
+
+
+def read_mp4(path):
+    """A document from an MP4, M4A, M4V or MOV file, and notes about anything odd."""
+    notes = []
+    with open(path, 'rb') as file:
+        header = file.read(8)
+        if len(header) < 8 or header[4:8] not in mp4_edits.FIRST_BOXES:
+            raise ValueError('This file is not an MP4 or MOV file.')
+        index = library.movie_layout(path)  # refuses fragmented files and files with two indexes
+        del index
+        _, _, movie = library.mp4_movie_index(file)
+        found = mp4_chapter_tracks(file, movie)
+        if found:
+            main = found[0][2]
+            rows = [chapters.new_chapter(start, [{'name': text, 'language': found[0][1]}]) for start, text in main]
+            starts = {chapter['start']: chapter for chapter in rows}
+            for _, language, other in found[1:]:
+                if len(other) != len(main) or any(abs(a[0] - b[0]) > 1_000_000 for a, b in zip(other, main)):
+                    notes.append(f'A chapter track in {language} does not match the main one, so it was not read.')
+                    continue
+                for chapter, (_, text) in zip(rows, other):
+                    chapter['names'].append({'name': text, 'language': language})
+            del starts
+        else:
+            rows = []
+            udta = _children(dict(movie).get(b'udta', b''))
+            if b'chpl' in udta:
+                _, entries = mp4_edits.nero_chapters(udta[b'chpl'])
+                rows = [chapters.new_chapter(chapters.seconds_to_ns(Fraction(start, 10_000_000)),
+                                             [{'name': title[1:].decode('utf-8', errors='replace'), 'language': 'und'}])
+                        for start, title in entries]
+    rows.sort(key=lambda chapter: chapter['start'])
+    editions = [chapters.new_edition(rows, default=True)] if rows else []
+    document = {'origin': 'mp4', 'editions': editions}
+    return chapters.fill_uids(document), notes
+
+
+# ---------------------------------------------------------------- FLAC and Ogg (Vorbis comments)
+
+def _comment_list(data):
+    try:
+        (vendor,) = struct.unpack_from('<I', data)
+        at = 4 + vendor
+        (count,) = struct.unpack_from('<I', data, at)
+        at += 4
+        entries = []
+        for _ in range(min(count, 100_000)):
+            (length,) = struct.unpack_from('<I', data, at)
+            at += 4
+            if length > len(data) - at:
+                raise ValueError('A comment in this file is damaged.')
+            entries.append(data[at:at + length].decode('utf-8', errors='replace'))
+            at += length
+        return entries
+    except struct.error:
+        raise ValueError('The comments in this file are damaged.') from None
+
+
+def vorbis_comments(path):
+    """The 'NAME=value' comments of a FLAC, Ogg Vorbis or Ogg Opus file."""
+    with open(path, 'rb') as file:
+        head = file.read(4)
+        if head == b'fLaC':
+            while True:
+                block = file.read(4)
+                if len(block) < 4:
+                    return []
+                kind, size = block[0] & 0x7F, int.from_bytes(block[1:4], 'big')
+                if kind == 4:
+                    if size > LARGEST_COMMENT:
+                        raise ValueError('The comment block of this file is too large.')
+                    return _comment_list(file.read(size))
+                file.seek(size, 1)
+                if block[0] & 0x80:
+                    return []
+        if head != b'OggS':
+            raise ValueError('This file is not FLAC or Ogg.')
+        file.seek(0)
+        packets, current, read = [], b'', 0
+        while len(packets) < 2:
+            page = file.read(27)
+            if len(page) < 27 or page[:4] != b'OggS':
+                raise ValueError('This Ogg file is damaged.')
+            table = file.read(page[26])
+            body = file.read(sum(table))
+            read += 27 + len(table) + len(body)
+            if read > LARGEST_COMMENT:
+                raise ValueError('The comment block of this file is too large.')
+            at = 0
+            for lace in table:
+                current += body[at:at + lace]
+                at += lace
+                if lace < 255:
+                    packets.append(current)
+                    current = b''
+        packet = packets[1]
+        for marker in (b'OpusTags', b'\x03vorbis'):
+            if packet.startswith(marker):
+                return _comment_list(packet[len(marker):])
+        return []
+
+
+def read_vorbis(path):
+    entries = {}
+    for line in vorbis_comments(path):
+        name, _, value = line.partition('=')
+        found = re.fullmatch(r'(?i)CHAPTER(\d+)(NAME)?', name)
+        if found:
+            entries.setdefault(int(found[1]), {})['name' if found[2] else 'time'] = value
+    rows = []
+    for number in sorted(entries):
+        item = entries[number]
+        if 'time' not in item:
+            raise ValueError(f'Chapter {number} has a name but no time.')
+        rows.append(chapters.new_chapter(chapters.parse_time(item['time']),
+                                         [{'name': item.get('name', ''), 'language': 'und'}]))
+    rows.sort(key=lambda chapter: chapter['start'])
+    document = {'origin': 'vorbis', 'editions': [chapters.new_edition(rows, default=True)] if rows else []}
+    return chapters.fill_uids(document)
+
+
+# ---------------------------------------------------------------- MP3 and Matroska
+
+def read_mp3(path, tools):
+    data = json.loads(_run([tools['ffprobe'], '-v', 'error', '-show_chapters', '-of', 'json', path]))
+    rows = []
+    for item in data.get('chapters', []):
+        title = (item.get('tags') or {}).get('title', '')
+        rows.append(chapters.new_chapter(chapters.seconds_to_ns(Fraction(item['start_time'])),
+                                         [{'name': title, 'language': 'und'}],
+                                         end=chapters.seconds_to_ns(Fraction(item['end_time']))))
+    rows.sort(key=lambda chapter: chapter['start'])
+    document = {'origin': 'mp3', 'editions': [chapters.new_edition(rows, default=True)] if rows else []}
+    return chapters.fill_uids(document)
+
+
+def read_matroska(path, tools):
+    data = _run([tools['mkvextract'], path, 'chapters', '-'])
+    return chapters.from_matroska_xml(data, 'webm' if str(path).lower().endswith('.webm') else 'mkv')
+
+
+def read_document(path, tools):
+    """(document, info) for a file. info: format, duration, frameRate, frameNs, hasVideo, notes, size."""
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError('The file does not exist.')
+    kind, notes = family(path), []
+    suffix = path.suffix.lower()
+    if suffix in MATROSKA:
+        document = read_matroska(path, tools)
+    elif suffix in QUICKTIME:
+        document, notes = read_mp4(path)
+    elif suffix in MP3:
+        document = read_mp3(path, tools)
+    else:
+        document = read_vorbis(path)
+    info = probe_summary(path, tools)
+    info.update(format=kind, notes=notes, size=path.stat().st_size)
+    return document, info
+
+
+# ---------------------------------------------------------------- the worker's commands (JSON in, JSON out)
+
+def _loss_items(phrases, output):
+    import loss_items
+    return loss_items.items_from_phrases(phrases, container=output.upper())
+
+
+def _resolver(path, tools, info):
+    cache = {}
+
+    def frames(number):
+        if 'times' not in cache:
+            if not info['hasVideo']:
+                raise ValueError('This file has no pictures, so a time cannot be given as a picture number.')
+            cache['times'] = frame_times(path, tools, info['videoIndex'])
+        return chapters.frame_time(cache['times'], number)
+
+    return frames, cache
+
+
+def inspect_job(path, tools):
+    """`--read-chapters`: {'document', 'info', 'problems', 'losses', 'notes'} for the file's own format."""
+    document, info = read_document(path, tools)
+    output = info['format']
+    problems = chapters.check(document, output, info['duration'], info['frameNs'])
+    phrases, notes = chapters.losses_for(document, output)
+    info['notes'] = info['notes'] + notes
+    info['readOnly'] = any(edition['readOnly'] for edition in document['editions'])
+    return {'document': document, 'info': info, 'problems': problems, 'losses': _loss_items(phrases, output)}
+
+
+def check_job(job, tools):
+    """`--check-chapters`: resolve frame and millisecond times, then check the document against an output.
+
+    job: {'source': path, 'document': document, 'output': format name (default the source's own),
+    'checkFrames': bool (warn about starts that are not on a picture)}. Returns the document with every time in
+    nanoseconds, the problems, the loss items and the Run Log notes for that output.
+    """
+    path = Path(job['source'])
+    info = probe_summary(path, tools)
+    output = job.get('output') or family(path)
+    if output not in ('mkv', 'webm', 'mp4', 'm4a', 'mov', 'mp3', 'ogg', 'flac'):
+        raise ValueError('The output format must be mkv, webm, mp4, m4a, mov, mp3, ogg or flac.')
+    document = job['document']
+    validate_shape(document)
+    frames, cache = _resolver(path, tools, info)
+    chapters.resolve_times(document, frames)
+    grid = None
+    if job.get('checkFrames') and info['hasVideo']:
+        frames(0)
+        grid = [chapters.seconds_to_ns(time) for time in cache['times']]
+    problems = chapters.check(document, output, info['duration'], info['frameNs'], grid)
+    phrases, notes = chapters.losses_for(document, output)
+    return {'document': document, 'problems': problems, 'losses': _loss_items(phrases, output), 'notes': notes,
+            'hasErrors': bool(chapters.blocking(problems)), 'info': {k: info[k] for k in ('duration', 'frameNs')}}
+
+
+def validate_shape(document):
+    """Refuse a document that is not shaped like the model, before anything reads its fields (ValueError)."""
+    if not isinstance(document, dict) or not isinstance(document.get('editions'), list):
+        raise ValueError('The chapter document is not in the expected form.')
+    for edition in document['editions']:
+        if not isinstance(edition, dict) or not isinstance(edition.get('chapters'), list):
+            raise ValueError('A chapter set is not in the expected form.')
+        edition.setdefault('names', [])
+        edition.setdefault('extra', [])
+        _validate_list(edition['chapters'], 1)
+
+
+def _validate_list(items, depth):
+    if depth > chapters.MAX_DEPTH + 8:
+        raise ValueError('The chapters are nested too deeply.')
+    for chapter in items:
+        if not isinstance(chapter, dict) or not isinstance(chapter.get('children', []), list):
+            raise ValueError('A chapter is not in the expected form.')
+        chapter.setdefault('children', [])
+        chapter.setdefault('names', [])
+        chapter.setdefault('extra', [])
+        chapter.setdefault('enabled', True)
+        chapter.setdefault('hidden', False)
+        chapter.setdefault('uid', 0)
+        chapter.setdefault('end', None)
+        if 'start' not in chapter:
+            raise ValueError('A chapter has no start time.')
+        for entry in chapter['names']:
+            if not isinstance(entry, dict) or not isinstance(entry.get('name', ''), str):
+                raise ValueError('A chapter name is not in the expected form.')
+        _validate_list(chapter['children'], depth + 1)
+
+
+def import_job(job):
+    """`--import-chapters`: job {'path', 'kind' (optional: xml, ogm, cue or plain), 'language'} -> a document."""
+    path = Path(job['path'])
+    if not path.is_file() or path.stat().st_size > chapters.MAX_TEXT:
+        raise ValueError('Choose an existing chapter file of under 10 MB.')
+    data = path.read_bytes()
+    kind = job.get('kind') or chapters.guess_kind(data)
+    language = job.get('language') or 'und'
+    if not chapters.valid_language(language):
+        raise ValueError(f'"{language}" is not a language in the list.')
+    document = chapters.import_text(data, kind, language)
+    chapters.fill_uids(document)
+    return {'document': document, 'kind': kind}
+
+
+def export_job(job):
+    """`--export-chapters`: job {'document', 'kind' (xml, ogm or plain), 'path'}. Writes a new file, never replaces."""
+    validate_shape(job['document'])
+    exporters = {'xml': chapters.export_xml, 'ogm': chapters.export_ogm, 'plain': chapters.export_plain}
+    if job.get('kind') not in exporters:
+        raise ValueError('The export format must be xml, ogm or plain.')
+    path = Path(job['path'])
+    if not path.parent.is_dir():
+        raise ValueError('Choose an existing folder to save the chapters in.')
+    text = exporters[job['kind']](job['document'])
+    with open(path, 'x', encoding='utf-8', newline='\n') as file:
+        file.write(text)
+    return {'path': str(path), 'bytes': len(text.encode('utf-8'))}
+
+
+def modify_job(job):
+    """`--modify-chapters`: one bulk change of the editor's menu, done here so the app and the worker agree on it.
+
+    job: {'document', 'action', 'edition', 'path' (the chapter, or [] for the whole set), ...}. Actions: shift
+    (offsetMs), stretch (factor as 'n/d' or a number), language (language), renumber (pattern), sort, generate (step
+    in ms, or parts, and pattern, language), duplicate-edition, duplicate-chapter, new-uid.
+    """
+    document = job['document']
+    validate_shape(document)
+    action = job.get('action')
+    editions = document['editions']
+    number = job.get('edition', 0)
+    if not isinstance(number, int) or not 0 <= number < len(editions):
+        raise ValueError('That chapter set does not exist.')
+    edition = editions[number]
+    if edition.get('readOnly'):
+        raise ValueError(chapters.READ_ONLY_REASON)
+    target = edition['chapters']
+    path = job.get('path') or []
+    node = None
+    for position in path:
+        if not isinstance(position, int) or not 0 <= position < len(target):
+            raise ValueError('That chapter does not exist.')
+        node = target[position]
+        target = node['children']
+    if action == 'shift':
+        chapters.shift_times(target, round(Fraction(job['offsetMs']) * 1_000_000))
+    elif action == 'stretch':
+        chapters.stretch_times(target, Fraction(str(job['factor'])))
+    elif action == 'language':
+        chapters.set_language(target, job['language'])
+    elif action == 'renumber':
+        chapters.renumber(target, job.get('pattern', 'Chapter {n}'))
+    elif action == 'sort':
+        chapters.sort_chapters(target)
+    elif action == 'generate':
+        if node is None:
+            raise ValueError('Choose the chapter to add sub-chapters to.')
+        step = round(Fraction(job['stepMs']) * 1_000_000) if job.get('stepMs') else None
+        chapters.generate_sub_chapters(node, step, job.get('parts'), job.get('pattern', 'Chapter {n}'),
+                                       job.get('language', 'und'), chapters.used_uids(document))
+    elif action == 'duplicate-edition':
+        editions.insert(number + 1, chapters.duplicate(edition, chapters.used_uids(document)))
+        editions[number + 1]['default'] = False
+    elif action == 'duplicate-chapter':
+        if node is None:
+            raise ValueError('Choose the chapter to duplicate.')
+        siblings = edition['chapters']
+        for position in path[:-1]:
+            siblings = siblings[position]['children']
+        siblings.insert(path[-1] + 1, chapters.duplicate(node, chapters.used_uids(document)))
+    else:
+        raise ValueError('Unknown chapter action.')
+    return {'document': document}

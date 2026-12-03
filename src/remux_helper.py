@@ -41,6 +41,7 @@ from xml.etree import ElementTree
 import audio_export
 import auro_detect
 import caption_tracks
+import chapter_files
 import embedded_captions
 import flac_removal
 import inventory
@@ -15722,6 +15723,32 @@ def run_metadata_job(path, mode="--metadata", edits=None):
         close_run_log(handler)
 
 
+# The chapter editor's commands (docs/plans/chapter-editor-and-release-items.md, packages C1 to C5): JSON in, one
+# MEEDYA_CHAPTERS= line out. A failure is a plain message on standard error and exit status 1.
+def run_chapter_command(mode, argument):
+    tools = {'ffprobe': tool('ffprobe'), 'ffmpeg': tool('ffmpeg')}
+    for name in ('mkvextract', 'mkvpropedit', 'mkvmerge'):
+        tools[name] = mkv_tool_path(name)
+    if mode == '--read-chapters':
+        if tools['mkvextract'] is None and Path(argument).suffix.lower() in chapter_files.MATROSKA:
+            raise ValueError('MKVToolNix is needed to read the chapters of an MKV file.')
+        result = chapter_files.inspect_job(argument, tools)
+    else:
+        job = json.loads(argument)
+        if not isinstance(job, dict):
+            raise ValueError('The chapter job is not in the expected form.')
+        runners = {'--check-chapters': lambda: chapter_files.check_job(job, tools),
+                   '--import-chapters': lambda: chapter_files.import_job(job),
+                   '--export-chapters': lambda: chapter_files.export_job(job),
+                   '--modify-chapters': lambda: chapter_files.modify_job(job)}
+        result = runners[mode]()
+    print('MEEDYA_CHAPTERS=' + json.dumps(result), flush=True)
+
+
+CHAPTER_COMMANDS = ('--read-chapters', '--check-chapters', '--import-chapters', '--export-chapters',
+                    '--modify-chapters')
+
+
 # Read worker settings from standard input and route the requested operation.
 def dispatch():
     global tvdb_credentials, tmdb_credential, imdb_directory, RUN_TOKEN
@@ -15756,6 +15783,13 @@ def dispatch():
     elif len(sys.argv) == 3 and sys.argv[1] in {'--metadata', '--metadata-inspect', '--metadata-edit'}:
         edits = json.loads(settings['metadataEdits']) if sys.argv[1] == '--metadata-edit' else None
         run_metadata_job(sys.argv[2], sys.argv[1], edits)
+    elif len(sys.argv) == 3 and sys.argv[1] in CHAPTER_COMMANDS:
+        try:
+            run_chapter_command(sys.argv[1], sys.argv[2])
+        except (ValueError, RuntimeError, OSError, KeyError, TypeError, json.JSONDecodeError) as error:
+            print(f'Chapters: {error}' if str(error) else 'Chapters: the request could not be read.',
+                  file=sys.stderr, flush=True)
+            raise SystemExit(1)
     elif len(sys.argv) == 3 and sys.argv[1] == '--join':
         run_join_job(json.loads(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == '--join-check':
