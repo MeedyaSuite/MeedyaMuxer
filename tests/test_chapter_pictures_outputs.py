@@ -100,6 +100,40 @@ class ThroughRemuxes(unittest.TestCase):
         self.assertEqual([p for p in predicted.get('MKV', []) if p.startswith('chapter picture:')], phrases)
         self.assertEqual(worker.predicted_inventory_loss(source, {'MP4': []}).get('MP4', []), [])
 
+    def test_a_file_with_chapter_pictures_and_cover_art_remuxes_to_mp4_mov_and_mkv(self):
+        """The picture track is found by its chapter reference, not by being the last stream (review problem 5)."""
+        art = self.folder / 'cover.jpg'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=yellow:s=300x300',
+                  '-frames:v', '1', art)
+        plain = self.source('plain.mp4', give=False)
+        source = self.folder / 'covered.mp4'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', plain, '-i', art, '-map', '0:v', '-map', '0:a',
+                  '-map', '1', '-c', 'copy', '-disposition:v:1', 'attached_pic', '-map_chapters', '0', source)
+
+        def change(document):
+            for position, chapter in enumerate(document['editions'][0]['chapters']):
+                chapter['picture'] = pictures.store(self.saver.pictures, self.jpegs[position], 'file')
+        self.saver.save(source, change)
+        raw = json.loads(subprocess.run([fx.TOOLS['ffprobe'], '-v', 'error', '-show_streams', '-of', 'json', str(source)],
+                                        capture_output=True, text=True).stdout)['streams']
+        marked = [s['index'] for s in raw if s['disposition'].get('timed_thumbnails')]
+        self.assertTrue(marked and marked[0] != len(raw) - 1, 'the fixture must hold the picture track before the cover')
+        listed = worker.probe(source)['streams']
+        self.assertEqual([s['codec_type'] for s in listed], ['video', 'audio', 'data', 'video'])
+        self.assertTrue(listed[-1]['disposition'].get('attached_pic') and not listed[-1]['disposition'].get('timed_thumbnails'))
+        for extension in ('.mp4', '.mov', '.mkv'):
+            with self.subTest(extension=extension):
+                out = self.folder / f'covered-out{extension}'
+                worker.remux(source, out, lambda *a, **k: None)
+                kinds = [(s['codec_type'], bool(s['disposition'].get('attached_pic'))) for s in json.loads(subprocess.run(
+                    [fx.TOOLS['ffprobe'], '-v', 'error', '-show_streams', '-of', 'json', str(out)],
+                    capture_output=True, text=True).stdout)['streams']
+                    if not s['disposition'].get('timed_thumbnails')]
+                self.assertIn(('video', True), kinds)   # the cover art is still there
+                if extension != '.mkv':
+                    self.assertEqual(self.held(out), self.jpegs)
+        self.assertEqual(len(worker.chapter_picture_losses(source)), 3)   # MKV: each picture is listed as a loss
+
     def test_the_probe_no_longer_lists_the_picture_track_as_a_stream(self):
         source = self.source()
         streams = worker.probe(source)['streams']

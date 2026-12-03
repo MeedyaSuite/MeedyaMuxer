@@ -42,6 +42,7 @@ import audio_export
 import auro_detect
 import caption_tracks
 import chapter_files
+import chapter_mp4
 import chapter_save
 import chapters
 import embedded_captions
@@ -328,12 +329,29 @@ def probe(path, timeout=None):
                 track.setdefault('tags', {}).update(track_metadata[track_id])
         restore_cover_details(path, media)
     # The hidden picture track of chapter pictures (FFmpeg lists it as a picture stream marked timed_thumbnails) is not a
-    # cover picture or a video: it is carried by the chapter writer (D-125). It is taken out of the list here when it is
-    # the last stream, so that every other stream keeps its position, as the remux finds them by position.
+    # cover picture or a video: it is carried by the chapter writer (D-125). It is found by the `chap` reference that
+    # names it, wherever it sits among the tracks, and taken out of the list; every other stream keeps its own index,
+    # which the remux uses to find it. Where the reference cannot be read, a marked picture stream at the end goes.
     streams = media.get('streams', [])
+    hidden = hidden_picture_track_ids(path) if 'mp4' in media.get('format', {}).get('format_name', '').split(',') else set()
+    if hidden:
+        streams[:] = [stream for stream in streams
+                      if not (stream.get('disposition', {}).get('timed_thumbnails') and stream.get('id')
+                              and int(stream['id'], 0) in hidden)]
     while streams and streams[-1].get('disposition', {}).get('timed_thumbnails'):
         streams.pop()
     return media
+
+
+# The track numbers of the hidden picture tracks of chapter pictures in an MP4, M4A or MOV file: the tracks that a `chap`
+# reference names and that hold one picture for each chapter (D-125). An empty set when the file has none or cannot be read.
+def hidden_picture_track_ids(path):
+    try:
+        with open(path, 'rb') as file:
+            _, _, movie = library.mp4_movie_index(file)
+        return set(chapter_mp4.plan_all(movie)[1])
+    except (OSError, ValueError, KeyError, struct.error, IndexError):
+        return set()
 
 
 # Give MP4 and MOV cover pictures back the names and descriptions kept beside them.
