@@ -21,13 +21,10 @@ next. Last refreshed 3 December 2026 (chapter editor worker side C0 to C5 built)
   [plans/ux-design-217-219.md](plans/ux-design-217-219.md)), shape work
   (frozen, gaps in #215), R9 part A, B and re-check fixes (#224; tests
   `tests/test_review_r9a.py`, `tests/test_review_r9c.py`).
-- **Tests:** the last complete full run was 1181 tests OK (1 skipped) at
-  `9b6cb1b`, before the MKVToolNix 104.0 and fast-start commits. Since then the
-  test files for that work were run one by one, all green (`test_fast_start`,
-  `test_fast_start_paths`, `test_fast_start_refusals`,
-  `test_web_optimised_attributes`, and others). One later full `discover` run
-  stalled under load (load average 24 to 35); it was not shown to be a hang. A
-  fresh full run is still owed. Swift is only type-checked; no app launch, no playback.
+- **Tests:** at `7c9e897` (3 December 2026) every test file was run one at a time with scratch HOME and TMPDIR:
+  100 files, 1341 tests, all OK (some skipped where a tool or encoder is missing). `test_timed_text.py` only imports
+  with `PYTHONPATH=src` when run alone (a missing path line in that file, not new). A single `discover` run was not
+  repeated. Swift is only type-checked; no app launch, no playback.
 - **Next:** (1) Opus review of the R9 re-check fixes. (2) Opus review of R19-A and
   B6 to B8. (3) Left of #215 and Auro-3D (#153, #216). (4) P3-B, P3-A, P1-B,
   P3-C of the design. (5) Build 66 with notarisation (P41). (6) Plan
