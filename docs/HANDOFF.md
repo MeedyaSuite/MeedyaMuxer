@@ -51,7 +51,9 @@ next. Last refreshed 3 December 2026 (chapter editor re-check fixes, not yet rev
   (4) R-final, then build 66 with notarisation and P42 (v0.21.0). Plan
   [plans/chapter-editor-and-release-items.md](plans/chapter-editor-and-release-items.md): owner answers of 2 December
   2026: Q1 = MKVToolNix 104.0 (D-118, built), Q2 = no FDK offer (D-117). F1-F3 (web-optimised MP4/MOV) built, need
-  their own Opus review. After the next release build the owner wants documentation brought fully up to date and surplus
+  their own Opus review. Since D-122 (#265, owner 3 Dec) edits of an existing file follow the setting too: chapter saves,
+  Metadata Save Changes and title edits make the result fast start when it is on (built, `tests/test_web_optimised_edits.py`,
+  not yet reviewed; needs a new build). After the next release build the owner wants documentation brought fully up to date and surplus
   worktrees cleaned up (dry run first; candidates MacRemuxHelper-hdr-merge, MacRemuxHelper-apac-main after PR #61).
   No tag, upload, PR or merge without the owner.
 - **Waits on the owner:** the Auro-3D sample path; listening in other players (#189); a real
