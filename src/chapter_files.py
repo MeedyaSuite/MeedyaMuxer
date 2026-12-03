@@ -557,6 +557,19 @@ def _picture_checks(job, document, output, info, problems, notes, tools):
                 problems = problems + [chapters._problem('warning', 'automatic-pictures-hdr', cannot)]
                 notes = notes + [cannot]
         else:
+            failed = _predict_automatic(job, document, tools) if missing else []
+            if failed:
+                # The save asks the same function and saves without these pictures, listing them.
+                import chapter_save
+                text = chapter_save.AUTOMATIC_SKIPPED + ' ' + ' '.join(failed)
+                if chapter_pictures.pictured(document):
+                    problems = problems + [chapters._problem('error', 'automatic-pictures-partial', text + ' The chapters '
+                                           'that have pictures need one for every chapter, so this cannot be saved.')]
+                else:
+                    problems = [p for p in problems if p['code'] != 'mixed-pictures'] + [
+                        chapters._problem('warning', 'automatic-pictures-skipped', text)]
+                    notes = notes + [text]
+                return problems, notes
             problems = [problem for problem in problems if problem['code'] != 'mixed-pictures']
             if missing:
                 notes = notes + [f'{missing} chapter picture(s) will be added (the frame at the start of each chapter '
@@ -564,6 +577,23 @@ def _picture_checks(job, document, output, info, problems, notes, tools):
                          + (' They are PNG, like the pictures the file keeps.'
                             if chapter_pictures.document_format(document) == 'png' else '')]
     return problems, notes
+
+
+PREDICT_LIMIT = 40   # the most chapters whose frames the check takes to be sure (each takes a moment); more are not tried
+
+
+def _predict_automatic(job, document, tools):
+    """The frames the save could not take, found by taking them into a scratch folder for a copy of the document."""
+    import copy
+    import tempfile
+    import chapter_pictures
+    if sum(1 for c in chapters.plain_chapters(document) if not c.get('picture')) > PREDICT_LIMIT:
+        return []
+    with tempfile.TemporaryDirectory(prefix='.chapter-check-') as scratch:
+        try:
+            return chapter_pictures.automatic_first_frames(copy.deepcopy(document), job['source'], scratch, tools)[1]
+        except ValueError:
+            return []
 
 
 def _valid_uid(value):

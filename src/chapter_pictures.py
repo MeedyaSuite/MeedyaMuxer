@@ -506,3 +506,37 @@ def first_frames(document, path, folder, tools, only_missing=True, origin='autom
         chapter['picture'] = picture
         added += 1
     return added
+
+
+def automatic_first_frames(document, path, folder, tools):
+    """The automatic setting: (number added, [one phrase for each chapter whose frame could not be taken exactly]). Every
+    chapter gets its picture or none does (a chapter list with some pictures and not others is refused), so when any frame
+    cannot be taken the document is left as it was and the phrases say which. The check runs this on a copy, the save on the
+    document, so what the check says is what the save does."""
+    import copy
+    import chapter_files
+    import chapters
+    info = chapter_files.probe_summary(path, tools)
+    times = chapter_files.frame_times(path, tools, info['videoIndex']) if info.get('hasVideo') else []
+    if not document['editions'] or not times:
+        return 0, []
+    kind = document_format(document)
+    found, failed = [], []
+    for position, chapter in enumerate(chapters.plain_chapters(document), 1):
+        if chapter.get('picture'):
+            continue
+        number = max((i for i, t in enumerate(times) if float(t) <= chapter['start'] / chapters.NS + 0.0005), default=0)
+        try:
+            picture = grab_frame(path, number, folder, tools, info, kind)
+        except ValueError as error:
+            name = next((e['name'] for e in chapter.get('names', []) if e.get('name')), 'no name')
+            failed.append(f'chapter {position} ({name}): {error}')
+            continue
+        picture['origin'] = 'automatic'
+        picture['label'] = f'first frame, picture {number}'
+        found.append((chapter, picture))
+    if failed:
+        return 0, failed
+    for chapter, picture in found:
+        chapter['picture'] = picture
+    return len(found), []

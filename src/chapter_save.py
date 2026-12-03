@@ -240,6 +240,9 @@ def picture_bytes(document):
             for chapter in chapters.plain_chapters(document)]
 
 
+AUTOMATIC_SKIPPED = 'No automatic chapter pictures were added, because a frame could not be taken exactly:'
+
+
 def add_automatic_pictures(source, document, kind, tools, say):
     """With the setting on, give each chapter of a video file that has no picture the frame at its start (D-126)."""
     if not document.get('automaticPictures') or kind not in chapters.MP4_FAMILY or kind == 'm4a':
@@ -253,7 +256,13 @@ def add_automatic_pictures(source, document, kind, tools, say):
             say(cannot)   # the check told the person this before they agreed; the chapters are saved without them
         return 0
     say('Taking the first frame of each chapter that has no picture…')
-    return chapter_pictures.first_frames(document, source, document.get('pictureFolder'), tools)
+    added, failed = chapter_pictures.automatic_first_frames(document, source, document.get('pictureFolder'), tools)
+    if failed:
+        say(AUTOMATIC_SKIPPED + ' ' + ' '.join(failed))   # the check said so before the person agreed
+        if chapter_pictures.pictured(document):
+            raise ValueError('Some chapters have pictures and others cannot be given one, and a file keeps pictures for all '
+                             'its chapters or none. ' + ' '.join(failed) + ' Nothing was changed.')
+    return added
 
 
 def stage_quicktime(source, staged, document, kind, tools, say=None, free_bytes=None, report=None):

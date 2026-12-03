@@ -205,5 +205,36 @@ class PngPictures(unittest.TestCase):
         self.assertEqual(pictures.format_plan({'editions': []}), ([], None))
 
 
+@unittest.skipUnless(media.FFMPEG and fx.HAVE_MKV, 'FFmpeg and MKVToolNix are needed')
+class FramesThatCannotBeTaken(unittest.TestCase):
+    """A B-frame MP4 with no edit list: some first frames cannot be taken exactly. The check says so, and the save then
+    saves the chapters without automatic pictures instead of refusing the whole save."""
+    def test_the_check_predicts_the_skipped_pictures_and_the_save_does_not_refuse(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            src = folder / 'noeditlist.mp4'
+            media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
+                      "color=c=black:s=320x180:r=25:d=2,geq=lum='mod(N*13,200)+20':cb=128:cr=128",
+                      '-c:v', 'libx264', '-bf', '3', '-g', '10', '-use_editlist', '0', src)
+            rows = [(0, 440_000_000, {'und': 'A'}), (440_000_000, 1_000_000_000, {'und': 'B'}),
+                    (1_000_000_000, 2_000_000_000, {'und': 'C'})]
+            chapter_mp4.write_chapters(src, rows, ['und'])
+            (folder / 'sv').mkdir()
+            saver = saving.Saver(folder / 'sv')
+            document, _ = saver.read(src)
+            check = chapter_files.check_job({'source': str(src), 'document': document,
+                                             'pictureFolder': str(saver.pictures), 'automaticPictures': True}, fx.TOOLS)
+            codes = [p['code'] for p in check['problems']]
+            self.assertIn('automatic-pictures-skipped', codes)
+            self.assertFalse(check['hasErrors'])
+            self.assertFalse(any('will be added' in note for note in check['notes']), check['notes'])
+
+            def rename(doc):
+                doc['editions'][0]['chapters'][0]['names'][0]['name'] = 'Renamed'
+            saver.save(src, rename, automaticPictures=True)
+            self.assertEqual(held(src), [])
+            self.assertEqual(saver.read(src)[0]['editions'][0]['chapters'][0]['names'][0]['name'], 'Renamed')
+
+
 if __name__ == '__main__':
     unittest.main()
