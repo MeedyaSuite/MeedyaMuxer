@@ -172,11 +172,11 @@ def _xml(element):
     return ElementTree.tostring(element, encoding='unicode')
 
 
-def _names(parent, string_tag, wrapper):
+def _names(parent, string_tag, wrapper, default_code='und'):
     names = []
     for display in parent.findall(wrapper):
         language = (_text(display, 'ChapLanguageIETF') or _text(display, 'EditionLanguageIETF')
-                    or tag_from_iso(_text(display, 'ChapterLanguage', 'und')))
+                    or tag_from_iso(_text(display, 'ChapterLanguage', default_code)))
         entry = {'name': _text(display, string_tag), 'language': language}
         if display.find('ChapterCountry') is not None:
             entry['country'] = _text(display, 'ChapterCountry')
@@ -184,7 +184,7 @@ def _names(parent, string_tag, wrapper):
     return names
 
 
-def _read_atom(element, depth, counter):
+def _read_atom(element, depth, counter, default_code='und'):
     if depth > MAX_DEPTH + 8:
         raise ValueError('The chapters are nested too deeply.')
     counter[0] += 1
@@ -201,11 +201,11 @@ def _read_atom(element, depth, counter):
             'end': parse_time(end.text) if end is not None and (end.text or '').strip() else None,
             'hidden': _flag(element, 'ChapterFlagHidden', False),
             'enabled': _flag(element, 'ChapterFlagEnabled', True),
-            'names': _names(element, 'ChapterString', 'ChapterDisplay'),
+            'names': _names(element, 'ChapterString', 'ChapterDisplay', default_code),
             'segmentUid': segment.replace(' ', '').casefold() or None,
             'segmentEditionUid': _number(element, 'ChapterSegmentEditionUID'),
             'extra': [_xml(child) for child in element if child.tag not in KNOWN_ATOM],
-            'children': [_read_atom(child, depth + 1, counter) for child in element.findall('ChapterAtom')]}
+            'children': [_read_atom(child, depth + 1, counter, default_code) for child in element.findall('ChapterAtom')]}
 
 
 def _is_playlist(element):
@@ -244,7 +244,8 @@ def from_matroska_xml(data, origin='mkv'):
                    'extra': [_xml(child) for child in element if child.tag not in KNOWN_EDITION]}
         if _is_playlist(element):
             edition.update(readOnly=True, readOnlyReason=READ_ONLY_REASON, raw=_xml(element))
-        edition['chapters'] = [_read_atom(child, 1, counter) for child in element.findall('ChapterAtom')]
+        edition['chapters'] = [_read_atom(child, 1, counter, 'eng' if origin == 'webm' else 'und')
+                               for child in element.findall('ChapterAtom')]
         editions.append(edition)
     return {'origin': origin, 'editions': editions}
 
@@ -532,6 +533,9 @@ def check(document, output='mkv', duration=None, frame_ns=None, frame_times=None
     """
     problems = []
     plain_output = output not in MATROSKA_FAMILY
+    if output == 'webm' and any(edition.get('names') or edition.get('hidden') for edition in document['editions']):
+        problems.append(_problem('warning', 'webm-details', 'A WebM file does not keep the names or flags of chapter '
+                                 'sets, the default set, or the region of a name\'s language.'))
     shortest = frame_ns or 1_000_000
     uids = {}
     on_frame = set(frame_times) if frame_times else None
@@ -628,6 +632,9 @@ def _check_list(problems, chapters, path, edition, plain_output, output, shortes
         if plain_output and chapter.get('children'):
             problems.append(_problem('warning', 'nesting-left-out', f'The sub-chapters of {label} are left out of '
                                      f'{output.upper()} files.', here, edition=edition))
+        if output == 'webm' and (chapter.get('hidden') or not chapter.get('enabled', True)):
+            problems.append(_problem('error', 'webm-hidden', f'{label} is hidden or disabled, which a WebM file cannot '
+                                     'hold. Show or enable it, or save an MKV file instead.', here, edition=edition))
         if plain_output and (chapter.get('hidden') or not chapter.get('enabled', True)):
             problems.append(_problem('warning', 'hidden-left-out', f'{label} is hidden or disabled, so it is left out '
                                      f'of {output.upper()} files.', here, edition=edition))

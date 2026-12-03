@@ -52,6 +52,12 @@ def family(path):
     raise ValueError('Chapters can be edited in MKV, WebM, MP4, M4A, M4V, MOV, MP3, FLAC and Ogg files.')
 
 
+def revision(path):
+    """The identity and times of a file, as remux_helper.file_revision gives them (the Trash step checks it)."""
+    info = Path(path).lstat()
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink]
+
+
 def _run(arguments):
     result = subprocess.run(list(map(str, arguments)), capture_output=True)
     if result.returncode:
@@ -324,7 +330,7 @@ def read_document(path, tools):
     else:
         document = read_vorbis(path)
     info = probe_summary(path, tools)
-    info.update(format=kind, notes=notes, size=path.stat().st_size)
+    info.update(format=kind, notes=notes, size=path.stat().st_size, revision=revision(path))
     return document, info
 
 

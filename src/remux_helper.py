@@ -42,6 +42,7 @@ import audio_export
 import auro_detect
 import caption_tracks
 import chapter_files
+import chapter_save
 import embedded_captions
 import flac_removal
 import inventory
@@ -15729,7 +15730,12 @@ def run_chapter_command(mode, argument):
     tools = {'ffprobe': tool('ffprobe'), 'ffmpeg': tool('ffmpeg')}
     for name in ('mkvextract', 'mkvpropedit', 'mkvmerge'):
         tools[name] = mkv_tool_path(name)
-    if mode == '--read-chapters':
+    if mode == '--save-chapters':
+        job = json.loads(argument)
+        if not isinstance(job, dict):
+            raise ValueError('The chapter job is not in the expected form.')
+        result = save_chapters(job, tools)
+    elif mode == '--read-chapters':
         if tools['mkvextract'] is None and Path(argument).suffix.lower() in chapter_files.MATROSKA:
             raise ValueError('MKVToolNix is needed to read the chapters of an MKV file.')
         result = chapter_files.inspect_job(argument, tools)
@@ -15746,7 +15752,32 @@ def run_chapter_command(mode, argument):
 
 
 CHAPTER_COMMANDS = ('--read-chapters', '--check-chapters', '--import-chapters', '--export-chapters',
-                    '--modify-chapters')
+                    '--modify-chapters', '--save-chapters')
+
+
+# Replace a file with a copy that has the edited chapters (plan section 6.4). The person has agreed to the original
+# going to the Trash (job['replaceOriginal']); the original is never written to, only replaced after every check.
+def save_chapters(job, tools):
+    source = Path(job['source']).expanduser().absolute()
+    if job.get('replaceOriginal') is not True:
+        raise ValueError('Saving chapters replaces the file. Ask the person first, then send replaceOriginal.')
+    if source.suffix.lower() not in chapter_files.EDITABLE or not source.is_file():
+        raise ValueError('Choose an existing MKV, WebM, MP4, M4A, M4V, MOV, MP3, FLAC or Ogg file.')
+    if not can_replace_source(source):
+        raise ValueError('This file is not eligible for replacement (it is a link, has several names, or is read-only).')
+    revision = tuple(job.get('revision') or ())
+    if file_revision(source) != revision:
+        raise ValueError('The file changed while it was open in the editor. Close the editor and open the file again.')
+    job['source'] = str(source)
+    document, info, kind = chapter_save.prepare(job, tools)
+    with job_control.staging('.meedya-chapters-', source.parent) as folder:
+        staged = chapter_save.stage(source, Path(folder), document, kind, tools, progress)
+        library.copy_file_attributes(source, staged)
+        with job_control.unstoppable():
+            trash_original_and_publish(staged, source, revision)
+            job_control.commit()
+    progress(f'Saved the chapters of {source.name}. The original is in the Trash.')
+    return {'saved': str(source), 'revision': chapter_save.revision(source)}
 
 
 # Read worker settings from standard input and route the requested operation.
@@ -15767,7 +15798,7 @@ def dispatch():
     batch = sys.argv[1:2] == ['--batch']
     if batch:
         del sys.argv[1]
-    if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect']):
+    if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect'], ['--save-chapters']):
         job_control.enable()
     if len(sys.argv) == 3 and sys.argv[1] == '--job':
         run_native_job(json.loads(sys.argv[2]), batch=batch)
@@ -15811,7 +15842,7 @@ if __name__ == '__main__':
         try:
             dispatch()
         finally:
-            if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect']):
+            if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect'], ['--save-chapters']):
                 job_control.finish()
     except job_control.Cancelled:
         print('Stopped at your request. Nothing was saved.', flush=True)
