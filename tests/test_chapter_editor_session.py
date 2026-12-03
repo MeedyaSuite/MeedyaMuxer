@@ -46,6 +46,9 @@ class Sessions(unittest.TestCase):
     def test_a_list_cannot_change_while_locked_and_a_reread_keeps_newer_edits(self):
         self.run_mode('locked')
 
+    def test_closing_and_quitting_are_blocked_only_by_a_save_and_a_hung_read_can_be_stopped(self):
+        self.run_mode('stop')
+
 
 if __name__ == '__main__':
     unittest.main()

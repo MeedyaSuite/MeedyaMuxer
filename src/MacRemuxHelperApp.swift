@@ -3449,14 +3449,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Ask before quitting with a worker operation still running.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let chapters = ChapterEditorModel.unsavedWork
-        if chapters.busy {
+        var quitAnyway = false
+        if let what = chapters.saving {
             let alert = NSAlert()
-            alert.messageText = "Chapters are being saved"
-            alert.informativeText = "Wait for the save to finish before quitting."
-            alert.runModal()
-            return .terminateCancel
+            alert.messageText = "The chapter editor is still \(what)"
+            alert.informativeText = "Wait for it to finish, or choose Quit Anyway. Quit Anyway asks the helper to stop and waits a few "
+                + "seconds for it. The file is never left half-written: the new chapters are made in a separate copy, and the "
+                + "last step that swaps the copy in is allowed to finish, so the file ends up either exactly as it was or fully saved. "
+                + "Chapter changes that are not saved yet are lost."
+            alert.addButton(withTitle: "Keep Waiting")
+            alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            quitAnyway = true
         }
-        if chapters.dirty {
+        if chapters.dirty && !quitAnyway {
             let alert = NSAlert()
             alert.messageText = "Quit with unsaved chapter changes?"
             alert.informativeText = "The chapter editor has changes that are not saved. They are lost if you quit now."
@@ -3466,6 +3472,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard Workflow.shared.running else {
             Workflow.shared.stopMeasuring()
+            ChapterEditorModel.stopWorkers()   // a read still running, or a save the person chose to quit on
             return .terminateNow
         }
         let alert = NSAlert()

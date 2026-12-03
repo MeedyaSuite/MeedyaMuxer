@@ -21,8 +21,46 @@ enum ChapterWorker {
 
     private static let prefix = "MEEDYA_CHAPTERS="
 
+    /// The helper processes that are running now, so that closing a tab or quitting can stop them. A stop is SIGTERM:
+    /// a read, check, import or export only reads the file, and a save finishes its short publish step first (the helper
+    /// holds back a stop during it, see job_control.unstoppable) and otherwise removes its staged copy.
+    private final class Running {
+        let process: Process
+        let owner: ObjectIdentifier?
+        var stopped = false
+        init(_ process: Process, _ owner: ObjectIdentifier?) { self.process = process; self.owner = owner }
+    }
+
+    private final class Registry: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [Running] = []
+        func add(_ item: Running) { lock.lock(); items.append(item); lock.unlock() }
+        func remove(_ item: Running) { lock.lock(); items.removeAll { $0 === item }; lock.unlock() }
+        func stop(owner: ObjectIdentifier?) {
+            lock.lock(); defer { lock.unlock() }
+            for item in items where owner == nil || item.owner == owner {
+                item.stopped = true
+                if item.process.isRunning { item.process.terminate() }
+            }
+        }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return items.count }
+    }
+
+    private static let registry = Registry()
+
+    /// Ask the helper runs of one tab (or all, with nil) to stop. Returns at once.
+    static func stop(owner: AnyObject?) { registry.stop(owner: owner.map(ObjectIdentifier.init)) }
+
+    /// Stop every helper run and give them up to `seconds` to finish; a save in its publish step needs a moment.
+    static func stopAll(waitingUpTo seconds: Double) {
+        registry.stop(owner: nil)
+        let deadline = Date().addingTimeInterval(seconds)
+        while registry.count > 0 && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+    }
+
     /// The reply JSON of one command. `argument` is a file path (`--read-chapters`) or a JSON job.
-    static func reply(script: URL, mode: String, argument: String) async throws -> Data {
+    static func reply(script: URL, mode: String, argument: String, owner: AnyObject? = nil) async throws -> Data {
+        let ownerID = owner.map(ObjectIdentifier.init)
         guard argument.utf8.count < 900_000 else {
             throw Failure(message: "There are too many chapters to send to the helper in one go.")
         }
@@ -40,10 +78,14 @@ enum ChapterWorker {
             // standard error, and a failure line starts with "Chapters: ".
             worker.standardOutput = output
             worker.standardError = output
+            let running = Running(worker, ownerID)
+            registry.add(running)
+            defer { registry.remove(running) }
             do { try worker.run() } catch { throw Failure(message: "The chapter helper could not be started.") }
             try? output.fileHandleForWriting.close()
             let printed = output.fileHandleForReading.readDataToEndOfFile()
             worker.waitUntilExit()
+            if running.stopped { throw Failure(message: "Stopped at your request.") }
             let lines = String(decoding: printed, as: UTF8.self).split(separator: "\n").map(String.init)
             if worker.terminationStatus == 0, let line = lines.last(where: { $0.hasPrefix(prefix) }) {
                 return Data(line.dropFirst(prefix.count).utf8)
@@ -57,17 +99,17 @@ enum ChapterWorker {
     }
 
     /// Run a command with a JSON job and read the reply as `Reply`.
-    static func call<Job: Encodable, Reply: Decodable>(_ type: Reply.Type, script: URL, mode: String, job: Job) async throws -> Reply {
+    static func call<Job: Encodable, Reply: Decodable>(_ type: Reply.Type, script: URL, mode: String, job: Job, owner: AnyObject? = nil) async throws -> Reply {
         let data = try JSONEncoder().encode(job)
-        let answer = try await reply(script: script, mode: mode, argument: String(decoding: data, as: UTF8.self))
+        let answer = try await reply(script: script, mode: mode, argument: String(decoding: data, as: UTF8.self), owner: owner)
         do { return try JSONDecoder().decode(Reply.self, from: answer) } catch {
             throw Failure(message: "The helper's answer could not be read.")
         }
     }
 
     /// `--read-chapters PATH`.
-    static func read(script: URL, path: String) async throws -> ChapterReadReply {
-        let answer = try await reply(script: script, mode: "--read-chapters", argument: path)
+    static func read(script: URL, path: String, owner: AnyObject? = nil) async throws -> ChapterReadReply {
+        let answer = try await reply(script: script, mode: "--read-chapters", argument: path, owner: owner)
         do { return try JSONDecoder().decode(ChapterReadReply.self, from: answer) } catch {
             throw Failure(message: "The helper's answer could not be read.")
         }
@@ -204,8 +246,19 @@ final class ChapterSession: ObservableObject, Identifiable {
     @Published private(set) var lockCount = 0
     /// True while the list is being checked or saved: nothing can change it, so what is sent is what is kept.
     var locked: Bool { lockCount > 0 }
-    func lock() { lockCount += 1 }
-    func unlock() { lockCount = max(0, lockCount - 1) }
+    /// What the lock is for, in plain words ("saving the chapters of song.mp3"), while it is held.
+    private(set) var lockReason = ""
+    func lock(_ reason: String = "") {
+        lockCount += 1
+        if !reason.isEmpty { lockReason = reason }
+    }
+    func unlock() {
+        lockCount = max(0, lockCount - 1)
+        if lockCount == 0 { lockReason = "" }
+    }
+    /// Stop a read, import or check that is running for this tab. A save or use-check holds the lock and is left to the
+    /// quit question instead.
+    func stopReading() { if !locked { ChapterWorker.stop(owner: self) } }
     /// Turns a picture number into nanoseconds from the player's table, when it has one for this file.
     var timeResolver: (ChapterTime) -> Int64? = { $0.knownNanoseconds }
 
@@ -253,7 +306,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         busy = true
         defer { busy = false }
         do {
-            let reply = try await ChapterWorker.read(script: script, path: source.path)
+            let reply = try await ChapterWorker.read(script: script, path: source.path, owner: self)
             adopt(reply, keepingEdits: keepingEdits)
         } catch {
             if afterSave {
@@ -338,7 +391,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         let job = ChapterCheckJob(source: source.path, document: sent, output: output, checkFrames: hasVideo)
         do {
             let reply: ChapterCheckReply = try await ChapterWorker.call(ChapterCheckReply.self, script: script,
-                                                                       mode: "--check-chapters", job: job)
+                                                                       mode: "--check-chapters", job: job, owner: self)
             if sent == document {
                 problems = reply.problems
                 losses = reply.losses
@@ -647,7 +700,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         request.document = checked.document
         do {
             let reply: ChapterModifyReply = try await ChapterWorker.call(ChapterModifyReply.self, script: script,
-                                                                        mode: "--modify-chapters", job: request)
+                                                                        mode: "--modify-chapters", job: request, owner: self)
             var changed = reply.document
             changed.sortByTime { $0.knownNanoseconds }
             set(changed, name: name)
@@ -687,7 +740,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         do {
             let job = ChapterImportJob(path: path, kind: kind, language: "und")
             let reply: ChapterImportReply = try await ChapterWorker.call(ChapterImportReply.self, script: script,
-                                                                         mode: "--import-chapters", job: job)
+                                                                         mode: "--import-chapters", job: job, owner: self)
             importDocument(reply.document, adding: adding)
             return nil
         } catch {
@@ -699,7 +752,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         busy = true
         defer { busy = false }
         do {
-            let reply = try await ChapterWorker.read(script: script, path: url.path)
+            let reply = try await ChapterWorker.read(script: script, path: url.path, owner: self)
             importDocument(reply.document, adding: adding)
             return nil
         } catch {
@@ -717,7 +770,7 @@ final class ChapterSession: ObservableObject, Identifiable {
             let written = scratch.appendingPathComponent("chapters")
             let job = ChapterExportJob(document: checked.document, kind: kind, path: written.path)
             let _: ChapterExportReply = try await ChapterWorker.call(ChapterExportReply.self, script: script,
-                                                                    mode: "--export-chapters", job: job)
+                                                                    mode: "--export-chapters", job: job, owner: self)
             if FileManager.default.fileExists(atPath: destination.path) {
                 _ = try FileManager.default.replaceItemAt(destination, withItemAt: written)
             } else {
@@ -733,7 +786,7 @@ final class ChapterSession: ObservableObject, Identifiable {
 
     /// Check the list for the output, and show what it cannot hold. True when the person goes on.
     func approve(goOnTitle: String) async -> ChapterCheckReply? {
-        lock()
+        lock("checking the chapters of \(source.lastPathComponent) before they are used")
         defer { unlock() }
         let before = document
         guard let reply = await check() else {
@@ -771,7 +824,7 @@ final class ChapterSession: ObservableObject, Identifiable {
     func save() async -> Bool {
         guard purpose == .replaceFile, let info else { return false }
         // Locked from the first check to the end: the list sent is the list kept, and nothing typed meanwhile is lost.
-        lock()
+        lock("saving the chapters of \(source.lastPathComponent)")
         defer { unlock() }
         guard let reply = await approve(goOnTitle: "Continue") else { return false }
         let agreed: Bool
@@ -796,7 +849,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         do {
             let job = ChapterSaveJob(source: source.path, document: reply.document, revision: info.revision, replaceOriginal: true)
             let _: ChapterSaveReply = try await ChapterWorker.call(ChapterSaveReply.self, script: script,
-                                                                   mode: "--save-chapters", job: job)
+                                                                   mode: "--save-chapters", job: job, owner: self)
         } catch {
             message = "Not saved: \(error.localizedDescription) The file is unchanged."
             messageIsError = true
@@ -911,12 +964,17 @@ final class ChapterEditorModel: ObservableObject {
     private static var open: [WeakEditor] = []
     private final class WeakEditor { weak var model: ChapterEditorModel?; init(_ model: ChapterEditorModel) { self.model = model } }
 
-    /// What quitting would lose or interrupt: chapter changes not saved, and a save in progress.
-    static var unsavedWork: (dirty: Bool, busy: Bool) {
+    /// What quitting would lose or interrupt: chapter changes not saved, and what is running that matters (`saving`: a save or
+    /// a check before the list is used, said in words, nil when there is none). A read in progress is not work: it only
+    /// reads, so quitting stops it.
+    static var unsavedWork: (dirty: Bool, saving: String?) {
         open.removeAll { $0.model == nil }
         let models = open.compactMap(\.model)
-        return (models.contains { $0.anyDirty }, models.contains { $0.anyBusy })
+        return (models.contains { $0.anyDirty }, models.compactMap(\.lockedWhat).first)
     }
+
+    /// Stop everything the helper is doing for any open editor and wait a moment for it to end.
+    static func stopWorkers() { ChapterWorker.stopAll(waitingUpTo: 5) }
 
     init(target: ChapterTarget) {
         self.target = target
@@ -931,6 +989,12 @@ final class ChapterEditorModel: ObservableObject {
     var anyDirty: Bool { sessions.contains { $0.dirty } }
     /// True while any file is being saved, or checked for use: the window must not be closed then.
     var anyBusy: Bool { sessions.contains { $0.busy || $0.locked } }
+    /// True only while a save, or the check before using the list, is running: the window must not be closed then.
+    var anyLocked: Bool { sessions.contains { $0.locked } }
+    /// What the save or check is doing, in words, or nil.
+    var lockedWhat: String? { sessions.first { $0.locked }.map { $0.lockReason.isEmpty ? "saving chapters" : $0.lockReason } }
+    /// Stop the reads and imports that are running (never a save).
+    func stopReads() { sessions.forEach { $0.stopReading() } }
 
     private func wire(_ session: ChapterSession) {
         let source = session.source
@@ -982,10 +1046,10 @@ final class ChapterEditorModel: ObservableObject {
         }
     }
 
-    /// Close a tab. Its undo list goes with it. Nothing closes while the file is being saved. `askFirst` is false only
+    /// Close a tab. Its undo list goes with it. Nothing closes while the file is being saved; a tab that is only reading closes and ends the read. `askFirst` is false only
     /// in tests, which have no window to show the question in.
     func close(_ session: ChapterSession, askFirst: Bool = true) {
-        guard sessions.count > 1, session.id != sessions.first?.id, !session.busy, !session.locked else { return }
+        guard sessions.count > 1, session.id != sessions.first?.id, !session.locked else { return }
         if session.dirty && askFirst {
             let alert = NSAlert()
             alert.messageText = "Close \(session.name) without saving?"
@@ -994,6 +1058,7 @@ final class ChapterEditorModel: ObservableObject {
             alert.addButton(withTitle: "Close Without Saving").hasDestructiveAction = true
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
+        session.stopReading()   // a read still running for this tab ends with it
         session.undoManager.removeAllActions(withTarget: session)
         session.undoManager.removeAllActions()
         sessions.removeAll { $0.id == session.id }
@@ -1003,6 +1068,7 @@ final class ChapterEditorModel: ObservableObject {
     /// The editor is going away: no tab keeps an undo step.
     func shutdown() {
         Self.open.removeAll { $0.model === self || $0.model == nil }
+        stopReads()
         for session in sessions {
             session.undoManager.removeAllActions(withTarget: session)
             session.undoManager.removeAllActions()
@@ -1788,7 +1854,7 @@ private struct ChapterEditorBody: View {
     // MARK: Actions
 
     private func close() {
-        guard !model.anyBusy else { return }
+        guard !model.anyLocked else { return }   // only a save, or the check before using the list, blocks closing
         if model.anyDirty {
             let alert = NSAlert()
             alert.messageText = "Close the chapter editor?"
@@ -1998,7 +2064,7 @@ private struct ChapterEditorBody: View {
             Text(session.message).font(.caption).foregroundStyle(session.messageIsError ? Color.red : Color.secondary).lineLimit(2)
                 .accessibilityLabel(session.message)
             Spacer()
-            Button("Close", action: close).keyboardShortcut(.cancelAction).disabled(model.anyBusy)
+            Button("Close", action: close).keyboardShortcut(.cancelAction).disabled(model.anyLocked)
             if isOutput {
                 Button("Use the File's Own Chapters") { use(own: true) }.disabled(session.locked || session.busy)
                 Button("Use These Chapters") { use(own: false) }

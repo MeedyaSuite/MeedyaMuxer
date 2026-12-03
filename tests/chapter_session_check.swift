@@ -90,10 +90,73 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(session.document == reply.document && !session.dirty, "a plain reload did not take the file's list")
 }
 
+@MainActor func spin(_ seconds: Double, until done: () -> Bool = { false }) {
+    let end = Date().addingTimeInterval(seconds)
+    while Date() < end && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+}
+
+/// Number of processes whose command line holds `word` (the fake helper below is named with a unique word).
+func running(_ word: String) -> Int {
+    let pgrep = Process()
+    let out = Pipe()
+    pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+    pgrep.arguments = ["-f", word]
+    pgrep.standardOutput = out
+    try? pgrep.run()
+    let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    pgrep.waitUntilExit()
+    return text.split(separator: "\n").count
+}
+
+/// A helper that never answers (a hung read), so closing and quitting can be tried with nothing real running.
+@MainActor func stopRules() {
+    let word = "hungchapterhelper\(getpid())"
+    let script = FileManager.default.temporaryDirectory.appendingPathComponent("\(word).py")
+    try! "import time\ntime.sleep(120)\n".write(to: script, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: script) }
+    let target = ChapterTarget(source: URL(fileURLWithPath: "/nonexistent/a.mkv"), purpose: .replaceFile, script: script, existing: nil)
+    let model = ChapterEditorModel(target: target)
+    model.openSession(at: URL(fileURLWithPath: "/nonexistent/b.mkv"))
+    let first = model.sessions[0], second = model.sessions[1]
+    Task { @MainActor in await first.load() }
+    spin(10) { running(word) >= 2 && first.busy && second.busy }
+    expect(first.busy && second.busy, "both tabs are reading")
+    expect(running(word) >= 2, "the hung helpers are running")
+    expect(!model.anyLocked && model.lockedWhat == nil, "a read is not a save: nothing blocks closing")
+    expect(ChapterEditorModel.unsavedWork.saving == nil, "a read alone does not stop the app quitting")
+
+    // Close This File works while only a read is running, and ends that read.
+    model.close(second, askFirst: false)
+    expect(model.sessions.count == 1, "the tab closed while it was reading")
+    spin(10) { running(word) <= 1 }
+    expect(running(word) == 1, "closing the tab ended its helper and left the other tab's alone: \(running(word)) left")
+
+    // A save (or the check before using the list) is what blocks, and says what it is.
+    first.lock("saving the chapters of a.mkv")
+    expect(model.anyLocked, "a save blocks closing the editor")
+    expect(model.lockedWhat == "saving the chapters of a.mkv", "the question says what is running: \(model.lockedWhat ?? "nil")")
+    expect(ChapterEditorModel.unsavedWork.saving == "saving the chapters of a.mkv", "quitting is told what is running")
+    first.stopReading()
+    spin(1)
+    expect(running(word) == 1, "stopReading leaves a locked tab (a save) alone")
+    first.unlock()
+    expect(first.lockReason == "" && !model.anyLocked, "the reason clears when the lock ends")
+
+    // Quit Anyway: every helper is stopped, with a time limit.
+    let before = Date()
+    ChapterEditorModel.stopWorkers()
+    expect(Date().timeIntervalSince(before) < 5, "stopping waited no longer than its limit")
+    spin(10) { !first.busy }
+    expect(!first.busy && running(word) == 0, "the hung read ended on Quit Anyway")
+    expect(first.message.contains("Stopped at your request"), "the stopped read says so: \(first.message)")
+    model.shutdown()
+}
+
 @MainActor func run() {
     switch CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "" {
     case "undo": undoRules()
     case "locked": lockedRules()
+    case "stop": stopRules()
     default: expect(false, "unknown mode")
     }
     print(failures == 0 ? "PASSED" : "FAILED")
