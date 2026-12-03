@@ -602,7 +602,7 @@ def _check_list(problems, chapters, path, edition, plain_output, output, shortes
                                      'same list.', here, edition=edition))
         seen_starts[start] = here
         if position + 1 < len(chapters) and end is not None and end > chapters[position + 1]['start'] >= start:
-            level = 'error' if plain_output else 'warning'
+            level = 'error' if output in MP4_FAMILY else 'warning'
             problems.append(_problem(level, 'overlaps-next', f'{label} runs past the start of the next chapter.', here,
                                      'end-at-next-start', edition))
         if parent is not None:
@@ -736,12 +736,14 @@ def losses_for(document, output):
         if tag not in held:
             phrases.append(f'chapter languages: names in {tag} left out')
     if kept:
-        if kept[0]['start'] > 0:
+        if output in MP4_FAMILY and kept[0]['start'] > 0:
             notes.append(f'The first chapter started at {format_time(kept[0]["start"])}; it starts at 0 in '
                          f'{output.upper()} files.')
-        for position, chapter in enumerate(kept[:-1]):
-            if chapter.get('end') is not None and chapter['end'] < kept[position + 1]['start']:
-                notes.append(f'The gap after chapter {position + 1} was closed: it now ends where the next one starts.')
+        if output != 'mp3':   # MP3 chapters have their own end times; the others end where the next one starts
+            for position, chapter in enumerate(kept[:-1]):
+                if chapter.get('end') is not None and chapter['end'] < kept[position + 1]['start']:
+                    notes.append(f'The gap after chapter {position + 1} was closed: it now ends where the next one '
+                                 'starts.')
     if output in MP4_FAMILY and len(kept) > NERO_LIMIT:
         notes.append(f'More than {NERO_LIMIT} chapters: the older chapter list was left out; the chapter track holds '
                      'them all.')

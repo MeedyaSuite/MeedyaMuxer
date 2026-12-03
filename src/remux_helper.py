@@ -3099,7 +3099,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
           alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, sort_tracks=False,
           confirm_text_sidecars=None, confirm_standard_placement=None,
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
-          remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None):
+          remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
+          edited_chapters=None):
     if replace_revision is not None:
         source = Path(source)
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -3141,7 +3142,9 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             same_container(before, '.mp4') or same_container(before, '.mov')):
         refuse_several_descriptions(source.name, picture_descriptions_in(source), extension)
     plain_chapters = None
-    if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv'):
+    # With edited chapters the person has already been shown what the format leaves out, and the source's chapters are
+    # replaced after the copy, so the older question about the source's own list is not asked.
+    if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv') and edited_chapters is None:
         # Said before anything is written (#197): FFmpeg would lose a chapter stored out of order or at the same time
         # as another, and a file whose chapters cannot be read by MKVToolNix cannot be checked.
         listed = len(before.get('chapters', []))
@@ -4393,6 +4396,10 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 manifest.append(entry)
             (sidecars / 'manifest.json').write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        if edited_chapters is not None:
+            # Remuxing, Chapters…: the output carries the edited chapters in place of the source's (plan section 6.4).
+            written = chapter_save.apply_to_output(partial, edited_chapters, chapter_tools(), report)
+            report(f'Wrote {written} edited chapters into the new file and checked them.')
         if extension in QUICKTIME_EXTENSIONS:
             # Read last, from the finished index, whatever the source: FFmpeg's reading of both files can agree
             # while players see something else (#151).
@@ -10055,7 +10062,7 @@ def run_native_job(job, batch=False):
                             sort_tracks=True, confirm_standard_placement=(
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics,
-                            speaker_fallback=speaker_fallback)
+                            speaker_fallback=speaker_fallback, edited_chapters=job.get('chapters'))
             fraction(0.9)
             if package:
                 stage_name = 'Preparing library metadata and artwork'
@@ -15726,10 +15733,15 @@ def run_metadata_job(path, mode="--metadata", edits=None):
 
 # The chapter editor's commands (docs/plans/chapter-editor-and-release-items.md, packages C1 to C5): JSON in, one
 # MEEDYA_CHAPTERS= line out. A failure is a plain message on standard error and exit status 1.
-def run_chapter_command(mode, argument):
+def chapter_tools():
     tools = {'ffprobe': tool('ffprobe'), 'ffmpeg': tool('ffmpeg')}
     for name in ('mkvextract', 'mkvpropedit', 'mkvmerge'):
         tools[name] = mkv_tool_path(name)
+    return tools
+
+
+def run_chapter_command(mode, argument):
+    tools = chapter_tools()
     if mode == '--save-chapters':
         job = json.loads(argument)
         if not isinstance(job, dict):

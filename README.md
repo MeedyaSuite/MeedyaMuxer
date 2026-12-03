@@ -215,6 +215,8 @@ For a supported multichannel source, the Pro Logic II option adds stereo AC-3 an
 
 During remuxing, a chapter title that consists only of its own start timestamp, optionally preceded by a number such as `(01)00:00:00:000`, becomes `Chapter 01`. The number comes from its position in the full chapter list. Descriptive titles and mismatched timestamps are preserved. The app verifies the new titles and chapter times before saving.
 
+**Chapter editing without a remux (worker side built, no window yet; not yet reviewed).** The worker can read, check, import, export and save chapters in MKV, WebM, MP4, M4A, M4V, MOV, MP3, FLAC and Ogg files (`--read-chapters`, `--check-chapters`, `--import-chapters`, `--export-chapters`, `--modify-chapters`, `--save-chapters`; a remux job takes an edited list in its `chapters` field). Saving works on a staged copy beside the file, checks it (the chapters, the tracks, every packet) and only then replaces the original through the Trash route; nothing is written into the only copy. MKV and WebM are edited with `mkvpropedit`; MP4, M4A and MOV by rewriting only the movie index (several chapter languages as one chapter track each, first set and top level only, each omission listed); MP3, FLAC and Ogg through one FFmpeg rewrite. Ordered chapter sets are kept exactly but read-only. Decisions D-119 to D-121; the editor window and player are still to be built (plan packages C6 to C8). Tested on generated files only.
+
 When opening an MKV, MP4 or MOV, choose **Edit or Remux** to work with tracks or **Tag and Package** to build a library package.
 
 1. Review the track list and choose **MKV** or **MP4**.

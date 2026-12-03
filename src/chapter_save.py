@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -243,8 +244,126 @@ def verify_quicktime(path, rows, languages, tools):
             raise ValueError('FFprobe reads a different chapter time from the copy. Nothing was changed.')
 
 
+# ---------------------------------------------------------------- MP3, FLAC and Ogg (package C5)
+
+def escape_ffmetadata(text):
+    return ''.join('\\' + c if c in '=;#\\' else c for c in text).replace('\n', '\\\n')
+
+
+def sound_rows(document, kind):
+    """[(start ns, end ns, name)] for a one-list sound format: the first set's top level, hidden and disabled chapters
+    left out, the main language only. MP3 keeps each chapter's own start and end; the others keep starts only."""
+    rows, languages = chapters.plain_list(document, kind)
+    main = languages[0] if languages else 'und'
+    result = []
+    for number, (start, end, names) in enumerate(rows):
+        if end is None:
+            end = rows[number + 1][0] if number + 1 < len(rows) else None
+        result.append((start, end, names[main]))
+    return result
+
+
+def sound_command(source, target, rows, kind, tools, folder):
+    """The FFmpeg command that copies the sound unchanged and gives the file these chapters. FFmpeg's own Ogg and FLAC
+    chapter writers are not used (they lose or mistime chapters, plan section 11): those formats get Vorbis comments."""
+    command = [tools['ffmpeg'], '-v', 'error', '-nostdin', '-y', '-i', str(source)]
+    if kind == 'mp3':
+        listing = Path(folder) / 'chapters.ffmeta'
+        end_of_file = chapter_files.probe_summary(source, tools)['duration'] or 0
+        lines = [';FFMETADATA1']
+        for number, (start, end, text) in enumerate(rows):
+            end = end if end is not None else max(end_of_file, start + 1_000_000)
+            lines += ['[CHAPTER]', 'TIMEBASE=1/1000', f'START={round(start / 1e6)}', f'END={round(end / 1e6)}',
+                      f'title={escape_ffmetadata(text)}']
+        listing.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        command += ['-i', str(listing), '-map', '0', '-map_metadata', '0', '-map_chapters', '1']
+    else:
+        command += ['-map', '0', '-map_metadata', '0', '-map_chapters', '-1']
+        old = [line.partition('=')[0] for line in chapter_files.vorbis_comments(source)
+               if re.fullmatch(r'(?i)CHAPTER\d+(NAME)?=.*', line, re.S)]
+        for key in dict.fromkeys(old):
+            command += ['-metadata', f'{key}=']
+        for number, (start, _, text) in enumerate(rows, 1):
+            command += ['-metadata', f'CHAPTER{number:03d}={chapters.format_time(round(start / 1e6) * 1_000_000)}',
+                        '-metadata', f'CHAPTER{number:03d}NAME={text}']
+    return command + ['-c', 'copy', '-fflags', '+bitexact', str(target)]
+
+
+def stage_sound(source, folder, document, kind, tools, say=None, free_bytes=None):
+    """MP3, FLAC and Ogg keep their tags at the start, so a chapter change rewrites the file once through FFmpeg
+    (no change to the sound). Same staging, checks and publishing as every other format."""
+    say = say or (lambda text: None)
+    size = Path(source).stat().st_size
+    needed = needed_space(size)
+    free = free_bytes if free_bytes is not None else shutil.disk_usage(folder).free
+    if free < needed:
+        raise ValueError(f'There is not enough room to rewrite this file safely: it needs {gigabytes(needed)} free on '
+                         f'this drive and {gigabytes(free)} is free. Nothing was changed.')
+    rows = sound_rows(document, kind)
+    for note in chapters.losses_for(document, kind)[1]:
+        say(note)
+    target = Path(folder) / Path(source).name
+    say('Rewriting the file with its new chapters (the sound is copied, not changed)…')
+    command = sound_command(source, target, rows, kind, tools, folder)
+    result = subprocess.run(command, capture_output=True)
+    if result.returncode:
+        target.unlink(missing_ok=True)
+        raise ValueError('FFmpeg could not write the file: ' + result.stderr.decode(errors='replace').strip()[-300:])
+    say('Checking the copy…')
+    read = chapter_files.read_document(target, tools)[0]
+    got = [(c['start'], c['names'][0]['name'] if c['names'] else '') for c in
+           (read['editions'][0]['chapters'] if read['editions'] else [])]
+    if len(got) != len(rows) or any(abs(a[0] - b[0]) > 1_000_000 or a[1] != b[2] for a, b in zip(got, rows)):
+        target.unlink(missing_ok=True)
+        raise ValueError('The chapters of the copy are not the chapters that were asked for. Nothing was changed.')
+    if kind == 'mp3' and rows:
+        ends = [round((c.get('end') or 0) / 1e6) for c in read['editions'][0]['chapters']]
+        if any(abs(a - round(row[1] / 1e6)) > 1 for a, row in zip(ends, rows) if row[1] is not None):
+            raise ValueError('A chapter in the copy ends at a different time than was asked for. Nothing was changed.')
+    if sound_description(target, tools) != sound_description(source, tools):
+        raise ValueError('The tags or tracks of the copy differ from the original. Nothing was changed.')
+    say('Checking every packet of the copy against the original…')
+    if packet_digest(target, tools) != packet_digest(source, tools):
+        raise ValueError('The sound of the copy differs from the original. Nothing was changed.')
+    return target
+
+
+def sound_description(path, tools):
+    """The tracks and the tags (without chapters and the writing program) of a sound file."""
+    data = json.loads(run_tool([tools['ffprobe'], '-v', 'error', '-show_entries',
+                                'format_tags:stream=codec_name,codec_type,channels,sample_rate,duration_ts:stream_tags',
+                                '-of', 'json', path]).stdout)
+    tags = {key.casefold(): value for key, value in (data.get('format', {}).get('tags') or {}).items()
+            if not re.fullmatch(r'(?i)chapter\d+(name)?', key) and key.casefold() not in ('encoder', 'movie/encoder')}
+    streams = [{k: v for k, v in stream.items() if k != 'duration_ts'} for stream in data.get('streams', [])]
+    return {'tags': tags, 'streams': streams}
+
+
+def apply_to_output(partial, document, tools, say=None, free_bytes=None):
+    """Give a finished, not yet published remux output the edited chapters (Remuxing, Chapters…). The output is the
+    app's own staged file, so it is changed through a second staged copy and checked like a saved file: the chapters
+    equal the edited ones and nothing else changed. Returns the number of chapters written."""
+    import tempfile
+    partial = Path(partial)
+    kind = chapter_files.family(partial)
+    chapter_files.validate_shape(document)
+    chapters.fill_uids(document)
+    info = chapter_files.probe_summary(partial, tools)
+    chapters.resolve_times(document, None)
+    errors = chapters.blocking(chapters.check(document, kind, info['duration'], info['frameNs']))
+    if errors:
+        raise ValueError(f'The edited chapters have a problem: {errors[0]["message"]}')
+    with tempfile.TemporaryDirectory(prefix='.chap-', dir=partial.parent) as folder:
+        staged = stage(partial, Path(folder), document, kind, tools, say, free_bytes)
+        library.copy_file_attributes(partial, staged)
+        os.replace(staged, partial)
+    return chapters.count_chapters(document)
+
+
 def stage(source, folder, document, kind, tools, say=None, free_bytes=None, report=None):
     """The verified staged copy for any format. Raises ValueError (or another error) and leaves nothing published."""
+    if kind in ('mp3', 'flac', 'ogg'):
+        return stage_sound(source, folder, document, kind, tools, say, free_bytes)
     staged = staged_copy(source, folder, free_bytes, say)
     if kind in ('mkv', 'webm'):
         return stage_matroska(source, staged, document, tools, say, kind == 'webm')

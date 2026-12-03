@@ -2,7 +2,7 @@
 
 Current state only, overwritten each time. Written for any model or tool
 picking the project up cold: read [plans/resume-guide.md](plans/resume-guide.md)
-next. Last refreshed 2 December 2026 (plan for the chapter editor and release items added).
+next. Last refreshed 3 December 2026 (chapter editor worker side C0 to C5 built).
 
 - **Branch:** `feature/audio-formats`, worktree `../MacRemuxHelper-apac`,
   pushed; HEAD is the newest commit of `git log`. `main` is at `5327eff` and
@@ -16,7 +16,7 @@ next. Last refreshed 2 December 2026 (plan for the chapter editor and release it
   6.11.2, Q1). Build 65 is in `build/release/previous-0.20.0-65/`. Later work
   needs a new build (run plan section 7, D-095, D-098).
 - **Reviewed:** everything up to `34e298b`, R13, R14, R17.
-- **Built, not yet reviewed:** P10 to P38, B1 to B8, R18 and R19-A fixes,
+- **Built, not yet reviewed:** chapter editor worker side C0 to C5 (below), P10 to P38, B1 to B8, R18 and R19-A fixes,
   P1-A, P2-A, P1-C, P2-B (#217 to #219, design in
   [plans/ux-design-217-219.md](plans/ux-design-217-219.md)), shape work
   (frozen, gaps in #215), R9 part A, B and re-check fixes (#224; tests
@@ -33,8 +33,7 @@ next. Last refreshed 2 December 2026 (plan for the chapter editor and release it
   P3-C of the design. (5) Build 66 with notarisation (P41). (6) Plan
   [plans/chapter-editor-and-release-items.md](plans/chapter-editor-and-release-items.md):
   owner answers of 2 December 2026: Q1 = move to MKVToolNix 104.0 (D-118),
-  Q2 = no FDK offer (D-117, K1 and K2 not built). Q1 is built (pin 104.0, Qt 6.11.2, Qt symbols check) and F1-F3 are built (web-optimised MP4/MOV, `make_fast_start`, `src/web_optimised.py`, the setting; D-116); both not yet reviewed, F needs its own Opus review (writes indexes); the first review found S1 (attributes lost on replace) and S2 (offsets other than chunk tables), both fixed and tested; open issues for the rest: #235 (reserve not used by in-place edits), #236 (`_digest_tracks` cost), #237 (library tab layout check earlier than the old message). Other writers checked: `replace_verified_source` fixed the same way; `picture_shapes` only rewrites staged files. Order: Opus review of F, then C0-C8 (chapter editor, D-119; D-120: editions and nested chapters creatable, MP4/MOV keep the first edition's top level only, each loss listed), R-final,
-  then P42 (v0.21.0). After the next release build, the owner wants the project documentation brought fully up to date and the surplus worktrees cleaned up or merged: the lead does it, with a dry run, each worktree clean and fully pushed, nothing lost (candidates: MacRemuxHelper-hdr-merge, MacRemuxHelper-apac-main after PR #61; keep MacRemuxHelper-swift-port and this worktree). Issues #225 to #234. No tag, upload, PR or merge
+  Q2 = no FDK offer (D-117, K1 and K2 not built). Q1 is built (pin 104.0, Qt 6.11.2, Qt symbols check) and F1-F3 are built (web-optimised MP4/MOV, `make_fast_start`, `src/web_optimised.py`, the setting; D-116); both not yet reviewed, F needs its own Opus review (writes indexes); the first review found S1 (attributes lost on replace) and S2 (offsets other than chunk tables), both fixed and tested; open issues for the rest: #235 (reserve not used by in-place edits), #236 (`_digest_tracks` cost), #237 (library tab layout check earlier than the old message). Other writers checked: `replace_verified_source` fixed the same way; `picture_shapes` only rewrites staged files. Order: Opus review of F, then the chapter editor (D-119 to D-121). **Worker side C0 to C5 is built** (3 December 2026, not yet reviewed; C3 and C4 each need their own Opus review, they replace files and write indexes): `src/chapters.py`, `chapter_files.py`, `chapter_save.py`, `chapter_mp4.py`, commands `--read-chapters`, `--check-chapters`, `--import-chapters`, `--export-chapters`, `--modify-chapters`, `--save-chapters`, job field `chapters` on a remux job; contract in `docs/PROJECT_PLAN.md` (last section); deferrals #241 to #246. **Next: C6 (Swift editor window, tree and menus), C7 (player, sound timeline), C8 (guide, settings, README, docs)**, then R-final, then P42 (v0.21.0). After the next release build, the owner wants the project documentation brought fully up to date and the surplus worktrees cleaned up or merged: the lead does it, with a dry run, each worktree clean and fully pushed, nothing lost (candidates: MacRemuxHelper-hdr-merge, MacRemuxHelper-apac-main after PR #61; keep MacRemuxHelper-swift-port and this worktree). Issues #225 to #234. No tag, upload, PR or merge
   without the owner.
 - **Waits on the owner:** the Auro-3D sample path; listening in other players (#189); a real
   spatial file (#194); checks in #196; questions #126, #147, #179, #180;

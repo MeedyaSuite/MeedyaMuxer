@@ -503,6 +503,22 @@ MP4 and MOV keep each shape as its own description, and Apple's players follow i
 
 This was tested on generated files only, not on real recordings. Shape changes are found in television recordings, DVD or camcorder files, and (when saving to MP4 or MOV) in MKV, MP4 and MOV files, by reading the video itself. This reads the whole video, so saving a large MKV to MP4 or MOV takes longer. A file that already holds several picture descriptions (one for each shape) is not saved again as MP4 or MOV: the app refuses it with the reason, because Apple players would show every part in the last shape; save it as MKV, or keep the original (D-110). If the video and the file do not list the same key pictures, the shape changes cannot be placed; the file is saved as before and the window says so. Copies are not yet checked picture by picture for lost AFD notes (#215).
 
+## Chapter editor
+
+The chapter editor window and its player are not in the app yet. The part that does the work is built and was tested on generated files only, not on real recordings and not through any window, so this topic says what the app will do and what it already refuses.
+
+### What it will keep and what it leaves out
+
+MKV and WebM files hold several chapter sets, chapters inside chapters, names in several languages, and hidden or disabled chapters. MP4, M4A and MOV files keep the first chapter set only, and only its top-level chapters, with each language's names as a chapter track of its own; hidden and disabled chapters are left out, and the first chapter starts at 0. MP3, FLAC and Ogg files keep the first set's top level and one language. Everything left out is listed before you save, with how much it matters. A WebM file cannot hold the hidden flag, the set names or the region of a language, so it refuses hidden chapters.
+
+### Saving without remuxing
+
+Saving works on a copy of the file made beside it, and your original is never written to. The copy is checked (the chapters, the tracks and every picture and sound packet) and then replaces the original, which goes to the Trash after you agree. MKV and WebM are edited in place on the copy. MP4, M4A and MOV get their movie index rewritten, and no picture or sound byte moves when the index fits in the space the app reserves after it; otherwise the file is rewritten once, which needs free room on the drive. MP3, FLAC and Ogg are rewritten whole, with the sound copied unchanged. If the drive cannot make instant copies and has no room for a full copy, the save is refused with the amounts.
+
+### What it refuses
+
+Chapter sets that play parts of the file, or of other files, in an order (ordered chapters and segment links) are kept exactly but cannot be changed yet. Files stored in pieces (fragmented MP4), files that keep their chapters as pictures, and chapters that start outside their parent chapter are refused with the reason. Importing accepts Matroska XML, OGM text, CUE sheets and plain lists of times and names, as UTF-8 text only.
+
 ## Stopping, notifications and logs
 
 **Stop** (**Command-.**) ends a remux or join after asking. Unfinished files are removed and source files are not changed. If the app is already saving the result, it finishes first. A stopped queue job goes back to the front and the queue pauses.
