@@ -852,7 +852,10 @@ The findings and their triage go in the run's scan report, and anything left bec
    - record their SHA-256 values in HANDOFF.
 
    Nothing is deleted or overwritten.
-6. **No tag, upload, pull request or merge.** HANDOFF names the release candidate, its checks and what waits on the owner.
+6. **Publish as a pre-release (D-134, owner answer of 3 December 2026).** Only when the build is notarised and the checks above passed (a NOT NOTARISED build is never published). Write a plain-English notes file (what is new, checks run, not tested, source commit), then:
+   `gh release create v<version>-build<N> -R MeedyaSuite/MacRemuxHelper --target <full sha> --prerelease --title "MeedyaMuxer <version> (build <N>) - pre-release" --notes-file <notes> <zip> <zip>.sha256 <notarisation.txt>`
+   where `<full sha>` is the commit the build was made from (a working-branch commit, not `main`). Then download the ZIP asset into a new folder and compare its SHA-256 with the `.sha256` file and the handoff. First done for v0.21.0-build68 (source `a195d77`).
+7. **Still no final release, tag on a protected branch, public repository, deletion, pull request or merge** without the owner. HANDOFF names the published build, its checks and what waits on the owner.
 
 ---
 

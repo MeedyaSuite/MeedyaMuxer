@@ -10,7 +10,7 @@ next. Last refreshed 3 December 2026 (picture review fixes, not yet reviewed).
 - **Release candidate:** v0.21.0 build 68 (build ID `20261203-180306`, from
   `a195d77`), in the main checkout's `build/release/`: signed, hardened
   runtime, notarised (submission `24e7dc37-8cd9-4063-8619-ce760a1f4104`,
-  Accepted), stapled; not through the final review, not published, no tag.
+  Accepted), stapled; not through the final review; published 3 December 2026 as the GitHub pre-release v0.21.0-build68 (D-134, tag on `a195d77`, asset SHA-256 checked).
   ZIP SHA-256 `9ab3cbb7fa2244444f49a9a1e49df159c0b2ca178bcd6b5e730f78a72b594061`
   (re-made from the stapled app). Fresh-unpack checks passed: codesign deep
   strict, spctl "Notarized Developer ID", stapler validate, version and build
