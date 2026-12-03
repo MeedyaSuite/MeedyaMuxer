@@ -89,10 +89,46 @@ def _chap_parts(raw, version):
     return body[:end], start_ms, end_ms, _subframes(body[end + 17:], version)
 
 
-def chapter_frames(rows, old_frames, version, say=None):
-    """The CHAP frames (and the table of contents) for rows [(start ns, end ns, name)]. An old chapter that starts at
-    the same millisecond keeps its other sub-frames (a picture, a link); only its name and end are renewed."""
+def chap_key(element, raw):
+    """What a chapter carries through the editor to name its CHAP frame: the element id and a short digest of the frame, so a
+    chapter copied from another file that happens to use the same id never picks up this file's picture."""
+    return f'{element}#{hashlib.sha256(raw).hexdigest()[:12]}'
+
+
+def chap_details(head):
+    """[(chap_key, start ms, end ms, [ids of the sub-frames other than the title])] of the CHAP frames of the tag at the
+    start of `head`, in file order. [] for no tag or one that cannot be read (the file's own reader then decides)."""
+    try:
+        version, frames, _ = read_tag(head)
+        result = []
+        for identifier, raw in frames:
+            if identifier == 'CHAP':
+                element, start, end, subs = _chap_parts(raw, version)
+                result.append((chap_key(element.decode('latin-1'), raw), start, end, [name for name, _ in subs if name != 'TIT2']))
+        return result
+    except (ValueError, struct.error):
+        return []
+
+
+def tag_head(path):
+    """The bytes of the ID3v2 tag at the start of a file ('' when it has none or its size is not plain)."""
+    with open(path, 'rb') as file:
+        head = file.read(10)
+        if head[:3] != b'ID3' or len(head) < 10 or any(byte & 0x80 for byte in head[6:10]):
+            return b''
+        file.seek(0)
+        return file.read(10 + _syncsafe(head[6:10]))
+
+
+def chapter_frames(rows, old_frames, version, say=None, elements=None):
+    """The CHAP frames (and the table of contents) for rows [(start ns, end ns, name)]. `elements` is the key (see
+    `chap_key`) of the CHAP frame each row came from (the chapter's `id3Element`, carried through the editor), or None for a chapter that did not come
+    from this file. An old chapter with that element id keeps its other sub-frames (a picture, a link) and its id, wherever
+    it moves to; only its name, start and end are renewed. Each old chapter is used once: a copy of a chapter, or a new
+    chapter, gets nothing of another's. A row with no element id at all (a caller that does not track them) falls back to
+    an old chapter starting at the same millisecond that no element id claimed."""
     say = say or (lambda text: None)
+    elements = list(elements) if elements is not None else [None] * len(rows)
     old = [(identifier, raw) for identifier, raw in old_frames if identifier == 'CHAP']
     tables = [raw for identifier, raw in old_frames if identifier == 'CTOC']
     if len(tables) > 1:
@@ -100,11 +136,24 @@ def chapter_frames(rows, old_frames, version, say=None):
                          'rewrite without losing them. Nothing was changed.')
     parsed = [(raw, *_chap_parts(raw, version)) for _, raw in old]
     taken, used_ids, made, ids = set(), {p[1].decode('latin-1') for p in parsed}, [], []
+    claimed = {}
+    for number, wanted in enumerate(elements):
+        if wanted:
+            hit = next((i for i, p in enumerate(parsed)
+                        if i not in claimed.values() and chap_key(p[1].decode('latin-1'), p[0]) == wanted), None)
+            if hit is not None:
+                claimed[number] = hit
     for number, (start, end, text) in enumerate(rows):
         start_ms, end_ms = round(start / 1e6), round(end / 1e6)
         if max(start_ms, end_ms) > 0xFFFFFFFE:
             raise ValueError('A chapter time is longer than an MP3 chapter frame can hold (about 49 days).')
-        match = next((i for i, p in enumerate(parsed) if i not in taken and p[2] == start_ms), None)
+        if number in claimed:
+            match = claimed[number]
+        elif elements[number]:
+            match = None   # an id that no old chapter has (or one already used): a new or copied chapter
+        else:
+            match = next((i for i, p in enumerate(parsed)
+                          if i not in taken and i not in claimed.values() and p[2] == start_ms), None)
         extra, element = [], None
         if match is not None:
             taken.add(match)
@@ -139,7 +188,7 @@ def chapter_frames(rows, old_frames, version, say=None):
     return made, table
 
 
-def write_mp3(source, target, rows, say=None):
+def write_mp3(source, target, rows, say=None, elements=None):
     """Copy `source` to `target` with its chapter frames replaced and every other frame and every byte after the tag
     exactly as it was. Returns the tag's version."""
     with open(source, 'rb') as file:
@@ -149,7 +198,7 @@ def write_mp3(source, target, rows, say=None):
         file.seek(0)
         version, frames, end = read_tag(file.read(size))
         keep = [raw for identifier, raw in frames if identifier not in ('CHAP', 'CTOC')]
-        chapter_list, table = chapter_frames(rows, frames, version or 4, say)
+        chapter_list, table = chapter_frames(rows, frames, version or 4, say, elements)
         version = version or 4
         body = b''.join(keep + table + chapter_list)
         padding = 128
@@ -176,6 +225,17 @@ def mp3_inventory(path):
             digest.update(block)
     return {'version': version, 'frames': [raw for identifier, raw in frames if identifier not in ('CHAP', 'CTOC')],
             'rest': digest.hexdigest()}
+
+
+def same_apart_from_chapters(before, after):
+    """True when two `mp3_inventory` results differ only in what a chapter save may change: the chapter frames (not
+    counted at all) and, for a file that had no ID3v2 tag, the new tag the chapters live in (version 4, no other frame).
+    The sound digest and every other frame must match exactly."""
+    if before == after:
+        return True
+    if before['version'] is None and after['version'] == 4:
+        return before['frames'] == after['frames'] == [] and before['rest'] == after['rest']
+    return False
 
 
 # ---------------------------------------------------------------- FLAC

@@ -20,6 +20,7 @@ import struct
 import subprocess
 
 import chapter_mp4
+import chapter_sound
 import chapters
 from damaged_input import plain_damage
 import library_metadata as library
@@ -321,6 +322,19 @@ def read_mp3(path, tools):
         rows.append(chapters.new_chapter(chapters.seconds_to_ns(Fraction(item['start_time'])),
                                          [{'name': title, 'language': 'und'}],
                                          end=chapters.seconds_to_ns(Fraction(item['end_time']))))
+    # Tell each chapter which CHAP frame it came from and what else that frame holds (a picture, a link), so that a save
+    # can give the same chapter the same frame wherever it moves to, and the checks can say what cannot be kept.
+    details = chapter_sound.chap_details(chapter_sound.tag_head(path))
+    for chapter in rows:
+        start_ms, end_ms = round(chapter['start'] / 1e6), round((chapter['end'] or 0) / 1e6)
+        hit = next((d for d in details if d[1] == start_ms and abs(d[2] - end_ms) <= 1), None)
+        if hit is None:
+            hit = next((d for d in details if d[1] == start_ms), None)
+        if hit is not None:
+            details.remove(hit)
+            chapter['id3Element'] = hit[0]
+            if hit[3]:
+                chapter['id3'] = sorted(set(hit[3]))
     rows.sort(key=lambda chapter: chapter['start'])
     document = {'origin': 'mp3', 'editions': [chapters.new_edition(rows, default=True)] if rows else []}
     return chapters.fill_uids(document)

@@ -316,10 +316,17 @@ def stage_sound(source, folder, document, kind, tools, say=None, free_bytes=None
         before = chapter_sound.mp3_inventory(source) if kind == 'mp3' else chapter_sound.flac_inventory(source)
         try:
             if kind == 'mp3':
+                shown = chapter_files.read_mp3(source, tools)['editions']
+                held = sum(1 for name, _ in chapter_sound.read_tag(chapter_sound.tag_head(source))[1] if name == 'CHAP')
+                counted = len(shown[0]['chapters']) if shown else 0
+                if counted != held:
+                    raise ValueError('This file has chapter frames that FFmpeg cannot read, so they are not shown in the '
+                                     'list and saving would delete them. Nothing was changed.')
                 end_of_file = chapter_files.probe_summary(source, tools)['duration'] or 0
                 filled = [(start, end if end is not None else max(end_of_file, start + 1_000_000), text)
                           for start, end, text in rows]
-                chapter_sound.write_mp3(source, target, filled, say)
+                chapter_sound.write_mp3(source, target, filled, say,
+                                        [chapter.get('id3Element') for chapter in chapters.plain_chapters(document)])
             else:
                 chapter_sound.write_flac(source, target, rows)
         except (ValueError, OSError, struct.error):
@@ -345,7 +352,7 @@ def stage_sound(source, folder, document, kind, tools, say=None, free_bytes=None
             raise ValueError('A chapter in the copy ends at a different time than was asked for. Nothing was changed.')
     after = chapter_sound.mp3_inventory(target) if kind == 'mp3' else chapter_sound.flac_inventory(target) \
         if kind == 'flac' else None
-    if before is not None and after != before:
+    if before is not None and not (chapter_sound.same_apart_from_chapters(before, after) if kind == 'mp3' else after == before):
         target.unlink(missing_ok=True)
         raise ValueError('A tag block or some sound of the copy differs from the original. Nothing was changed.')
     if kind == 'ogg':

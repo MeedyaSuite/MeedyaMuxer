@@ -51,6 +51,8 @@ KINDS = {
                           'Not kept in {c}. Players will show the chapter names in the main language only.'),
     'chapter-hidden': ('Hidden or disabled chapters', COSMETIC,
                        'Not kept in {c}. The chapters you hid or disabled are left out, so players do not show them.'),
+    'chapter-parts': ('Chapter pictures and links', COSMETIC,
+                      'Not kept in {c}. Players will show these chapters without the picture or link they had.'),
     'chapter-ids': ('Chapter IDs', COSMETIC,
                     'Not kept in {c}. Tags or links that name a chapter by its ID will not find it.'),
     'programmes': ('Channels in one recording', PLAYBACK,
@@ -107,6 +109,7 @@ PREDICTION = {
     'chapter-languages': ('predicted', 'chapters.losses_for: names in a language the output cannot hold (D-121)'),
     'chapter-hidden': ('predicted', 'chapters.losses_for: hidden or disabled chapters of the first set'),
     'chapter-ids': ('predicted', 'chapters.losses_for: when the chapters came from Matroska'),
+    'chapter-parts': ('predicted', 'chapters.losses_for: pictures and links of MP3 chapter frames the output cannot hold'),
     'programmes': ('cannot be predicted', 'a recording with several programmes is split into one file each'),
     'longer-sound': ('predicted', 'joins to MP4 or MOV where a later sound track runs longer'),
     'subtitle-left-out': ('cannot be predicted', 'named by the track plan, not by the check after the copy'),
@@ -177,7 +180,7 @@ def classify(phrase):
         return 'video-track-count', 'video', None, text
     for start, kind in (('chapter set ', 'chapter-sets'), ('chapter nesting:', 'chapter-nesting'),
                         ('chapter languages:', 'chapter-languages'), ('chapter hidden:', 'chapter-hidden'),
-                        ('chapter ids ', 'chapter-ids')):
+                        ('chapter ids ', 'chapter-ids'), ('chapter pictures:', 'chapter-parts')):
         if low.startswith(start):
             return kind, None, None, text
     if low in ('chapters', 'the chapters') or low.startswith('chapters'):
@@ -252,7 +255,7 @@ def make_item(phrase, movie=None, container='', file='', value=None, kind=None):
         detail, shown = f'Tag "{shown}"', (((movie or {}).get('format') or {}).get('tags') or {}).get(shown, '')
     elif kind == 'timecode-tag' and shown:
         detail, shown = f'Time code detail "{shown}"', ''
-    elif kind in ('chapter-sets', 'chapter-nesting', 'chapter-languages', 'chapter-hidden', 'chapter-ids',
+    elif kind in ('chapter-sets', 'chapter-nesting', 'chapter-languages', 'chapter-hidden', 'chapter-ids', 'chapter-parts',
                   'recording-detail', 'matroska-structure', 'video-units', 'video-track-count', 'other'):
         detail = named[:1].upper() + named[1:]
     scope = 'track' if number is not None else 'file'

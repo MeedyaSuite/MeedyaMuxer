@@ -733,7 +733,23 @@ def losses_for(document, output):
     are Run Log lines for what is changed without asking (a gap closed, a first chapter moved: D-056, D-057, D-090).
     Nothing is lost in a Matroska output."""
     phrases, notes = [], []
-    if output in MATROSKA_FAMILY or not document['editions']:
+    if not document['editions']:
+        return phrases, notes
+    if output != 'mp3':
+        held = sum(1 for _, _, chapter, _ in every_chapter(document) if chapter.get('id3'))
+        if held:
+            phrases.append(f'chapter pictures: the pictures and links of {held} chapter(s) left out')
+    else:
+        seen = set()
+        for position, chapter in enumerate(plain_chapters(document), 1):
+            key = chapter.get('id3Element')
+            if key and key in seen and chapter.get('id3'):
+                name = _first_name(chapter) or f'number {position}'
+                phrases.append(f'chapter pictures: chapter {position} ({name}) is a copy, so its picture and link are '
+                               'left out; only the original chapter keeps them')
+            if key:
+                seen.add(key)
+    if output in MATROSKA_FAMILY:
         return phrases, notes
     editions = document['editions']
     for number, edition in enumerate(editions[1:], 2):
@@ -813,14 +829,22 @@ def plain_languages(chapters, output):
     return result
 
 
+def plain_chapters(document):
+    """The chapters `plain_list` turns into rows, in the same order: the first set's top level without the hidden and
+    disabled ones, sorted by start."""
+    if not document['editions']:
+        return []
+    kept = [chapter for chapter in document['editions'][0]['chapters']
+            if not (chapter.get('hidden') or not chapter.get('enabled', True))]
+    return sorted(kept, key=lambda chapter: chapter['start'])
+
+
 def plain_list(document, output):
     """What a one-list format receives: the first edition's top-level chapters without the hidden and disabled ones,
     as [(start, end or None, {tag: name})], sorted by start, in the languages `plain_languages` keeps."""
     if not document['editions']:
         return [], []
-    chapters = [chapter for chapter in document['editions'][0]['chapters']
-                if not (chapter.get('hidden') or not chapter.get('enabled', True))]
-    chapters = sorted(chapters, key=lambda chapter: chapter['start'])
+    chapters = plain_chapters(document)
     languages = plain_languages(chapters, output)
     rows = [(chapter['start'], chapter.get('end'), {tag: names_in(chapter, tag, languages[0]) for tag in languages})
             for chapter in chapters]
