@@ -20,6 +20,7 @@ import struct
 import subprocess
 
 import chapters
+from damaged_input import plain_damage
 import library_metadata as library
 import mp4_edits
 
@@ -165,6 +166,7 @@ def library_language(packed):
     return chapters.tag_from_iso(code) if code else 'und'
 
 
+@plain_damage('movie index of this file')
 def read_mp4(path):
     """A document from an MP4, M4A, M4V or MOV file, and notes about anything odd."""
     notes = []
@@ -266,6 +268,7 @@ def vorbis_comments(path):
         return []
 
 
+@plain_damage('comment block of this file')
 def read_vorbis(path):
     entries = {}
     for line in vorbis_comments(path):

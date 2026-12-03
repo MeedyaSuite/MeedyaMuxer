@@ -226,6 +226,8 @@ def from_matroska_xml(data, origin='mkv'):
             root = safe_xml.fromstring(text)
         except ElementTree.ParseError as error:
             raise ValueError(f'The chapter XML cannot be read: {error}.') from None
+        except (LookupError, UnicodeError):
+            raise ValueError('The chapter XML states a text encoding that cannot be read.') from None
     else:
         root = data
     if root is None:

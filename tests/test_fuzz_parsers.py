@@ -28,6 +28,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broadcast_fixtures as broadcast
 import broadcast_guide
+import chapter_files
+import chapter_fixtures
+import chapters
 import library_metadata
 import matroska_details
 import matroska_fixtures
@@ -501,6 +504,64 @@ class SeiParserTests(FuzzBase):
     def test_hevc_unit(self):
         self.run_target('remux_helper.sei_hdr_payloads/hevc', 'hevc', 'plain',
                         _read(remux_helper.sei_hdr_payloads, 2))
+
+
+class ChapterParserTests(FuzzBase):
+    """The chapter readers and importers (package C2, D-092): Matroska XML, OGM, CUE, plain lists, Vorbis comments and
+    the MP4 chapter tracks. They never run a program and stop with a plain ValueError."""
+
+    @classmethod
+    def make_seeds(cls):
+        cls.seeds['xml'] = [chapter_fixtures.RICH.encode(), chapter_fixtures.ORDERED.encode(), b'<Chapters/>', b'',
+                            b'\xef\xbb\xbf<Chapters><EditionEntry/></Chapters>']
+        cls.seeds['text'] = [b'CHAPTER01=00:00:00.000\nCHAPTER01NAME=One\nCHAPTER02=00:01:00.500\nCHAPTER02NAME=Two\n',
+                             b'FILE "a.wav" WAVE\n  TRACK 01 AUDIO\n    TITLE "One"\n    INDEX 01 00:00:00\n'
+                             b'  TRACK 02 AUDIO\n    TITLE "Two"\n    INDEX 01 03:20:37\n',
+                             b'0:00 Intro\n1:02:03.5 - Long part\n[2:00:00] End\n', b'', b'\xef\xbb\xbf0:00 x\r\n']
+        if TOOLS:
+            seed = cls.folder / 'seed.mp4'
+            chapter_fixtures.flat_mp4(cls.folder, 'seed.mp4', source=media_fixtures.make_clip(
+                cls.folder / 'src.mp4', seconds=1))
+            cls.seeds['mp4'] = [seed.read_bytes(), b'', box(b'ftyp', b'isom\0\0\0\0')]
+            comments = []
+            for number, (start, _, title) in enumerate(chapter_fixtures.FLAT, 1):
+                comments += ['-metadata', f'CHAPTER{number:03d}={chapters.format_time(start * 1_000_000)}',
+                             '-metadata', f'CHAPTER{number:03d}NAME={title}']
+            sound = []
+            for extension, codec in (('flac', 'flac'), ('opus', 'libopus')):
+                path = cls.folder / f'seed.{extension}'
+                media_fixtures.run(media_fixtures.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
+                                   'sine=d=1', '-c:a', codec, *comments, path)
+                sound.append(path.read_bytes())
+            cls.seeds['sound'] = sound + [b'fLaC', b'OggS']
+
+    def test_matroska_xml(self):
+        self.run_target('chapters.from_matroska_xml', 'xml', 'plain', _read(chapters.from_matroska_xml))
+
+    def test_ogm(self):
+        self.run_target('chapters.parse_ogm', 'text', 'plain', _read(chapters.parse_ogm))
+
+    def test_cue(self):
+        self.run_target('chapters.parse_cue', 'text', 'plain', _read(chapters.parse_cue))
+
+    def test_plain_list(self):
+        self.run_target('chapters.parse_plain', 'text', 'plain', _read(chapters.parse_plain))
+
+    def test_guess_and_import(self):
+        def both(data, folder):
+            kind = chapters.guess_kind(data)
+            chapters.import_text(data, kind)
+        self.run_target('chapters.import_text', 'text', 'plain', both)
+
+    def test_mp4_chapters(self):
+        if not TOOLS:
+            self.skipTest('FFmpeg and MKVToolNix are not installed')
+        self.run_target('chapter_files.read_mp4', 'mp4', 'box', with_path('a.mp4', chapter_files.read_mp4))
+
+    def test_vorbis_comments(self):
+        if not TOOLS:
+            self.skipTest('FFmpeg and MKVToolNix are not installed')
+        self.run_target('chapter_files.vorbis_comments', 'sound', 'plain', with_path('a.flac', chapter_files.read_vorbis))
 
 
 class RegressionTests(unittest.TestCase):
