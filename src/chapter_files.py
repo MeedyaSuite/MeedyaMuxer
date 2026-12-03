@@ -558,6 +558,10 @@ def _picture_checks(job, document, output, info, problems, notes, tools):
                 notes = notes + [cannot]
         else:
             failed = _predict_automatic(job, document, tools) if missing else []
+            if missing > PREDICT_LIMIT and not failed:
+                notes = notes + [f'With more than {PREDICT_LIMIT} chapters without a picture, this check does not try every '
+                                 'frame. Any frame the save cannot take is listed when it saves, and the save carries on '
+                                 'without that picture.']
             if failed:
                 # The save asks the same function and saves without these pictures, listing them.
                 import chapter_save

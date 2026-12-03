@@ -2449,7 +2449,8 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
     if record['type'] == 'episode' and any(record.get(k) in (None, '') for k in ('show', 'season', 'episode')):
         raise ValueError('TV episodes need a show name, season and episode number.')
     art = dict(artwork or {})
-    chosen_cover = embedded_cover(art.get('poster.jpg') or art.get('poster.png'))[0]
+    # Only an MP4 or MOV embeds the poster as its cover; for an MKV the poster stays a sidecar file, byte for byte.
+    chosen_cover = None if matroska else embedded_cover(art.get('poster.jpg') or art.get('poster.png'))[0]
     if not matroska and 'poster.jpg' not in art and 'poster.png' not in art:
         pictures = file_pictures(source)
         if pictures and pictures[0].startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')):

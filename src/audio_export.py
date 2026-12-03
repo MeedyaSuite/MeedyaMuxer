@@ -106,35 +106,53 @@ def lost_tags(before, after, extension, source_type=None):
     return sorted(key for key, value in old.items() if new.get(key) != value)
 
 
-def flac_picture_block(data, width, height, mime):
-    """The FLAC picture block (RFC 9639 section 8.8) for a front cover: what an OGG file carries, base64 coded, in its
-    METADATA_BLOCK_PICTURE comment."""
+# The 21 picture types of FLAC and ID3 (RFC 9639 section 8.8), in order; FFmpeg names a picture's type in its `comment` tag.
+PICTURE_TYPES = ('Other', "32x32 pixels 'file icon' (PNG only)", 'Other file icon', 'Cover (front)', 'Cover (back)',
+                 'Leaflet page', 'Media (e.g. label side of CD)', 'Lead artist/lead performer/soloist', 'Artist/performer',
+                 'Conductor', 'Band/Orchestra', 'Composer', 'Lyricist/text writer', 'Recording location', 'During recording',
+                 'During performance', 'Movie/video screen capture', 'A bright coloured fish', 'Illustration',
+                 'Band/artist logotype', 'Publisher/Studio logotype')
+
+
+def picture_type(stream):
+    """The picture type number (0 to 20) the source gave the cover picture `stream`, else 3 (front cover)."""
+    name = str((stream or {}).get('tags', {}).get('comment', '')).strip().lower()
+    for number, known in enumerate(PICTURE_TYPES):
+        if name == known.lower():
+            return number
+    return 3
+
+
+def flac_picture_block(data, width, height, mime, kind=3):
+    """The FLAC picture block (RFC 9639 section 8.8): what an OGG file carries, base64 coded, in its METADATA_BLOCK_PICTURE
+    comment. `kind` is the picture type (3, front cover, unless the source said another)."""
     import struct
     mime = mime.encode('ascii')
-    return (struct.pack('>I', 3) + struct.pack('>I', len(mime)) + mime + struct.pack('>I', 0)
+    return (struct.pack('>I', kind) + struct.pack('>I', len(mime)) + mime + struct.pack('>I', 0)
             + struct.pack('>IIII', width, height, 24, 0) + struct.pack('>I', len(data)) + data)
 
 
-def comment_file(path, data, width, height, mime):
+def comment_file(path, data, width, height, mime, kind=3):
     """Write the metadata file that gives an OGG file its cover picture (a METADATA_BLOCK_PICTURE comment): the FFmpeg
     metadata text format, one line."""
     import base64
-    block = flac_picture_block(data, width, height, mime)
+    block = flac_picture_block(data, width, height, mime, kind)
     Path(path).write_text(';FFMETADATA1\nMETADATA_BLOCK_PICTURE=' + base64.b64encode(block).decode('ascii') + '\n')
 
 
 def command(ffmpeg, source, partial, movie, extension, cover=None):
-    """`cover`: None, or {'data', 'width', 'height', 'mime', 'path' (FLAC: a file that holds `data`), 'comment' (OGG: the
+    """`cover`: None, or {'data', 'width', 'height', 'mime', 'path' (FLAC and M4A: a file that holds `data`), 'comment' (OGG: the
     metadata file of `comment_file`)}: the one cover picture to write when it is not simply copied from the source's picture
-    track (a converted cover; OGG's comment always)."""
+    track (a converted cover; OGG's comment always), or {'omit': True}: write no cover picture at all."""
     muxer, _, _ = AUDIO_OUTPUTS[extension]
     kept, _ = plan(movie, extension)
     # FFmpeg's M4A writer refuses Dolby Digital Plus, which its MP4 writer accepts.
     if extension == '.m4a' and any(track.get('codec_name') == 'eac3' for track in kept):
         muxer = 'mp4'
-    covers = [] if extension == '.ogg' else cover_pictures(movie)[:1]
+    omit = bool(cover and cover.get('omit'))   # a cover that could not be read is left out, not copied
+    covers = [] if extension == '.ogg' or omit else cover_pictures(movie)[:1]
     arguments = [ffmpeg, '-v', 'error', '-xerror', '-nostdin', '-i', str(source)]
-    from_file = bool(cover and extension == '.flac' and cover.get('path'))
+    from_file = bool(cover and extension in ('.flac', '.m4a') and cover.get('path'))
     if from_file:
         arguments.extend(('-i', str(cover['path'])))
         covers = []

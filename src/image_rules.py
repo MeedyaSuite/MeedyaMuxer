@@ -13,6 +13,7 @@ chooses (a chapter picture, a poster, a cover) goes through `prepare`, which
 
 Refusals are plain sentences that end "Nothing was changed." (IR-13). Runs only the helper, with an argument list.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -174,6 +175,8 @@ def sniff(path, carried=False):
             head = file.read(65536)
     except OSError:
         raise PictureRefused(refuse_text('The picture file could not be read.')) from None
+    if not head:
+        raise PictureRefused(DAMAGED)   # an empty file is a damaged picture, not an unknown kind
     if head[:8] == b'\x89PNG\r\n\x1a\n':
         return 'png'
     if head[:3] == b'\xff\xd8\xff':
@@ -422,6 +425,8 @@ def prepare(path, role, fmt='jpeg', crop=None, detect_bars=False, kind=None, fac
             raise PictureRefused(DAMAGED) from None
     if not data or max(reply.get('width') or 0, reply.get('height') or 0) > side:
         raise PictureRefused(MISMATCH)
+    if reply.get('sha256') != hashlib.sha256(data).hexdigest():
+        raise PictureRefused(MISMATCH)   # the file written is not the one the helper says it wrote
     reply['format'] = 'PNG' if fmt == 'png' else 'JPEG'
     limit_text = 'the largest cover picture' if role == 'cover' else 'the largest chapter picture'
     result = {'data': data, 'width': reply['width'], 'height': reply['height'], 'format': fmt, 'kind': kind,
@@ -578,6 +583,41 @@ def strip_png_private(data):
 MAX_PNG_COVER_BYTES = 16_000_000
 
 
+def jpeg_end(data):
+    """The position just after the end-of-image marker of JPEG `data`, found by reading its parts in order (a marker inside the
+    picture data cannot be mistaken for it), or None when no end is found."""
+    at, size = 2, len(data)
+    while at + 2 <= size:
+        if data[at] != 0xFF:
+            at += 1
+            continue
+        marker = data[at + 1]
+        if marker == 0xFF:
+            at += 1
+            continue
+        if marker == 0xD9:
+            return at + 2
+        if marker in (0xD8, 0x01, 0x00) or 0xD0 <= marker <= 0xD7:
+            at += 2
+            continue
+        if at + 4 > size:
+            return None
+        length = int.from_bytes(data[at + 2:at + 4], 'big')
+        if length < 2:
+            return None
+        at += 2 + length
+        if marker == 0xDA:   # the picture data follows: skip to the next real marker
+            while True:
+                at = data.find(b'\xff', at)
+                if at < 0 or at + 1 >= size:
+                    return None
+                if data[at + 1] == 0 or 0xD0 <= data[at + 1] <= 0xD7 or data[at + 1] == 0xFF:
+                    at += 1 if data[at + 1] == 0xFF else 2
+                    continue
+                break
+    return None
+
+
 def front_cover(data):
     """(bytes, [plain lines]) for the picture to EMBED as a front cover (D-129, D-131). A JPEG or PNG within the cover limits (at
     most 5000 pixels on the longest side, or the person's lower setting; JPEG at most 8 MB, PNG at most 16 MB; a JPEG with no
@@ -595,7 +635,11 @@ def front_cover(data):
             if kind == 'jpeg' and len(data) <= BYTE_LIMIT['cover']:
                 info = chapter_pictures.jpeg_info(data)
                 if info['components'] in (1, 3) and info['orientation'] == 1 and max(info['width'], info['height']) <= side:
-                    return _private(data, strip_private, keep_location())
+                    ended = jpeg_end(data)
+                    kept, lines = _private(data[:ended] if ended else data, strip_private, keep_location())
+                    if ended and ended < len(data):
+                        lines = [*lines, 'Bytes stored after the end of the picture were not kept.']
+                    return kept, lines
             if kind == 'png' and len(data) <= MAX_PNG_COVER_BYTES:
                 info = chapter_pictures.png_info(data)
                 if max(info['width'], info['height']) <= side:

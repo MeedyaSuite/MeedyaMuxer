@@ -1812,6 +1812,8 @@ final class Workflow: ObservableObject {
                 status = "Tool setup did not complete. Retry inspection when ready."
                 return
             }
+            // The person's picture settings reach this worker too, so the cover size it predicts follows a lowered setting.
+            let pictureEnvironment = PictureSettings.environment
             let (results, failures) = await Task.detached {
                 var found: [URL: QueueInspection] = [:]
                 var failures: [(URL, String)] = []
@@ -1822,6 +1824,7 @@ final class Workflow: ObservableObject {
                     worker.arguments = ["-B", "-X", "faulthandler", script.path, "--queue-inspect", url.path]
                     var environment = ProcessInfo.processInfo.environment
                     environment["MEEDYA_APP_VERSION"] = appVersion
+                    environment.merge(pictureEnvironment) { _, new in new }
                     worker.environment = environment
                     worker.standardOutput = pipe
                     worker.standardError = pipe

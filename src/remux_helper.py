@@ -431,22 +431,17 @@ def predicted_cover_conversions(path, errors):
     result = {}
     for container, blockers in errors.items():
         extension = f'.{container.lower()}'
-        if extension in ('.flac', '.ogg') and not (blockers and 'omit' in blockers):
+        if extension in AUDIO_COVER_HOLDS and not (blockers and 'omit' in blockers):
             covers = audio_export.cover_pictures(movie)[:1]
-            if covers:
+            if covers and not audio_export.has_apac(movie):
                 try:
                     data = picture_bytes(path, covers[0]['index'])
-                    limit = image_rules.BYTE_LIMIT['ogg-cover'] if extension == '.ogg' else image_rules.BYTE_LIMIT['cover']
-                    if covers[0].get('codec_name') not in ('mjpeg', 'png') or len(data) > limit:
-                        _, before, after = image_rules.predict_carried_cover(data)
-                        why = (f'{container} files hold JPEG and PNG cover pictures'
-                               if covers[0].get('codec_name') not in ('mjpeg', 'png')
-                               else f'a {container} file holds a cover picture of at most {limit // 1_000_000} MB')
-                        result[container] = [f'cover picture converted: the cover picture on track '
-                                             f'{covers[0]["index"] + 1} is converted from {cover_conversion_name(covers[0])} '
-                                             f'to JPEG, because {why} ({before[0]} x {before[1]} to {after[0]} x {after[1]})']
-                except (image_rules.PictureRefused, RuntimeError, OSError):
+                except (RuntimeError, OSError):
                     LOG.warning('A cover picture could not be read for the prediction.', exc_info=True)
+                    continue
+                kind, before, after = audio_cover_decision(data, covers[0], extension)
+                if kind == 'convert':
+                    result[container] = [audio_cover_phrase(covers[0], extension, before, after)]
             continue
         if extension not in QUICKTIME_EXTENSIONS or (blockers and 'omit' in blockers):
             continue
@@ -465,43 +460,107 @@ def predicted_cover_conversions(path, errors):
     return result
 
 
-def plan_audio_cover(source, movie, extension, stage, report):
-    """The first cover picture of a file saved as FLAC or OGG, which keep it (D-131): None for other outputs and for a file
-    with no cover, else {'data', 'width', 'height', 'mime', 'path'}. A cover that is not JPEG or PNG, or is too big for the
-    output (FLAC: 8 MB; OGG: 1 MB, because a large comment header can stop hardware players), is converted to JPEG and the
-    change is an item the person approves first."""
+# What an audio output holds as a cover picture without changing it (D-131). FLAC and OGG hold JPEG and PNG, M4A also BMP.
+AUDIO_COVER_HOLDS = {'.flac': ('mjpeg', 'png'), '.ogg': ('mjpeg', 'png'), '.m4a': ('mjpeg', 'png', 'bmp')}
+
+
+def audio_cover_limit(extension):
+    """The most bytes the output's cover picture may have (FLAC: 8 MB; OGG: 1 MB, because a large comment header can stop
+    hardware players), or None for no limit of its own (M4A)."""
+    import image_rules
+    return {'.ogg': image_rules.BYTE_LIMIT['ogg-cover'], '.flac': image_rules.BYTE_LIMIT['cover']}.get(extension)
+
+
+def audio_cover_decision(data, stream, extension):
+    """What an audio output does with the cover picture `data` of track `stream`, decided the same way before the job (the
+    lists) and at the job: ('keep', info) when it is stored as it is, ('convert', size before, size after) when it must be made
+    a JPEG first (an item the person approves), ('lost', None, None) when it cannot be read, so it is left out."""
     import chapter_pictures
     import image_rules
+    limit = audio_cover_limit(extension)
+    codec = stream.get('codec_name')
+    try:
+        if codec in AUDIO_COVER_HOLDS[extension] and (limit is None or len(data) <= limit):
+            info = None
+            if extension != '.m4a':
+                info = chapter_pictures.jpeg_info(data) if codec == 'mjpeg' else chapter_pictures.png_info(data)
+            return 'keep', info, None
+        _, before, after = image_rules.predict_carried_cover(data)
+        return 'convert', before, after
+    except (image_rules.PictureRefused, ValueError):
+        return 'lost', None, None
+
+
+def audio_cover_phrase(stream, extension, before, after):
+    """The loss phrase for a cover picture an audio output converts (the same words before and during the job)."""
+    container = extension[1:].upper()
+    limit = audio_cover_limit(extension)
+    names = [{'mjpeg': 'JPEG', 'png': 'PNG', 'bmp': 'BMP'}[codec] for codec in AUDIO_COVER_HOLDS[extension]]
+    held = ', '.join(names[:-1]) + ' and ' + names[-1]
+    why = (f'{container} files hold {held} cover pictures' if stream.get('codec_name') not in AUDIO_COVER_HOLDS[extension]
+           else f'{"an" if extension in (".ogg", ".m4a") else "a"} {container} file holds a cover picture of at most '
+                f'{limit // 1_000_000} MB')
+    return (f'cover picture converted: the cover picture on track {stream["index"] + 1} is converted from '
+            f'{cover_conversion_name(stream)} to JPEG, because {why} ({before[0]} x {before[1]} to {after[0]} x {after[1]})')
+
+
+def audio_cover_left_out(source, extension, movie):
+    """['the cover picture on track N (it could not be read)'], or [] : the cover picture that an audio output leaves out
+    because it cannot be read. The lists before the job and the job itself both ask this."""
     covers = audio_export.cover_pictures(movie)[:1]
-    if not covers or extension not in ('.flac', '.ogg'):
+    if not covers or extension not in AUDIO_COVER_HOLDS or audio_export.has_apac(movie):
+        return []
+    try:
+        data = picture_bytes(source, covers[0]['index'])
+    except (RuntimeError, OSError):
+        return [f'the cover picture on track {covers[0]["index"] + 1} (it could not be read)']
+    if audio_cover_decision(data, covers[0], extension)[0] == 'lost':
+        return [f'the cover picture on track {covers[0]["index"] + 1} (it could not be read)']
+    return []
+
+
+def plan_audio_cover(source, movie, extension, stage, report):
+    """The first cover picture of a file saved as FLAC, OGG or M4A (D-131): None for other outputs, for a file with no cover and
+    for a cover the output stores as it is (M4A), else {'data', 'width', 'height', 'mime', 'path'?, 'comment'?}, or
+    {'omit': True} for a cover that cannot be read: it is left out and the file is still saved (it was listed as left out
+    before the job). A cover that is not held as it is, or is too big for the output, is converted to JPEG and the change is
+    an item the person approves first."""
+    import image_rules
+    covers = audio_export.cover_pictures(movie)[:1]
+    if not covers or extension not in AUDIO_COVER_HOLDS:
         return None
     stream = covers[0]
-    data = picture_bytes(source, stream['index'])
-    limit = image_rules.BYTE_LIMIT['ogg-cover'] if extension == '.ogg' else image_rules.BYTE_LIMIT['cover']
-    codec = stream.get('codec_name')
-    if codec in ('mjpeg', 'png') and len(data) <= limit:
-        info = chapter_pictures.jpeg_info(data) if codec == 'mjpeg' else chapter_pictures.png_info(data)
-        mime = 'image/jpeg' if codec == 'mjpeg' else 'image/png'
-        result = {'data': data, 'width': info['width'], 'height': info['height'], 'mime': mime}
+    lost = {'omit': True}
+    try:
+        data = picture_bytes(source, stream['index'])
+    except (RuntimeError, OSError):
+        return lost   # the picture cannot even be taken out of the file: it is left out, and was listed as left out
+    kind, first, second = audio_cover_decision(data, stream, extension)
+    if kind == 'lost':
+        return lost
+    if kind == 'keep':
+        if extension == '.m4a':
+            return None
+        mime = 'image/jpeg' if stream.get('codec_name') == 'mjpeg' else 'image/png'
+        result = {'data': data, 'width': first['width'], 'height': first['height'], 'mime': mime}
     else:
+        phrase = audio_cover_phrase(stream, extension, first, second)
+        agree_to_losses([phrase], report, COVER_ADVICE)
         try:
-            done = image_rules.convert_carried_cover(data, max_bytes=limit)
-        except image_rules.PictureRefused as refused:
-            raise RuntimeError(str(refused)) from None
-        container = extension[1:].upper()
-        why = (f'{container} files hold JPEG and PNG cover pictures' if codec not in ('mjpeg', 'png')
-               else f'a {container} file holds a cover picture of at most {limit // 1_000_000} MB')
-        agree_to_losses([f'cover picture converted: the cover picture on track {stream["index"] + 1} is converted from '
-                         f'{cover_conversion_name(stream)} to JPEG, because {why} ({done["source_size"][0]} x '
-                         f'{done["source_size"][1]} to {done["width"]} x {done["height"]})'], report, COVER_ADVICE)
+            done = image_rules.convert_carried_cover(data, max_bytes=audio_cover_limit(extension))
+        except image_rules.PictureRefused:
+            report(f'The cover picture on track {stream["index"] + 1} could not be converted, so it is left out. '
+                   'The audio was copied as it is.')
+            return lost
         result = {'data': done['data'], 'width': done['width'], 'height': done['height'], 'mime': 'image/jpeg'}
-    if extension == '.flac' and result['data'] is not data:
+    if extension in ('.flac', '.m4a') and result['data'] is not data:
         path = Path(stage) / 'cover.jpg'
         path.write_bytes(result['data'])
         result['path'] = path
     if extension == '.ogg':
         result['comment'] = Path(stage) / 'cover.ffmeta'
-        audio_export.comment_file(result['comment'], result['data'], result['width'], result['height'], result['mime'])
+        audio_export.comment_file(result['comment'], result['data'], result['width'], result['height'], result['mime'],
+                                  audio_export.picture_type(stream))
     return result
 
 
@@ -3192,6 +3251,7 @@ def export_audio(source, destination, report, update_progress=None):
     source_type = source.suffix.lower()
     kept, left_out = audio_export.plan(before, extension, source_type)
     left_out += audio_chapter_picture_left_out(source, extension, before)
+    left_out += audio_cover_left_out(source, extension, before)
     # Sound that plays several stretches or at another speed is not copied as the file plays it (#164, #160).
     if not audio_export.has_apac(before):
         kept_indices = {stream['index'] for stream in kept}
@@ -3205,6 +3265,7 @@ def export_audio(source, destination, report, update_progress=None):
         partial = Path(stage, f'audio{extension}')
         report('Copying audio without re-encoding…')
         spatial = audio_export.has_apac(before)
+        cover = None
         if spatial:
             report('Copying Apple spatial audio with macOS…')
             run(apple_audio_copy(), 'copy', str(source), str(partial), 'audio')
@@ -3215,11 +3276,12 @@ def export_audio(source, destination, report, update_progress=None):
                 audio_export.command(tool('ffmpeg'), source, partial, before, extension, cover), source, extension))
         if extension == '.m4a' and not spatial:
             # FFmpeg copies the first cover picture without the name kept for it in MP4 and MOV.
-            covers = audio_export.cover_pictures(before)[:1]
+            covers = [] if cover and cover.get('omit') else audio_export.cover_pictures(before)[:1]
             # Beside keyed tags FFmpeg writes no cover at all, so it is written here, named or not.
             if covers and (source_type in audio_export.APPLE_SOURCES and user_tags(covers[0])
                            or recording_details.has_keyed_tags(source)):
-                library.write_mp4_covers(partial, [picture_bytes(source, covers[0]['index'])], [user_tags(covers[0])])
+                held = cover['data'] if cover and cover.get('data') else picture_bytes(source, covers[0]['index'])
+                library.write_mp4_covers(partial, [held], [user_tags(covers[0])])
             mark_described_audio(partial, kept)
             if not recording_details.applies(source):
                 write_back_m4a_details(source, partial, kept, report)
@@ -9442,6 +9504,9 @@ def _carry_chapter_pictures(source, partial, report, folder):
     try:
         document, _ = chapter_files.read_mp4(source, folder)
     except (OSError, ValueError, struct.error, KeyError):
+        LOG.warning('The chapter pictures of the source could not be read.', exc_info=True)
+        report('The chapters of the source could not be read again, so any chapter pictures it holds were not carried '
+               'into the new file.')
         return
     held = [chapter for chapter in chapters.plain_chapters(document) if chapter.get('picture')]
     if not held:
@@ -9542,6 +9607,7 @@ def audio_format_choices(movie, path):
                                                     None if path is None else Path(path).suffix.lower())[1]
             if path is not None:
                 left_out[container] += audio_chapter_picture_left_out(path, extension, movie)
+                left_out[container] += audio_cover_left_out(path, extension, movie)
             errors[container] = {}
         except RuntimeError as error:
             errors[container] = dict.fromkeys(('keep', 'omit'), str(error))
@@ -10393,8 +10459,9 @@ def run_native_job(job, batch=False):
                             progress(f'Could not download {role} artwork. {error}')
                 output = stage / 'package'
                 poster = artwork.get('poster.jpg') or artwork.get('poster.png')
-                if poster:
-                    # The front cover is at most 5000 pixels; the sidecar poster file stays as it is (D-129, D-131).
+                if poster and quicktime:
+                    # The front cover of an MP4 or MOV is at most 5000 pixels; the sidecar poster file stays as it is
+                    # (D-129, D-131). An MKV never embeds the poster, so it is not read or judged for one.
                     poster, cover_lines = library.embedded_cover(poster)
                     for line in cover_lines:
                         progress(f'Cover picture: {line}')
