@@ -353,10 +353,14 @@ final class ChapterSession: ObservableObject, Identifiable {
         self.script = script
         self.starting = starting
         self.pictureFolder = ChapterPictureFolder.make(for: id)
+        ChapterPictureFolder.markOpen(id)
         ChapterPictureFolder.sweepOld()
     }
 
-    deinit { try? FileManager.default.removeItem(at: pictureFolder) }
+    deinit {
+        ChapterPictureFolder.markClosed(id)
+        try? FileManager.default.removeItem(at: pictureFolder)
+    }
 
     // MARK: Facts
 
@@ -1214,7 +1218,8 @@ final class ChapterEditorModel: ObservableObject {
     /// Take the picture shown in the player as the picture of the chapter that holds its time (plan section 4.3): the
     /// selected chapter when the time lies inside it, otherwise the top-level chapter that holds it.
     func useShownFrame(_ session: ChapterSession) {
-        guard session.hasVideo, !session.picturesWorking, case .frame(let number)? = player.startTime(),
+        guard session.hasVideo, !session.picturesWorking, player.source == session.source,
+              case .frame(let number)? = player.startTime(),
               let time = player.nanoseconds(ofFrame: number) else { return }
         guard let target = session.document.pictureTarget(atNanoseconds: time, selected: session.selection,
                                                           endOfFile: session.info?.duration) else {

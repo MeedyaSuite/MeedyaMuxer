@@ -15,11 +15,25 @@ enum ChapterPictureFolder {
 
     static func make(for id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
 
-    /// Removes folders a crash left behind (older than a day).
+    /// The folders of the sessions that are open now: the sweep never removes one of these, however old (a tab left open
+    /// for days still needs its pictures).
+    private final class OpenFolders: @unchecked Sendable {
+        private let lock = NSLock()
+        private var names = Set<String>()
+        func insert(_ name: String) { lock.lock(); names.insert(name); lock.unlock() }
+        func remove(_ name: String) { lock.lock(); names.remove(name); lock.unlock() }
+        func contains(_ name: String) -> Bool { lock.lock(); defer { lock.unlock() }; return names.contains(name) }
+    }
+    private static let open = OpenFolders()
+    static func markOpen(_ id: UUID) { open.insert(id.uuidString) }
+    static func markClosed(_ id: UUID) { open.remove(id.uuidString) }
+    private static func isOpen(_ item: URL) -> Bool { open.contains(item.lastPathComponent) }
+
+    /// Removes folders a crash left behind (older than a day), except those of open sessions.
     static func sweepOld() {
         let manager = FileManager.default
         guard let items = try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
-        for item in items {
+        for item in items where !isOpen(item) {
             let date = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let date, Date().timeIntervalSince(date) > 86_400 { try? manager.removeItem(at: item) }
         }
@@ -73,17 +87,30 @@ extension ChapterSession {
 
     func removePicture(at path: ChapterPath) { setPicture(nil, at: path, name: "Remove Chapter Picture") }
 
+    /// Where the chapter a picture was asked for is now. The list can change while the helper works (a chapter added or
+    /// removed above it), so the chapter is found again by its UID, never by its old position. Says so, and returns nil,
+    /// when it is gone.
+    private func stillThere(_ uid: UInt64, was path: ChapterPath) -> ChapterPath? {
+        let found = uid == 0 ? (document.exists(path) ? path : nil) : document.path(ofChapter: uid)
+        if let found, isEditable(found) { return found }
+        message = "The chapter was changed or removed while its picture was being made, so no picture was set."
+        messageIsError = true
+        return nil
+    }
+
     /// Take the shown picture of the video as the chapter's picture (the frame is found by its number, D-127).
     func grabPicture(frame: Int, for path: ChapterPath) async {
         guard !locked, !picturesWorking, hasVideo, isEditable(path), !path.isEdition else { return }
         picturesWorking = true
         defer { picturesWorking = false }
+        let uid = document.chapter(at: path)?.uid ?? 0
         let job = ChapterPictureJob(path: source.path, frame: frame, image: nil, pictureFolder: pictureFolder.path, hasVideo: true)
         do {
             let reply: ChapterPictureReply = try await ChapterWorker.call(ChapterPictureReply.self, script: script,
                                                                          mode: "--chapter-picture", job: job, owner: self)
-            setPicture(reply.picture, at: path, name: "Use Frame as Chapter Picture")
-            message = "Picture set for \(chapterLabel(path))."
+            guard let target = stillThere(uid, was: path) else { return }
+            setPicture(reply.picture, at: target, name: "Use Frame as Chapter Picture")
+            message = "Picture set for \(chapterLabel(target))."
             messageIsError = false
         } catch {
             message = "No picture was set: \(error.localizedDescription)"
@@ -96,12 +123,14 @@ extension ChapterSession {
         guard !locked, !picturesWorking, isEditable(path), !path.isEdition else { return }
         picturesWorking = true
         defer { picturesWorking = false }
+        let uid = document.chapter(at: path)?.uid ?? 0
         let job = ChapterPictureJob(path: source.path, frame: nil, image: file.path, pictureFolder: pictureFolder.path, hasVideo: hasVideo)
         do {
             let reply: ChapterPictureReply = try await ChapterWorker.call(ChapterPictureReply.self, script: script,
                                                                          mode: "--chapter-picture", job: job, owner: self)
-            setPicture(reply.picture, at: path, name: "Choose Chapter Picture")
-            message = "Picture set for \(chapterLabel(path))."
+            guard let target = stillThere(uid, was: path) else { return }
+            setPicture(reply.picture, at: target, name: "Choose Chapter Picture")
+            message = "Picture set for \(chapterLabel(target))."
             messageIsError = false
         } catch {
             message = "No picture was set: \(error.localizedDescription)"
@@ -133,14 +162,27 @@ extension ChapterSession {
         guard !locked, !picturesWorking, hasVideo else { return }
         picturesWorking = true
         defer { picturesWorking = false }
-        var job = ChapterModifyJob(document: document, action: "first-frames", edition: max(selection?.edition ?? 0, 0), path: [])
+        let sent = document
+        var job = ChapterModifyJob(document: sent, action: "first-frames", edition: max(selection?.edition ?? 0, 0), path: [])
         job.source = source.path
         job.pictureFolder = pictureFolder.path
         do {
             let reply: ChapterModifyReply = try await ChapterWorker.call(ChapterModifyReply.self, script: script,
                                                                         mode: "--modify-chapters", job: job, owner: self)
-            let exact = document.takingTimes(from: reply.document) ?? reply.document
-            change("Use First Frame for the Others") { $0 = exact }
+            // Only the new pictures are taken from the reply, by chapter UID, and only for chapters that had none when the
+            // job was sent and still have none: anything typed while the helper worked is kept as it is.
+            var wanted: [(uid: UInt64, picture: ChapterPicture)] = []
+            for path in reply.document.allPaths where !path.isEdition {
+                guard let theirs = reply.document.chapter(at: path), theirs.uid != 0, let picture = theirs.picture,
+                      let mine = sent.path(ofChapter: theirs.uid), sent.chapter(at: mine)?.picture == nil else { continue }
+                wanted.append((theirs.uid, picture))
+            }
+            change("Use First Frame for the Others") { document in
+                for item in wanted {
+                    guard let target = document.path(ofChapter: item.uid), document.chapter(at: target)?.picture == nil else { continue }
+                    _ = document.update(target) { $0.picture = item.picture }
+                }
+            }
         } catch {
             message = "No pictures were taken: \(error.localizedDescription)"
             messageIsError = true

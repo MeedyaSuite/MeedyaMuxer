@@ -152,11 +152,29 @@ func running(_ word: String) -> Int {
     model.shutdown()
 }
 
+/// The sweep of old picture folders never removes the folder of a tab that is still open, however old it is.
+@MainActor func sweepRules() {
+    let manager = FileManager.default
+    var session: ChapterSession? = make("open")
+    let folder = session!.pictureFolder
+    try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    let stray = ChapterPictureFolder.make(for: UUID())
+    try? manager.createDirectory(at: stray, withIntermediateDirectories: true)
+    let old = Date().addingTimeInterval(-3 * 86_400)
+    for url in [folder, stray] { try? manager.setAttributes([.modificationDate: old], ofItemAtPath: url.path) }
+    ChapterPictureFolder.sweepOld()
+    expect(manager.fileExists(atPath: folder.path), "the folder of an open tab survives the sweep")
+    expect(!manager.fileExists(atPath: stray.path), "a folder nobody has open is swept once it is a day old")
+    session = nil
+    expect(!manager.fileExists(atPath: folder.path), "closing the tab removes its folder")
+}
+
 @MainActor func run() {
     switch CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "" {
     case "undo": undoRules()
     case "locked": lockedRules()
     case "stop": stopRules()
+    case "sweep": sweepRules()
     default: expect(false, "unknown mode")
     }
     print(failures == 0 ? "PASSED" : "FAILED")

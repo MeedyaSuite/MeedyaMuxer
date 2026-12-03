@@ -49,6 +49,9 @@ class Sessions(unittest.TestCase):
     def test_closing_and_quitting_are_blocked_only_by_a_save_and_a_hung_read_can_be_stopped(self):
         self.run_mode('stop')
 
+    def test_the_sweep_of_old_picture_folders_leaves_the_folder_of_an_open_tab(self):
+        self.run_mode('sweep')
+
 
 if __name__ == '__main__':
     unittest.main()
