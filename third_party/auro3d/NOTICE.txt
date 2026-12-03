@@ -1,0 +1,74 @@
+Auro-3D detection: third-party notices
+
+MeedyaMuxer's Auro-3D detection (auro_detect.py) reads the header and checksum of Auro-3D data blocks. That
+part is rewritten from third-party code published under the MIT licence:
+
+1. cinema-ONE/auro3d-detector
+   https://github.com/cinema-ONE/auro3d-detector
+   Commit 426600c891ad71c7e93be50f9ec793222dbf0b28, file auro3d.py.
+
+2. almirus/Orua-D3, which auro3d-detector says its block header, checksum and layout reading are ported from.
+   https://github.com/almirus/Orua-D3
+   Licence read at commit faf2f91bb54692f2f32973cc1d9ab4a923a4de5e. No file was copied from this repository
+   directly.
+
+Only what is needed to tell whether the blocks are present was taken. Layout reading, layout tables, tools and
+data were not taken.
+
+Upstream describes its method as reverse-engineered: Orua-D3 is analysis of how Auro-3D works that was not made
+from Auro's specification, and auro3d-detector says its own findings were derived by measurement from discs,
+Auro's published papers and a patent, with its block reading ported from Orua-D3's reverse-engineering. The
+Auro-3D technology may be subject to the rights of others. This work is not affiliated with, endorsed by or
+reviewed by the owners of the Auro-3D name or technology. AURO and AURO-3D are trademarks of their owners.
+
+The copied method is to be replaced by MediaInfo's detection once a MediaInfo release has it.
+
+----------------------------------------------------------------------------------------------------
+Licence of cinema-ONE/auro3d-detector
+
+MIT License
+
+Copyright (c) 2026 cinemaONE
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+----------------------------------------------------------------------------------------------------
+Licence of almirus/Orua-D3
+
+MIT License
+
+Copyright (c) 2026 almirus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

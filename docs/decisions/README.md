@@ -63,3 +63,116 @@ machine-detectable:
 | [D-018](018-spatial-audio-stays-on-its-own-track.md) | 2026-11-29 | Spatial audio stays untouched on its own track | in force |
 | [D-019](019-main-chapter-sets-combine-together.md) | 2026-11-29 | Each clip's main chapter set joins the main set | in force |
 | [D-020](020-properties-measures-the-whole-file.md) | 2026-11-29 | The Properties tab measures the whole file | in force |
+| [D-021](021-added-files-reach-properties.md) | 2026-11-30 | A single added file reaches Properties | in force |
+| [D-022](022-eight-interface-improvements.md) | 2026-11-30 | Stop, notifications, remembered choices and other interface additions | in force |
+| [D-023](023-sign-with-developer-id.md) | 2026-11-30 | Builds are signed with the Developer ID certificate | in force |
+| [D-024](024-audio-only-outputs-follow-the-tracks.md) | 2026-11-30 | Audio output formats follow the input tracks, without re-encoding | in force |
+| [D-025](025-video-files-offer-audio-outputs.md) | 2026-11-30 | Video files also offer audio-only outputs | in force |
+| [D-026](026-apac-now-asaf-later.md) | 2026-11-30 | Support APAC now and ASAF later | in force |
+| [D-027](027-support-apple-spatial-and-immersive-video.md) | 2026-11-30 | Support Apple Spatial and Immersive Video | in force |
+| [D-028](028-unlabelled-surrounds-go-to-the-rear.md) | 2026-11-30 | Unlabelled 5.1 PCM surrounds play from the rear speakers | in force |
+| [D-029](029-apac-safety-fix-goes-to-main-first.md) | 2026-11-30 | The APAC safety fix goes to main on its own, first | in force |
+| [D-030](030-audio-outputs-keep-the-original.md) | 2026-11-30 | Audio outputs never move the original to the Trash | in force |
+| [D-031](031-accept-m4v-input.md) | 2026-11-30 | M4V files are accepted | in force |
+| [D-032](032-keep-recording-details-or-ask.md) | 2026-11-30 | Recording details survive a copy, or the user is asked first | in force |
+| [D-033](033-accept-variant-containers.md) | 2026-11-30 | Further video and audio file types are accepted | in force |
+| [D-034](034-trim-player-for-joining.md) | 2026-11-30 | Joining has a player for choosing start and end | in force |
+| [D-035](035-a-file-may-repeat-but-not-in-a-row.md) | 2026-11-30 | A file may be joined more than once, but not twice in a row | in force |
+| [D-036](036-ends-are-cut-at-the-frame-where-possible.md) | 2026-12-01 | Join sections end at the chosen frame where the video allows | in force |
+| [D-037](037-try-both-exact-start-methods.md) | 2026-12-01 | Try both ways of starting on any frame, then recommend | in force |
+| [D-038](038-exact-starts-chosen-case-by-case.md) | 2026-12-01 | Sections may start on any frame, by the method best supported for the output | in force |
+| [D-039](039-in-app-help-for-all-functions.md) | 2026-12-01 | The app carries usage guides for all its functions | in force |
+| [D-040](040-three-cut-methods.md) | 2026-12-01 | Each trimmed cut uses one of three methods | in force |
+| [D-041](041-save-to-any-drive.md) | 2026-12-01 | Saving works on every kind of drive | in force |
+| [D-042](042-hidden-lead-in-support-across-the-suite.md) | 2026-12-01 | MeedyaPlayer and MeedyaConverter must fully support hidden lead-in frames | in force |
+| [D-043](043-keep-video-orientation.md) | 2026-12-01 | Video orientation is kept in every processed file | in force |
+| [D-044](044-retain-every-flag-and-metadata.md) | 2026-12-01 | Every flag and item of metadata is retained | in force |
+| [D-045](045-transport-and-program-stream-inputs.md) | 2026-12-01 | TS, M2TS, MPEG and similar inputs are supported | in force |
+| [D-046](046-write-lost-details-back.md) | 2026-12-01 | A detail lost in a copy is written back wherever the format can hold it | in force |
+| [D-047](047-exact-starts-automatic-in-mkv.md) | 2026-12-01 | MKV joins choose the cut method automatically for each cut | in force |
+| [D-048](048-scope-of-the-fix-and-join-run.md) | 2026-12-01 | This run covers every known fault, exact joins and the new format work | in force |
+| [D-049](049-picture-shape-changes-in-mkv-and-mp4.md) | 2026-12-01 | Picture shape changes: longest-running shape in MKV by default, kept in the stream for MP4 and MOV | in force |
+| [D-050](050-mp4-and-mov-cut-method-chosen-per-case.md) | 2026-12-01 | Hidden lead-in is not the fixed method for MP4 and MOV | in force |
+| [D-051](051-detect-auro-3d-automatically.md) | 2026-12-01 | Auro-3D is detected automatically, with a manual override | in force |
+| [D-052](052-auro-3d-is-marked-per-track.md) | 2026-12-01 | Auro-3D is shown and overridden per audio track | in force |
+| [D-053](053-sound-at-join-points-in-mp4-and-mov.md) | 2026-12-01 | Sound at join points in MP4 and MOV | superseded by D-054 |
+| [D-054](054-aligned-sound-edits-in-mp4-and-mov-joins.md) | 2026-12-01 | Aligned sound edits in MP4 and MOV joins | superseded by D-055 |
+| [D-055](055-ac3-drift-at-join-points.md) | 2026-12-01 | Sound at join points in MP4 and MOV, AC-3 measured | superseded by D-060 |
+| [D-056](056-chapter-gaps-in-mp4-and-mov.md) | 2026-12-01 | MP4 and MOV chapter gaps are closed and reported | in force |
+| [D-057](057-closing-chapter-gaps-is-logged-not-asked.md) | 2026-12-01 | Closing chapter gaps for MP4 and MOV is logged, not asked | in force |
+| [D-058](058-mkv-remux-keeps-editions-and-advanced-features.md) | 2026-12-01 | An MKV to MKV remux keeps editions and all other advanced features | in force |
+| [D-059](059-include-mkvtoolnix-prefer-installed.md) | 2026-12-01 | MKVToolNix is included in the app; a newer installed copy is preferred | in force |
+| [D-060](060-mp4-and-mov-joins-hold-the-earlier-picture.md) | 2026-12-01 | MP4 and MOV joins hold the earlier picture instead of cutting sound | in force |
+| [D-061](061-mkv-remux-picks-the-best-default-audio.md) | 2026-12-01 | An MKV to MKV remux may mark the best audio track as default | in force |
+| [D-062](062-queue-keeps-reordering-and-renaming-in-mkv.md) | 2026-12-01 | Queued MKV jobs keep reordering tracks, and renaming when switched on | in force |
+| [D-063](063-multi-file-muxing-after-the-release.md) | 2026-12-01 | Multi-file muxing comes after the release; changing sound speed needs approval | in force |
+| [D-064](064-mp4-and-mov-joins-end-a-picture-early-for-short-sound.md) | 2026-12-01 | MP4 and MOV joins end the last picture early when a section's sound runs out first | in force |
+| [D-065](065-lead-ins-switched-on-for-video-without-b-frames.md) | 2026-12-01 | MP4 and MOV joins hide lead-in pictures for video without B-frames | in force |
+| [D-066](066-copy-the-auro-3d-detector-until-mediainfo-releases-its-own.md) | 2026-12-01 | Copy the Auro-3D detection code now; use MediaInfo's once released | in force |
+| [D-067](067-exact-starts-stay-on-while-their-files-cannot-be-reused.md) | 2026-12-01 | Exact starts stay on although the joined file cannot yet be joined again | in force |
+| [D-068](068-files-that-hide-pictures.md) | 2026-12-01 | Files that hide pictures: kept hidden in MP4 and MOV, refused for MKV and joins until supported | in force |
+| [D-069](069-protect-auro-3d-tracks-that-cannot-be-checked.md) | 2026-12-01 | A track that cannot be checked for Auro-3D is protected unless a setting says otherwise | in force |
+| [D-070](070-sound-that-plays-several-stretches.md) | 2026-12-01 | Sound that plays several stretches is copied as it is to MP4 and MOV, and refused for MKV and joins | in force |
+| [D-071](071-exact-starts-in-mkv-by-lossless-re-compression.md) | 2026-12-01 | MKV joins start HEVC sections exactly by lossless re-compression | in force |
+| [D-072](072-mp4-and-mov-recompress-hevc-starts-first.md) | 2026-12-01 | MP4 and MOV joins start HEVC sections by lossless re-compression first, then a hidden lead-in, then the keyframe | in force |
+| [D-073](073-per-picture-data-is-copied-onto-re-compressed-pictures.md) | 2026-12-01 | Re-compressed pictures keep the data their source pictures carry; Dolby Vision stays switched off | in force |
+| [D-074](074-exact-start-method-for-each-output.md) | 2026-12-01 | Exact-start method for each output: the whole table in one place | in force |
+| [D-075](075-sound-at-join-points.md) | 2026-12-01 | Sound at join points: nothing cut, nothing dropped, and how the earlier pieces fit together | in force |
+| [D-076](076-unknown-lasting-messages-stop-an-exact-start.md) | 2026-12-01 | A start by re-compression is refused when the keyframe carries a message the app does not know how to carry | in force |
+| [D-077](077-dolby-vision-exact-starts-and-mov-record.md) | 2026-12-01 | Dolby Vision video starts exactly like other HEVC, and a join into MOV keeps its Dolby Vision record | in force |
+| [D-078](078-joins-refuse-clips-that-differ-in-dolby-vision.md) | 2026-12-01 | A join refuses clips that differ in Dolby Vision | in force |
+| [D-079](079-mp4-text-subtitles-are-joined-as-plain-text.md) | 2026-12-01 | MP4 text subtitles are joined as plain text, and the styling that is lost is named | in force |
+| [D-080](080-lost-details-written-back-after-a-copy.md) | 2026-12-01 | Details a copy loses are written back after it, where the format can hold them | in force |
+| [D-081](081-apple-spatial-audio-copies-keep-languages-and-chapters.md) | 2026-12-01 | Apple spatial audio copies keep languages and chapters, and are checked | in force |
+| [D-082](082-joins-refuse-what-they-would-lose-without-saying.md) | 2026-12-01 | Joins refuse clips placed differently or holding two views, instead of losing it silently | in force |
+| [D-083](083-unspecified-colour-range-equals-limited-in-mp4-and-mov.md) | 2026-12-01 | An unspecified colour range equals limited range in MP4 and MOV | in force |
+| [D-084](084-open-group-mid-clip-join-start-is-not-re-compressed.md) | 2026-12-01 | A join section starting on a mid-clip keyframe of out-of-order video is not re-compressed by default | in force |
+| [D-085](085-trimmed-first-clip-keeps-recording-date-and-place-as-stated.md) | 2026-12-01 | A trimmed first clip keeps its recording date and place as the file states them | in force |
+| [D-086](086-exfat-and-fat32-saves-keep-the-placeholder-last-resort.md) | 2026-12-01 | On exFAT and FAT32, saving keeps the placeholder-then-replace last resort, and the documents say so | in force |
+| [D-087](087-one-sample-description-per-picture-shape-in-mp4-and-mov.md) | 2026-12-02 | MP4 and MOV keep a change of picture shape as one sample description per shape, after Apple's reader was measured | in force |
+| [D-088](088-spliced-recordings-with-different-tracks-are-refused.md) | 2026-12-02 | A spliced recording whose second part has fewer or different tracks is refused before anything is saved | in force |
+| [D-089](089-joining-across-picture-shapes-keeps-whole-clips-in-mp4-and-mov.md) | 2026-12-02 | Joining clips of different picture shapes into MP4 or MOV keeps each clip whole, and plain pictures and sound only | in force |
+| [D-090](090-first-chapter-later-than-zero-moves-to-the-start-in-mp4-and-mov.md) | 2026-12-02 | In MP4 and MOV, a first chapter that starts later than zero is moved to the start and the Run Log says so | in force |
+| [D-091](091-run-log-names-a-moved-first-chapter-only-over-a-tenth-of-a-second.md) | 2026-12-02 | The Run Log names a moved first chapter only when it moved by more than a tenth of a second | in force |
+| [D-092](092-parsers-are-fuzzed-offline-and-stop-with-a-plain-error.md) | 2026-12-02 | The file parsers are fuzzed offline, and a damaged file stops with a plain ValueError | in force |
+| [D-093](093-join-hashes-only-what-is-copied-and-mkvtoolnix-is-retried-unchanged.md) | 2026-12-02 | A join hashes only the packets it copies, and MKVToolNix is run again told to copy packets unchanged before FFmpeg is tried | in force |
+| [D-094](094-opus-cuts-keep-80-ms-of-pre-roll-in-mkv.md) | 2026-12-02 | Opus cuts keep 80 ms of pre-roll in MKV, and the Run Log gives the true late start of other sound | in force |
+| [D-095](095-release-builds-are-notarised-automatically-when-a-profile-is-configured.md) | 2026-12-02 | Release builds are notarised automatically when a profile is configured | in force |
+| [D-096](096-program-streams-are-staged-to-a-temporary-mkv-in-joining.md) | 2026-12-02 | DVD and camcorder files (program streams) are joined through a temporary MKV, and the pieces of a DVD title are refused | in force |
+| [D-097](097-hdr10-details-in-joins-are-written-only-when-every-clip-agrees.md) | 2026-12-02 | HDR10 details are written as a file's own in a join only when every clip states the same ones, and not at all when they change during a file | in force |
+| [D-098](098-only-a-missing-profile-message-means-notarisation-is-not-configured.md) | 2026-12-02 | Only notarytool's "no Keychain item for profile" message means notarisation is not configured; any other failure stops the release build | in force |
+| [D-099](099-mp2-sound-is-refused-for-mp4-joins-at-the-start.md) | 2026-12-02 | A join that would put MP2 sound into MP4 is refused at the start, with the reason | in force |
+| [D-100](100-clips-that-differ-only-in-setup-data-are-not-a-picture-shape-change.md) | 2026-12-02 | Clips that differ only in their setup data are not a change of picture shape, and are refused with that reason | in force |
+| [D-101](101-joins-across-picture-shapes-use-the-ordinary-join-with-one-description-per-section.md) | 2026-12-02 | Joins across picture shapes use the ordinary join, with one sample description for each section whose shape differs | in force |
+| [D-102](102-a-joins-detail-approval-covers-only-the-losses-that-were-predicted.md) | 2026-12-02 | A join's detail approval covers only the losses that were predicted and shown; any other loss stops it | in force |
+| [D-103](103-limited-range-motion-jpeg-is-refused-for-mov.md) | 2026-12-02 | Limited-range motion JPEG in MKV is refused for MOV, which cannot state a range | in force |
+| [D-104](104-shape-joins-refuse-unequal-setup-data-and-never-recompress-hevc-starts.md) | 2026-12-02 | Shape joins refuse clips of one shape with different setup data, check every picture decodes, and do not re-compress HEVC starts | in force |
+| [D-105](105-picture-shape-and-active-format-signals-are-retained-and-rewritten.md) | 2026-12-02 | Picture shape and active-format signals (AFD and similar) are retained, and re-written after conversions that drop them | in force |
+| [D-106](106-the-bundled-mkvtoolnix-must-be-signed-by-its-own-team.md) | 2026-12-02 | The bundled MKVToolNix must be signed by the MKVToolNix project's own team, checked before it is copied | in force |
+| [D-107](107-a-clip-that-states-a-detail-twice-is-refused-with-the-reason.md) | 2026-12-02 | A MOV join of clips that state one detail in two places is refused, with the reason | in force |
+| [D-108](108-access-unit-delimiters-and-filler-data-are-not-a-functional-loss.md) | 2026-12-02 | Access-unit delimiters and filler data are not a functional loss | in force |
+| [D-109](109-audio-companions-keep-the-speakers-or-say-why.md) | 2026-12-02 | Audio companions keep the speakers, or say why: FLAC with the source layout plus an 8-channel ALAC marked 7.1 wide (MOV: the ALAC only); never mix down unless the user chooses | in force |
+| [D-110](110-several-description-mp4-and-mov-inputs-are-refused-for-mp4-and-mov-output.md) | 2026-12-02 | Several-description MP4 and MOV inputs are refused for MP4 and MOV output; shape detection that cannot match key pictures saves as before, with a notice | in force |
+| [D-111](111-filler-data-is-dropped-for-good-and-the-file-is-not-byte-identical.md) | 2026-12-02 | Filler data is dropped for good by MKVToolNix: harmless to playback, but the file is not byte-identical (corrects D-108 in part) | in force |
+| [D-112](112-register-corrections-d-105-issue-d-104-narrows-d-072-d-103-covers-any-source.md) | 2026-12-02 | Register corrections: D-105's issue is #213, D-104 narrows D-072 for shape joins, D-103 covers MOV output from any source | in force |
+| [D-113](113-every-detail-is-listed-with-its-value-effect-and-severity-and-what-is-shown-is-exactly-what-is-approved.md) | 2026-12-02 | Every detail is listed with its value, effect and severity, and what is shown is exactly what is approved (ends the class approval of #177 for remuxes; partly supersedes D-102's wording) | in force |
+| [D-114](114-mp4-and-mov-keep-track-names-and-a-chroma-location-stated-only-by-the-mkv-wrapper-is-written-into-the-videos-own-setup-data.md) | 2026-12-02 | MP4 and MOV keep track names; a chroma location stated only by the MKV wrapper is written into the video's own setup data (write-back is P1-B) | in force |
+| [D-116](116-mp4-and-mov-are-web-optimised-by-default.md) | 2026-12-02 | MP4 and MOV are web-optimised by default, by the app's own writer, with a setting to turn it off | in force |
+| [D-117](117-the-app-offers-no-fdk-aac-and-keeps-apples-aac-encoder.md) | 2026-12-02 | The app offers no FDK AAC: Apple's AAC encoder only, and no FDK install or build flow | in force |
+| [D-118](118-the-bundled-mkvtoolnix-moves-to-the-official-104-0-with-a-qt-symbols-check.md) | 2026-12-02 | The bundled MKVToolNix moves to the official 104.0 (Qt 6.11.2), with a build check that its programs import no Qt JSON, CBOR or XML reader code | in force |
+| [D-119](119-chapter-editor-scope-edits-go-to-a-staged-copy-playlists-are-read-only-and-what-an-output-cannot-hold-is-listed.md) | 2026-12-02 | Chapter editor scope: edits go to a staged copy, playlist chapter sets are read-only, and what an output cannot hold is a loss item | in force |
+| [D-120](120-the-chapter-editor-creates-editions-and-nested-chapters-and-mp4-and-mov-keep-only-the-first-edition-top-level.md) | 2026-12-02 | The chapter editor creates editions and nested chapters; MP4 and MOV keep only the first edition's top-level chapters, and each thing left out is listed | in force |
+| [D-121](121-mp4-and-mov-hold-chapter-names-in-several-languages-as-one-chapter-track-for-each-language.md) | 2026-12-03 | MP4, M4A and MOV hold chapter names in several languages, as one chapter track for each language (measured with Apple's reader in C0) | in force |
+| [D-122](122-edits-of-an-existing-mp4-or-mov-follow-the-web-optimised-setting.md) | 2026-12-03 | Edits of an existing MP4, M4A or MOV follow the web-optimised setting, even when that means a full rewrite (narrows D-116) | in force |
+| [D-123](123-language-tags-are-full-bcp-47-tags-checked-against-the-iana-registry-in-mkvtoolnixs-canonical-form.md) | 2026-12-03 | Language tags are full BCP 47 tags checked against the IANA registry, stored in MKVToolNix's canonical form, with a legacy code of own, parent or und (settles #256) | in force |
+| [D-124](124-mp4-and-mov-chapter-tracks-get-an-elng-box-only-when-a-tag-says-more-than-its-three-letter-code.md) | 2026-12-03 | MP4, M4A and MOV chapter tracks get an elng box only when their tag says more than its three-letter code (owner, Q-B1; replaces D-121 point 4 for that case) | in force |
+| [D-125](125-apple-lists-a-plain-chapter-track-beside-a-regional-one-under-its-own-locale-so-nothing-is-hidden.md) | 2026-12-03 | Apple's reader finds a plain chapter track beside a regional one by its own locale, so nothing is hidden (corrects one sentence of D-124) | in force |
+| [D-126](126-chapter-pictures-live-in-a-hidden-picture-track-in-mp4-and-mov-and-in-the-chapter-frames-of-mp3-and-are-not-stored-in-mkv.md) | 2026-12-03 | Chapter pictures live in a hidden picture track in MP4, M4A and MOV and in the chapter frames of MP3, and are not stored in MKV (owner Q-A1); each one left out is a loss item | in force |
+| [D-127](127-chapter-picture-rules-jpeg-only-size-limits-exact-frame-grabs-hdr-and-the-automatic-first-frame-setting.md) | 2026-12-03 | Chapter picture rules: JPEG only, size limits, exact frame grabs, HDR refused where it cannot be converted, a mix of pictured and picture-less chapters is an error in MP4 output, and the automatic first-frame setting is off by default | in force |
+| [D-128](128-mp3-chapter-tags-with-pictures-or-long-chapter-names-are-written-as-id3v2-3.md) | 2026-12-03 | MP3 chapter tags with pictures or long chapter names are written as ID3v2.3, a 2.4 tag is converted only frame by frame with the rest listed | in force |
+| [D-129](129-picture-size-limits-5000-for-cover-art-and-2160-for-chapter-pictures-on-the-longest-side-settings-only-lower-them-and-header-first-safety-limits.md) | 2026-12-03 | Picture size limits: cover art at most 5000 and chapter pictures at most 2160 pixels on the longest side, settings only lower them, and safety limits checked from the header before anything is decoded | in force |
+| [D-130](130-accepted-pictures-are-png-jpeg-svg-avif-heic-jpeg-xl-and-webp-the-first-frame-of-a-moving-picture-is-used-and-everything-else-is-refused.md) | 2026-12-03 | Accepted pictures are PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP; the first frame of a moving picture is used; everything else is refused with the list | in force |
+| [D-131](131-one-bounded-reader-for-picture-files-what-is-kept-byte-for-byte-and-what-is-converted-location-removed-by-default-and-covers-kept-in-flac-and-ogg.md) | 2026-12-03 | One bounded reader for picture files (its own process), what is kept byte for byte and what is converted, location and camera serial number removed by default, carried covers converted and listed, and covers kept in FLAC and OGG exports | in force |
+| [D-132](132-svg-pictures-are-cleaned-by-an-allowlist-scripts-and-outside-references-are-refused-animation-is-removed-and-the-clean-copy-is-drawn-by-appkit-in-its-own-process.md) | 2026-12-03 | SVG pictures are cleaned by an allowlist; scripts and outside references are refused, animation is removed, and the clean copy is drawn by AppKit in its own process | in force |
+| [D-133](133-black-bars-are-removed-only-when-the-person-asks-after-a-before-and-after-view-and-never-automatically.md) | 2026-12-03 | Black bars are removed only when the person asks, after a before-and-after view, and never automatically | in force |
+| [D-134](134-notarised-builds-that-pass-their-checks-are-published-as-github-pre-releases.md) | 2026-12-03 | Notarised builds that pass their checks are published as GitHub pre-releases, tagged on the source commit; final releases and tags on protected branches still need approval | in force |

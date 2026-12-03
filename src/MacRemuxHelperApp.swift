@@ -4,6 +4,7 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
 
 /// Defines the preference keys shared by batch naming controls and the Advanced worker.
 private enum TrackTitleDefaults {
@@ -57,8 +58,16 @@ private struct SubtitleSettings: View {
 private struct AudioSettings: View {
     static let encoderKey = "preferredAACEncoder"
     static let vbrKey = "fdkAACVBRMode"
+    static let protectUncheckedKey = "protectUncheckedAuroTracks"
     @AppStorage(Self.encoderKey) private var encoder = "libfdk_aac"
     @AppStorage(Self.vbrKey) private var vbrMode = 3
+    @AppStorage(Self.protectUncheckedKey) private var protectUnchecked = true
+    @AppStorage(SpeakerFallback.key) private var speakerFallback = SpeakerFallback.standard
+
+    /// On unless the user switched it off.
+    static var protectsUnchecked: Bool {
+        UserDefaults.standard.object(forKey: protectUncheckedKey) as? Bool ?? true
+    }
 
     var body: some View {
         Form {
@@ -77,6 +86,26 @@ private struct AudioSettings: View {
             Text("Applies when FDK AAC is used. Higher modes generally use more data.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            Picker("When ALAC cannot hold the speakers", selection: Binding(
+                get: { SpeakerFallback.all.contains(speakerFallback) ? speakerFallback : SpeakerFallback.standard },
+                set: { speakerFallback = $0 })) {
+                ForEach(SpeakerFallback.all, id: \.self) { Text(SpeakerFallback.title($0)).tag($0) }
+            }
+            Text("ALAC holds only some speaker layouts. An ordinary 7.1 mix does not fit, so by default the app adds a "
+                 + "FLAC copy with exactly the same speakers and an ALAC copy marked 7.1 wide, whose side surrounds "
+                 + "play from the front on Apple players. MOV cannot hold FLAC, so it gets the ALAC copy only. Nothing "
+                 + "is mixed down unless you choose that. Each file can override this in Edit Options.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Protect tracks that can't be checked", isOn: $protectUnchecked)
+            Text("Auro-3D is extra height sound hidden inside some lossless tracks. When on, a lossless track that "
+                 + "could not be checked for it is only copied untouched or turned into 24-bit uncompressed sound. "
+                 + "When off, it is converted as usual, and any such sound in it can be lost. Applies to work "
+                 + "started after you change it, including jobs already in the queue.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
         .frame(width: 420)
@@ -86,12 +115,101 @@ private struct AudioSettings: View {
 /// Stores opt-in defaults for source handling after a verified export.
 private struct RemuxSettings: View {
     static let trashSourceKey = "trashSourceAfterExportByDefault"
+    /// Keep the data a copy cannot hold (teletext, ad markers, timed ID3) in a file beside it. On unless switched off.
+    static let dataSidecarKey = "keepDataSidecar"
+    static var keepsDataSidecar: Bool { UserDefaults.standard.object(forKey: dataSidecarKey) as? Bool ?? true }
+    /// Put the index of every new MP4, M4A and MOV file in front of its media data (D-116). On unless switched off.
+    static let webOptimisedKey = WebOptimisedSetting.key
+    static var makesWebOptimised: Bool { WebOptimisedSetting.isOn }
+    @AppStorage(Self.webOptimisedKey) private var webOptimised = true
     @AppStorage(Self.trashSourceKey) private var trashSource = false
+    @AppStorage(PictureShapeChoice.key) private var pictureShape = "longest"
+    @AppStorage(Self.dataSidecarKey) private var dataSidecar = true
+    @AppStorage(LossNotice.choiceKey) private var cosmeticChoice = LossNotice.askEveryTime
 
     var body: some View {
         Form {
+            Picker("When only cosmetic details would be lost", selection: Binding(
+                get: { cosmeticChoice == LossNotice.continueAndList ? LossNotice.continueAndList : LossNotice.askEveryTime },
+                set: { cosmeticChoice = $0 })) {
+                Text("Ask every time (default)").tag(LossNotice.askEveryTime)
+                Text("Continue and list them in the Run Log").tag(LossNotice.continueAndList)
+            }
+            Text("Cosmetic means only a name, label or tag changes. The picture, sound and subtitles stay exactly the "
+                 + "same. This never applies to details that affect playback or cannot be recovered, nor to a job "
+                 + "that moves or replaces the original. The file still shows the warning, and the Run Log lists "
+                 + "what was not kept.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Toggle("Move Source to Trash After Export", isOn: $trashSource)
             Text("Applies to new batches. The app moves the source to Trash after it publishes a verified export. Same-format replacement has its own option.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Make MP4 and MOV files web-optimised", isOn: $webOptimised)
+            Text("Puts the index of every new MP4, M4A and MOV file at the front, so a player reading it over a network "
+                 + "can start at once. It takes one extra pass over the file and needs about the file's size in free "
+                 + "space; without room, the file is saved as it is and the Run Log says why. Saving an edit of an "
+                 + "existing file (chapters, Metadata, track titles) follows this setting too, even if that means "
+                 + "rewriting the file once; with it off, edits keep the layout. MKV files need no such step.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Keep data a copy cannot hold in a file beside it", isOn: $dataSidecar)
+            Text("Teletext, ad markers and other data tracks of a TV recording cannot go into MKV, MP4 or MOV. They "
+                 + "are saved as the recording's own packets, copied unchanged, in a transport stream file named after the "
+                 + "copy, ending in \"- data\". The programme guide is not kept this way; its details become tags. "
+                 + "Switch this off to leave them out; the Run Log says so.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Picker("When a recording changes picture shape (MKV)", selection: Binding(
+                get: { PictureShapeChoice.setting(stored: pictureShape) },
+                set: { pictureShape = $0 })) {
+                ForEach(PictureShapeChoice.all, id: \.self) { Text(PictureShapeChoice.title($0)).tag($0) }
+            }
+            Text("A television recording can switch between 4:3 and 16:9. MP4 and MOV keep every shape. MKV can "
+                 + "state only one: the part shown longest, the first part, or the one you pick for each file. "
+                 + "The Run Log says where the other shape is shown.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+}
+
+/// How sections that start between keyframes are started, for joins (docs/plans/exact-starts.md 4.11, D-050).
+private struct JoiningSettings: View {
+    @AppStorage(StartChoice.mp4Key) private var mp4 = "automatic"
+    @AppStorage(StartChoice.mkvKey) private var mkv = "automatic"
+
+    var body: some View {
+        Form {
+            Picker("Exact starts in MP4 and MOV", selection: $mp4) {
+                Text("Automatic (Recommended)").tag("automatic")
+                Text("Prefer hidden lead-in").tag("lead-in")
+                Text("Prefer re-compression").tag("recompress")
+                Text("Always start at a keyframe").tag("keyframe")
+            }
+            Text("A join can start a section on the exact frame you chose, even between keyframes. Automatic "
+                 + "re-compresses the few frames in between without any loss where it can, and otherwise hides a "
+                 + "lead-in. A hidden lead-in changes nothing in the pictures and plays exactly in Apple's players "
+                 + "and FFmpeg-based players, but VLC may show a frame of the hidden part. Re-compression plays "
+                 + "exactly in more players, and is slower and larger. A method that cannot be used for a section "
+                 + "gives way to the next, and the Run Log says so.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Picker("Exact starts in MKV", selection: $mkv) {
+                Text("Automatic (Recommended)").tag("automatic")
+                Text("Always start at a keyframe").tag("keyframe")
+            }
+            Text("In MKV a section between keyframes can be started exactly by re-compressing the frames in "
+                 + "between, for HEVC video. Applies to joins started after you change it. You can also choose a "
+                 + "method for one section in the player.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -124,6 +242,66 @@ private struct TrackTitleSettings: View {
     }
 }
 
+/// Settings, Chapters: the one setting of the chapter editor so far (D-127).
+private struct ChapterSettings: View {
+    @AppStorage(ChapterPictureSettings.automaticKey) private var automatic = false
+    @AppStorage(ChapterPictureSettings.showKey) private var show = true
+
+    var body: some View {
+        Form {
+            Toggle("Give chapters without a picture the first frame of the chapter", isOn: $automatic)
+                .help("When you save an MP4, MOV or M4V, each chapter with no picture gets the frame at its start. Off by default: it adds data to the file and needs a pass through the video.")
+            Toggle("Show chapter pictures in the chapter list", isOn: $show)
+            Text("Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files. MKV, WebM, FLAC and Ogg cannot hold them, and the app lists each picture it leaves out before saving.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+}
+
+/// Settings, Pictures (D-129, D-131, D-133): the picture sizes can only be LOWERED from the owner's numbers (5000 and 2160
+/// pixels on the longest side), the offer to remove black bars, and whether the place a picture was taken is kept.
+private struct PictureLimitSettings: View {
+    @AppStorage(PictureSettings.coverKey) private var cover = PictureSettings.coverCeiling
+    @AppStorage(PictureSettings.chapterKey) private var chapter = PictureSettings.chapterCeiling
+    @AppStorage(PictureSettings.barsKey) private var bars = true
+    @AppStorage(PictureSettings.locationKey) private var location = false
+
+    var body: some View {
+        Form {
+            Stepper(value: $cover, in: PictureSettings.coverFloor...PictureSettings.coverCeiling, step: 100) {
+                Text("Largest cover picture: \(cover) pixels")
+            }
+            Stepper(value: $chapter, in: PictureSettings.chapterFloor...PictureSettings.chapterCeiling, step: 80) {
+                Text("Largest chapter picture: \(chapter) pixels")
+            }
+            Text("The longest side of a picture the app makes is at most this many pixels, and its shape is kept. The numbers "
+                 + "start at their largest, \(PictureSettings.coverCeiling) for cover art and \(PictureSettings.chapterCeiling) for "
+                 + "chapter pictures, and can only be made smaller: they keep reading a picture from running the Mac short of "
+                 + "memory. Pictures that are already inside a file are copied as they are.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Offer to remove black bars from chapter pictures", isOn: $bars)
+            Text("Adds Remove Black Bars… to a chapter's menu. It shows the picture before and after, and nothing is cropped "
+                 + "unless you choose Remove Bars.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Keep the place a picture was taken", isOn: $location)
+            Text("Off by default. A picture you choose normally loses its location (GPS) and the camera's serial number, and "
+                 + "nothing else in it changes. A picture that has to be converted never keeps them.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+}
+
 private let appTitle = "MeedyaMuxer"
 
 private let appVersion: String = {
@@ -149,11 +327,30 @@ private struct RemuxJob: Encodable {
     let package: Bool
     let overwrite: Bool
     let trash_source_after_export: Bool
+    /// Recording and Matroska details the user agreed this output may leave behind.
+    let accept_metadata_loss: [String]
+    /// The same details in full, for the Run Log only. A worker without this field ignores it.
+    let accept_losses: [LossItem]
+    /// What to do for a track whose speakers ALAC cannot hold (D-109). A worker without this field ignores it.
+    let speaker_fallback: String
     let lookup: Bool
     let trickplay: Bool
     let catalog_artwork: Bool
     /// Stores one operation record per eligible video stream.
     let hdr_streams: [HDRStreamJob]
+    /// What the list showed about the file's tracks when the job was made, which the job must not treat as less
+    /// protected than shown: tracks detected as Auro-3D, tracks not checked, and a file that could not be examined.
+    let auro_detected: [Int]
+    let auro_unchecked: [Int]
+    let auro_unexamined: Bool
+    /// The channels of a transport stream to save, by number. Nil saves every channel the file holds.
+    let programmes: [Int]?
+    /// Which picture shape an MKV declares for a recording that changes shape: "longest", "first" or "choose:N".
+    let pictureShape: String
+    /// Keep data tracks the output cannot hold in a transport stream file beside it.
+    let dataSidecar: Bool
+    /// The chapters the person edited for this output (docs/PROJECT_PLAN.md, chapter editor). Nil keeps the file's own.
+    let chapters: ChapterDocument?
 }
 
 /// Identifies the video stream and the exact HDR operations planned for it.
@@ -195,9 +392,37 @@ private func dolbyVisionRemovalLabel(for videos: [VideoHDRInspection], alsoRemov
     return "Remove Dolby Vision"
 }
 
+/// File types and output formats.
+private enum MediaTypes {
+    /// Video files with every workflow: Remuxing with options, Joining and Metadata.
+    static let video = ["mkv", "mp4", "m4v", "mov"]
+    /// Television recordings (transport streams). Joining, Metadata and the trim player take these as well:
+    /// Joining copies each into a temporary MKV first, and Metadata shows what they hold without changing them.
+    static let television = ["ts", "m2ts", "mts", "m2t", "tp", "trp"]
+    /// What Joining, Metadata and Properties open.
+    static let fileTabs = video + television
+    /// DVD and camcorder files (program streams). Only Joining takes these: each is copied into a temporary MKV first
+    /// (#192). Metadata and Properties keep `fileTabs`.
+    static let programStreams = ["vob", "mpg", "mpeg", "evo", "evob", "mod", "tod", "vro"]
+    /// What Joining opens.
+    static let joinTypes = fileTabs + programStreams
+    /// Further video files and raw video streams, which Remuxing copies as they are.
+    static let otherVideo = ["mk3d", "webm", "ogv", "mpg", "mpeg", "vob", "ts", "m2ts", "mts", "avi", "wmv", "asf",
+                             "flv", "3gp", "3g2", "mxf", "m2t", "tp", "trp", "evo", "evob", "mod", "tod", "vro", "wtv", "f4v",
+                             "divx", "dv", "nut", "ivf", "obu", "av1", "h264", "264", "avc", "h265", "265", "hevc", "m2v", "m1v"]
+    static let audio = ["m4a", "m4b", "qta", "mka", "weba", "mp3", "mp2", "mpa", "aac", "ac3", "eac3", "ec3", "ac4",
+                        "dts", "dtshd", "thd", "truehd", "mlp", "flac", "wav", "aif", "aiff", "caf", "wma", "ogg",
+                        "oga", "opus", "vorbis", "tta", "w64", "rf64", "bwf"]
+    static let all = video + otherVideo + audio
+    static let audioOutputs = ["M4A", "MP3", "OGG", "FLAC"]
+    /// The order formats are listed in, and tried in when one must be chosen.
+    static let outputs = ["MP4", "MKV", "MOV", "WEBM"] + audioOutputs
+}
+
 /// Holds batch defaults or a file-specific override until a job is prepared.
 private struct QueueOptions {
     var format = "MP4"
+    var isAudio: Bool { MediaTypes.audioOutputs.contains(format) }
     var includeSubtitles = SubtitleDefaults.keepsSubtitles
     var cea608 = SubtitleDefaults.captionFormats.contains(608)
     var cea708 = SubtitleDefaults.captionFormats.contains(708)
@@ -220,6 +445,16 @@ private struct QueueOptions {
     var renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
     var hdr = HDRChoices()
     var hdrByStream: [Int: HDRChoices] = [:]
+    /// The channels of a recording that holds several, by number. Nil saves them all. Set per file only.
+    var programmes: Set<Int>? = nil
+    /// What an MKV declares for this file when it changes picture shape: "longest", "first" or "choose:N". Nil
+    /// follows the setting. Set per file only.
+    var pictureShape: String? = nil
+    /// What to do when ALAC cannot hold a track's speakers, for this file. Nil follows the setting. Per file only.
+    var speakerFallback: String? = nil
+
+    /// The choice that applies: this file's own, or the setting.
+    var effectiveSpeakerFallback: String { speakerFallback ?? SpeakerFallback.setting() }
 
     /// Intersect requested HDR changes with each track’s verified eligibility.
     func hdrJobs(for info: QueueInspection) -> [HDRStreamJob] {
@@ -283,7 +518,8 @@ private struct QueueOptions {
 
     /// Return the selected companion codecs supported by this container and source.
     func losslessCodecs(for capabilities: Set<String>) -> [String] {
-        [(addALAC, "alac"), (format == "MKV" && addFLAC, "flac")]
+        // MOV cannot hold FLAC; MKV and MP4 can.
+        [(addALAC, "alac"), ((format == "MKV" || format == "MP4") && addFLAC, "flac")]
             .compactMap { enabled, codec in
                 enabled && capabilities.contains("companion-" + codec) ? codec : nil
             }
@@ -304,9 +540,84 @@ private struct ALACSourceGroup: Decodable, Identifiable {
 
 
 /// Optional start and end times typed for one Joining clip.
+private struct TrimTarget: Identifiable {
+    let id: UUID
+}
+
 private struct JoinRange: Equatable {
     var start = ""
     var end = ""
+    /// How this section is asked to start: "" for what Settings say, or "lead-in", "recompress" or "keyframe".
+    var method = ""
+}
+
+/// One audio track of a Joining clip that can be, or by its name already is, treated as Auro-3D.
+private struct AuroTrack: Decodable, Identifiable {
+    /// The track number as the worker counts it, from 0.
+    let index: Int
+    let label: String
+    /// A lossless track the user may choose.
+    let selectable: Bool
+    /// Recognised from its name, so protected whatever the user chooses.
+    let named: Bool
+
+    var id: Int { index }
+
+    /// Ask the worker for a clip's tracks. Nil means they could not be read.
+    static func read(_ source: URL, script: URL) async -> [AuroTrack]? {
+        await Task.detached {
+            let worker = Process()
+            let pipe = Pipe()
+            worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            worker.arguments = ["-B", "-X", "faulthandler", script.path, "--auro-tracks", source.path]
+            var environment = ProcessInfo.processInfo.environment
+            environment["MEEDYA_APP_VERSION"] = appVersion
+            worker.environment = environment
+            worker.standardOutput = pipe
+            worker.standardError = FileHandle.nullDevice
+            do {
+                try worker.run()
+            } catch {
+                return nil
+            }
+            try? pipe.fileHandleForWriting.close()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            worker.waitUntilExit()
+            guard worker.terminationStatus == 0 else { return nil }
+            return try? JSONDecoder().decode([AuroTrack].self, from: data)
+        }.value
+    }
+}
+
+/// What examining one track's sound for Auro-3D found: "detected", "not found" or "not checked".
+private struct AuroState: Decodable {
+    let index: Int
+    let state: String
+
+    /// The worker that examines a file. Ending it also ends the media tool it is using.
+    static func worker(_ source: URL, script: URL) -> (Process, Pipe) {
+        let worker = Process()
+        let pipe = Pipe()
+        worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        worker.arguments = ["-B", "-X", "faulthandler", script.path, "--auro-detect", source.path]
+        var environment = ProcessInfo.processInfo.environment
+        environment["MEEDYA_APP_VERSION"] = appVersion
+        worker.environment = environment
+        worker.standardOutput = pipe
+        worker.standardError = FileHandle.nullDevice
+        return (worker, pipe)
+    }
+
+    /// Wait for a started worker. Nil means the file could not be examined.
+    static func results(_ worker: Process, _ pipe: Pipe) async -> [Int: String]? {
+        await Task.detached {
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            worker.waitUntilExit()
+            guard worker.terminationStatus == 0,
+                  let states = try? JSONDecoder().decode([AuroState].self, from: data) else { return nil }
+            return Dictionary(states.map { ($0.index, $0.state) }, uniquingKeysWith: { first, _ in first })
+        }.value
+    }
 }
 
 /// The worker's comparison of the Joining clips.
@@ -346,7 +657,27 @@ private struct JoinCheck: Decodable {
     let options: [Option]
     let pairing: Pairing?
     let askSpeakers: Bool?
+    /// What one clip's chosen start will do. The join reads the whole video and has the last word.
+    struct Start: Decodable {
+        let clip: Int
+        let frame: Int?
+        let method: String?
+        let frames: Int?
+        let extraBytes: Int64?
+        let message: String
+    }
+
     let notices: [String]?
+    /// Every detail the joined file would not keep, as items (D-113). Absent from an older worker, which sends only
+    /// `notices`.
+    let losses: Lenient<[LossItem]>?
+    /// The other join formats that keep every detail of these clips. Absent from an older worker: nothing is said.
+    let keepsAll: [String]?
+    let information: [String]?
+    let starts: [Start]?
+    /// For each clip, the tracks the comparison detected as Auro-3D and those it could not check.
+    let auroDetected: [[Int]]?
+    let auroUnchecked: [[Int]]?
 }
 
 /// One radio button per audio choice, with an action button that names the selected one.
@@ -389,7 +720,7 @@ private final class ConversionPrompt: NSObject {
         stack.setFrameSize(stack.fittingSize)
         radios.first?.state = .on
         alert.messageText = "Choose how to join the audio"
-        alert.informativeText = "The audio formats differ. Video is never re-encoded and your original files "
+        alert.informativeText = "The audio formats differ. Converting them changes no picture, and your original files "
             + "are not changed."
         alert.accessoryView = stack
         action = alert.addButton(withTitle: "")
@@ -405,6 +736,21 @@ private final class ConversionPrompt: NSObject {
     }
 }
 
+/// One picture shape of a recording that changes shape, counted from 1 in order of first appearance.
+private struct ShapeChoice: Decodable, Identifiable {
+    let number: Int
+    let name: String
+    let times: String
+    var id: Int { number }
+}
+
+/// One channel of a transport stream that holds several.
+private struct ProgrammeChoice: Decodable, Identifiable {
+    let number: Int
+    let name: String
+    var id: Int { number }
+}
+
 /// Decodes the worker’s safe options and blockers for a source file.
 private struct QueueInspection: Decodable {
     let capabilities: Set<String>
@@ -413,6 +759,53 @@ private struct QueueInspection: Decodable {
     let tracks: [String]
     let alacSourceGroups: [ALACSourceGroup]?
     let videoHdr: [VideoHDRInspection]
+    /// What each audio output would not carry over.
+    let leftOut: [String: [String]]?
+    /// Formats that macOS writes as a complete copy, for files with Apple spatial audio.
+    let appleCopy: [String]?
+
+    /// Formats written as a plain copy of the tracks.
+    let plainFormats: [String]?
+    /// Why a format takes no track options.
+    let copyNote: String?
+    /// For each format, the recording or Matroska details it would not keep.
+    let detailLoss: [String: [String]]?
+    /// The same details as items with a value, an effect and a severity (D-113). Absent from an older worker.
+    let lossItems: Lenient<[String: [LossItem]]>?
+    /// What each lossless track gets as a companion, per output format (D-109). Absent from an older worker.
+    let companionPlans: Lenient<[String: CompanionContainerPlans]>?
+    /// The channels of a recording that holds several, each saved as its own file. Empty or absent for other files.
+    let programmes: [ProgrammeChoice]?
+    /// The picture shapes of a recording that changes shape, with where each is shown. Empty or absent otherwise.
+    let pictureShapes: [ShapeChoice]?
+
+    /// The details this file would not keep in a format. An older worker gives plain names, read as items.
+    func lossItems(for format: String) -> [LossItem] {
+        LossNotice.items(for: format, lossItems: lossItems?.value, detailLoss: detailLoss)
+    }
+
+    /// What the lossless companions of this file come to with these options, or nil when the worker gave no plan.
+    func companionOutcomes(for options: QueueOptions) -> [CompanionOutcome]? {
+        // MOV never gets a FLAC copy, but a file asked for one still shows the plan's reason, not "not available".
+        let wantFLAC = options.losslessCodecs(for: capabilities).contains("flac")
+            || (options.format == "MOV" && options.addFLAC && capabilities.contains("companion-flac"))
+        let wantALAC = options.losslessCodecs(for: capabilities).contains("alac")
+        return CompanionRows.outcomes(companionPlans?.value?[options.format], wantALAC: wantALAC, wantFLAC: wantFLAC,
+                                      fallback: options.effectiveSpeakerFallback)
+    }
+
+    func copiesWhole(_ format: String) -> Bool {
+        (appleCopy?.contains(format) ?? false) || (plainFormats?.contains(format) ?? false)
+    }
+
+    /// The output formats this file can have with these subtitle choices.
+    func formats(for options: QueueOptions) -> [String] {
+        MediaTypes.outputs.filter { format in
+            var choice = options
+            choice.format = format
+            return formatErrors[format] != nil && blocker(for: choice) == nil
+        }
+    }
 
     /// Return the current container blocker, allowing subtitle retention to change eligibility.
     func blocker(for options: QueueOptions) -> String? {
@@ -458,6 +851,11 @@ private struct QueueOptionControls: View {
     @Binding var options: QueueOptions
     let mediaTypes: Set<String>
     let sameFormat: Bool
+    /// The formats the file or files in question can have.
+    let formats: [String]
+    /// The chosen format is a complete copy, so no track options apply.
+    var copiesWhole = false
+    var copyNote = ""
     var showsHDR = true
     var hdrVideos: [VideoHDRInspection] = []
 
@@ -484,21 +882,54 @@ private struct QueueOptionControls: View {
         return mediaTypes.contains("cea-source") ? nil : "Adding separate CEA tracks needs an eligible subtitle track."
     }
 
+    private var formatPicker: some View {
+        HStack {
+            Text("Format")
+            Picker("Format", selection: $options.format) {
+                // The current choice stays visible even when a file cannot have it, so the reason can be shown.
+                ForEach(MediaTypes.outputs.filter { formats.contains($0) || $0 == options.format }, id: \.self) {
+                    Text($0).tag($0)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .help("Only formats that can hold these tracks without re-encoding are offered.")
+        }
+    }
+
     var body: some View {
+        if copiesWhole {
+            VStack(alignment: .leading, spacing: 5) {
+                formatPicker
+                Text(copyNote + " Renaming, subtitle, companion, HDR and sidecar options do not apply. The "
+                     + "original file is always kept.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if options.isAudio {
+            VStack(alignment: .leading, spacing: 5) {
+                formatPicker
+                Text("The audio is copied without re-encoding, with its tags. The picture and tracks this format "
+                     + "cannot hold are left out.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("The original file is always kept.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .toggleStyle(.checkbox)
+        } else {
+            videoControls
+        }
+    }
+
+    private var videoControls: some View {
         HStack(alignment: .top, spacing: 24) {
             VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text("Container")
-                    Picker("Container", selection: $options.format) {
-                        Text("MP4").tag("MP4")
-                        Text("MKV").tag("MKV")
-                        Text("MOV").tag("MOV")
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    .help("Choose the output container.")
-                }
+                formatPicker
                 Toggle("Rename Video Tracks", isOn: $options.renameVideo)
                     .help("Use resolution and detected HDR formats for video titles.")
                     .disabled(!mediaTypes.contains("video"))
@@ -558,10 +989,17 @@ private struct QueueOptionControls: View {
                 Toggle("Add ALAC Companions", isOn: $options.addALAC)
                     .help("Add ALAC from eligible lossless audio and keep the original track.")
                     .disabled(!mediaTypes.contains("companion-alac"))
-                if options.format == "MKV" {
+                if options.format == "MKV" || options.format == "MP4" {
                     Toggle("Add FLAC Companions", isOn: $options.addFLAC)
                         .help("Add FLAC from eligible lossless audio and keep the original track.")
                         .disabled(!mediaTypes.contains("companion-flac"))
+                } else if options.format == "MOV" && mediaTypes.contains("companion-flac") {
+                    Toggle("Add FLAC Companions", isOn: .constant(false))
+                        .disabled(true)
+                    Text("Not available in MOV: MOV cannot hold FLAC.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 16)
                 }
                 Toggle("Replace Same-Format Sources (Move Originals to Trash)", isOn: $options.overwrite)
                     .help("Verify same-container output before moving the original to Trash and saving under the original name.")
@@ -641,8 +1079,24 @@ private struct QueuedRemux: Identifiable {
     let destinationKey: String
     let trashesSourceAfterExport: Bool
     let settingsSummary: String
-    let arguments: [String]
+    var arguments: [String]
+    /// How many details the person agreed this job may leave out.
+    var agreedCount = 0
+    /// Whether the job replaces the original (the old file goes to the Trash).
+    var replacesOriginal = false
+    // What the list held for this file, so a stopped single remux can be put back.
+    var inspection: QueueInspection? = nil
+    var override: QueueOptions? = nil
+    var alacOverride: [String: Int]? = nil
     var name: String { source.lastPathComponent }
+}
+
+/// A job that stopped after its copy because a detail was not on the agreed list. Nothing was saved. The person
+/// can look at the details and run it again without them (D-113).
+private struct StoppedReview: Identifiable {
+    let id = UUID()
+    let job: QueuedRemux
+    let items: [LossItem]
 }
 
 /// Tracks completed jobs and the current fraction across a queue run.
@@ -696,6 +1150,8 @@ private struct MetadataDocument: Decodable, Identifiable {
     let revision: [UInt64]
     /// Reflects the worker’s file eligibility check before the user confirms replacement.
     let replaceAllowed: Bool
+    /// Set for a file that is shown but not changed, such as a television recording; says why.
+    let readOnlyReason: String?
     let kind: String
     let fields: [Field]
     let tracks: [Track]
@@ -785,8 +1241,88 @@ private enum MediaInfoDetail: String, CaseIterable {
 }
 
 /// Identifies the destination for file selection and drag-and-drop.
-private enum WorkflowTab {
+private enum WorkflowTab: String {
     case remuxing, joining, queue, properties, metadata
+}
+
+/// Choices kept between launches.
+private enum SavedChoices {
+    static let tab = "lastTab"
+    static let outputFolder = "outputFolder"
+    static let useSourceFolder = "useSourceFolder"
+    static let joinFormat = "joinFormat"
+    static let joinFolder = "joinFolder"
+    static let joinUnit = "joinUnit"
+
+    static var store: UserDefaults { .standard }
+
+    static var lastTab: WorkflowTab {
+        store.string(forKey: tab).flatMap(WorkflowTab.init) ?? .remuxing
+    }
+
+    /// A folder that has since been removed or unmounted is not restored.
+    static var folder: URL? {
+        guard let path = store.string(forKey: outputFolder), folderExists(path) else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    static func folderExists(_ path: String) -> Bool {
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && isFolder.boolValue
+    }
+
+    static func choice(_ key: String, from allowed: [String]) -> String {
+        store.string(forKey: key).flatMap { allowed.contains($0) ? $0 : nil } ?? allowed[0]
+    }
+}
+
+/// Decides from the worker's arguments whether it may look up a catalog.
+private enum CatalogNeed {
+    static func applies(to arguments: [String]) -> Bool {
+        let request = arguments.first == "--batch" ? Array(arguments.dropFirst()) : arguments
+        switch request.first {
+        case "--metadata":
+            return true
+        case "--job":
+            guard let json = request.dropFirst().first?.data(using: .utf8),
+                  let job = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else { return false }
+            return job["package"] as? Bool == true && job["lookup"] as? Bool == true
+        case let first?:
+            // A bare file path opens the Advanced workflow, which offers lookups.
+            return !first.hasPrefix("--")
+        case nil:
+            return false
+        }
+    }
+}
+
+/// Free space where the joined file would be saved (the join needs its working room there too). It is read away from
+/// the window, when the folder changes and then every half minute, so a slow or disconnected network folder cannot
+/// stall a redraw (#68).
+private struct FreeSpaceLabel: View {
+    let folder: URL?
+    @State private var text: String?
+
+    var body: some View {
+        Group {
+            if let text { Text("· " + text).font(.caption).foregroundStyle(.secondary).fixedSize() }
+        }
+        .task(id: folder) {
+            text = nil
+            while !Task.isCancelled {
+                let path = folder?.path
+                text = await Task.detached(priority: .utility) { Self.read(path) }.value
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+            }
+        }
+    }
+
+    private nonisolated static func read(_ path: String?) -> String? {
+        guard let path,
+              let bytes = (try? FileManager.default.attributesOfFileSystem(forPath: path))?[.systemFreeSize]
+                as? NSNumber else { return nil }
+        return ByteCountFormatter.string(fromByteCount: bytes.int64Value, countStyle: .file) + " free"
+    }
 }
 
 /// Coordinates the native queues, file selection, worker processes and results on the main actor.
@@ -794,7 +1330,18 @@ private enum WorkflowTab {
 final class Workflow: ObservableObject {
     static let shared = Workflow()
 
-    @Published fileprivate var tab: WorkflowTab = .remuxing
+    @Published fileprivate var tab = SavedChoices.lastTab {
+        didSet {
+            SavedChoices.store.set(tab.rawValue, forKey: SavedChoices.tab)
+            showPendingFile()
+        }
+    }
+    // A file added on another tab, waiting for Properties or Metadata to be opened.
+    private var pendingProperties: URL?
+    private var pendingMetadata: URL?
+    // The chapter editor, and the chapters edited for a remux (by source file), written into its new output.
+    @Published fileprivate var chapterTarget: ChapterTarget?
+    @Published fileprivate var editedChapters: [URL: ChapterDocument] = [:]
     @Published fileprivate var metadataSource: URL?
     @Published fileprivate var metadataStatus = ""
     @Published fileprivate var metadataDocument: MetadataDocument?
@@ -810,34 +1357,98 @@ final class Workflow: ObservableObject {
     private var analysisProcess: Process?
     private var analysisRun = 0
     private var analysisKey = ""
+    private var analysisFinished = false
     @Published fileprivate var analysisChoices = AnalysisChoices.saved {
         didSet {
             analysisChoices.save()
             if let source = propertiesSource { analyseProperties(source) }
         }
     }
-    @Published fileprivate var joinFormat = "mkv"
-    @Published fileprivate var joinSources: [URL] = []
-    @Published fileprivate var joinSelection: URL?
-    @Published fileprivate var joinRanges: [URL: JoinRange] = [:]
-    @Published fileprivate var joinUnit = "time"
-    @Published fileprivate var joinAuro: Set<URL> = []
+    @Published fileprivate var joinFormat = SavedChoices.choice(SavedChoices.joinFormat, from: ["mkv", "mp4", "mov"]) {
+        didSet {
+            SavedChoices.store.set(joinFormat, forKey: SavedChoices.joinFormat)
+            joinStartNotes = [:]
+        }
+    }
+    // What the last comparison said about where each clip's chosen start falls.
+    @Published fileprivate var joinStartNotes: [UUID: String] = [:]
+    @Published fileprivate var joinList: [JoinClip] = [] {
+        didSet { joinStartNotes = [:] }
+    }
+    fileprivate var joinSources: [URL] { joinList.map(\.url) }
+    @Published fileprivate var joinSelection: UUID?
+    // The clip open in the trim player.
+    @Published fileprivate var trimming: TrimTarget?
+    @Published fileprivate var joinRanges: [UUID: JoinRange] = [:] {
+        didSet { if joinRanges != oldValue { joinStartNotes = [:] } }
+    }
+    @Published fileprivate var joinUnit = SavedChoices.choice(SavedChoices.joinUnit, from: ["time", "frames"]) {
+        didSet { SavedChoices.store.set(joinUnit, forKey: SavedChoices.joinUnit) }
+    }
+    // The tracks the user chose to treat as Auro-3D: for each clip, the track number and what the track was
+    // when it was chosen.
+    @Published fileprivate var joinAuro: [UUID: [Int: String]] = [:]
+    // The tracks of each clip's file that can be listed for Auro-3D, and the files that could not be read.
+    @Published fileprivate var joinAuroTracks: [URL: [AuroTrack]] = [:]
+    @Published fileprivate var joinAuroUnread: Set<URL> = []
+    // What examining each file's sound for Auro-3D found, for both Joining and Remuxing: a state for each track
+    // that could carry it. A file in auroUnchecked could not be examined at all.
+    @Published fileprivate var auroDetection: [URL: [Int: String]] = [:]
+    @Published fileprivate var auroUnchecked: Set<URL> = []
+    @Published fileprivate var auroPending: [URL] = []
+    // The file being examined now, and its worker. One file is examined at a time.
+    @Published fileprivate var auroExamining: URL?
+    private var auroWorker: Process?
     @Published fileprivate var joinedFile: URL?
-    @Published fileprivate var joining = false
+    // Something to know about the current join that needs no approval.
+    @Published fileprivate var joinInformation: [String] = []
+    // Where joined files are saved. Nil means beside the first clip.
+    @Published fileprivate var joinFolder = UserDefaults.standard.string(forKey: SavedChoices.joinFolder)
+        .flatMap { SavedChoices.folderExists($0) ? URL(fileURLWithPath: $0, isDirectory: true) : nil } {
+        didSet { SavedChoices.store.set(joinFolder?.path, forKey: SavedChoices.joinFolder) }
+    }
+    @Published fileprivate var joining = false {
+        didSet { if !joining { showPendingFileSoon() } }
+    }
 
-    @Published private(set) var running = false
-    @Published private(set) var inspecting = false
+    @Published private(set) var running = false {
+        didSet {
+            keepAwake(running)
+            if !running { showPendingFileSoon() }
+        }
+    }
+    private var awake: NSObjectProtocol?
+    @Published private(set) fileprivate var stopping = false
+    private var stopRequested = false
+    private var stoppableWorker: Process?
+    // Whether the last stoppable worker ended because it was asked to, not because it finished or failed.
+    private var lastRunStopped = false
+    @Published private(set) var inspecting = false {
+        didSet {
+            guard !inspecting else { return }
+            showPendingFileSoon()
+            if !openedWhileBusy.isEmpty { Task { addOpenedFiles() } }
+        }
+    }
+    // Files opened from Finder while earlier files were still being inspected.
+    private var openedWhileBusy: [URL] = []
+    // Files already shown on Properties, newest first, for switching between them.
+    @Published private(set) fileprivate var propertiesHistory: [URL] = []
     @Published var dropTargeted = false
     private var loadingDrop = false
     private var toolsChecked = false
     @Published private(set) var inspectionFailures: [URL] = []
-    @Published private(set) var status = "Add MKV, MP4 or MOV files to begin."
+    @Published private(set) var status = "Add video or audio files to begin."
     @Published private(set) var transcript = ""
     @Published var followLog = true
     @Published private(set) var sources: [URL] = []
     // Waiting jobs keep their prepared destinations and settings even when defaults change.
     @Published private(set) fileprivate var pendingJobs: [QueuedRemux] = []
     @Published private(set) fileprivate var activeJob: QueuedRemux?
+    /// Jobs that stopped for a detail that was not on the agreed list, waiting for a person to look (D-113).
+    @Published private(set) fileprivate var stoppedReviews: [StoppedReview] = []
+    /// Files whose cosmetic details the setting agreed to, for the jobs about to be made.
+    private var agreedBySetting: Set<URL> = []
     @Published private(set) fileprivate var jobStatistics: JobStatistics?
     @Published private(set) fileprivate var jobStartedAt: ContinuousClock.Instant?
     @Published private(set) fileprivate var jobFraction = 0.0
@@ -850,8 +1461,12 @@ final class Workflow: ObservableObject {
     @Published fileprivate var destinationHeight: CGFloat = 0
     fileprivate var logHeightAtDragStart: CGFloat?
     @Published private(set) var progressValue = 0.0
-    @Published private(set) var outputFolder: URL?
-    @Published var useSourceFolder = false
+    @Published private(set) var outputFolder = SavedChoices.folder {
+        didSet { SavedChoices.store.set(outputFolder?.path, forKey: SavedChoices.outputFolder) }
+    }
+    @Published var useSourceFolder = UserDefaults.standard.bool(forKey: SavedChoices.useSourceFolder) {
+        didSet { SavedChoices.store.set(useSourceFolder, forKey: SavedChoices.useSourceFolder) }
+    }
     @Published private(set) var lastOutputFolders: [URL] = []
     @Published fileprivate var options = QueueOptions()
     @Published fileprivate var overrides: [URL: QueueOptions] = [:]
@@ -864,6 +1479,33 @@ final class Workflow: ObservableObject {
         Set(inspections.values.flatMap(\.capabilities))
     }
     var hasSameFormat: Bool { inspections.values.contains { $0.container == options.format } }
+    /// Formats at least one listed file can have.
+    fileprivate var batchFormats: [String] {
+        let usable = Set(inspections.values.flatMap { $0.formats(for: options) })
+        return inspections.isEmpty ? MediaTypes.outputs : MediaTypes.outputs.filter(usable.contains)
+    }
+
+    /// Give newly added files a format they can have. When every file is audio, change the batch.
+    private func chooseUsableFormats(for added: [URL]) {
+        for url in added {
+            let isAudio = MediaTypes.audio.contains(url.pathExtension.lowercased())
+            // Video prefers MKV, which holds the most; audio prefers an audio format.
+            let preferred = isAudio ? MediaTypes.audioOutputs + ["MKV"] : ["MKV"]
+            guard !MediaTypes.video.contains(url.pathExtension.lowercased()),
+                  let info = inspections[url], overrides[url] == nil, info.blocker(for: options) != nil,
+                  let format = preferred.first(where: info.formats(for: options).contains)
+                    ?? info.formats(for: options).first else { continue }
+            var choice = options
+            choice.format = format
+            // The batch changes only when every listed file is audio. Videos are never switched to audio.
+            if sources.allSatisfy({ MediaTypes.audio.contains($0.pathExtension.lowercased())
+                    && inspections[$0]?.formats(for: choice).contains(format) ?? false }) {
+                options.format = format
+            } else {
+                overrides[url] = choice
+            }
+        }
+    }
     var runnable: [URL] {
         sources.filter { source in
             guard let inspection = inspections[source] else { return false }
@@ -892,6 +1534,21 @@ final class Workflow: ObservableObject {
         }
         let selected = overrides[source] ?? options
         if let blocker = info.blocker(for: selected) { return blocker }
+        if info.copiesWhole(selected.format) {
+            var choices = [selected.format, "Tracks copied as they are"]
+            if let left = info.leftOut?[selected.format], !left.isEmpty {
+                choices.append("Leaves out " + left.joined(separator: ", "))
+            }
+            return (choices + ["Other options do not apply", "Original kept"]).joined(separator: " · ")
+        }
+        if selected.isAudio {
+            var choices = [selected.format, "Audio copied without re-encoding"]
+            if let left = info.leftOut?[selected.format], !left.isEmpty {
+                choices.append("Leaves out " + left.joined(separator: ", "))
+            }
+            choices.append("Original kept")
+            return choices.joined(separator: " · ")
+        }
         var choices = [selected.format]
         if info.capabilities.contains("embedded-cea") { choices.append("Embedded CEA detected") }
         if selected.includeSubtitles && info.capabilities.contains("subtitle") {
@@ -908,8 +1565,12 @@ final class Workflow: ObservableObject {
             choices.append(contentsOf: selected.hdrLabels(for: info))
         }
         if selected.aac && info.capabilities.contains("audio") { choices.append("AAC if needed") }
-        for codec in selected.losslessCodecs(for: info.capabilities) {
-            choices.append(codec.uppercased() + " if needed")
+        if let line = CompanionRows.rowLine(info.companionOutcomes(for: selected)) {
+            choices.append(line)
+        } else {
+            for codec in selected.losslessCodecs(for: info.capabilities) {
+                choices.append(codec.uppercased() + " if needed")
+            }
         }
         if selected.overwrite && info.container == selected.format {
             choices.append("Replace original via Trash")
@@ -931,9 +1592,12 @@ final class Workflow: ObservableObject {
     }
 
     /// Open a native picker and remember the last directory containing an accepted file.
-    private func selectMedia(multiple: Bool) -> [URL] {
+    private func selectMedia(multiple: Bool, types: [String] = MediaTypes.fileTabs) -> [URL] {
         let picker = NSOpenPanel()
-        picker.title = "Choose MKV, MP4 or MOV files"
+        picker.title = types == MediaTypes.video ? "Choose MKV, MP4, M4V or MOV files"
+            : types == MediaTypes.fileTabs ? "Choose MKV, MP4, M4V, MOV or television recording files"
+            : types == MediaTypes.joinTypes ? "Choose MKV, MP4, M4V, MOV, television recording or DVD and camcorder (VOB, MPG, MOD, TOD) files"
+            : "Choose video or audio files"
         picker.canChooseDirectories = false
         picker.allowsMultipleSelection = multiple
         let defaults = UserDefaults.standard
@@ -943,7 +1607,7 @@ final class Workflow: ObservableObject {
             picker.directoryURL = URL(fileURLWithPath: path, isDirectory: true)
         }
         guard picker.runModal() == .OK else { return [] }
-        let files = picker.urls.filter(isSupportedMedia)
+        let files = picker.urls.filter { isSupportedMedia($0, types) }
         if let last = files.last {
             defaults.set(last.deletingLastPathComponent().path, forKey: key)
         }
@@ -953,7 +1617,7 @@ final class Workflow: ObservableObject {
     /// Stage picker selections for inspection before allowing them into the queue.
     func addFiles() {
         guard !loadingDrop else { return }
-        enqueue(selectMedia(multiple: true))
+        enqueue(selectMedia(multiple: true, types: MediaTypes.all))
     }
 
     /// Load Finder item providers in order and route the results to the active workflow.
@@ -994,17 +1658,19 @@ final class Workflow: ObservableObject {
         // Apply the loaded URLs in their received order even if the providers finish out of order.
         group.notify(queue: .main) {
             self.loadingDrop = false
+            defer { self.showPendingFileSoon() }
             let dropped = files.keys.sorted().compactMap { files[$0] }
             if target == .properties {
                 guard let source = dropped.first else {
                     self.propertiesStatus = "Could not read the dropped file."
                     return
                 }
+                self.pendingProperties = nil
                 self.inspectProperties(source)
             } else if target == .metadata {
                 guard !self.running, !self.inspecting, !self.joining, !self.metadataDraft.editing else { return }
                 guard let source = dropped.first, self.isSupportedMedia(source) else {
-                    self.metadataStatus = "Drop a single MKV, MP4 or MOV file."
+                    self.metadataStatus = "Drop a single MKV, MP4, M4V, MOV or television recording (TS, M2TS, MTS) file."
                     return
                 }
                 self.setMetadataSource(source)
@@ -1018,26 +1684,99 @@ final class Workflow: ObservableObject {
         return true
     }
 
-    /// Allow the remux and Metadata workflows to accept regular MKV, MP4 or MOV inputs.
-    private func isSupportedMedia(_ url: URL) -> Bool {
-        url.isFileURL && ["mkv", "mp4", "mov"].contains(url.pathExtension.lowercased()) &&
+    /// Add files opened from Finder or dropped on the Dock icon to the tab in view.
+    fileprivate func openFiles(_ urls: [URL]) {
+        let files = urls.filter { isSupportedMedia($0, MediaTypes.all) }
+        guard !files.isEmpty else { return }
+        let allVideo = files.allSatisfy { isSupportedMedia($0) }
+        if tab == .joining && !joining && files.allSatisfy({ isSupportedMedia($0, MediaTypes.joinTypes) }) {
+            appendJoinClips(files)
+        } else if tab == .properties && files.count == 1 {
+            showProperties(of: files[0])
+        } else if tab == .metadata && files.count == 1 && allVideo && !metadataDraft.editing {
+            showMetadata(of: files[0])
+        } else {
+            tab = .remuxing
+            openedWhileBusy.append(contentsOf: files)
+            addOpenedFiles()
+        }
+    }
+
+    private func addOpenedFiles() {
+        guard !inspecting, !openedWhileBusy.isEmpty else { return }
+        let files = openedWhileBusy
+        openedWhileBusy = []
+        enqueue(files, fromDrop: true)
+    }
+
+    /// Command-O chooses files for whichever tab is in view.
+    fileprivate func openForCurrentTab() {
+        switch tab {
+        case .remuxing, .queue: if !inspecting { addFiles() }
+        case .joining: addJoinClips()
+        case .properties: choosePropertiesSource()
+        case .metadata: if !metadataDraft.editing { chooseMetadataSource() }
+        }
+    }
+
+    /// Reorder join clips by dragging.
+    func moveJoinClips(from offsets: IndexSet, to destination: Int) {
+        guard !joining else { return }
+        joinList.move(fromOffsets: offsets, toOffset: destination)
+    }
+
+    /// Files that Properties can switch between.
+    fileprivate var knownFiles: [URL] {
+        var seen = Set<URL>()
+        return (propertiesHistory + sources + joinSources).filter { seen.insert($0.standardizedFileURL).inserted }
+    }
+
+    /// The MediaInfo report followed by whatever the whole-file analysis has finished.
+    var propertiesText: String {
+        ([propertiesReport] + analysisSections).filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    /// Save the report on screen as a text file.
+    func saveReport() {
+        guard let source = propertiesSource, !propertiesText.isEmpty else { return }
+        var text = propertiesText
+        if analysing { text += "\n\nThe whole-file analysis was still running when this report was saved." }
+        let panel = NSSavePanel()
+        panel.title = "Save Report"
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + " properties.txt"
+        panel.directoryURL = source.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        do {
+            try (text + "\n").write(to: destination, atomically: true, encoding: .utf8)
+        } catch {
+            propertiesStatus = "Could not save the report. \(error.localizedDescription)"
+        }
+    }
+
+    /// Accept a regular file of one of these types. Remuxing takes video and audio; other tabs take video.
+    private func isSupportedMedia(_ url: URL, _ types: [String] = MediaTypes.fileTabs) -> Bool {
+        url.isFileURL && types.contains(url.pathExtension.lowercased()) &&
             (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true
     }
 
     /// Deduplicate source selections and apply saved defaults only when starting an empty batch.
     private func enqueue(_ files: [URL], fromDrop: Bool = false) {
         guard !inspecting else { return }
-        let supported = files.filter(isSupportedMedia)
+        let supported = files.filter { isSupportedMedia($0, MediaTypes.all) }
+        if supported.count == 1 { offerToFileTabs(supported[0]) }
         var queued = Set(sources.map { $0.standardizedFileURL })
         let added = supported.filter { queued.insert($0.standardizedFileURL).inserted }
         if fromDrop, let last = added.last {
             UserDefaults.standard.set(last.deletingLastPathComponent().path, forKey: "lastMediaDirectory")
         }
         if fromDrop && supported.isEmpty && !running {
-            status = "Drop MKV, MP4 or MOV files to add them."
+            status = "Drop video or audio files to add them."
         }
         guard !added.isEmpty else { return }
         if sources.isEmpty && pendingJobs.isEmpty && activeJob == nil {
+            // An audio format chosen for an earlier batch does not carry over to new files.
+            if options.isAudio { options.format = QueueOptions().format }
             options.renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
             options.renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
             options.renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
@@ -1073,6 +1812,8 @@ final class Workflow: ObservableObject {
                 status = "Tool setup did not complete. Retry inspection when ready."
                 return
             }
+            // The person's picture settings reach this worker too, so the cover size it predicts follows a lowered setting.
+            let pictureEnvironment = PictureSettings.environment
             let (results, failures) = await Task.detached {
                 var found: [URL: QueueInspection] = [:]
                 var failures: [(URL, String)] = []
@@ -1083,6 +1824,7 @@ final class Workflow: ObservableObject {
                     worker.arguments = ["-B", "-X", "faulthandler", script.path, "--queue-inspect", url.path]
                     var environment = ProcessInfo.processInfo.environment
                     environment["MEEDYA_APP_VERSION"] = appVersion
+                    environment.merge(pictureEnvironment) { _, new in new }
                     worker.environment = environment
                     worker.standardOutput = pipe
                     worker.standardError = pipe
@@ -1113,6 +1855,8 @@ final class Workflow: ObservableObject {
                 return (found, failures)
             }.value
             inspections.merge(results) { _, latest in latest }
+            detectAuro(files.filter { hasLosslessAudio($0) && sources.contains($0) })
+            chooseUsableFormats(for: files)
             for (url, detail) in failures {
                 inspectionFailures.append(url)
                 transcript.append("Could not inspect \(url.lastPathComponent):\n\(detail)\n")
@@ -1126,13 +1870,16 @@ final class Workflow: ObservableObject {
 
     /// Clear staged inputs and overrides while keeping jobs already queued.
     func clear() {
+        let removed = Set(sources)
         sources.removeAll()
+        releaseAuroChecks(removed)
         inspections.removeAll()
         overrides.removeAll()
         alacOverrides.removeAll()
+        editedChapters.removeAll()
         inspectionFailures.removeAll()
         if !running {
-            status = pendingJobs.isEmpty ? "Add MKV, MP4 or MOV files to begin." : "Queue ready."
+            status = pendingJobs.isEmpty ? "Add video or audio files to begin." : "Queue ready."
         }
     }
 
@@ -1142,7 +1889,7 @@ final class Workflow: ObservableObject {
         removeSources([source])
         if !running {
             if sources.isEmpty {
-                status = pendingJobs.isEmpty ? "Add MKV, MP4 or MOV files to begin." : "Queue ready."
+                status = pendingJobs.isEmpty ? "Add video or audio files to begin." : "Queue ready."
             } else if inspectionFailures.isEmpty {
                 status = "Ready to add to queue."
             } else {
@@ -1151,15 +1898,22 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// Only a file with lossless sound can hold Auro-3D.
+    private func hasLosslessAudio(_ source: URL) -> Bool {
+        inspections[source]?.capabilities.contains { $0.hasPrefix("companion-") } ?? false
+    }
+
     /// Discard staging and inspection data belonging to removed inputs.
     private func removeSources(_ removed: Set<URL>) {
         sources.removeAll { removed.contains($0) }
+        withdraw(removed)
         inspectionFailures.removeAll { removed.contains($0) }
         for source in removed {
             inspections.removeValue(forKey: source)
             overrides.removeValue(forKey: source)
             alacOverrides.removeValue(forKey: source)
         }
+        releaseAuroChecks(removed)
     }
 
     /// Remove a waiting job and release the reserved destination path.
@@ -1167,7 +1921,36 @@ final class Workflow: ObservableObject {
         guard !running else { return }
         guard let index = pendingJobs.firstIndex(where: { $0.id == id }) else { return }
         reservedDestinations.remove(pendingJobs.remove(at: index).destinationKey)
-        if pendingJobs.isEmpty && sources.isEmpty { status = "Add MKV, MP4 or MOV files to begin." }
+        if pendingJobs.isEmpty && sources.isEmpty { status = "Add video or audio files to begin." }
+    }
+
+    /// Look at a job that stopped for a detail that was not on the agreed list. The person can run it again with those
+    /// details added to what it may leave out, or close the review. Nothing was saved by the stopped job.
+    func review(_ stopped: UUID) {
+        guard let review = stoppedReviews.first(where: { $0.id == stopped }) else { return }
+        let format = URL(fileURLWithPath: review.job.destinationKey).pathExtension.uppercased()
+        let agreeable = review.items.allSatisfy(\.canBeAgreed)
+        let message = LossNotice.reviewMessage(
+            name: review.job.name, format: format, items: review.items,
+            movesOriginal: review.job.trashesSourceAfterExport || review.job.replacesOriginal,
+            replaces: review.job.replacesOriginal)
+        let runAgain = LossDialog.stoppedJob(message: message, items: review.items, canRunAgain: agreeable,
+                                             onOpenLog: openLogs)
+        guard runAgain, !running,
+              let arguments = LossNotice.jobAdding(review.items, to: review.job.arguments) else { return }
+        var job = review.job
+        job.arguments = arguments
+        job.agreedCount = LossNotice.ids(review.items).count + review.job.agreedCount
+        // The job goes back to the front of the queue, and its output name is reserved again.
+        reservedDestinations.insert(job.destinationKey)
+        pendingJobs.insert(job, at: 0)
+        stoppedReviews.removeAll { $0.id == stopped }
+        status = "\(job.name) is back at the front of the queue without those details."
+    }
+
+    /// Remove a stopped job from the list without running it again.
+    func dismissReview(_ stopped: UUID) {
+        stoppedReviews.removeAll { $0.id == stopped }
     }
 
     /// Reveal the folder containing worker and diagnostic logs.
@@ -1195,8 +1978,12 @@ final class Workflow: ObservableObject {
     /// Open the interactive worker for one selected input.
     func advanced() {
         guard !running, let script = engine else { return }
-        let selected = sources.count == 1 ? sources : selectMedia(multiple: false)
+        let selected = sources.count == 1 ? sources : selectMedia(multiple: false, types: MediaTypes.video)
         guard let source = selected.first else { return }
+        guard isSupportedMedia(source, MediaTypes.video) else {
+            status = "Advanced works with MKV, MP4 and MOV files."
+            return
+        }
         running = true
         progressValue = 0
         transcript = ""
@@ -1217,17 +2004,91 @@ final class Workflow: ObservableObject {
         picker.allowsMultipleSelection = false
         picker.directoryURL = propertiesSource?.deletingLastPathComponent()
         guard picker.runModal() == .OK, let source = picker.url else { return }
+        pendingProperties = nil
         inspectProperties(source)
+    }
+
+    /// A single file added to Remuxing or Joining is also the file Properties and Metadata show next.
+    private func offerToFileTabs(_ source: URL) {
+        pendingProperties = source
+        if isSupportedMedia(source) { pendingMetadata = source }
+    }
+
+    /// Read the waiting file when its tab is open. Waiting until then avoids work nobody looks at.
+    private func showPendingFile() {
+        if tab == .properties, !readingProperties, let source = pendingProperties {
+            pendingProperties = nil
+            inspectProperties(source)
+        } else if tab == .metadata, let source = pendingMetadata {
+            // Unsaved edits are never replaced.
+            if metadataDraft.editing {
+                pendingMetadata = nil
+            } else if source == metadataSource && metadataDocument != nil {
+                pendingMetadata = nil
+            } else if !running, !inspecting, !joining, !loadingDrop {
+                // Keep the Run Log, which may describe the job that just finished.
+                setMetadataSource(source, keepingLog: true)
+            } else {
+                metadataStatus = "\(source.lastPathComponent) will be read when the current task finishes."
+            }
+        }
+    }
+
+    /// Wait until the current change has finished, so a job about to start keeps priority.
+    private func showPendingFileSoon() {
+        Task { showPendingFile() }
+    }
+
+    /// Open a listed file on the Properties tab.
+    fileprivate func showProperties(of source: URL) {
+        pendingProperties = source
+        tab = .properties
+    }
+
+    /// Open a listed file on the Metadata tab.
+    /// Open the chapter editor on a file: to edit its own chapters (Metadata) or the chapters its remux will write.
+    fileprivate func showChapters(of source: URL, forRemux: Bool) {
+        guard let script = engine, !running, !inspecting, !joining else { return }
+        if forRemux {
+            let format = (overrides[source] ?? options).format
+            chapterTarget = ChapterTarget(source: source, purpose: .newOutput(format), script: script,
+                                          existing: editedChapters[source])
+        } else {
+            chapterTarget = ChapterTarget(source: source, purpose: .replaceFile, script: script, existing: nil)
+        }
+    }
+
+    /// What the editor decided. Chapters for a remux are kept with the file; a saved file is read again.
+    fileprivate func finishChapters(_ target: ChapterTarget, _ outcome: ChapterOutcome) {
+        chapterTarget = nil
+        switch outcome {
+        case .closed:
+            break
+        case .saved(let files):
+            if let shown = metadataSource, files.contains(shown) { viewMetadata(afterSave: "Chapters saved. The previous file is in Trash.") }
+        case .use(let document):
+            if case .newOutput = target.purpose { editedChapters[target.source] = document }
+        }
+    }
+
+    fileprivate func showMetadata(of source: URL) {
+        pendingMetadata = source
+        tab = .metadata
     }
 
     /// Measure the whole file in the background, replacing any earlier measurement.
     fileprivate func analyseProperties(_ source: URL, again: Bool = false) {
         let stages = analysisChoices.stages
-        let key = source.path + "\n" + stages
+        // Size and modification date tell a rewritten file from the one already measured.
+        let attributes = try? FileManager.default.attributesOfItem(atPath: source.path)
+        let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        let version = "\(attributes?[.size] ?? "") \(modified)"
+        let key = [source.path, version, stages].joined(separator: "\n")
         // Switching the report detail must not repeat a measurement already made.
         guard again || key != analysisKey else { return }
         stopAnalysis()
         analysisKey = key
+        analysisFinished = false
         analysisSections = []
         guard !stages.isEmpty else { return }
         guard let script = engine?.deletingLastPathComponent().appendingPathComponent("media_analysis.py") else {
@@ -1270,9 +2131,16 @@ final class Workflow: ObservableObject {
             } catch {
                 problem = error.localizedDescription
             }
+            // Waiting off the main actor stops a newer measurement from starting underneath this one.
+            await Task.detached { process.waitUntilExit() }.value
             guard current == analysisRun else { return }
-            process.waitUntilExit()
-            analysisStatus = process.terminationStatus == 0 ? "" : "The analysis failed. \(problem)"
+            analysisFinished = process.terminationStatus == 0
+            switch process.terminationStatus {
+            case 0: analysisStatus = ""
+            // The report names what failed. Choosing the file again measures it again.
+            case 3: analysisStatus = "Some measurements failed. See the report below."
+            default: analysisStatus = "The analysis failed. \(problem)"
+            }
             analysisProcess = nil
         }
     }
@@ -1291,16 +2159,18 @@ final class Workflow: ObservableObject {
     func stopMeasuring() { stopAnalysis() }
 
     /// Run MediaInfo off the main actor and publish the completed report.
-    fileprivate func inspectProperties(_ source: URL) {
+    fileprivate func inspectProperties(_ source: URL, changingDetail: Bool = false) {
         guard !readingProperties else { return }
         guard source.isFileURL, (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
             propertiesStatus = "Choose a regular media file."
             return
         }
         propertiesSource = source
+        propertiesHistory = Array(([source] + propertiesHistory.filter { $0 != source }).prefix(20))
         propertiesReport = ""
         propertiesStatus = ""
-        analyseProperties(source)
+        // Choosing a file again retries a measurement that was stopped or failed.
+        analyseProperties(source, again: !changingDetail && !analysisFinished && !analysing)
         readingProperties = true
         let detail = propertiesDetail
         let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mediainfo")
@@ -1313,6 +2183,8 @@ final class Workflow: ObservableObject {
                 propertiesStatus = error.localizedDescription
             }
             readingProperties = false
+            // A newer file may have been added while this one was being read.
+            showPendingFile()
         }
     }
 
@@ -1324,13 +2196,14 @@ final class Workflow: ObservableObject {
     }
 
     /// Set the selected file and immediately start reading its embedded metadata.
-    private func setMetadataSource(_ source: URL) {
+    private func setMetadataSource(_ source: URL, keepingLog: Bool = false) {
+        pendingMetadata = nil
         metadataSource = source
-        viewMetadata()
+        viewMetadata(keepingLog: keepingLog)
     }
 
     /// Read local file and track tags without loading catalog credentials.
-    func viewMetadata(afterSave message: String = "") {
+    func viewMetadata(afterSave message: String = "", keepingLog: Bool = false) {
         guard !running, !inspecting, !joining, !loadingDrop, let source = metadataSource else { return }
         metadataDocument = nil
         guard let script = engine else {
@@ -1338,13 +2211,12 @@ final class Workflow: ObservableObject {
             return
         }
         running = true
-        if message.isEmpty { transcript = "" }
+        if message.isEmpty && !keepingLog { transcript = "" }
         metadataStatus = "Reading metadata…"
         Task {
             var document: MetadataDocument?
             let success = await run(script, arguments: ["--metadata-inspect", source.path],
-                                    name: source.lastPathComponent, metadata: { document = $0 },
-                                    useCatalogSettings: false) { _ in }
+                                    name: source.lastPathComponent, metadata: { document = $0 }) { _ in }
             metadataStatus = success && document != nil ? message : "Could not read metadata. See the Run Log."
             if !message.isEmpty && (!success || document == nil) { metadataStatus = message + " " + metadataStatus }
             metadataDraft = MetadataDraft()
@@ -1389,8 +2261,7 @@ final class Workflow: ObservableObject {
         metadataStatus = replaceOriginal ? "Verifying edits before replacing the original…" : "Exporting a verified library package…"
         Task {
             let success = await run(script, arguments: ["--metadata-edit", source.path],
-                                    name: source.lastPathComponent, metadataEdits: String(decoding: data, as: UTF8.self),
-                                    useCatalogSettings: false) { _ in }
+                                    name: source.lastPathComponent, metadataEdits: String(decoding: data, as: UTF8.self)) { _ in }
             running = false
             if success && replaceOriginal {
                 viewMetadata(afterSave: "Edits saved at the original path. The previous file is in Trash.")
@@ -1416,6 +2287,84 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// A remux or join can be stopped. Tool setup and metadata work cannot.
+    var canStop: Bool { running && !stopping && (activeJob != nil || joining) }
+
+    /// Ask, then end the running remux or join. The worker removes what it had not finished.
+    func stopJob() {
+        guard canStop else { return }
+        let job = activeJob?.id
+        let alert = NSAlert()
+        alert.messageText = joining ? "Stop joining?" : "Stop this remux?"
+        alert.informativeText = joining
+            ? "The unfinished joined file is removed. Your clips are not changed."
+            : "The unfinished output is removed and your source file is not changed. A queued job goes back to "
+                + "the front of the queue, and the queue stops."
+        alert.addButton(withTitle: "Keep Running")
+        alert.addButton(withTitle: "Stop")
+        // The job may have ended while the question was open.
+        guard alert.runModal() == .alertSecondButtonReturn, canStop else { return }
+        guard activeJob?.id == job else {
+            // That job ended while the question was open. Ask about the one running now.
+            Task { stopJob() }
+            return
+        }
+        stopRunningJob()
+    }
+
+    private func stopRunningJob() {
+        stopRequested = true
+        stopping = true
+        status = "Stopping…"
+        if let worker = stoppableWorker, worker.isRunning { worker.terminate() }
+    }
+
+    /// Put a stopped single remux back in the list, with the options it had.
+    private func restore(_ job: QueuedRemux) {
+        guard !sources.contains(job.source), let inspection = job.inspection else { return }
+        sources.append(job.source)
+        inspections[job.source] = inspection
+        overrides[job.source] = job.override
+        alacOverrides[job.source] = job.alacOverride
+        if hasLosslessAudio(job.source) { detectAuro([job.source]) }
+    }
+
+    private func clearStop() {
+        stopRequested = false
+        stopping = false
+    }
+
+    /// Stop the Mac sleeping while work is running.
+    private func keepAwake(_ busy: Bool) {
+        if busy, awake == nil {
+            awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
+                                                          reason: "Processing media files")
+        } else if !busy, let activity = awake {
+            ProcessInfo.processInfo.endActivity(activity)
+            awake = nil
+        }
+    }
+
+    /// Ask for permission while the user is still at the app, before it is needed.
+    private func prepareNotifications() {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    /// Tell the user a job ended, when they are using another app.
+    private func announce(_ title: String, _ detail: String) {
+        guard !NSApplication.shared.isActive else { return }
+        NSApplication.shared.requestUserAttention(.informationalRequest)
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = detail
+        content.sound = .default
+        // Without permission this does nothing, and the Dock icon still bounces.
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
     /// Choose a new output folder without creating a queued job.
     func chooseOutputFolder() {
         let picker = NSOpenPanel()
@@ -1428,16 +2377,185 @@ final class Workflow: ObservableObject {
         outputFolder = folder
     }
 
+    /// A format of the same kind that keeps every recording detail, if this file can have one.
+    private func lossless(for source: URL) -> String? {
+        // No other format keeps what an MKV remux of an MKV cannot: they hold far fewer Matroska details.
+        guard source.pathExtension.lowercased() != "mkv", let info = inspections[source] else { return nil }
+        let selected = overrides[source] ?? options
+        let candidates = selected.isAudio ? ["M4A"] : ["MOV", "MP4"]
+        return candidates.first { info.formats(for: selected).contains($0) && info.lossItems(for: $0).isEmpty }
+    }
+
+    /// The details this file's job would not keep, each marked with the file's name.
+    private func lossItems(for source: URL) -> [LossItem] {
+        guard let info = inspections[source] else { return [] }
+        let selected = overrides[source] ?? options
+        return info.lossItems(for: selected.format).map { item in
+            var named = item
+            named.file = source.lastPathComponent
+            named.path = source.path
+            return named
+        }
+    }
+
+    /// Whether the job for this file replaces the original (the old file goes to the Trash), as `prepareJobs` decides.
+    private func replacesOriginal(_ source: URL) -> Bool {
+        guard let info = inspections[source] else { return false }
+        let selected = overrides[source] ?? options
+        // An audio file or a complete copy never replaces or trashes its original.
+        if selected.isAudio || info.copiesWhole(selected.format) { return false }
+        return selected.overwrite && info.container == selected.format
+    }
+
+    /// Whether the job for this file moves the original to the Trash or replaces it.
+    private func movesOriginal(_ source: URL) -> Bool {
+        guard let info = inspections[source] else { return false }
+        let selected = overrides[source] ?? options
+        if selected.isAudio || info.copiesWhole(selected.format) { return false }
+        return replacesOriginal(source) || selected.trashSourceAfterExport
+    }
+
+    /// Show the list of details a file would not keep, read-only, from the file row's Review… button.
+    func reviewLosses(for source: URL) {
+        let items = lossItems(for: source)
+        guard !items.isEmpty else { return }
+        let format = (overrides[source] ?? options).format
+        LossDialog.review(title: "Details \(format) would not keep",
+                          message: "\"\(source.lastPathComponent)\" saved as \(format) would not keep \(LossNotice.detailsWord(items.count)). "
+                              + "Your original file is not changed.\n\n" + LossNotice.summary(items),
+                          items: items, headings: [:])
+    }
+
+    /// The warning under a file: what its format would not keep. Nil when nothing is lost.
+    func lossWarning(for source: URL) -> String? {
+        LossNotice.fileWarning(format: (overrides[source] ?? options).format, items: lossItems(for: source))
+    }
+
+    /// The worst severity among a file's details, for the warning's symbol.
+    func lossSymbol(for source: URL) -> String {
+        (lossItems(for: source).map(\.severity).min { $0.rank < $1.rank } ?? .playback).symbol
+    }
+
+    /// Ask before any file loses a detail, such as where it was recorded or part of an MKV's structure. Each detail
+    /// is listed with its value, what changes and how serious it is, and only the details shown are agreed to.
+    /// Returns false to queue nothing.
+    private func approveDetailLoss(_ files: [URL]) -> Bool {
+        agreedBySetting = []
+        let affected = files.compactMap { source -> (URL, String, [LossItem])? in
+            let items = lossItems(for: source)
+            return items.isEmpty ? nil : (source, (overrides[source] ?? options).format, items)
+        }
+        guard !affected.isEmpty else { return true }
+        let everything = affected.flatMap { $0.2 }
+        let moves = affected.contains { movesOriginal($0.0) }
+        // The remembered choice covers cosmetic details only, and never a job that moves or replaces the original.
+        if LossNotice.agreedBySetting(everything, choice: LossNotice.cosmeticChoice(), movesOriginal: moves) {
+            agreedBySetting = Set(affected.map(\.0))
+            return true
+        }
+        let count = everything.count
+        var message = affected.count == 1
+            ? "\"\(affected[0].0.lastPathComponent)\" saved as \(affected[0].1) would not keep \(LossNotice.detailsWord(count))."
+            : "\(affected.count) files would not keep \(LossNotice.detailsWord(count)) between them."
+        if moves {
+            message += LossNotice.trashSentence(replaces: affected.count == 1 && replacesOriginal(affected[0].0),
+                                                several: affected.count > 1)
+        } else {
+            message += affected.count == 1 ? " Your original file is not changed." : " Your original files are not changed."
+        }
+        let others = affected.compactMap { lossless(for: $0.0) }
+        let canSwitch = others.count == affected.count
+        let formats = Array(Set(others)).sorted()
+        let names = formats.joined(separator: " or ")
+        // A detail that can never be agreed to leaves no way to go on without it: only a change of format, or Cancel.
+        let mayContinue = everything.allSatisfy(\.canBeAgreed)
+        message += "\n\n" + LossNotice.summary(everything)
+        if !mayContinue { message += "\n" + LossNotice.notAgreeable }
+        // Only a format whose own list of lost details is empty is offered, so this is true whenever it is said.
+        if canSwitch, let line = LossNotice.keepsAllLine(formats) { message += "\n" + line }
+        let paths = affected.map { $0.0.path }
+        let headings = Dictionary(affected.map {
+            ($0.0.path, LossNotice.fileHeading(name: $0.0.lastPathComponent, path: $0.0.path, format: $0.1, among: paths))
+        }, uniquingKeysWith: { first, _ in first })
+        let (answer, remember) = LossDialog.ask(
+            title: "Some details cannot be kept", message: message, items: everything, headings: headings,
+            proceedTitle: mayContinue ? "Continue Without Them" : nil, switchTitle: canSwitch ? "Use \(names) Instead" : nil,
+            rememberOffered: LossNotice.mayRemember(everything, movesOriginal: moves))
+        switch answer {
+        case .cancel:
+            return false
+        case .switchFormat:
+            for (source, _, _) in affected {
+                guard let format = lossless(for: source) else { continue }
+                var choice = overrides[source] ?? options
+                choice.format = format
+                overrides[source] = choice
+            }
+            return true
+        case .proceed:
+            if remember { UserDefaults.standard.set(LossNotice.continueAndList, forKey: LossNotice.choiceKey) }
+            return true
+        }
+    }
+
+    /// Ask, for each recording that changes picture shape going into an MKV, which shape to declare, when the
+    /// setting says to ask and the file has no choice of its own. Nil means the user cancelled.
+    private func askPictureShapes(_ files: [URL]) -> [URL: String]? {
+        var answers: [URL: String] = [:]
+        for source in files {
+            guard let info = inspections[source], let shapes = info.pictureShapes, shapes.count > 1 else { continue }
+            let selected = overrides[source] ?? options
+            guard ["MKV", "WEBM"].contains(selected.format),
+                  selected.pictureShape == nil, PictureShapeChoice.setting() == "ask" else { continue }
+            let alert = NSAlert()
+            alert.messageText = "\(source.lastPathComponent) changes picture shape"
+            alert.informativeText = "MKV can state only one shape for the whole file. Which one should it state? "
+                + "The other part is kept, and a player will show it in the stated shape. MP4 and MOV keep every shape."
+            let menu = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
+            for shape in shapes { menu.addItem(withTitle: "\(shape.name), shown at \(shape.times)") }
+            alert.accessoryView = menu
+            alert.addButton(withTitle: "Use This Shape")
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+            answers[source] = "choose:\(menu.indexOfSelectedItem + 1)"
+        }
+        return answers
+    }
+
+    /// The channels to save, or nil for all of them. A choice that names every channel is the same as no choice.
+    private static func chosenProgrammes(_ options: QueueOptions, _ info: QueueInspection) -> [Int]? {
+        let available = Set((info.programmes ?? []).map(\.number))
+        guard available.count > 1, let chosen = options.programmes else { return nil }
+        let kept = chosen.intersection(available)
+        return kept == available || kept.isEmpty ? nil : kept.sorted()
+    }
+
     /// Resolve file overrides, reserve unique destinations and snapshot the verified worker inputs.
     private func prepareJobs(_ ready: [URL]) -> [QueuedRemux] {
         guard !ready.isEmpty, !inspecting else { return [] }
-        if !useSourceFolder && outputFolder == nil {
+        if !useSourceFolder && !(outputFolder.map { SavedChoices.folderExists($0.path) } ?? false) {
+            outputFolder = nil
             chooseOutputFolder()
             guard outputFolder != nil else { return [] }
         }
+        guard approveDetailLoss(ready) else { return [] }
+        guard let shapeChoices = askPictureShapes(ready) else { return [] }
         let jobs: [QueuedRemux] = ready.compactMap { source in
             guard let info = inspections[source] else { return nil }
-            let selected = overrides[source] ?? options
+            var selected = overrides[source] ?? options
+            if selected.isAudio || info.copiesWhole(selected.format) {
+                // Video options have no meaning for an audio file, and nothing may be replaced in place.
+                selected.includeSubtitles = false
+                selected.aac = false
+                selected.addALAC = false
+                selected.addFLAC = false
+                selected.package = false
+                selected.overwrite = false
+                selected.renameVideo = false
+                selected.renameAudio = false
+                selected.renameSubtitles = false
+                selected.trashSourceAfterExport = false
+            }
             let sourceFolder = source.deletingLastPathComponent()
             // Use one publication path for an original so replacement and post-export Trash are mutually exclusive.
             let replacesOriginal = selected.overwrite && info.container == selected.format
@@ -1458,7 +2576,10 @@ final class Workflow: ObservableObject {
             let captionCapability = selected.format == "MKV" ? "mkv-cea-source" : "cea-source"
             let cea = selected.includeSubtitles && types.contains(captionCapability)
                 ? [(selected.cea608, 608), (selected.cea708, 708)].compactMap { $0.0 ? $0.1 : nil } : []
-            let hdr = selected.format == "MKV" && !cea.isEmpty ? [] : selected.hdrJobs(for: info)
+            let hdr = selected.isAudio || info.copiesWhole(selected.format) || selected.format == "MKV" && !cea.isEmpty ? [] : selected.hdrJobs(for: info)
+            // Exactly the details the person was shown and agreed to (or the setting agreed to for them).
+            let shown = LossNotice.agreeable(lossItems(for: source))
+            let agreed = agreedBySetting.contains(source) ? LossNotice.markedAsAgreedBySetting(shown) : shown
             let stem = source.deletingPathExtension().lastPathComponent
             let ext = selected.format.lowercased()
             var sequence = 1
@@ -1488,9 +2609,27 @@ final class Workflow: ObservableObject {
                                },
                                audio_changes: selected.audioChanges, titles: titles, package: selected.package,
                                overwrite: replacesOriginal, trash_source_after_export: trashesSource,
+                               accept_metadata_loss: LossNotice.ids(agreed),
+                               accept_losses: agreed,
+                               speaker_fallback: selected.effectiveSpeakerFallback,
                                lookup: selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
-                               hdr_streams: hdr)
+                               hdr_streams: hdr, auro_detected: auroDetected(source).sorted(),
+                               auro_unchecked: auroNotChecked(source).sorted(),
+                               auro_unexamined: auroUnchecked.contains(source),
+                               programmes: Self.chosenProgrammes(selected, info),
+                               pictureShape: shapeChoices[source] ?? PictureShapeChoice.forWorker(
+                                   selected.pictureShape ?? PictureShapeChoice.setting(),
+                                   shapes: info.pictureShapes?.count ?? 0),
+                               dataSidecar: RemuxSettings.keepsDataSidecar,
+                               chapters: editedChapters[source])
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
+                return nil
+            }
+            // The job travels as one command-line argument, which macOS limits to about 1 MB for everything. A very long
+            // chapter list could not be passed, so it is refused here, in words, instead of failing as the job starts.
+            if data.count > 900_000 {
+                status = "\(source.lastPathComponent) was not queued: its edited chapter list is too large to pass to the remux (the limit is about 900 KB)."
+                transcript.append(status + " Remove some chapters or use fewer, shorter names, then queue it again.\n")
                 return nil
             }
             let name = replacesOriginal ? source.lastPathComponent : filename
@@ -1498,9 +2637,12 @@ final class Workflow: ObservableObject {
             reservedDestinations.insert(destinationKey)
             return QueuedRemux(source: source, folder: folder,
                                destinationKey: destinationKey, trashesSourceAfterExport: trashesSource,
-                               settingsSummary: [hdrApplicability(for: source), queueSummary(for: source)]
+                               settingsSummary: [hdrApplicability(for: source), queueSummary(for: source),
+                                                 agreed.isEmpty ? nil : LossNotice.agreedLine(LossNotice.ids(agreed).count)]
                                    .compactMap { $0 }.joined(separator: " · "),
-                               arguments: ["--job", json])
+                               arguments: ["--job", json], agreedCount: LossNotice.ids(agreed).count,
+                               replacesOriginal: replacesOriginal, inspection: info, override: overrides[source],
+                               alacOverride: alacOverrides[source])
         }
         removeSources(Set(jobs.map(\.source)))
         return jobs
@@ -1537,7 +2679,7 @@ final class Workflow: ObservableObject {
         let waiting = progress.includesWaitingJobs ? pendingJobs.count : 0
         progressValue = progress.fraction(unfinished: waiting + (activeJob == nil ? 0 : 1))
         NSApplication.shared.dockTile.badgeLabel = progressValue.formatted(.percent.precision(.fractionLength(0)))
-        if let job = activeJob {
+        if let job = activeJob, !stopping {
             status = progress.includesWaitingJobs
                 ? "\(progress.completed + 1) of \(progress.completed + 1 + waiting) · \(job.name)"
                 : "Remuxing \(job.name)"
@@ -1578,37 +2720,243 @@ final class Workflow: ObservableObject {
     /// Select an ordered group of clips through the native file picker.
     func addJoinClips() {
         guard !joining, !loadingDrop else { return }
-        appendJoinClips(selectMedia(multiple: true))
+        appendJoinClips(selectMedia(multiple: true, types: MediaTypes.joinTypes))
     }
 
     /// Append supported clips in received order while ignoring duplicates.
     private func appendJoinClips(_ clips: [URL]) {
-        var existing = Set(joinSources.map(\.standardizedFileURL))
-        let added = clips.filter { isSupportedMedia($0) && existing.insert($0.standardizedFileURL).inserted }
-        joinSources.append(contentsOf: added)
-        if joinSelection == nil { joinSelection = joinSources.first }
+        // A file may be added more than once, to use several of its sections.
+        let added = clips.filter { isSupportedMedia($0, MediaTypes.joinTypes) }.map { JoinClip(url: $0) }
+        joinList.append(contentsOf: added)
+        if joinSelection == nil { joinSelection = joinList.first?.id }
+        readAuroTracks(added.map(\.url))
+        detectAuro(added.map(\.url))
+        // Several clips give no single file to show.
+        if !added.isEmpty && joinList.count == 1 { offerToFileTabs(joinList[0].url) }
+    }
+
+    /// Why the list cannot be joined yet: the same file twice in a row.
+    var joinOrderProblem: String? {
+        for (position, pair) in zip(joinList, joinList.dropFirst()).enumerated()
+        where pair.0.url.standardizedFileURL == pair.1.url.standardizedFileURL {
+            return "Clips \(position + 1) and \(position + 2) are the same file next to each other. "
+                + "Move another clip between them, or remove one."
+        }
+        return nil
+    }
+
+    /// List a clip's file again at the end, with its own start and end still to choose.
+    fileprivate func repeatJoinClip(_ id: UUID) {
+        guard !joining, let clip = joinList.first(where: { $0.id == id }) else { return }
+        let copy = JoinClip(url: clip.url)
+        joinList.append(copy)
+        joinAuro[copy.id] = joinAuro[id]
+        joinSelection = copy.id
     }
 
     /// Keep the selected clip’s destination index inside the join list.
     func canMoveJoinClip(by offset: Int) -> Bool {
-        guard let selected = joinSelection, let index = joinSources.firstIndex(of: selected) else { return false }
-        return joinSources.indices.contains(index + offset)
+        guard let index = joinList.firstIndex(where: { $0.id == joinSelection }) else { return false }
+        return joinList.indices.contains(index + offset)
     }
 
     /// Move the selected clip without changing its identity.
     func moveJoinClip(by offset: Int) {
-        guard canMoveJoinClip(by: offset), let selected = joinSelection,
-              let index = joinSources.firstIndex(of: selected) else { return }
-        joinSources.swapAt(index, index + offset)
+        guard canMoveJoinClip(by: offset),
+              let index = joinList.firstIndex(where: { $0.id == joinSelection }) else { return }
+        joinList.swapAt(index, index + offset)
     }
 
     /// Remove the selected clip and update the list selection.
     func removeJoinClip() {
-        guard let selected = joinSelection, let index = joinSources.firstIndex(of: selected) else { return }
-        joinSources.remove(at: index)
-        joinRanges[selected] = nil
-        joinAuro.remove(selected)
-        joinSelection = joinSources.isEmpty ? nil : joinSources[min(index, joinSources.count - 1)]
+        guard let index = joinList.firstIndex(where: { $0.id == joinSelection }) else { return }
+        let removed = joinList.remove(at: index)
+        if !joinSources.contains(removed.url) { withdraw([removed.url]) }
+        releaseAuroChecks([removed.url])
+        joinRanges[removed.id] = nil
+        joinAuro[removed.id] = nil
+        joinSelection = joinList.isEmpty ? nil : joinList[min(index, joinList.count - 1)].id
+    }
+
+    /// Empty the join list. Files already joined are not touched.
+    func clearJoinClips() {
+        guard !joining else { return }
+        let removed = Set(joinSources)
+        withdraw(removed)
+        joinList = []
+        joinRanges = [:]
+        joinAuro = [:]
+        joinSelection = nil
+        releaseAuroChecks(removed)
+    }
+
+    /// Read which tracks of these files can be treated as Auro-3D.
+    fileprivate func readAuroTracks(_ files: [URL]) {
+        guard !files.isEmpty, let script = engine else { return }
+        for file in files {
+            joinAuroTracks[file] = nil
+            joinAuroUnread.remove(file)
+        }
+        Task {
+            for file in files {
+                if let tracks = await AuroTrack.read(file, script: script) {
+                    joinAuroTracks[file] = tracks
+                } else {
+                    joinAuroUnread.insert(file)
+                }
+            }
+        }
+    }
+
+    /// Choose, or stop choosing, one track of a clip to be treated as Auro-3D.
+    fileprivate func setAuro(_ chosen: Bool, track: AuroTrack, clip: UUID) {
+        guard !joining else { return }
+        var tracks = joinAuro[clip] ?? [:]
+        tracks[track.index] = chosen ? track.label : nil
+        joinAuro[clip] = tracks.isEmpty ? nil : tracks
+    }
+
+    /// Examine the sound of these files for Auro-3D, one at a time, unless already done or waiting.
+    fileprivate func detectAuro(_ files: [URL]) {
+        for file in files where auroDetection[file] == nil && auroExamining != file && !auroPending.contains(file) {
+            auroPending.append(file)
+        }
+        examineNextForAuro()
+    }
+
+    /// Examine these files again, after a check that gave no result.
+    fileprivate func detectAuroAgain(_ file: URL) {
+        guard auroExamining != file, !auroPending.contains(file) else { return }
+        // What is known stays until the new result arrives, so that a job started meanwhile is no less careful.
+        auroPending.append(file)
+        examineNextForAuro()
+    }
+
+    private func examineNextForAuro() {
+        guard auroWorker == nil, let script = engine, !auroPending.isEmpty else { return }
+        let file = auroPending.removeFirst()
+        let (worker, pipe) = AuroState.worker(file, script: script)
+        do {
+            // Started here, so that a worker which can be asked to end is always running.
+            try worker.run()
+        } catch {
+            if auroDetection[file] == nil { auroUnchecked.insert(file) }
+            return examineNextForAuro()
+        }
+        try? pipe.fileHandleForWriting.close()
+        auroWorker = worker
+        auroExamining = file
+        Task {
+            let states = await AuroState.results(worker, pipe)
+            // A worker that was ended because its file was removed reports nothing.
+            guard auroWorker === worker else { return }
+            auroWorker = nil
+            auroExamining = nil
+            if var states {
+                // A track once detected stays detected.
+                for track in auroDetected(file) { states[track] = "detected" }
+                auroDetection[file] = states
+                auroUnchecked.remove(file)
+            } else if auroDetection[file] == nil {
+                auroUnchecked.insert(file)
+            }
+            examineNextForAuro()
+        }
+    }
+
+    /// Stop examining files that are in neither list any more, and forget what was found in them.
+    private func releaseAuroChecks(_ removed: Set<URL>) {
+        let gone = removed.subtracting(joinSources).subtracting(sources)
+        auroPending.removeAll { gone.contains($0) }
+        for file in gone {
+            auroDetection[file] = nil
+            auroUnchecked.remove(file)
+        }
+        if let file = auroExamining, gone.contains(file) {
+            if auroWorker?.isRunning == true { auroWorker?.terminate() }
+            auroWorker = nil
+            auroExamining = nil
+        }
+        examineNextForAuro()
+    }
+
+    /// End an unfinished Auro-3D check as the app closes.
+    fileprivate func stopAuroChecks() {
+        auroPending = []
+        if auroWorker?.isRunning == true { auroWorker?.terminate() }
+    }
+
+    fileprivate func auroDetected(_ file: URL) -> Set<Int> {
+        Set((auroDetection[file] ?? [:]).filter { $0.value == "detected" }.keys)
+    }
+
+    fileprivate func auroNotChecked(_ file: URL) -> Set<Int> {
+        Set((auroDetection[file] ?? [:]).filter { $0.value == "not checked" }.keys)
+    }
+
+    /// What is still unknown about a file's sound, or nil when every track that could carry Auro-3D was examined.
+    /// protects is the setting for tracks that cannot be checked; protected lists tracks protected anyway.
+    fileprivate func auroCheckNote(_ file: URL, protects: Bool, protected: Set<Int> = []) -> String? {
+        if auroExamining == file { return "Examining the sound for Auro-3D…" }
+        if auroPending.contains(file) { return "Auro-3D not checked yet" }
+        let effect = protects ? " (protected)" : " (not protected)"
+        if auroUnchecked.contains(file) { return "Auro-3D not checked" + effect }
+        let tracks = auroNotChecked(file).subtracting(protected).sorted()
+        return tracks.isEmpty ? nil
+            : "Auro-3D not checked: " + tracks.map { "track \($0 + 1)" }.joined(separator: ", ") + effect
+    }
+
+    /// The line under a Remuxing file about Auro-3D, or nil when there is nothing to say.
+    fileprivate func remuxAuroNote(_ source: URL, protects: Bool) -> String? {
+        let detected = auroDetected(source).sorted().map { "track \($0 + 1)" }
+        let parts = [detected.isEmpty ? nil : "Auro-3D detected: " + detected.joined(separator: ", "),
+                     auroCheckNote(source, protects: protects)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// The tracks of a clip protected as Auro-3D without the user's choice or because of it.
+    private func auroProtected(_ clip: JoinClip) -> (detected: Set<Int>, named: Set<Int>, chosen: Set<Int>) {
+        (auroDetected(clip.url), Set((joinAuroTracks[clip.url] ?? []).filter(\.named).map(\.index)),
+         Set((joinAuro[clip.id] ?? [:]).keys))
+    }
+
+    /// The line under a clip that says which of its tracks are treated as Auro-3D.
+    fileprivate func auroNote(_ clip: JoinClip) -> String? {
+        let (detected, named, chosen) = auroProtected(clip)
+        let parts = detected.union(named).union(chosen).sorted().map {
+            "track \($0 + 1) (\(detected.contains($0) ? "detected" : named.contains($0) ? "from its name" : "your choice"))"
+        }
+        return parts.isEmpty ? nil : "Treated as Auro-3D: " + parts.joined(separator: ", ")
+    }
+
+    /// The line under a clip about tracks whose sound has not been examined.
+    fileprivate func auroCheckNote(_ clip: JoinClip, protects: Bool) -> String? {
+        let (_, named, chosen) = auroProtected(clip)
+        return auroCheckNote(clip.url, protects: protects, protected: named.union(chosen))
+    }
+
+    /// Check that every chosen track is still the track that was chosen, since a file can change after it is
+    /// listed. Returns why the join cannot go on, or nil.
+    private func auroChoiceProblem(_ clips: [JoinClip], script: URL) async -> String? {
+        for clip in clips {
+            guard let chosen = joinAuro[clip.id] else { continue }
+            guard let tracks = await AuroTrack.read(clip.url, script: script) else {
+                return "The Auro-3D choice for \(clip.url.lastPathComponent) could not be checked, because its "
+                    + "tracks could not be read."
+            }
+            joinAuroTracks[clip.url] = tracks
+            if chosen.contains(where: { index, label in !tracks.contains { $0.index == index && $0.label == label } }) {
+                joinAuro[clip.id] = nil
+                return "The tracks of \(clip.url.lastPathComponent) have changed. Right-click the clip and choose "
+                    + "its Auro-3D tracks again."
+            }
+        }
+        return nil
+    }
+
+    private func withdraw(_ removed: Set<URL>) {
+        if let source = pendingProperties, removed.contains(source) { pendingProperties = nil }
+        if let source = pendingMetadata, removed.contains(source) { pendingMetadata = nil }
     }
 
     /// Stage the verified joined output as a new Remuxing input.
@@ -1618,35 +2966,74 @@ final class Workflow: ObservableObject {
         enqueue([joinedFile])
     }
 
+    /// The folder the save dialog opens in.
+    var joinSaveFolder: URL? {
+        if let folder = joinFolder, SavedChoices.folderExists(folder.path) { return folder }
+        return joinSources.first?.deletingLastPathComponent()
+    }
+
+    func chooseJoinFolder() {
+        guard !joining else { return }
+        let picker = NSOpenPanel()
+        picker.title = "Choose where to save joined files"
+        picker.canChooseDirectories = true
+        picker.canChooseFiles = false
+        picker.canCreateDirectories = true
+        picker.directoryURL = joinSaveFolder
+        guard picker.runModal() == .OK, let folder = picker.url else { return }
+        joinFolder = folder
+    }
+
     /// Choose a destination and run the verified joining worker.
     func joinClips() {
-        guard !running, !inspecting, !joinSources.isEmpty, let script = jobEngine() else { return }
+        guard !running, !inspecting, !joinList.isEmpty, joinOrderProblem == nil,
+              let script = jobEngine() else { return }
         let panel = NSSavePanel()
         let format = joinFormat
         panel.title = "Save Joined \(format.uppercased())"
         panel.allowedContentTypes = [UTType(filenameExtension: format) ?? .data]
         panel.nameFieldStringValue = "Joined Clips.\(format)"
-        panel.directoryURL = joinSources.first?.deletingLastPathComponent()
+        panel.directoryURL = joinSaveFolder
+        // Open the full dialog, where other folders and drives can be chosen.
+        UserDefaults.standard.set(true, forKey: "NSNavPanelExpandedStateForSaveMode")
+        UserDefaults.standard.set(true, forKey: "NSNavPanelExpandedStateForSaveMode2")
+        panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let output = panel.url else { return }
-        let sources = joinSources
-        let trims = sources.map { clip -> [String: String] in
-            let range = joinRanges[clip] ?? JoinRange()
-            return ["start": range.start, "end": range.end, "unit": joinUnit]
+        // Remember a folder chosen in the dialog too.
+        if output.deletingLastPathComponent().standardizedFileURL != joinSaveFolder?.standardizedFileURL {
+            joinFolder = output.deletingLastPathComponent()
+        }
+        let clips = joinList
+        let sources = clips.map(\.url)
+        let trims = clips.map { clip -> [String: String] in
+            let range = joinRanges[clip.id] ?? JoinRange()
+            var trim = ["start": range.start, "end": range.end, "unit": joinUnit]
+            if !range.method.isEmpty { trim["method"] = range.method }
+            return trim
         }
         var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
-                                      "auro": sources.map { joinAuro.contains($0) }]
+                                      "exactStarts": ["mp4": StartChoice.setting(forExtension: "mp4"),
+                                                      "mkv": StartChoice.setting(forExtension: "mkv")],
+                                      "auro": clips.map { (joinAuro[$0.id] ?? [:]).keys.sorted() },
+                                      "auroDetected": clips.map { auroDetected($0.url).sorted() },
+                                      "auroUnchecked": clips.map { auroNotChecked($0.url).sorted() },
+                                      "auroUnexamined": clips.map { auroUnchecked.contains($0.url) }]
+        clearStop()
+        prepareNotifications()
         running = true
         joining = true
         joinedFile = nil
+        joinInformation = []
         progressValue = 0
         status = "Joining clips…"
         transcript = ""
         Task {
             guard await checkTools(script) else {
-                status = "Tool setup did not complete. See the Run Log."
-                joining = false
-                running = false
-                return
+                return stopJoin("Tool setup did not complete. See the Run Log.")
+            }
+            if let problem = await auroChoiceProblem(clips, script: script) {
+                transcript.append(problem + "\n")
+                return stopJoin(problem)
             }
             status = "Comparing clips…"
             let failed = "The clips could not be compared. See the Run Log."
@@ -1663,6 +3050,7 @@ final class Workflow: ObservableObject {
                 check = next
             }
             if check.askSpeakers == true {
+                rememberAuro(check, in: &options)
                 guard let speakers = chooseSpeakers() else { return stopJoin(cancelled) }
                 options["speakers"] = speakers
                 guard let next = await compareClips(script, options, name: output.lastPathComponent) else {
@@ -1670,29 +3058,53 @@ final class Workflow: ObservableObject {
                 }
                 check = next
             }
+            rememberAuro(check, in: &options)
+            joinInformation = check.information ?? []
+            for line in joinInformation { transcript.append(line + "\n") }
+            for start in check.starts ?? [] where clips.indices.contains(start.clip) && !start.message.isEmpty {
+                joinStartNotes[clips[start.clip].id] = start.message
+                transcript.append("\(clips[start.clip].url.lastPathComponent): \(start.message)\n")
+            }
             if !check.ready && check.options.isEmpty {
                 transcript.append("These clips cannot be joined:\n" + check.differences.joined(separator: "\n") + "\n")
                 return stopJoin("These clips cannot be joined. See the Run Log.")
             }
-            if let notices = check.notices, !notices.isEmpty {
+            if let losses = check.losses?.value {
+                // The list is shown before the join starts, and what is shown is exactly what is agreed (D-113).
+                // Track notices that are not details of the clips (an unpaired track) are said in the same dialog.
+                let others = (check.notices ?? []).filter { $0.hasSuffix(" is left out.") }
+                if !losses.isEmpty || !others.isEmpty {
+                    guard approveJoinLosses(losses, others: others, format: format, keepsAll: check.keepsAll) else {
+                        return stopJoin(cancelled)
+                    }
+                    options["allowPlainChapters"] = true
+                    options["acceptDetailLoss"] = true
+                    options["acceptedLosses"] = LossNotice.ids(LossNotice.agreeable(losses))
+                    options["acceptedLossItems"] = LossNotice.jsonObjects(LossNotice.agreeable(losses))
+                }
+            } else if let notices = check.notices, !notices.isEmpty {
+                // An older worker sends only the notices, and approves by the one flag.
                 guard approveLeftOut(notices) else { return stopJoin(cancelled) }
                 options["allowPlainChapters"] = true
+                options["acceptDetailLoss"] = true
             }
             if !check.ready {
                 guard let reference = chooseAudioConversion(check.options) else { return stopJoin(cancelled) }
                 options["convertAudioTo"] = reference
             }
-            guard let json = jsonString(options) else {
-                joining = false
-                running = false
-                return
+            guard !stopRequested, let json = jsonString(options) else {
+                return stopJoin("The join could not be started.")
             }
             status = "Joining clips…"
-            let success = await run(script, arguments: ["--join", json], name: output.lastPathComponent) { fraction in
+            let success = await run(script, arguments: ["--join", json], name: output.lastPathComponent,
+                                    stoppable: true) { fraction in
                 if fraction.isFinite { self.progressValue = min(1, max(self.progressValue, fraction)) }
             }
-            status = success ? "Joined \(format.uppercased()) is ready." : "Joining failed. See the Run Log."
-            if success { joinedFile = output }
+            status = success ? "Joined \(format.uppercased()) is ready."
+                : lastRunStopped ? "Joining stopped. Nothing was saved." : "Joining failed. See the Run Log."
+            if success { joinedFile = output } else if lastRunStopped { progressValue = 0 }
+            if !lastRunStopped { announce(success ? "Join finished" : "Join failed", output.lastPathComponent) }
+            clearStop()
             joining = false
             running = false
         }
@@ -1700,18 +3112,30 @@ final class Workflow: ObservableObject {
 
     /// Stop a join before anything is written and say why.
     private func stopJoin(_ message: String) {
-        status = message
+        // Nothing has been written at this point, so a requested stop is simply honoured.
+        status = stopRequested ? "Joining stopped. Nothing was saved." : message
+        clearStop()
         joining = false
         running = false
     }
 
-    /// Ask the worker how these clips differ. Nothing is written.
+    /// Ask the worker how these clips differ. It writes no output file. Television recordings are copied first, as
+    /// temporary files in a staging folder beside the output, and the worker removes them afterwards.
     private func compareClips(_ script: URL, _ options: [String: Any], name: String) async -> JoinCheck? {
         guard let json = jsonString(options) else { return nil }
         var check: JoinCheck?
-        let checked = await run(script, arguments: ["--join-check", json], name: name,
+        let checked = await run(script, arguments: ["--join-check", json], name: name, stoppable: true,
                                 joinCheck: { check = $0 }) { _ in }
         return checked ? check : nil
+    }
+
+    /// Add what a comparison found to what later comparisons and the join are given, so that none of them treats a
+    /// track as less protected.
+    private func rememberAuro(_ check: JoinCheck, in options: inout [String: Any]) {
+        for (key, found) in [("auroDetected", check.auroDetected), ("auroUnchecked", check.auroUnchecked)] {
+            guard let found, let shown = options[key] as? [[Int]], shown.count == found.count else { continue }
+            options[key] = zip(shown, found).map { Set($0).union($1).sorted() }
+        }
     }
 
     /// Show which track of each clip makes up each output track, and let the user change it.
@@ -1776,13 +3200,32 @@ final class Workflow: ObservableObject {
         }
     }
 
-    /// Anything the output would not carry needs approval first.
+    /// Show what the joined file would not keep, before the join starts. Joining never moves or replaces a clip, so
+    /// the remembered choice for cosmetic details does not apply here: it always asks.
+    private func approveJoinLosses(_ losses: [LossItem], others: [String], format: String, keepsAll: [String]?) -> Bool {
+        let name = format.uppercased()
+        var message = losses.isEmpty
+            ? "The joined \(name) would leave some tracks out. Your clips are not changed."
+            : "The joined \(name) would not keep \(LossNotice.detailsWord(losses.count)). Your clips are not changed."
+        if !losses.isEmpty { message += "\n\n" + LossNotice.summary(losses) }
+        if !others.isEmpty { message += "\n\n" + others.joined(separator: "\n") }
+        let mayContinue = losses.allSatisfy(\.canBeAgreed)
+        if !mayContinue { message += "\n" + LossNotice.notAgreeable }
+        // Only the formats the worker checked and found to keep every detail are named; otherwise nothing is said.
+        if let line = LossNotice.joinSwitchLine(keepsAll: keepsAll) { message += "\n" + line }
+        return LossDialog.ask(title: "Some details cannot be kept", message: message, items: losses, headings: [:],
+                              proceedTitle: mayContinue ? "Continue Without Them" : nil,
+                              switchTitle: nil, rememberOffered: false).answer == .proceed
+    }
+
+    /// Anything the output would not carry needs approval first (for a worker that does not list the details).
     private func approveLeftOut(_ notices: [String]) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Some source information will be left out"
         alert.informativeText = notices.joined(separator: "\n")
+        alert.informativeText += "\n\nTo change the output format instead, cancel, choose another format and join again."
         alert.addButton(withTitle: "Continue").keyEquivalent = ""
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Cancel and Change Format").keyEquivalent = "\u{1b}"
         return alert.runModal() == .alertFirstButtonReturn
     }
 
@@ -1814,6 +3257,8 @@ final class Workflow: ObservableObject {
     /// Dispatch prepared jobs and reset per-job statistics at each transition.
     private func startRun(_ script: URL, first: QueuedRemux? = nil) {
         let includesWaiting = first == nil
+        clearStop()
+        prepareNotifications()
         running = true
         activeJob = first
         queueResult = ""
@@ -1824,6 +3269,8 @@ final class Workflow: ObservableObject {
         updateQueueProgress()
         Task {
             var failures = 0
+            var reviews = 0
+            var stopped = false
             var next = first
             while next != nil || (includesWaiting && !pendingJobs.isEmpty) {
                 let job = next ?? pendingJobs.removeFirst()
@@ -1834,9 +3281,10 @@ final class Workflow: ObservableObject {
                 jobStatistics = nil
                 updateQueueProgress()
                 let arguments = includesWaiting ? ["--batch"] + job.arguments : job.arguments
-                let success = await run(script, arguments: arguments, name: job.name, statistics: {
+                var unagreedItems: [LossItem] = []
+                let success = await run(script, arguments: arguments, name: job.name, stoppable: true, statistics: {
                     self.jobStatistics = $0
-                }) { fraction in
+                }, unagreed: { unagreedItems = $0 }) { fraction in
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
                     self.queueProgress?.currentFraction = min(1, max(progress.currentFraction, fraction))
                     self.jobFraction = self.queueProgress?.currentFraction ?? 0
@@ -1844,24 +3292,45 @@ final class Workflow: ObservableObject {
                 }
                 if success {
                     if !lastOutputFolders.contains(job.folder) { lastOutputFolders.append(job.folder) }
+                } else if lastRunStopped {
+                    stopped = true
+                    if includesWaiting { pendingJobs.insert(job, at: 0) } else { restore(job) }
+                } else if !unagreedItems.isEmpty {
+                    // Not a failure of the app or the file: the person is asked, and the queue goes on to the next job.
+                    reviews += 1
+                    stoppedReviews.append(StoppedReview(job: job, items: unagreedItems))
                 } else {
                     failures += 1
                 }
                 activeJob = nil
                 jobStartedAt = nil
                 jobStatistics = nil
-                queueProgress?.completed += 1
+                if !stopped { queueProgress?.completed += 1 }
                 queueProgress?.currentFraction = 0
                 updateQueueProgress()
+                if stopRequested { break }
             }
             let count = queueProgress?.completed ?? 0
             NSApplication.shared.dockTile.badgeLabel = nil
             if includesWaiting {
-                queueResult = failures > 0 ? "\(failures) of \(count) jobs failed. See the log." : "Finished \(count) job(s)."
+                queueResult = LossNotice.queueResult(count: count, failures: failures, reviews: reviews)
+                if stopRequested {
+                    queueResult = (stopped ? "Queue stopped." : "The last job was not cut short. Queue stopped.")
+                        + " \(pendingJobs.count) job(s) waiting."
+                        + (failures > 0 ? " \(failures) failed." : "")
+                }
                 status = queueResult
+            } else if stopped {
+                status = "Remux stopped. Nothing was saved."
             } else {
-                status = failures > 0 ? "Remux failed. See the log." : "Remux finished."
+                status = reviews > 0 ? "Remux stopped for details to review. Nothing was saved. The file has left the list: "
+                    + "use Stopped for review to run it again, or add it again to choose another format."
+                    : failures > 0 ? "Remux failed. See the log." : "Remux finished."
             }
+            if stopped { progressValue = 0 }
+            // The user is at the app when they press Stop.
+            if !stopped { announce(includesWaiting ? "Queue finished" : "MeedyaMuxer", status) }
+            clearStop()
             queueProgress = nil
             reservedDestinations = Set(pendingJobs.map(\.destinationKey))
             running = false
@@ -1869,9 +3338,11 @@ final class Workflow: ObservableObject {
     }
 
     /// Start the Python worker, pass credentials through a pipe and parse structured results separately from log output.
-    private func run(_ script: URL, arguments: [String], name: String, statistics: ((JobStatistics) -> Void)? = nil,
+    private func run(_ script: URL, arguments: [String], name: String, stoppable: Bool = false,
+                     statistics: ((JobStatistics) -> Void)? = nil,
                      metadata: ((MetadataDocument) -> Void)? = nil, metadataEdits: String? = nil,
-                     useCatalogSettings: Bool = true, joinCheck: ((JoinCheck) -> Void)? = nil,
+                     joinCheck: ((JoinCheck) -> Void)? = nil,
+                     unagreed: (([LossItem]) -> Void)? = nil,
                      update: (Double) -> Void) async -> Bool {
         let worker = Process()
         let pipe = Pipe()
@@ -1886,16 +3357,23 @@ final class Workflow: ObservableObject {
         environment["MEEDYA_TITLE_DEFAULTS"] = TrackTitleDefaults.selected
         environment["MEEDYA_CEA_DEFAULTS"] = SubtitleDefaults.captionFormats.map(String.init).joined(separator: ",")
         environment["MEEDYA_APP_VERSION"] = appVersion
+        environment["MEEDYA_PROTECT_UNCHECKED_AURO"] = AudioSettings.protectsUnchecked ? "1" : "0"
+        environment["MEEDYA_WEB_OPTIMISED"] = RemuxSettings.makesWebOptimised ? "1" : "0"
+        environment.merge(PictureSettings.environment) { _, new in new }
         worker.environment = environment
         worker.currentDirectoryURL = script.deletingLastPathComponent()
         worker.standardInput = settingsPipe
         worker.standardOutput = pipe
         worker.standardError = pipe
+        var sawUnagreed = false
+        // Only a stopped-job line that carries this token is the worker's (R9); a file's own text cannot know it.
+        let runToken = UUID().uuidString
         var workerOutput = ""
         var stage = "Launching the worker"
         do {
             var workerSettings = ["key": "", "pin": ""]
-            if useCatalogSettings {
+            // Catalog keys are read only for work that can look something up, to avoid needless Keychain prompts.
+            if CatalogNeed.applies(to: arguments) {
                 do {
                     let credentials = try TVDBCredentials.load()
                     workerSettings["key"] = credentials.key
@@ -1913,8 +3391,24 @@ final class Workflow: ObservableObject {
                 workerSettings["imdbDirectory"] = UserDefaults.standard.string(forKey: "imdbDatasetDirectory") ?? ""
             }
             workerSettings["metadataEdits"] = metadataEdits
+            workerSettings["runToken"] = runToken
+            // The Advanced workflow is opened on a bare file path. Give it what the list showed about that file.
+            if arguments.count == 1, !arguments[0].hasPrefix("--") {
+                let file = URL(fileURLWithPath: arguments[0])
+                if let source = sources.first(where: { $0.path == file.path }) {
+                    workerSettings["auroShown"] = jsonString([
+                        "detected": auroDetected(source).sorted(), "unchecked": auroNotChecked(source).sorted(),
+                        "unexamined": auroUnchecked.contains(source)])
+                }
+            }
             let settings = try JSONEncoder().encode(workerSettings)
+            if stoppable {
+                lastRunStopped = stopRequested
+                if stopRequested { return false }
+            }
             try worker.run()
+            if stoppable { stoppableWorker = worker }
+            defer { if stoppableWorker === worker { stoppableWorker = nil } }
             stage = "Sending app settings to the worker"
             try? pipe.fileHandleForWriting.close()
             // The app writes settings only. Closing its read end lets worker exit produce a broken pipe if needed.
@@ -1932,6 +3426,21 @@ final class Workflow: ObservableObject {
                         JobStatistics.self, from: Data(line.dropFirst("MEEDYA_STATISTICS=".count).utf8)
                     ) {
                         statistics(value)
+                    }
+                } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") && !line.hasPrefix("MEEDYA_UNAGREED_LOSSES=\(runToken):") {
+                    // No token: this is text from a file's own tags or names, not the worker's list.
+                    transcript.append("A line that looked like a stopped-job line was ignored.\n")
+                } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") {
+                    // The worker stopped after the copy, with nothing saved, because of details that were not on the
+                    // agreed list. The list is for the review; the worker's own message follows in the log.
+                    if sawUnagreed {
+                        // Only the first list counts. A later line is text a file's tags put into the output.
+                        transcript.append("A later stopped-job line was ignored.\n")
+                    } else if let found = LossNotice.parseUnagreed(line, token: runToken) {
+                        sawUnagreed = true
+                        unagreed?(found)
+                    } else {
+                        transcript.append("A detail was not on the agreed list, but the worker's list could not be read.\n")
                     }
                 } else if line.hasPrefix("MEEDYA_JOIN_CHECK=") {
                     if let joinCheck {
@@ -1957,11 +3466,29 @@ final class Workflow: ObservableObject {
             }
             worker.waitUntilExit()
             guard worker.terminationStatus != 0 else { return true }
+            // Status 130 is the worker's own "stopped". Signal 15 means it ended before it could listen.
+            if stoppable {
+                lastRunStopped = stopRequested && (worker.terminationReason == .exit
+                    ? worker.terminationStatus == 130 : worker.terminationStatus == SIGTERM)
+                if lastRunStopped {
+                    transcript.append("Stopped by you.\n")
+                    return false
+                }
+            }
             transcript.append(WorkerDiagnostics.record("Processing \(name)",
                                                         reason: WorkerDiagnostics.termination(worker),
                                                         output: workerOutput) + "\n")
             return false
         } catch {
+            // Reading may have given up while the worker still writes. Read the rest, so that it cannot wait on a
+            // full pipe for ever and no other job starts while it is still working.
+            if worker.isRunning {
+                await Task.detached {
+                    while let block = try? pipe.fileHandleForReading.read(upToCount: 65_536), !block.isEmpty {}
+                    worker.waitUntilExit()
+                }.value
+            }
+            if stoppable && lastRunStopped { return false }
             transcript.append(WorkerDiagnostics.record("\(stage) for \(name)",
                                                         reason: WorkerDiagnostics.reason(error),
                                                         output: workerOutput) + "\n")
@@ -1973,15 +3500,49 @@ final class Workflow: ObservableObject {
 /// Handles app termination while work is running.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Receive files from Open With and the Dock icon.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        Workflow.shared.openFiles(urls)
+    }
+
+    /// Leave no preview tool running behind the app.
+    func applicationWillTerminate(_ notification: Notification) {
+        Workflow.shared.stopAuroChecks()
+        HelperGroup.quit()
+    }
+
     /// Ask before quitting with a worker operation still running.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let chapters = ChapterEditorModel.unsavedWork
+        var quitAnyway = false
+        if let what = chapters.saving {
+            let alert = NSAlert()
+            alert.messageText = "The chapter editor is still \(what)"
+            alert.informativeText = "Wait for it to finish, or choose Quit Anyway. Quit Anyway asks the helper to stop and waits a few "
+                + "seconds for it. The file is never left half-written: the new chapters are made in a separate copy, and the "
+                + "last step that swaps the copy in is allowed to finish, so the file ends up either exactly as it was or fully saved. "
+                + "Chapter changes that are not saved yet are lost."
+            alert.addButton(withTitle: "Keep Waiting")
+            alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            quitAnyway = true
+        }
+        if chapters.dirty && !quitAnyway {
+            let alert = NSAlert()
+            alert.messageText = "Quit with unsaved chapter changes?"
+            alert.informativeText = "The chapter editor has changes that are not saved. They are lost if you quit now."
+            alert.addButton(withTitle: "Keep Editing")
+            alert.addButton(withTitle: "Quit Without Saving").hasDestructiveAction = true
+            if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
+        }
         guard Workflow.shared.running else {
             Workflow.shared.stopMeasuring()
+            ChapterEditorModel.stopWorkers()   // a read still running, or a save the person chose to quit on
             return .terminateNow
         }
         let alert = NSAlert()
         alert.messageText = "A workflow is still open"
-        alert.informativeText = "Finish the operation or cancel its current prompt before quitting."
+        alert.informativeText = "Wait for it to finish, press Stop for a remux or join, or cancel its current prompt before quitting."
         alert.runModal()
         return .terminateCancel
     }
@@ -2050,92 +3611,15 @@ private struct TrackLanguage: Identifiable {
     }
 }
 
-/// Keeps the search and custom code fields scoped to one picker.
-private final class TrackLanguagePickerState: ObservableObject {
-    @Published var showing = false
-    @Published var query = ""
-    @Published var custom = false
-    @Published var code = ""
-}
-
-/// Lets the user select an existing language name or enter a custom code.
+/// The track's language: the shared picker (language, script and region, checked by the worker against the IANA
+/// registry), the same one the chapter editor uses (D-123).
 private struct TrackLanguagePicker: View {
     @Binding var selection: String
-    @StateObject private var state = TrackLanguagePickerState()
-
-    /// Commit the selected code to the metadata draft and dismiss the picker.
-    private func choose(_ code: String) {
-        selection = code
-        state.showing = false
-    }
 
     var body: some View {
         LabeledContent("Language") {
-            Button {
-                state.query = ""
-                state.custom = false
-                state.showing = true
-            } label: {
-                HStack {
-                    Text(TrackLanguage.displayName(for: selection))
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2)
-                }
-            }
-            .accessibilityValue(selection)
-            .popover(isPresented: $state.showing, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 10) {
-                    if state.custom {
-                        TextField("Custom language code", text: $state.code, prompt: Text("e.g. en-GB"))
-                            .onSubmit { if !state.code.isEmpty { choose(state.code) } }
-                        HStack {
-                            Button("Back") { state.custom = false }
-                            Spacer()
-                            Button("Use Code") { choose(state.code) }
-                                .disabled(state.code.isEmpty)
-                        }
-                    } else {
-                        TextField("Search languages", text: $state.query, prompt: Text("Name or code"))
-                        let query = state.query.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let choices = query.isEmpty ? TrackLanguage.choices : TrackLanguage.choices.filter {
-                            $0.name.localizedStandardContains(query) || $0.code.localizedCaseInsensitiveContains(query)
-                        }
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 0) {
-                                languageRow("Undetermined", code: "und")
-                                ForEach(choices) { item in languageRow(item.name, code: item.code) }
-                            }
-                        }
-                        .frame(height: 245)
-                        Button("Custom Code…") {
-                            state.code = selection
-                            state.custom = true
-                        }
-                    }
-                }
-                .padding(12)
-                .frame(width: 340)
-            }
+            LanguageTagField(language: $selection)
         }
-    }
-
-    /// Show a language name alongside its exact stored code and selection state.
-    private func languageRow(_ name: String, code: String) -> some View {
-        Button {
-            choose(code)
-        } label: {
-            HStack {
-                Text(name).lineLimit(1)
-                Spacer()
-                Text(code).foregroundStyle(.secondary).monospaced()
-                if selection.caseInsensitiveCompare(code) == .orderedSame {
-                    Image(systemName: "checkmark").accessibilityLabel("Selected")
-                }
-            }
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -2366,8 +3850,16 @@ private struct MetadataEditor: View {
                 } else {
                     Button("Choose File…", action: workflow.chooseMetadataSource)
                     Button("Look Up & Tag…", action: workflow.searchAndTag)
+                        .disabled(document.readOnlyReason != nil)
+                    Button("Chapters…") { if let source = workflow.metadataSource { workflow.showChapters(of: source, forRemux: false) } }
+                        .disabled(workflow.metadataSource.map { !ChapterTarget.canEdit($0) } ?? true)
+                        .help("Edit this file's chapters without remuxing. Works for MKV, WebM, MP4, M4A, M4V, MOV, MP3, FLAC and Ogg files.")
                     Spacer()
+                    if let reason = document.readOnlyReason {
+                        Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                    }
                     Button("Edit") { draft.editing = true }.keyboardShortcut(.defaultAction)
+                        .disabled(document.readOnlyReason != nil)
                 }
             }
             .disabled(workflow.running)
@@ -2384,6 +3876,38 @@ private struct QueueFileEditor: View {
     @Binding var options: QueueOptions
     let apply: (QueueOptions?) -> Void
     @Environment(\.dismiss) private var dismiss
+
+    /// Lossless companions: the speaker choice for this file and what each track gets, as the worker planned it.
+    /// Swift only words the plan; it does not work out what can be made.
+    private var losslessCopies: some View {
+        let outcomes = inspection.companionOutcomes(for: options)
+        let lines = (outcomes ?? []).flatMap(CompanionRows.detailLines)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("Lossless copies").font(.headline)
+            Picker("When ALAC cannot hold the speakers", selection: Binding(
+                get: { options.speakerFallback ?? "setting" },
+                set: { options.speakerFallback = $0 == "setting" ? nil : $0 })) {
+                Text("Use setting (\(SpeakerFallback.title(SpeakerFallback.setting())))").tag("setting")
+                ForEach(SpeakerFallback.all, id: \.self) { Text(SpeakerFallback.title($0)).tag($0) }
+            }
+            .help("Applies to a lossless track whose speakers ALAC cannot hold, such as an ordinary 7.1 mix.")
+            if outcomes == nil {
+                Text(options.addALAC || options.addFLAC ? "The plan for this file is not available." : "Turn on Add ALAC Companions or Add FLAC Companions to see what each lossless track gets.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if lines.isEmpty {
+                Text("No lossless copy is needed for this file with these choices.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(line).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let note = CompanionRows.spaceNote(outcomes) {
+                Text(note).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -2407,7 +3931,7 @@ private struct QueueFileEditor: View {
                     DisclosureGroup("Detected Tracks") {
                         Text(inspection.tracks.joined(separator: "\n")).font(.callout)
                     }
-                    if inspection.videoHdr.contains(where: { $0.summary != "SDR" }) {
+                    if !options.isAudio && !inspection.copiesWhole(options.format) && inspection.videoHdr.contains(where: { $0.summary != "SDR" }) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Video HDR (copied video, no re-encode)").font(.headline)
                             ForEach(inspection.videoHdr, id: \.stream) { video in
@@ -2432,8 +3956,53 @@ private struct QueueFileEditor: View {
                             }
                         }
                     }
+                    if options.isAudio, let left = inspection.leftOut?[options.format], !left.isEmpty {
+                        Text("Left out of \(options.format): \(left.joined(separator: ", ")).").font(.callout)
+                    }
+                    if let channels = inspection.programmes, channels.count > 1 {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Channels").font(.headline)
+                            Text("This recording holds \(channels.count) channels. Each one ticked is saved as its own file, with only its own tracks.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            ForEach(channels) { channel in
+                                Toggle(channel.name, isOn: Binding(
+                                    get: { options.programmes?.contains(channel.number) ?? true },
+                                    set: { on in
+                                        var chosen = options.programmes ?? Set(channels.map(\.number))
+                                        if on { chosen.insert(channel.number) } else { chosen.remove(channel.number) }
+                                        options.programmes = chosen
+                                    }))
+                                    // The last channel stays ticked, as a job with none would save nothing.
+                                    .disabled((options.programmes ?? Set(channels.map(\.number))) == [channel.number])
+                            }
+                        }
+                    }
+                    if let shapes = inspection.pictureShapes, shapes.count > 1 {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Picture shape").font(.headline)
+                            Text("This recording changes shape. MP4 and MOV keep every shape. For MKV, choose the shape the file states.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Picker("MKV states", selection: Binding(
+                                get: { options.pictureShape ?? "setting" },
+                                set: { options.pictureShape = $0 == "setting" ? nil : $0 })) {
+                                Text("Follow the setting (\(PictureShapeChoice.title(PictureShapeChoice.setting())))").tag("setting")
+                                Text("Longest-running part").tag("longest")
+                                Text("First part").tag("first")
+                                ForEach(shapes) { shape in
+                                    Text("\(shape.name), shown at \(shape.times)").tag("choose:\(shape.number)")
+                                }
+                            }
+                        }
+                    }
                     QueueOptionControls(options: $options, mediaTypes: inspection.capabilities,
-                                        sameFormat: inspection.container == options.format, showsHDR: false)
+                                        sameFormat: inspection.container == options.format,
+                                        formats: inspection.formats(for: options),
+                                        copiesWhole: inspection.copiesWhole(options.format),
+                                        copyNote: inspection.copyNote ?? "", showsHDR: false)
+                    if !options.isAudio, !inspection.copiesWhole(options.format),
+                       inspection.capabilities.contains("companion-alac") || inspection.capabilities.contains("companion-flac") {
+                        losslessCopies
+                    }
                 }
             }
             HStack {
@@ -2455,6 +4024,127 @@ private struct QueueEditorSelection: Identifiable {
 }
 
 /// Shows selectable worker output and follows new entries when enabled.
+/// A selectable report with the standard macOS find bar.
+private struct ReportView: NSViewRepresentable {
+    let text: String
+
+    /// The report currently on screen, for the Find command.
+    static weak var current: NSTextView?
+
+    static func find() {
+        guard let view = current else { return }
+        view.window?.makeFirstResponder(view)
+        let command = NSMenuItem()
+        command.tag = NSTextFinder.Action.showFindInterface.rawValue
+        view.performTextFinderAction(command)
+    }
+
+    /// Leaves dropped files to the window, which opens them.
+    private final class Report: NSTextView {
+        override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [] }
+        override func updateDragTypeRegistration() { unregisterDraggedTypes() }
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let endless = CGFloat.greatestFiniteMagnitude
+        let view = Report(frame: .zero)
+        view.isEditable = false
+        view.isRichText = false
+        view.drawsBackground = false
+        view.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        view.textColor = .labelColor
+        view.textContainerInset = NSSize(width: 6, height: 8)
+        // Long lines scroll sideways, as report columns must not wrap.
+        view.isHorizontallyResizable = true
+        view.isVerticallyResizable = true
+        view.maxSize = NSSize(width: endless, height: endless)
+        view.textContainer?.widthTracksTextView = false
+        view.textContainer?.containerSize = NSSize(width: endless, height: endless)
+        view.usesFindBar = true
+        view.isIncrementalSearchingEnabled = true
+        view.setAccessibilityLabel("Media report")
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.documentView = view
+        Self.current = view
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? NSTextView else { return }
+        Self.current = view
+        guard view.string != text else { return }
+        // Added measurements keep the reader's place. A different report starts at the top.
+        if !view.string.isEmpty, text.hasPrefix(view.string), let storage = view.textStorage {
+            let added = String(text.dropFirst(view.string.count))
+            storage.append(NSAttributedString(string: added, attributes: [
+                .font: view.font ?? .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
+                .foregroundColor: NSColor.labelColor]))
+        } else {
+            view.string = text
+            view.scroll(.zero)
+        }
+    }
+}
+
+/// Menu bar commands for opening files, moving between tabs and running jobs.
+private struct AppCommands: Commands {
+    @ObservedObject var workflow: Workflow
+
+    // The per-file options sheet is editing a listed file, so job commands wait for it to close.
+    private var editing: Bool { workflow.editor != nil || workflow.trimming != nil || workflow.chapterTarget != nil }
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("Open Files…") { workflow.openForCurrentTab() }.keyboardShortcut("o").disabled(editing)
+            Button("Save Report…") { workflow.saveReport() }.keyboardShortcut("s")
+                .disabled(workflow.tab != .properties || workflow.propertiesText.isEmpty)
+        }
+        CommandGroup(after: .pasteboard) {
+            Button("Find in Report") { ReportView.find() }.keyboardShortcut("f")
+                .disabled(workflow.tab != .properties || workflow.propertiesText.isEmpty)
+        }
+        CommandGroup(replacing: .help) { GuideCommand() }
+        CommandMenu("Go") {
+            tabButton("Remuxing", .remuxing, "1")
+            tabButton("Joining", .joining, "2")
+            tabButton("Queue", .queue, "3")
+            tabButton("Properties", .properties, "4")
+            tabButton("Metadata", .metadata, "5")
+        }
+        CommandMenu("Jobs") {
+            Button("Remux Now") { workflow.remuxNow() }
+                .disabled(editing || !workflow.canRemuxNow)
+            Button("Queue Ready Files") { workflow.addToQueue() }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                .disabled(editing || workflow.runnable.isEmpty || workflow.inspecting)
+            Button("Run Queue") { workflow.runQueue() }
+                .keyboardShortcut("r")
+                .disabled(editing || workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
+            Button("Join Clips…") { workflow.tab = .joining; workflow.joinClips() }
+                .keyboardShortcut("j")
+                .disabled(editing || workflow.running || workflow.inspecting || workflow.joinSources.isEmpty || workflow.joinOrderProblem != nil)
+            Divider()
+            Button("Stop Job…") { workflow.stopJob() }
+                .keyboardShortcut(".")
+                .disabled(editing || !workflow.canStop)
+            Divider()
+            Button("Clear Input Files") { workflow.clear() }
+                .disabled(editing || workflow.sources.isEmpty || workflow.inspecting)
+            Button("Set Up Tools…") { workflow.setupTools() }
+                .disabled(editing || workflow.running || workflow.inspecting)
+            Button("Open Logs") { workflow.openLogs() }
+        }
+    }
+
+    private func tabButton(_ title: String, _ tab: WorkflowTab, _ key: KeyEquivalent) -> some View {
+        Button(title) { workflow.tab = tab }.keyboardShortcut(key)
+    }
+}
+
 private struct RemuxLogPane: View {
     let transcript: String
     @Binding var follow: Bool
@@ -2505,6 +4195,8 @@ private struct DestinationHeightKey: PreferenceKey {
 struct MacRemuxHelperApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var workflow = Workflow.shared
+    // Read here so that the Auro-3D lines follow the setting as soon as it changes.
+    @AppStorage(AudioSettings.protectUncheckedKey) private var protectUnchecked = true
 
     init() {
         AppIdentity.migratePreferences()
@@ -2512,6 +4204,12 @@ struct MacRemuxHelperApp: App {
 
     private var queueStatus: some View {
         Text(workflow.inspecting && !workflow.running ? "Inspecting files…" : workflow.status)
+    }
+
+    private var stopButton: some View {
+        Button(workflow.stopping ? "Stopping…" : "Stop", role: .destructive, action: workflow.stopJob)
+            .disabled(!workflow.canStop)
+            .help("Stop the running job and remove its unfinished output")
     }
 
     private var queueActions: some View {
@@ -2523,6 +4221,7 @@ struct MacRemuxHelperApp: App {
             Button(workflow.lastOutputFolders.count > 1 ? "Open Output Folders" : "Open Output Folder",
                    action: workflow.openOutput)
                 .disabled(workflow.lastOutputFolders.isEmpty || workflow.running)
+            if workflow.activeJob != nil { stopButton }
             primaryWorkflowButton(Button("Remux Now", action: workflow.remuxNow))
                 .keyboardShortcut(workflow.canRemuxNow ? .defaultAction : nil)
                 .disabled(!workflow.canRemuxNow)
@@ -2537,7 +4236,7 @@ struct MacRemuxHelperApp: App {
 
     private var queueToolbar: some View {
         HStack {
-            Button("Add Files…", action: workflow.addFiles).keyboardShortcut("o")
+            Button("Add Files…", action: workflow.addFiles)
                 .disabled(workflow.inspecting)
             Button("Clear Input Files", action: workflow.clear).disabled(workflow.sources.isEmpty || workflow.inspecting)
             Spacer()
@@ -2555,10 +4254,26 @@ struct MacRemuxHelperApp: App {
         return CGFloat(min(182, rows + pickers * 28))
     }
 
+    /// Right-click actions for a listed file.
+    @ViewBuilder
+    private func fileMenu(_ source: URL) -> some View {
+        Button("Show Properties") { workflow.showProperties(of: source) }
+        Button(workflow.editedChapters[source] == nil ? "Chapters…" : "Chapters… (edited)") {
+            workflow.showChapters(of: source, forRemux: true)
+        }
+        .disabled(workflow.running || workflow.inspecting || workflow.inspections[source] == nil)
+        if workflow.editedChapters[source] != nil {
+            Button("Use the File's Own Chapters Again") { workflow.editedChapters[source] = nil }
+        }
+        Button("View Metadata") { workflow.showMetadata(of: source) }
+            .disabled(workflow.metadataDraft.editing || !MediaTypes.fileTabs.contains(source.pathExtension.lowercased()))
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) }
+    }
+
     private var queueContents: some View {
         VStack(alignment: .leading, spacing: 10) {
             if workflow.sources.isEmpty || workflow.dropTargeted {
-                Label("Drop MKV, MP4 or MOV files here", systemImage: "arrow.down.to.line")
+                Label("Drop video or audio files here", systemImage: "arrow.down.to.line")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
@@ -2601,6 +4316,21 @@ struct MacRemuxHelperApp: App {
                                             .lineLimit(1)
                                             .truncationMode(.tail)
                                             .help(workflow.queueSummary(for: source))
+                                        if let note = workflow.remuxAuroNote(source, protects: protectUnchecked) {
+                                            Text(note)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .help(note + ". A protected track is copied untouched, and no "
+                                                      + "lossy copy is made from it. See Settings, under Audio, "
+                                                      + "for tracks that cannot be checked.")
+                                        }
+                                        if let edited = workflow.editedChapters[source] {
+                                            Text("Edited chapters (\(edited.chapterCount)) will be written")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
                                         if let note = workflow.hdrApplicability(for: source) {
                                             Text(note)
                                                 .font(.caption)
@@ -2608,8 +4338,23 @@ struct MacRemuxHelperApp: App {
                                                 .lineLimit(1)
                                                 .help(note)
                                         }
+                                        if let warning = workflow.lossWarning(for: source) {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: workflow.lossSymbol(for: source))
+                                                    .accessibilityHidden(true)
+                                                Text(warning).lineLimit(1).help(warning)
+                                                Button("Review…") { workflow.reviewLosses(for: source) }
+                                                    .buttonStyle(.link)
+                                                    .accessibilityLabel("Review the details \(source.lastPathComponent) would not keep")
+                                            }
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        }
                                     }
                                     Spacer()
+                                    Button("Chapters…") { workflow.showChapters(of: source, forRemux: true) }
+                                        .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting)
+                                        .accessibilityLabel("Edit the chapters of the new file made from \(source.lastPathComponent)")
                                     Button("Edit Options…") {
                                         workflow.draft = workflow.overrides[source] ?? workflow.options
                                         workflow.editor = QueueEditorSelection(source: source)
@@ -2650,6 +4395,8 @@ struct MacRemuxHelperApp: App {
                             }
                             .padding(6)
                             .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                            .contextMenu { fileMenu(source) }
                         }
                     }
                 }
@@ -2668,7 +4415,7 @@ struct MacRemuxHelperApp: App {
                                 .foregroundStyle(.secondary)
                         }
                         QueueOptionControls(options: $workflow.options, mediaTypes: workflow.mediaTypes,
-                                            sameFormat: workflow.hasSameFormat,
+                                            sameFormat: workflow.hasSameFormat, formats: workflow.batchFormats,
                                             hdrVideos: workflow.sources.filter { workflow.overrides[$0] == nil }
                                                 .flatMap { workflow.inspections[$0]?.videoHdr ?? [] })
                     }
@@ -2719,6 +4466,34 @@ struct MacRemuxHelperApp: App {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
+    }
+
+    /// Jobs that stopped after their copy for a detail that was not on the agreed list. The row offers Review….
+    private var stoppedJobs: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Stopped for review · \(workflow.stoppedReviews.count)").font(.headline)
+            Text("Nothing was saved and the originals are not changed. Review the details, then run the job again without them if you wish.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ForEach(workflow.stoppedReviews) { stopped in
+                HStack {
+                    Text(stopped.job.name).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("Review…") { workflow.review(stopped.id) }
+                        .disabled(workflow.running)
+                        .accessibilityLabel("Review the details that stopped \(stopped.job.name)")
+                    Button {
+                        workflow.dismissReview(stopped.id)
+                    } label: {
+                        Image(systemName: "xmark.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Remove \(stopped.job.name) from the stopped list")
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
     }
 
     /// Show waiting jobs with each job’s saved settings and removal action.
@@ -2772,14 +4547,40 @@ struct MacRemuxHelperApp: App {
         #endif
     }
 
-    private func joinTime(_ clip: URL, _ field: WritableKeyPath<JoinRange, String>) -> Binding<String> {
+    private func joinTime(_ clip: UUID, _ field: WritableKeyPath<JoinRange, String>) -> Binding<String> {
         Binding(get: { (workflow.joinRanges[clip] ?? JoinRange())[keyPath: field] },
                 set: { workflow.joinRanges[clip, default: JoinRange()][keyPath: field] = $0 })
     }
 
-    private func joinAuroChoice(_ clip: URL) -> Binding<Bool> {
-        Binding(get: { workflow.joinAuro.contains(clip) },
-                set: { if $0 { workflow.joinAuro.insert(clip) } else { workflow.joinAuro.remove(clip) } })
+    /// The right-click list of a clip's lossless audio tracks, to choose which are treated as Auro-3D.
+    private func auroMenu(_ entry: JoinClip) -> some View {
+        Menu("Treat as Auro-3D") {
+            if let tracks = workflow.joinAuroTracks[entry.url] {
+                let selectable = tracks.filter(\.selectable)
+                if selectable.isEmpty {
+                    Text("No TrueHD, DTS-HD MA, FLAC, ALAC or 24-bit PCM track")
+                }
+                ForEach(selectable) { track in
+                    let detected = workflow.auroDetected(entry.url).contains(track.index)
+                    let unchecked = workflow.auroUnchecked.contains(entry.url)
+                        || workflow.auroNotChecked(entry.url).contains(track.index)
+                    let suffix = detected ? " (detected)" : track.named ? " (recognised from its name)"
+                        : !unchecked ? "" : protectUnchecked ? " (not checked, protected)" : " (not checked)"
+                    Toggle(track.label + suffix, isOn: Binding(
+                        get: { detected || track.named || workflow.joinAuro[entry.id]?[track.index] != nil },
+                        set: { workflow.setAuro($0, track: track, clip: entry.id) }))
+                    .disabled(detected || track.named)
+                }
+                if workflow.auroUnchecked.contains(entry.url) || !workflow.auroNotChecked(entry.url).isEmpty {
+                    Button("Check for Auro-3D Again") { workflow.detectAuroAgain(entry.url) }
+                }
+            } else if workflow.joinAuroUnread.contains(entry.url) {
+                Text("The tracks could not be read")
+                Button("Read Tracks Again") { workflow.readAuroTracks([entry.url]) }
+            } else {
+                Text("Reading tracks…")
+            }
+        }
     }
 
     /// Changing between time and frame entry clears typed values, which would otherwise change meaning.
@@ -2801,13 +4602,15 @@ struct MacRemuxHelperApp: App {
                     .help("Move selected clip down")
                     .accessibilityLabel("Move selected clip down")
                 Button("Remove", action: workflow.removeJoinClip).disabled(workflow.joinSelection == nil)
+                Button("Clear Clips", action: workflow.clearJoinClips).disabled(workflow.joinSources.isEmpty)
                 Spacer()
                 Button("Set Up Tools…", action: workflow.setupTools)
                     .disabled(workflow.running || workflow.inspecting)
             }
             .disabled(workflow.joining)
             List(selection: $workflow.joinSelection) {
-                ForEach(Array(workflow.joinSources.enumerated()), id: \.element) { index, clip in
+                ForEach(Array(workflow.joinList.enumerated()), id: \.element.id) { index, entry in
+                    let clip = entry.url
                     HStack {
                         Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
                         VStack(alignment: .leading) {
@@ -2815,30 +4618,78 @@ struct MacRemuxHelperApp: App {
                             Text(clip.deletingLastPathComponent().path)
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 .truncationMode(.middle)
+                            if let note = workflow.auroNote(entry) {
+                                Label(note, systemImage: "lock.shield")
+                                    .font(.caption)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .help("These tracks are copied untouched, or converted only to same-rate "
+                                          + "24-bit PCM from a lossless source")
+                            }
+                            if let note = workflow.auroCheckNote(entry, protects: protectUnchecked) {
+                                Text(note).font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .help(protectUnchecked
+                                          ? "A track that cannot be checked is copied untouched or turned into "
+                                            + "24-bit PCM only. To change this, see Settings, under Audio"
+                                          : "A track that cannot be checked is protected only if its name says "
+                                            + "Auro-3D or you choose it by right-clicking the clip")
+                            }
+                            if let note = workflow.joinStartNotes[entry.id] {
+                                Text(note).font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         Spacer()
-                        Toggle("Auro-3D", isOn: joinAuroChoice(clip))
-                            .toggleStyle(.checkbox)
-                            .help("Tick if this clip's audio is Auro-3D, so it is never converted in a way that destroys it")
-                        TextField("Start", text: joinTime(clip, \.start),
+                        Button {
+                            workflow.joinSelection = entry.id
+                            workflow.trimming = TrimTarget(id: entry.id)
+                        } label: { Image(systemName: "scissors") }
+                        .help("Play this clip and set its start and end")
+                        .accessibilityLabel("Preview and trim \(clip.lastPathComponent)")
+                        TextField("Start", text: joinTime(entry.id, \.start),
                                   prompt: Text(workflow.joinUnit == "frames" ? "1" : "0:00:00.000"))
                             .labelsHidden()
                             .frame(width: 100)
                             .accessibilityLabel("Start for \(clip.lastPathComponent)")
                         Text("to").foregroundStyle(.secondary)
-                        TextField("End", text: joinTime(clip, \.end),
+                        TextField("End", text: joinTime(entry.id, \.end),
                                   prompt: Text(workflow.joinUnit == "frames" ? "Last frame" : "End of clip"))
                             .labelsHidden()
                             .frame(width: 100)
                             .accessibilityLabel("End for \(clip.lastPathComponent)")
                     }
                     .disabled(workflow.joining)
-                    .tag(clip)
+                    .contextMenu {
+                        Button("Use Again at End of List") { workflow.repeatJoinClip(entry.id) }
+                        auroMenu(entry)
+                        Divider()
+                        fileMenu(clip)
+                    }
+                    .tag(entry.id)
                 }
+                .onMove { workflow.moveJoinClips(from: $0, to: $1) }
+                .moveDisabled(workflow.joining)
+            }
+            .onDeleteCommand { if !workflow.joining { workflow.removeJoinClip() } }
+            .sheet(item: $workflow.trimming) { target in
+                TrimPlayerView(
+                    clips: workflow.joinList, selected: target.id, unit: workflow.joinUnit,
+                    destinationExtension: workflow.joinFormat,
+                    values: { clip in
+                        let range = workflow.joinRanges[clip] ?? JoinRange()
+                        return (range.start, range.end)
+                    },
+                    apply: { clip, start, end in
+                        if let start { workflow.joinRanges[clip, default: JoinRange()].start = start }
+                        if let end { workflow.joinRanges[clip, default: JoinRange()].end = end }
+                    },
+                    method: { workflow.joinRanges[$0]?.method ?? "" },
+                    chooseMethod: { clip, method in workflow.joinRanges[clip, default: JoinRange()].method = method },
+                    done: { workflow.trimming = nil })
             }
             .overlay {
                 if workflow.joinSources.isEmpty {
-                    Text("Drop MKV, MP4 or MOV clips here, or click Add Clips.")
+                    Text("Drop MKV, MP4, M4V or MOV clips, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MOD, TOD), here, or click Add Clips.")
                         .foregroundStyle(.secondary)
                         .allowsHitTesting(false)
                 }
@@ -2858,11 +4709,27 @@ struct MacRemuxHelperApp: App {
                 .frame(maxWidth: 260)
                 .disabled(workflow.joining)
                 Spacer()
+                Button("Preview and Trim…") {
+                    if let clip = workflow.joinSelection { workflow.trimming = TrimTarget(id: clip) }
+                }
+                .keyboardShortcut("t")
+                .disabled(workflow.joinSelection == nil || workflow.joining)
+                .help("Play the selected clip and set its start and end (Command-T)")
+                Button("Use Again") {
+                    if let clip = workflow.joinSelection { workflow.repeatJoinClip(clip) }
+                }
+                .disabled(workflow.joinSelection == nil)
+                .help("Add the selected clip's file again at the end, to use another section of it")
+                .disabled(workflow.joining)
             }
             Text("Blank uses the very start and very end of a clip. "
                  + (workflow.joinUnit == "frames" ? "Frames count from 1, and the end frame is included. "
                                                   : "Enter seconds, mm:ss or hh:mm:ss, to the millisecond. ")
-                 + "Cuts move outwards to the nearest video keyframe so video is never re-encoded.")
+                 + "Video is copied, with one exception: in MKV, an HEVC start between keyframes can be exact by "
+                 + "re-compressing the frames up to the next keyframe without any loss. In MP4 and MOV most starts "
+                 + "between keyframes are exact, with the pictures before them hidden. Otherwise a start moves back to "
+                 + "a keyframe. An end is exact where the video allows. "
+                 + "Drag clips to change their order.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Picker("Output", selection: $workflow.joinFormat) {
@@ -2871,19 +4738,45 @@ struct MacRemuxHelperApp: App {
                     Text("MOV").tag("mov")
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 240)
+                .fixedSize()
                 .disabled(workflow.joining)
                 if workflow.joining || workflow.joinedFile != nil { ProgressView(value: workflow.progressValue) }
                 Spacer()
-                if workflow.joinedFile != nil {
+                if workflow.joining { stopButton }
+                primaryWorkflowButton(Button("Join Clips…", action: workflow.joinClips))
+                    .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty || workflow.joinOrderProblem != nil)
+            }
+            HStack {
+                Text("Save to").font(.caption).foregroundStyle(.secondary)
+                Text(workflow.joinSaveFolder?.path ?? "The first clip's folder")
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(workflow.joinSaveFolder?.path ?? "")
+                FreeSpaceLabel(folder: workflow.joinSaveFolder)
+                Spacer()
+                Button("Choose Folder…", action: workflow.chooseJoinFolder)
+                if workflow.joinFolder != nil {
+                    Button("Beside First Clip") { workflow.joinFolder = nil }
+                }
+            }
+            .disabled(workflow.joining)
+            if let problem = workflow.joinOrderProblem {
+                Text(problem).font(.caption).foregroundStyle(.red)
+            }
+            ForEach(workflow.joinInformation, id: \.self) { line in
+                Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Text(workflow.status).font(.caption)
+                Spacer()
+                if let joined = workflow.joinedFile {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([joined]) }
                     Button("Add Output to Remuxing", action: workflow.useJoinedFile)
                         .disabled(workflow.running || workflow.inspecting)
                         .help("Add the joined file to the existing Remuxing input list")
                 }
-                primaryWorkflowButton(Button("Join Clips…", action: workflow.joinClips))
-                    .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty)
             }
-            Text(workflow.status).font(.caption)
             Divider()
             RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
                 .frame(height: 130)
@@ -2899,7 +4792,7 @@ struct MacRemuxHelperApp: App {
                 Picker("Detail", selection: Binding(get: { workflow.propertiesDetail }, set: { detail in
                     workflow.propertiesDetail = detail
                     if let source = workflow.propertiesSource {
-                        workflow.inspectProperties(source)
+                        workflow.inspectProperties(source, changingDetail: true)
                     }
                 })) {
                     ForEach(MediaInfoDetail.allCases, id: \.self) { detail in
@@ -2909,7 +4802,29 @@ struct MacRemuxHelperApp: App {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 150)
+                Menu("Switch File") {
+                    ForEach(workflow.knownFiles, id: \.self) { file in
+                        Button {
+                            workflow.showProperties(of: file)
+                        } label: {
+                            if file == workflow.propertiesSource {
+                                Label(file.lastPathComponent, systemImage: "checkmark")
+                            } else {
+                                Text(file.lastPathComponent)
+                            }
+                        }
+                        .help(file.path)
+                    }
+                }
+                .fixedSize()
+                .disabled(workflow.knownFiles.isEmpty)
                 Spacer()
+            }
+            .disabled(workflow.readingProperties)
+            HStack {
+                Spacer()
+                Button("Find", action: ReportView.find).disabled(propertiesText.isEmpty)
+                Button("Save Report…", action: workflow.saveReport).disabled(propertiesText.isEmpty)
                 Button("Copy Report") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(propertiesText, forType: .string)
@@ -2953,25 +4868,15 @@ struct MacRemuxHelperApp: App {
                     Text(workflow.analysisStatus).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
-            ScrollView([.horizontal, .vertical]) {
-                Text(propertiesText)
-                    .font(.system(.body, design: .monospaced))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: true, vertical: true)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            ReportView(text: propertiesText)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(workflow.dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
             .accessibilityLabel("Media report")
         }
         .padding(16)
     }
 
-    /// The MediaInfo report followed by whatever the whole-file analysis has finished.
-    private var propertiesText: String {
-        ([workflow.propertiesReport] + workflow.analysisSections).filter { !$0.isEmpty }.joined(separator: "\n\n")
-    }
+    private var propertiesText: String { workflow.propertiesText }
 
     @ViewBuilder
     /// Shows the file picker or its loaded viewer inside the assigned tab.
@@ -2985,7 +4890,7 @@ struct MacRemuxHelperApp: App {
 
     private var metadataFilePane: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Drop one MKV, MP4 or MOV file here to view, edit or look up metadata.")
+            Text("Drop one MKV, MP4, M4V or MOV file, or a television recording (TS, M2TS, MTS), here to view metadata. Only MKV, MP4, M4V and MOV files can be edited.")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
                 .background(workflow.dropTargeted ? Color.accentColor.opacity(0.15) : Color.clear)
@@ -3043,6 +4948,7 @@ struct MacRemuxHelperApp: App {
                     Button("Queue Ready Files", action: workflow.addToQueue)
                         .disabled(workflow.inspecting || workflow.runnable.isEmpty)
                     Spacer()
+                    if workflow.activeJob != nil { stopButton }
                     primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
                         .disabled(workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
                 }
@@ -3068,6 +4974,7 @@ struct MacRemuxHelperApp: App {
                 } else {
                     Text("No jobs waiting.").foregroundStyle(.secondary).padding(.horizontal, 16)
                 }
+                if !workflow.stoppedReviews.isEmpty { stoppedJobs }
                 Spacer(minLength: 0)
             }
             .frame(minHeight: 130, maxHeight: .infinity)
@@ -3122,6 +5029,11 @@ struct MacRemuxHelperApp: App {
                 .labelsHidden()
                 .frame(maxWidth: 560)
                 .padding(.vertical, 8)
+                .padding(.horizontal, 36)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .trailing) {
+                    GuideButton(topic: workflow.tab.rawValue.capitalized).padding(.trailing, 12)
+                }
                 Divider()
                 switch workflow.tab {
                 case .joining:
@@ -3148,6 +5060,10 @@ struct MacRemuxHelperApp: App {
                             }
                             .accessibilityLabel("Queue and shared options")
                             .frame(minHeight: 0, maxHeight: .infinity)
+                            if !workflow.stoppedReviews.isEmpty {
+                                Divider()
+                                stoppedJobs
+                            }
                             if !workflow.pendingJobs.isEmpty {
                                 Divider()
                                 pendingQueue()
@@ -3204,6 +5120,9 @@ struct MacRemuxHelperApp: App {
             }
             .frame(minWidth: 580, minHeight: 500, alignment: .topLeading)
             .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: workflow.dropFiles)
+            .sheet(item: $workflow.chapterTarget) { target in
+                ChapterEditorView(target: target) { workflow.finishChapters(target, $0) }
+            }
             .sheet(item: $workflow.editor) { selection in
                 if let inspection = workflow.inspections[selection.source] {
                     QueueFileEditor(source: selection.source, inspection: inspection,
@@ -3214,10 +5133,19 @@ struct MacRemuxHelperApp: App {
             }
         }
         .defaultSize(width: 760, height: 620)
+        .commands {
+            AppCommands(workflow: workflow)
+            ChapterCommands()
+        }
+        Window("MeedyaMuxer Guide", id: GuideSelection.window) { GuideView() }
+            .defaultSize(width: 820, height: 600)
         Settings {
             TabView {
                 RemuxSettings().tabItem { Label("Remuxing", systemImage: "arrow.triangle.swap") }
+                JoiningSettings().tabItem { Label("Joining", systemImage: "rectangle.stack") }
                 TrackTitleSettings().tabItem { Label("Track Titles", systemImage: "tag") }
+                ChapterSettings().tabItem { Label("Chapters", systemImage: "list.bullet.indent") }
+                PictureLimitSettings().tabItem { Label("Pictures", systemImage: "photo") }
                 SubtitleSettings().tabItem { Label("Subtitles", systemImage: "captions.bubble") }
                 AudioSettings().tabItem { Label("Audio", systemImage: "waveform") }
                 CatalogSettings().tabItem { Label("Catalogs", systemImage: "tv") }

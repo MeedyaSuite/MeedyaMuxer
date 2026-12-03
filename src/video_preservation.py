@@ -3,7 +3,10 @@
 # Reference: https://developer.apple.com/documentation/quicktime-file-format/track_atom
 
 """Container and codec checks for copied stereoscopic video."""
+import hashlib
+import io
 from pathlib import Path
+import struct
 
 from library_metadata import atoms, box, encode_boxes, mp4_movie_index, mp4_track_header
 
@@ -80,6 +83,62 @@ def ebml_children(file, end):
         file.seek(finish)
 
 
+def mkv_segment_title(path):
+    """The title in the Matroska segment information, or None when there is none.
+
+    FFprobe reports a TITLE tag in its place when a file has both.
+    """
+    path = Path(path)
+    with path.open('rb') as file:
+        for kind, start, end in ebml_children(file, path.stat().st_size):
+            if kind != 0x18538067:
+                continue
+            file.seek(start)
+            for kind, start, end in ebml_children(file, end):
+                if kind != 0x1549a966:
+                    continue
+                file.seek(start)
+                for kind, start, end in ebml_children(file, end):
+                    if kind == 0x7ba9:
+                        return file.read(end - start).rstrip(b'\0').decode('utf-8', 'replace')
+                return None
+    return None
+
+
+def mkv_attachments(path):
+    """(identifier, file name, content digest) for every Matroska attachment."""
+    path = Path(path)
+    found = []
+    with path.open('rb') as file:
+        for kind, start, end in ebml_children(file, path.stat().st_size):
+            if kind != 0x18538067:
+                continue
+            file.seek(start)
+            for kind, start, end in ebml_children(file, end):
+                if kind != 0x1941a469:
+                    continue
+                file.seek(start)
+                for kind, start, end in ebml_children(file, end):
+                    if kind != 0x61a7:
+                        continue
+                    file.seek(start)
+                    identity, name, content = None, b'', None
+                    for kind, start, end in ebml_children(file, end):
+                        if kind == 0x46ae:
+                            identity = int.from_bytes(file.read(end - start), 'big')
+                        elif kind == 0x466e:
+                            name = file.read(end - start).rstrip(b'\0')
+                        elif kind == 0x465c:
+                            digest = hashlib.sha256()
+                            left = end - start
+                            while left and (block := file.read(min(left, 1 << 20))):
+                                digest.update(block)
+                                left -= len(block)
+                            content = digest.hexdigest()
+                    found.append((identity, name, content))
+    return found
+
+
 def mkv_video_signals(path):
     """Read per-track Matroska stereo mode, projection and track relationships."""
     path = Path(path)
@@ -115,24 +174,93 @@ def mkv_video_signals(path):
     return []
 
 
-def normalized_hevc_configuration(data):
-    """Account for FFmpeg rewriting the hvcC array-completeness flags."""
+def comparable_signals(signal):
+    """One track's Matroska video signals with the projection read as values.
+
+    The same projection can be written with its parts in another order, with numbers of another width, or with
+    parts that only state the usual value (a flat picture, not turned).
+    """
+    video, relationships = signal
+    projection = video.get(0x7670)
+    if projection is None:
+        return video, relationships
+    values = []
+    for identity, _, value in _projection_parts(projection):
+        if identity == 0x7672:
+            values.append((identity, value))
+        elif identity == 0x7671:
+            if any(value):
+                values.append((identity, int.from_bytes(value, 'big')))
+        elif len(value) in (4, 8):
+            if number := struct.unpack('>f' if len(value) == 4 else '>d', value)[0]:
+                values.append((identity, number))
+        else:
+            values.append((identity, value))
+    result = {key: value for key, value in video.items() if key != 0x7670}
+    if values:
+        result[0x7670] = tuple(sorted(values))
+    return result, relationships
+
+
+def _projection_parts(projection):
+    with io.BytesIO(projection) as data:
+        for identity, start, end in ebml_children(data, len(projection)):
+            data.seek(start)
+            yield identity, start, data.read(end - start)
+
+
+def only_orientation(projection):
+    """Whether a Matroska projection element says no more than how to turn or mirror a flat picture."""
+    position, values = 0, {}
+    while position < len(projection):
+        # Each part is a two-byte identity, a one-byte size and the value.
+        if position + 3 > len(projection) or not projection[position + 2] & 0x80:
+            return False
+        kind = int.from_bytes(projection[position:position + 2], 'big')
+        size = projection[position + 2] & 0x7f
+        value = projection[position + 3:position + 3 + size]
+        if len(value) != size:
+            return False
+        values[kind] = value
+        position += 3 + size
+
+    def angle(kind):
+        value = values.get(kind, b'')
+        return struct.unpack('>f' if len(value) == 4 else '>d', value)[0] if len(value) in (4, 8) else 0.0
+
+    return (set(values) <= {0x7671, 0x7673, 0x7674, 0x7675} and not any(values.get(0x7671, b''))
+            and angle(0x7674) == 0 and abs(angle(0x7673)) in (0.0, 180.0))
+
+
+def hevc_configuration_without_completeness(data):
+    """HEVC setup data with each parameter-set list's "complete" mark cleared, or None when it cannot be read.
+
+    MP4 and MKV set that mark differently for the same parameter sets, so it is cleared before comparing.
+    This is the one place that does it (P19, #72).
+    """
     if len(data) < 23 or data[0] != 1:
-        return data
+        return None
     result = bytearray(data)
     offset = 23
     for _ in range(data[22]):
         if offset + 3 > len(data):
-            return data
+            return None
         result[offset] &= 0x7f
         count = int.from_bytes(data[offset + 1:offset + 3], 'big')
         offset += 3
         for _ in range(count):
             if offset + 2 > len(data):
-                return data
+                return None
             size = int.from_bytes(data[offset:offset + 2], 'big')
             offset += 2 + size
-    return bytes(result) if offset == len(data) else data
+    # Bytes after the last list are kept as they are, so two copies of the same setup data still compare equal (#195).
+    return bytes(result) if offset <= len(data) else None
+
+
+def normalized_hevc_configuration(data):
+    """Account for FFmpeg rewriting the hvcC array-completeness flags; unreadable data is returned as it is."""
+    cleared = hevc_configuration_without_completeness(data)
+    return data if cleared is None else cleared
 
 
 # Identify the basic stereo arrangement that can be represented in an MP4 output.

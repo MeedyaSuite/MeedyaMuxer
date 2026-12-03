@@ -8,6 +8,7 @@ Three levels, each printed as soon as it is ready:
   loudness  decodes the audio.
   picture   decodes the video.
 """
+from array import array
 from collections import Counter
 import json
 import math
@@ -18,14 +19,23 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 WINDOWS = (1, 10)
+# The same order the remux worker uses, so both use the same FFmpeg.
+TOOL_DIRECTORIES = ('/opt/homebrew/opt/ffmpeg-full/bin', '/usr/local/opt/ffmpeg-full/bin', '/opt/homebrew/bin',
+                    '/usr/local/bin', '/usr/bin', '/opt/homebrew/opt/ffmpeg/bin', '/usr/local/opt/ffmpeg/bin')
+# Enough of a Dolby frame to hold its header, including the optional extra header data.
+HEADER_BYTES = 128
+# Exit status when a report was produced but part of it could not be measured.
+INCOMPLETE = 3
 children = []
 
 
 def find(name):
-    path = shutil.which(name) or next((candidate for candidate in (f'/opt/homebrew/bin/{name}', f'/usr/local/bin/{name}')
-                                       if os.access(candidate, os.X_OK)), None)
+    path = next((candidate for candidate in (f'{folder}/{name}' for folder in TOOL_DIRECTORIES)
+                 if os.access(candidate, os.X_OK)), None) or shutil.which(name)
     if not path:
         raise RuntimeError(f'{name} is not installed. Use Set Up Tools first.')
     return path
@@ -54,9 +64,19 @@ def stop(*_):
     raise SystemExit(130)
 
 
+# If the app disappears without stopping us, do not leave tools decoding on their own.
+def stop_when_orphaned(parent):
+    while os.getppid() == parent:
+        time.sleep(2)
+    for process in list(children):
+        process.terminate()
+    os._exit(130)
+
+
 def clock(seconds):
-    whole = int(round(seconds * 1000))
-    return f'{whole // 3_600_000}:{whole // 60_000 % 60:02}:{whole // 1000 % 60:02}.{whole % 1000:03}'
+    whole = int(round(abs(seconds) * 1000))
+    sign = '-' if seconds < 0 and whole else ''
+    return f'{sign}{whole // 3_600_000}:{whole // 60_000 % 60:02}:{whole // 1000 % 60:02}.{whole % 1000:03}'
 
 
 def rate(bits_per_second):
@@ -78,6 +98,54 @@ def title(stream, number):
     return ' · '.join(part for part in parts if part)
 
 
+class Packets:
+    """One stream's packet table, held in flat arrays: a long film has millions of audio packets."""
+
+    def __init__(self):
+        self.times, self.shown_times, self.durations = array('d'), array('d'), array('d')
+        self.sizes, self.keys = array('q'), bytearray()
+
+    def add(self, dts, pts, size, key, duration):
+        missing = math.nan
+        self.times.append(dts if dts is not None else pts if pts is not None else missing)
+        self.shown_times.append(pts if pts is not None else dts if dts is not None else missing)
+        self.durations.append(duration)
+        self.sizes.append(size)
+        self.keys.append(key)
+
+    def __len__(self):
+        return len(self.sizes)
+
+
+class Again:
+    """A sequence that is rebuilt each time it is read, so it never has to be stored."""
+
+    def __init__(self, make):
+        self.make = make
+
+    def __iter__(self):
+        return self.make()
+
+
+# (time, size, duration) of every packet that has a time.
+def timed_packets(packets):
+    return Again(lambda: (entry for entry in zip(packets.times, packets.sizes, packets.durations)
+                          if not math.isnan(entry[0])))
+
+
+# (presentation time, duration) in presentation order. Only reordered video needs sorting.
+def shown_packets(packets):
+    def pairs():
+        return (pair for pair in zip(packets.shown_times, packets.durations) if not math.isnan(pair[0]))
+
+    previous = -math.inf
+    for when, _ in pairs():
+        if when < previous:
+            return sorted(pairs())
+        previous = when
+    return Again(pairs)
+
+
 # Collect time, size, key flag and duration for every packet.
 def read_packets(path, report_progress=lambda seconds: None):
     command = (find('ffprobe'), '-v', 'error', '-show_packets', '-show_entries',
@@ -95,9 +163,11 @@ def read_packets(path, report_progress=lambda seconds: None):
                 return None if value in (None, 'N/A') else float(value)
 
             pts, dts = number('pts_time'), number('dts_time')
-            packets.setdefault(int(fields['stream_index']), []).append(
-                (dts if dts is not None else pts, pts, int(fields['size']),
-                 'K' in fields.get('flags', ''), number('duration_time') or 0.0))
+            index = int(fields['stream_index'])
+            if index not in packets:
+                packets[index] = Packets()
+            packets[index].add(dts, pts, int(fields['size']), 'K' in fields.get('flags', ''),
+                               number('duration_time') or 0.0)
             count += 1
             if count % 20000 == 0 and (pts or dts):
                 report_progress(pts or dts)
@@ -106,27 +176,30 @@ def read_packets(path, report_progress=lambda seconds: None):
 
 
 # Bits per second in each complete stretch of the given length, counted from the first packet.
+# The returned times are file times, so they can be compared with the other times in the report.
 def window_rates(timed, length):
-    """timed: (time, size, duration). The part-filled stretch at the end is left out."""
-    if not timed:
+    """timed: (time, size, duration), readable twice. The part-filled stretch at the end is left out."""
+    origin, end = math.inf, -math.inf
+    for when, _, duration in timed:
+        origin, end = min(origin, when), max(end, when + duration)
+    if origin == math.inf:
         return []
-    origin = min(entry[0] for entry in timed)
-    end = max(entry[0] + entry[2] for entry in timed)
     complete = int((end - origin) / length + 0.001)
     totals = [0] * complete
     for when, size, _ in timed:
         slot = int((when - origin) / length)
         if slot < complete:
             totals[slot] += size * 8
-    return [(total / length, slot * length) for slot, total in enumerate(totals)]
+    return [(total / length, origin + slot * length) for slot, total in enumerate(totals)]
 
 
 def bit_rate_lines(timed):
-    end = max(entry[0] + entry[2] for entry in timed) - min(entry[0] for entry in timed)
-    size = sum(entry[1] for entry in timed)
+    origin, end, size = math.inf, -math.inf, 0
+    for when, bytes_used, duration in timed:
+        origin, end, size = min(origin, when), max(end, when + duration), size + bytes_used
     lines = []
-    if end > 0:
-        lines.append(f'  Average bit rate             : {rate(size * 8 / end)}')
+    if end > origin:
+        lines.append(f'  Average bit rate             : {rate(size * 8 / (end - origin))}')
     for length in WINDOWS:
         found = window_rates(timed, length)
         if not found:
@@ -138,15 +211,28 @@ def bit_rate_lines(timed):
     return lines
 
 
+def pairs_in(sequence):
+    """Each item with the one that follows it."""
+    iterator = iter(sequence)
+    previous = next(iterator, None)
+    for item in iterator:
+        yield previous, item
+        previous = item
+
+
 # Find places where one packet does not follow on from the one before it.
 def timing_breaks(shown):
-    """shown: (presentation time, duration), in presentation order."""
-    steps = [b[0] - a[0] for a, b in zip(shown, shown[1:])]
+    """shown: (presentation time, duration), in presentation order, readable twice."""
+    steps = Counter(round(b[0] - a[0], 6) for a, b in pairs_in(shown))
     if not steps:
         return [], [], 0
-    typical = sorted(steps)[len(steps) // 2]
+    middle, passed = sum(steps.values()) // 2, 0
+    for typical in sorted(steps):
+        passed += steps[typical]
+        if passed > middle:
+            break
     gaps, overlaps = [], []
-    for (when, duration), (following, _) in zip(shown, shown[1:]):
+    for (when, duration), (following, _) in pairs_in(shown):
         expected = when + (duration or typical)
         if following - expected > max(typical * 0.5, 0.005):
             gaps.append((when, following - expected))
@@ -162,31 +248,86 @@ def break_line(label, found):
     return (f'  {label}'.ljust(31) + f': {len(found)}, largest {worst[1] * 1000:.0f} ms at {clock(worst[0])}')
 
 
-def structure_lines(stream, entries, total_bytes):
+# Picture subtitles come as "display sets": one packet each in MKV, one per segment in MPEG-TS and .sup.
+def display_sets(packets):
+    """(time, total size) of each set. Packets less than 1 ms apart belong to the same set."""
+    start_time, previous, size = None, None, 0
+    for when, bytes_used in zip(packets.shown_times, packets.sizes):
+        if math.isnan(when):
+            when = previous or 0.0
+        if previous is not None and abs(when - previous) >= 0.001:
+            yield start_time, size
+            start_time, size = when, 0
+        if start_time is None:
+            start_time = when
+        previous, size = when, size + bytes_used
+    if previous is not None:
+        yield start_time, size
+
+
+# A picture caption is on screen from the first set that draws something until a short set clears it.
+def picture_subtitle_lines(packets):
+    captions, updates, on_screen, since = 0, 0, 0.0, None
+    for when, size in display_sets(packets):
+        if size > 64:
+            if since is None:
+                captions, since = captions + 1, when
+            else:
+                updates += 1
+        elif since is not None:
+            on_screen, since = on_screen + when - since, None
+    lines = [f'  Subtitle events              : {captions:,}']
+    if updates:
+        lines.append(f'  Changes while on screen      : {updates:,} (fades, or a caption replacing another)')
+    shown = clock(on_screen) if on_screen > 0 else 'not recorded in the file'
+    if since is not None and on_screen > 0:
+        shown += ' (the last caption has no end time)'
+    return lines + [f'  Time on screen               : {shown}']
+
+
+# Count captions and the time they are on screen.
+def subtitle_lines(codec, packets):
+    if codec == 'hdmv_pgs_subtitle':
+        return picture_subtitle_lines(packets)
+    cues, on_screen, unknown = 0, 0.0, False
+    for size, duration in zip(packets.sizes, packets.durations):
+        # An empty text caption is 2 bytes.
+        if size <= 2:
+            continue
+        cues += 1
+        if duration > 0:
+            on_screen += duration
+        else:
+            unknown = True
+    return [f'  Subtitle events              : {cues:,}',
+            '  Time on screen               : ' + (clock(on_screen) + (' (some captions have no end time)' if unknown
+                                                    else '') if on_screen else 'not recorded in the file')]
+
+
+def structure_lines(stream, packets, total_bytes):
     kind = stream['codec_type']
-    size = sum(entry[2] for entry in entries)
-    shown = sorted((entry[1] if entry[1] is not None else entry[0], entry[4]) for entry in entries
-                   if entry[0] is not None or entry[1] is not None)
+    size = sum(packets.sizes)
+    shown = shown_packets(packets)
+    count, first, last, final = 0, None, -math.inf, None
+    for when, duration in shown:
+        count, first, final = count + 1, when if first is None else first, when
+        last = max(last, when + duration)
     lines = [f'  Stream size                  : {size:,} bytes ({size * 100 / max(total_bytes, 1):.2f}% of the file)']
-    if not shown:
+    if not count:
         return lines
-    first, last = shown[0][0], max(when + duration for when, duration in shown)
     lines.append(f'  Starts / ends                : {clock(first)} / {clock(last)}')
     if kind == 'subtitle':
-        cues = [entry for entry in entries if entry[2] > 2]
-        lines.append(f'  Subtitle events              : {len(cues):,}')
-        lines.append(f'  Time on screen               : {clock(sum(entry[4] for entry in cues))}')
-        return lines
-    lines.append(f'  {"Pictures" if kind == "video" else "Audio packets"}'.ljust(31) + f': {len(entries):,}')
-    lines.append(f'  Smallest / largest packet    : {min(e[2] for e in entries):,} / {max(e[2] for e in entries):,} bytes')
+        return lines + subtitle_lines(stream.get('codec_name'), packets)
+    lines.append(f'  {"Pictures" if kind == "video" else "Audio packets"}'.ljust(31) + f': {len(packets):,}')
+    lines.append(f'  Smallest / largest packet    : {min(packets.sizes):,} / {max(packets.sizes):,} bytes')
     gaps, overlaps, typical = timing_breaks(shown)
     if kind == 'video' and typical:
-        steps = Counter(round(b[0] - a[0], 3) for a, b in zip(shown, shown[1:]))
-        lines.append(f'  Frame rate measured          : {(len(shown) - 1) / (shown[-1][0] - shown[0][0]):.3f} fps')
-        common = sum(count for step, count in steps.items() if abs(step - typical) <= 0.002)
-        lines.append(f'  Frame spacing                : {"constant" if common >= len(shown) * 0.999 - 1 else "variable"}'
-                     f' ({common * 100 / max(len(shown) - 1, 1):.2f}% at {typical * 1000:.2f} ms)')
-        keys = sorted(entry[1] if entry[1] is not None else entry[0] for entry in entries if entry[3])
+        steps = Counter(round(b[0] - a[0], 3) for a, b in pairs_in(shown))
+        lines.append(f'  Frame rate measured          : {(count - 1) / (final - first):.3f} fps')
+        common = sum(number for step, number in steps.items() if abs(step - typical) <= 0.002)
+        lines.append(f'  Frame spacing                : {"constant" if common >= count * 0.999 - 1 else "variable"}'
+                     f' ({common * 100 / max(count - 1, 1):.2f}% at {typical * 1000:.2f} ms)')
+        keys = sorted(when for when, key in zip(packets.shown_times, packets.keys) if key and not math.isnan(when))
         lines.append(f'  Keyframes                    : {len(keys):,}')
         if len(keys) > 1:
             distances = [b - a for a, b in zip(keys, keys[1:])]
@@ -243,14 +384,16 @@ def read_dolby_frame(data):
     if len(data) < 8 or data[:2] != b'\x0b\x77':
         return None
     stream_id = data[5] >> 3
-    bits = Bits(data[:64])
+    bits = Bits(data[:HEADER_BYTES])
     bits.take(16)
     if stream_id > 10:
         kind, substream = bits.take(2), bits.take(3)
         length = (bits.take(11) + 1) * 2
         code_rate = bits.take(2)
         if code_rate == 3:
-            sample_rate = (24000, 22050, 16000)[bits.take(2)]
+            sample_rate = (24000, 22050, 16000, None)[bits.take(2)]
+            if sample_rate is None:
+                return None
         else:
             sample_rate = AC3_SAMPLE_RATES[code_rate]
             bits.take(2)
@@ -305,12 +448,16 @@ def spread(values, frames):
             f'highest {present[-1]:.2f} dB; present in {len(present) * 100 / frames:.1f}% of frames')
 
 
-def dolby_report(frames):
+def dolby_report(frames, extensions=0, channels=None):
     """frames: (time, settings) for the independent frames, in order."""
     if not frames:
         return ['  Dolby frame settings         : none could be read']
     total = len(frames)
     lines = [f'  Dolby frames read            : {total:,}']
+    if extensions:
+        lines.append(f'  Extension frames             : {extensions:,}. They add channels'
+                     + (f' ({channels} in total)' if channels else '')
+                     + '. The settings and format below describe the core only.')
     levels = Counter(found['dialnorm'] for _, found in frames)
     lines.append('  Dialogue level (dialnorm)    : ' + ', '.join(
         f'{level} dB ({count * 100 / total:.1f}%)' for level, count in levels.most_common(4)))
@@ -330,7 +477,8 @@ def dolby_report(frames):
     def describe(shape):
         return f'{shape[0]} {shape[2]}, {shape[1]} Hz' + (f', {shape[3]} kb/s' if shape[3] else '')
 
-    lines.append(f'  Format at the start          : {describe(changes[0][1])}')
+    label = 'Core format at the start' if extensions else 'Format at the start'
+    lines.append(f'  {label}'.ljust(31) + f': {describe(changes[0][1])}')
     lines.append(f'  Format changes               : {len(changes) - 1}')
     for when, shape in changes[1:11]:
         lines.append(f'    from {clock(when)}: {describe(shape)}')
@@ -339,20 +487,41 @@ def dolby_report(frames):
     return lines
 
 
+# Give each frame the file time of the packet it starts in, so late starts and gaps are kept.
+class FrameClock:
+    def __init__(self, packets):
+        self.packets, self.number, self.before, self.within, self.elapsed = packets, 0, 0, 0.0, 0.0
+
+    def at(self, offset, duration):
+        """offset: where the frame starts in the copied stream. Frames must be given in order."""
+        if self.packets is None:
+            self.elapsed += duration
+            return self.elapsed - duration
+        while self.number + 1 < len(self.packets) and offset >= self.before + self.packets.sizes[self.number]:
+            self.before += self.packets.sizes[self.number]
+            self.number, self.within = self.number + 1, 0.0
+        when = self.packets.shown_times[self.number]
+        when = self.within + (0.0 if math.isnan(when) else when)
+        self.within += duration
+        return when
+
+
 # Copy the compressed Dolby stream and read every frame header. Nothing is decoded.
-def read_dolby_track(path, stream):
+def read_dolby_track(path, stream, packets=None, report_progress=lambda seconds: None):
+    """Return the independent frames as (time, settings), and how many extension frames there were."""
     command = (find('ffmpeg'), '-v', 'error', '-nostdin', '-i', path, '-map', f'0:{stream["index"]}',
                '-c', 'copy', '-f', stream['codec_name'], 'pipe:1')
-    frames, buffer, elapsed = [], b'', 0.0
+    frames, extensions, buffer, consumed = [], 0, b'', 0
+    clocked = FrameClock(packets)
     with tempfile.TemporaryFile() as errors:
         process = start(command, stdout=subprocess.PIPE, stderr=errors)
         while True:
             block = process.stdout.read(1 << 20)
             buffer += block
             position = 0
-            while len(buffer) - position >= 64 or not block and len(buffer) - position >= 8:
+            while len(buffer) - position >= (HEADER_BYTES if block else 8):
                 try:
-                    read = read_dolby_frame(buffer[position:position + 64])
+                    read = read_dolby_frame(buffer[position:position + HEADER_BYTES])
                 except ValueError:
                     read = None
                 if read is None:
@@ -363,20 +532,25 @@ def read_dolby_track(path, stream):
                 if len(buffer) - position < length:
                     break
                 if found['independent']:
-                    frames.append((elapsed, found))
                     blocks = 6
                     if found['format'] == 'E-AC-3' and buffer[position + 4] >> 6 != 3:
                         blocks = (1, 2, 3, 6)[buffer[position + 4] >> 4 & 3]
-                    elapsed += blocks * 256 / found['rate']
+                    when = clocked.at(consumed + position, blocks * 256 / found['rate'])
+                    frames.append((when, found))
+                    if len(frames) % 20000 == 0:
+                        report_progress(when)
+                else:
+                    extensions += 1
                 position += length
+            consumed += position
             buffer = buffer[position:]
             if not block:
                 break
         finish(process, errors)
-    return frames
+    return frames, extensions
 
 
-def scan(path, movie, report_progress):
+def scan(path, movie, report_progress, status=None):
     packets = read_packets(path, report_progress)
     total = int(movie['format'].get('size') or os.path.getsize(path))
     lines = ['WHOLE-FILE SCAN (every packet read; nothing decoded)',
@@ -387,19 +561,23 @@ def scan(path, movie, report_progress):
         if kind not in {'video', 'audio', 'subtitle'} or stream.get('disposition', {}).get('attached_pic'):
             continue
         numbers[kind] += 1
-        entries = packets.get(stream['index'], [])
+        entries = packets.get(stream['index'])
         lines.append(title(stream, numbers[kind]))
         if not entries:
             lines.extend(('  No packets.', ''))
             continue
-        timed = [(entry[0], entry[2], entry[4]) for entry in entries if entry[0] is not None]
-        if kind != 'subtitle' and timed:
-            lines.extend(bit_rate_lines(timed))
+        if kind != 'subtitle':
+            timed = timed_packets(entries)
+            if next(iter(timed), None) is not None:
+                lines.extend(bit_rate_lines(timed))
         lines.extend(structure_lines(stream, entries, total))
         if stream.get('codec_name') in {'ac3', 'eac3'}:
-            lines.extend(dolby_report(read_dolby_track(path, stream)))
+            label = f'Reading Dolby settings, audio track {numbers[kind]}…'
+            update = status(label) if status else report_progress
+            frames, extensions = read_dolby_track(path, stream, entries, update)
+            lines.extend(dolby_report(frames, extensions, stream.get('channels')))
         lines.append('')
-    used = sum(entry[2] for entries in packets.values() for entry in entries)
+    used = sum(sum(entries.sizes) for entries in packets.values())
     lines.append(f'Container overhead and other data: {max(total - used, 0):,} bytes '
                  f'({max(total - used, 0) * 100 / max(total, 1):.2f}% of the file)')
     return '\n'.join(lines)
@@ -413,7 +591,9 @@ def run_tool(command):
         return errors.read().decode(errors='replace')
 
 
-def loudness(path, movie):
+def loudness(path, movie, failures):
+    # FFmpeg counts from the file's start. The other figures use the file's own times.
+    begins = float(movie['format'].get('start_time') or 0)
     lines = ['LOUDNESS AND PEAKS (audio decoded without Dolby range compression)', '']
     number = 0
     for stream in movie['streams']:
@@ -427,6 +607,7 @@ def loudness(path, movie):
                              '-map', f'0:{stream["index"]}', '-af',
                              'ebur128=peak=true:framelog=quiet,silencedetect=n=-60dB:d=2', '-f', 'null', '-'))
         except RuntimeError as error:
+            failures.append(error)
             lines.extend((f'  Could not be measured: {error}', ''))
             continue
         summary = text[text.rfind('Summary:'):]
@@ -448,7 +629,7 @@ def loudness(path, movie):
         if silences:
             longest = max(silences, key=lambda item: item[1])
             lines.append(f'  Silences of 2 s or more      : {len(silences)}, longest {longest[1]:.1f} s '
-                         f'at {clock(max(longest[0], 0))}')
+                         f'at {clock(begins + max(longest[0], 0))}')
         else:
             lines.append('  Silences of 2 s or more      : none')
         lines.append('')
@@ -523,15 +704,21 @@ def picture(path, movie, report_progress):
 def analyse(path, stages, emit=print):
     movie = probe(path)
     duration = float(movie['format'].get('duration') or 0)
+    begins, failures = float(movie['format'].get('start_time') or 0), []
 
     def progress(label):
         def update(seconds):
             if duration:
-                emit(f'MEEDYA_ANALYSIS_STATUS={label} {min(seconds / duration, 1):.0%}')
+                emit(f'MEEDYA_ANALYSIS_STATUS={label} {min(max((seconds - begins) / duration, 0), 1):.0%}')
         return update
 
-    work = {'scan': ('Scanning the whole file…', lambda: scan(path, movie, progress('Scanning the whole file…'))),
-            'loudness': ('Measuring loudness…', lambda: loudness(path, movie)),
+    def status(label):
+        emit(f'MEEDYA_ANALYSIS_STATUS={label}')
+        return progress(label)
+
+    work = {'scan': ('Scanning the whole file…',
+                     lambda: scan(path, movie, progress('Scanning the whole file…'), status)),
+            'loudness': ('Measuring loudness…', lambda: loudness(path, movie, failures)),
             'picture': ('Checking the picture…', lambda: picture(path, movie, progress('Checking the picture…')))}
     for stage in work:
         if stage not in stages:
@@ -540,16 +727,20 @@ def analyse(path, stages, emit=print):
         emit(f'MEEDYA_ANALYSIS_STATUS={label}')
         try:
             text = job()
-        except (OSError, RuntimeError, ValueError) as error:
+        except (OSError, RuntimeError, ValueError, LookupError, ArithmeticError, MemoryError) as error:
+            failures.append(error)
             text = f'{label.rstrip("…")} failed: {error}'
         emit('MEEDYA_ANALYSIS=' + json.dumps(text))
+    return not failures
 
 
 def main(arguments):
     signal.signal(signal.SIGTERM, stop)
     path, stages = arguments[0], set(arguments[1].split(','))
     sys.stdout.reconfigure(line_buffering=True)
-    analyse(os.path.abspath(path), stages)
+    threading.Thread(target=stop_when_orphaned, args=(os.getppid(),), daemon=True).start()
+    if not analyse(os.path.abspath(path), stages):
+        raise SystemExit(INCOMPLETE)
 
 
 if __name__ == '__main__':

@@ -30,7 +30,7 @@ sed 's|-L${libdir} -lfdk-aac|${libdir}/libfdk-aac.a -lc++|' \
 cd "$output/objects"
 # Build a local audio encoder with only the required codec and macOS frameworks enabled.
 PKG_CONFIG_PATH="$output/pkgconfig" MACOSX_DEPLOYMENT_TARGET=13.0 "$ffmpeg_source/configure" \
-    --disable-autodetect --disable-gpl --disable-doc --disable-ffplay --disable-ffprobe \
+    --disable-autodetect --enable-zlib --disable-gpl --disable-doc --disable-ffplay --disable-ffprobe \
     --disable-network --enable-libfdk-aac --enable-audiotoolbox --enable-videotoolbox \
     --extra-cflags=-mmacosx-version-min=13.0 --extra-ldflags=-mmacosx-version-min=13.0
 make -j 8 ffmpeg

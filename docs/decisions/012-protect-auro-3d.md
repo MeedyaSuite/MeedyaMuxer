@@ -9,4 +9,6 @@
 **Where:** `src/remux_helper.py` Joining; being implemented.
 **Supersedes:** nothing.
 
+**Superseded in part by:** D-051
+
 **Issue:** [#38](https://github.com/MeedyaSuite/MacRemuxHelper/issues/38)

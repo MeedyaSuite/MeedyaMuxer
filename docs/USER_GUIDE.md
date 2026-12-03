@@ -1,0 +1,644 @@
+# MeedyaMuxer Guide
+
+## Getting started
+
+MeedyaMuxer changes the container of video and audio files, joins clips, shows what is inside a file and edits its tags. Video is copied, not re-encoded, so picture quality is unchanged. The one exception loses no quality: an MKV, MP4 or MOV join may re-compress the few pictures at an exact start (see **Starting a section on any frame** under Joining). Some jobs make new audio tracks or change sound when you choose that, and the app says so first.
+
+The window has five tabs:
+
+- **Remuxing**: copy files into another container, with options for tracks, subtitles and library files.
+- **Joining**: put clips, or parts of clips, one after another in a new file.
+- **Queue**: run waiting jobs and watch the current one.
+- **Properties**: read a detailed report about a file.
+- **Metadata**: view and edit tags, or look them up in an online catalog.
+
+Drop files on the window, press **Command-O**, use **Open With** in Finder, or drop files on the Dock icon.
+
+### First run
+
+MeedyaMuxer includes MKVToolNix, the free tools it uses for Matroska files. If you have installed a newer MKVToolNix yourself, the app uses yours instead, and never changes it. The Run Log and **Set Up Tools…** say which copy is in use. The app does not include every tool. Click **Set Up Tools…** to check what is installed and to install what is missing. A job that needs a missing tool says which one.
+
+### What this release does and its limits
+
+This is a pre-release build. What it does, and what was and was not tried:
+
+- **Starting a section on any frame.** A join, or a trimmed clip, can start exactly on the frame you chose in MP4, MOV and (for HEVC video) MKV. See **Starting a section on any frame** under Joining. H.264 in MKV, and some other cases, start at the keyframe before, and the Run Log says why. This was checked with FFmpeg and Apple's video reader on generated clips. No player was watched, and no real camera or broadcast recording was used.
+- **Joins and the sound at them.** Clips can be joined into MKV, MP4 and MOV without re-encoding. In MP4 and MOV the picture before a join may stay on screen for up to about a tenth of a second so that the sound lines up (see **Sound at join points**). Some sound formats, such as ALAC, FLAC, Opus and Dolby TrueHD, cannot be joined into MP4 or MOV; choose MKV. FLAC joins into MKV whichever program wrote it, including MKVToolNix, which packs several FLAC frames in one block. Opus sound cut into MKV keeps 80 thousandths of a second of sound from before the cut, so it starts clean at the cut (see **Sound at join points**). Other sound with a start-up stretch, such as MP3, may start a few hundredths of a second after the first picture at a cut, and the Run Log gives the figure. Players that are not built on FFmpeg were not listened to at join points.
+- **Television recordings.** Transport streams (TS, M2TS, MTS and their other names) can be copied, joined and read; they can be cut in the trim player. Program streams (VOB, MPG, EVO, MOD, TOD and similar: DVD and camcorder files) can be copied and joined, but not opened in Metadata. Blu-ray playlists (MPLS) are not supported. A recording whose picture shape changes (4:3 to 16:9) is kept in MP4 and MOV, and MKV states one shape. Clips of two shapes join into MP4 and MOV like any other clips, with start and end times, chapters and subtitles. Players built on FFmpeg may report only one shape for such a joined MP4 or MOV, while Apple's players show each part in its own shape.
+- **Dolby Vision.** Exact starts keep Dolby Vision, but this was tried on generated clips only. A join of clips that differ in Dolby Vision is refused.
+- **Data a copy cannot hold.** Teletext, ad markers and similar data tracks of a television recording are saved in a transport stream file beside the new file, named like it and ending in "- data" (the data sidecar). Players do not play that file. You can switch this off in Settings.
+- **Picture shapes.** MP4 and MOV keep every change of picture shape. In MKV, **Settings** chooses which shape the file states.
+- **In some video that stores pictures out of order**, such as HEVC from many cameras, a section that starts partway through a clip can show one picture two places early in FFmpeg-based players such as VLC at the join. Apple's players are right. Nothing is lost.
+- **Not tested.** Use by a person, QuickTime Player, VLC, IINA, televisions, real recordings of any kind, very large files and the real Keychain prompts. Auro-3D detection has been tried on one real Auro-3D film (2 December 2026): both of its Auro-3D tracks were detected and its Atmos track was not. Other kinds of Auro-3D track, such as uncompressed Blu-ray sound, have not been tried.
+
+### Words used in this guide
+
+- **Container**: the file type that holds the tracks, such as MKV, MP4 or MOV.
+- **Track**: one stream inside a file, such as the picture, one soundtrack or one subtitle language.
+- **Remux**: copy the tracks into a new file without re-encoding them.
+- **Re-encode**: unpack and compress the picture or sound again. This takes time and can lose quality.
+- **Keyframe**: a complete picture. Other pictures are stored as changes, so a copied section has to begin on a keyframe.
+- **Sidecar**: an extra file saved beside the output, such as a subtitle file or artwork.
+- **Transport stream** (TS, M2TS, MTS): the file type of digital television recordings and Blu-ray discs. A recording may hold several programmes (channels).
+- **Program stream** (MPG, VOB, EVO): the older file type of DVD and camcorder recordings.
+- **Dolby Vision**: extra picture information for televisions that show it. A copy has to keep it exactly.
+- **Picture shape**: the width-to-height shape shown on screen, such as 4:3 or 16:9.
+
+## Remuxing
+
+1. Click **Add Files…** or drop files on the window. Each file is inspected first.
+2. Set **Batch Defaults**. They apply to every file without its own settings.
+3. To treat one file differently, click **Edit Options…** beside it. It is then marked **Custom**.
+4. Choose where to save: **Save in Same Folder as Source**, or **Choose Output Folder…**.
+5. Click **Remux Now** for one file, **Queue File** or **Queue Ready Files** to line jobs up, then **Run Queue**.
+
+**Format** lists only the containers that can hold the file's tracks without re-encoding. MOV cannot hold Opus, FLAC or Dolby TrueHD sound here, so use MP4 or MKV for those.
+
+**Advanced…** asks about each choice in turn for a single file: track order, track names, added audio, captions, lyrics, presets, and **Tag and Package**.
+
+### Track names
+
+**Rename Video Tracks**, **Rename Audio Tracks** and **Rename Subtitle and Caption Tracks** write names from the language, format and layout. Leave them off to keep the existing names. Set the usual choice in **Settings**, under **Track Titles**.
+
+### Added audio tracks
+
+- **Add AAC Companions When Needed** adds an AAC track for players that cannot play the original. The original is kept.
+- **Allow AAC Parameter Changes** permits a lower sample rate, reduced precision or relabelled speakers.
+- **Add ALAC Companions** and **Add FLAC Companions** add a lossless copy of a lossless track. FLAC companions are offered for MKV and MP4. MOV cannot hold FLAC, so the choice is shown switched off there, with the reason. FLAC in MP4 can record only one speaker layout for each number of channels, so a track whose layout is another one (plain 5.1, for example, which MP4 would read back as 5.1 side) gets no FLAC copy in MP4, and Edit Options says why; MKV has no such limit.
+
+AAC loses some detail. ALAC and FLAC are checked against the sound they were made from.
+
+### Lossless copies of 7.1 sound
+
+ALAC (Apple's lossless sound) has no ordinary 7.1 layout. An ordinary 7.1 mix has eight speakers: front left and right, centre, low-frequency, two side surrounds and two rear surrounds. ALAC's only eight-channel layout is **7.1 wide**, which has an extra pair of speakers at the front and no rear pair. Apple's own ALAC encoders drop the rear channels, so this app never uses them for more than six channels.
+
+When a queued job adds ALAC companions to a 7.1 track, it keeps every channel and says so:
+
+- In MKV and MP4 it adds a FLAC copy with exactly the same speakers, and straight after it an ALAC copy marked **7.1 wide**. The two sit directly after the original, are never the default track, and never move the original.
+- In MOV, which cannot hold FLAC, it adds only the ALAC copy marked **7.1 wide**.
+- It never mixes down to fewer speakers unless that is chosen.
+
+Apple players play the two side surrounds of the 7.1 wide copy from the front. The way Apple's decoder lays out the channels was checked on generated files; a real Apple speaker system was not tried. The track names say what each copy is, for example **English · FLAC 7.1** and **English · ALAC 7.1 wide (side surrounds play from the front on Apple players)**. A copy of an Atmos or DTS:X track says **Atmos bed, no Atmos** (or **DTS:X bed, no DTS:X**), because the copy holds the speaker channels only and none of the extra sound objects.
+
+The Run Log names the encoder and the check for each copy, for example "Track 2 → ALAC companion, 7.1 wide, 48 kHz, 24-bit. Encoder: FFmpeg ALAC. Decoded samples match the source through the same relabelling."
+
+Before anything is written, the app checks that the folder has room for the file plus the most the lossless copies can take, plus 5%. If it has not, the job stops and says how much is needed and how much is free.
+
+A protected Auro-3D track gets the exact FLAC copy but never the relabelled ALAC copy, because moving the channel positions could break Auro-3D (this has not been tried on real material).
+
+The setting **When ALAC cannot hold the speakers** is in **Settings**, under **Audio**. Its choices are: FLAC with the same speakers and ALAC 7.1 wide (Recommended, the default); FLAC only; ALAC 7.1 wide only; ALAC mixed down to 5.1; and skip the lossless copy. In **Edit Options…** each file can use its own choice or follow the setting. With FLAC only, a MOV file gets no lossless copy, and the reason is shown: MOV cannot hold FLAC, so choose MP4 or MKV or change the setting.
+
+Before anything runs, the file's line in the list says what each lossless track will get, for example **Lossless: track 2 → FLAC 7.1 + ALAC 7.1 wide**, or **No lossless copy for track 2 (see Edit Options)**. **Edit Options…**, under **Lossless copies**, lists each track with what it gets and the most the copy can take (for example "up to 4.1 GB"), and the reason for anything that is skipped. The app only shows what the worker planned; it does not work this out itself. Sound with other eight-channel layouts, or more than eight channels, gets a FLAC copy only where FLAC can hold it, and no ALAC copy.
+
+### Web-optimised MP4 and MOV files
+
+A web-optimised file has its index (the part that says where every picture and sound packet is) at the front. A player that reads the file over a network can then start at once, without first fetching the end of it. Every new MP4, M4A or MOV file the app writes is made this way, whichever tab or job wrote it, and a small empty reserve is left behind the index so that a later tag edit can grow it in place. The app does this as its last step, then checks that every picture and sound packet and the rest of the index are unchanged.
+
+- **Setting.** **Settings → Remuxing → Make MP4 and MOV files web-optimised** is on by default. Switch it off and new files keep whatever layout they were written with, usually the index at the end.
+- **The step needs room.** It writes a second copy of the file for a moment, so it needs about the file's size, plus 2 percent and 256 MB, free on the same drive. If there is not enough, the file is saved with its index at the end and the Run Log says so, for example "Not web-optimised: needs 41.2 GB free, 12.0 GB free". The job does not fail.
+- **Editing an existing file.** The setting applies to edits too (D-122). With it on, saving chapters, saving changes in Metadata and renaming track titles all leave a web-optimised file, even when the file has its index at the end and has to be rewritten once: the rewrite is made on a copy, after the room check, and every picture and sound packet is checked against the original before it replaces the file. If there is not enough room, or the file cannot be rewritten, the file keeps the layout it had and the Run Log says why. With the setting off, edits keep the layout: a web-optimised file stays so where the edit allows, and a file whose index is at the end stays as it is. A new package copy, made when you save to a new folder, follows the setting. The copy keeps the original's permissions, Finder tags and comments. A file that keeps data in another file, or holds encryption or still-picture offsets, is saved as it is and the Run Log says so.
+- **MKV.** MKV needs no such step. Its seek head near the start names the cues (its index) and every MKV the app writes has them.
+- **Tried.** On generated files, for every MP4, M4A and MOV output path. Not tried: a streaming server, real over-the-network playback, files over 4 GB written by the app (the 64-bit offset step was tried on a generated sparse file only), and any player.
+
+### Auro-3D when remuxing
+
+The app examines lossless 24-bit sound for Auro-3D when a file is added, and a line under the file says **Auro-3D detected** or **Auro-3D not checked**. The limits are those described under Joining. It has been tried on one real Auro-3D film.
+
+A track is **protected** when it was detected, when its name or description says Auro-3D, or, while the setting **Protect tracks that can't be checked** is on, when it could not be checked.
+
+- A remux copies the original track untouched.
+- No AAC or Dolby Pro Logic II copy is made from a protected track. An added ALAC or FLAC copy is made only in 24 bits with the same channels, speaker layout and sample rate, so a 7.1 track gets the exact FLAC copy and no 7.1 wide ALAC copy.
+- **Advanced…** does not offer to replace a protected ALAC track, to add a Dolby Pro Logic II copy from a protected track, or, under **Tag and Package**, to remove a protected FLAC track. The Run Log names the track and says why.
+- A queued job skips the copies it may not make, says so in the Run Log, and does the rest.
+- When a job renames tracks, or adds an exact lossless copy, a name that said **Auro-3D** goes on saying it.
+- A job treats no track as less protected than the list showed when the job was made, even if the job's own check finds nothing or runs out of time.
+
+### Protect tracks that can't be checked
+
+This setting is in **Settings**, under **Audio**, and is on unless you switch it off.
+
+- **On:** a lossless track that could not be checked for Auro-3D is treated as if it had it. It can only be copied untouched, or turned into 24-bit uncompressed sound (or, in a remux, an exact 24-bit ALAC or FLAC copy beside the original).
+- **Off:** such a track is converted as usual and is still shown as **not checked**. If it does hold Auro-3D, a conversion destroys the height sound. Tracks that were detected, named or chosen by you stay protected.
+- A change applies to work started afterwards, including jobs already waiting in the queue.
+- To have a track checked again, right-click a Joining clip and choose **Check for Auro-3D Again**. In Remuxing, remove the file and add it again.
+
+### Subtitles and captions
+
+**Keep Subtitles and Captions** copies what the new container can hold, converts text subtitles for MP4 and MOV, and saves anything it cannot convert faithfully as a sidecar. **CEA-608** and **CEA-708** make closed captions from text subtitles. They need extra tools, which the app offers to install.
+
+Picture-based subtitles (as used on DVD and Blu-ray) can be saved as sidecars when you export to MP4 or MOV. **Advanced…** can also draft text from them for you to check.
+
+### Video HDR
+
+HDR10 details found only inside the video are written as the file's own in a copy or a join, and are not written when they differ between clips or change during a file; the Run Log says which. For suitable HEVC video the app can add Dolby Vision 8.1 from HDR10+ or HDR10, or remove Dolby Vision or HDR10+. The picture is not re-encoded. Switches that do not apply to a file are greyed out with the reason.
+
+### Files that hide pictures
+
+An MP4 or MOV file can carry an edit list, a short table telling players which stretches of the stored video to play, so that some stored pictures are never shown. An exact start made by this app leaves such a file, and so does a trim in QuickTime Player, Photos and many other apps.
+
+- **MP4** and **MOV** keep those pictures hidden. The tracks are copied unchanged and the source's own edit lists are written into the new file, which the app then checks.
+- **MKV** and **WebM** are refused, with nothing saved, because they cannot hide pictures in a way players follow. The pictures would be shown.
+- Where such a file plays one stretch at normal speed, as most trimmed files do, it can also be given added or converted sound or subtitles, as usual.
+- Where it plays more than one stretch (as this app's joins with several exact starts do), only a copy without conversions or added tracks is possible for now. A file that plays parts at another speed, or stores its video in fragments with part of it left out, cannot be remuxed yet.
+- Joining cannot use such a file yet. Join the original clips instead.
+
+Other tools that copy into MKV, such as MKVToolNix, show the hidden pictures of any such file.
+
+Some files cut from a longer one begin with a few pictures that need earlier pictures which are no longer there. No player can show them, so they do not count as hidden.
+
+An edit list can also make a sound or subtitle track play several separate stretches, or play it at another speed, while hiding no picture. This app writes such sound in some MP4 and MOV joins (see **Sound at join points**), and some files edited in other apps have it. The app treats such a file in the same way:
+
+- **MP4** and **MOV** copy it with its own edit lists, so that it plays as it does now. Added or converted sound or subtitles are not possible for now.
+- **MKV** and **WebM** are refused, with nothing saved.
+- Joining cannot use such a file yet.
+
+### Details a format cannot keep
+
+Some formats cannot hold every detail of a file: a name, a language region, a recording place, a time code reel name and so on. Before the app saves without a detail, it says so, and lists every detail with its value, what changes for you and how serious it is. Nothing is left out unless you agree.
+
+Each row has one of three levels, always written as a word as well as a symbol:
+
+- **Cannot be recovered**: a recorded fact or hidden data that the format cannot hold and this app cannot add back later. Only the original keeps it.
+- **Affects playback or quality**: a player will show, play or choose something differently.
+- **Cosmetic**: only a name, label or tag changes. The picture, sound and subtitles are exactly the same, and the Metadata tab can type it back in.
+
+The most serious come first, grouped by file and then by track. The line above the list counts them. **Copy List** puts the whole list on the clipboard. If every file could use MOV or MP4 and keep all of them, **Use MOV Instead** (or MP4) is offered. **Continue Without Them** saves without them; **Cancel** saves nothing. Neither is the default button, and Escape cancels. A value longer than about 500 characters is cut in the list (Copy List keeps it whole), and text that reverses the reading direction is not shown. Two files with the same name from different folders are listed separately, and the heading names the folder. If any detail can never be agreed to, there is no **Continue Without Them**: only a change of format, where one is offered, or **Cancel**. VoiceOver reads each row as one item: track, level, detail, value, then what changes.
+
+A file that would lose details shows a line under it, for example **MP4 cannot keep 1 detail (affects playback or quality)**, with **Review…** to see the list without being asked to decide. A waiting job's line says **Agreed: 1 detail not kept**. The Run Log lists every detail the copy was agreed to leave out, before the copy starts, and then the result of the check after it.
+
+If the check after the copy finds a detail that was not on the list you agreed to, the job stops and nothing is saved. In a queue, the run goes on to the next job, and the stopped job appears under **Stopped for review** with **Review…**. The review lists the details. **Run Again Without Them** puts the job at the front of the queue with those details added to what it may leave out; **Close** leaves it; **Open Run Log** shows the log. Some losses, such as a change to the video's own setup data, can never be agreed to, and the review then offers no way to run again and suggests choosing MKV where that helps. Where **Run Again** would also move or replace the original, the review says so: the Trash would then hold the only copy of those details. The file has left the list by then, so to save it another way add it again and choose another format. A queue line says how many jobs finished and how many stopped for review; a job stopped for review is not counted as finished.
+
+In **Settings**, under **Remuxing**, **When only cosmetic details would be lost** can be **Ask every time** (the default) or **Continue and list them in the Run Log**. The second choice applies only when every detail is cosmetic and the job neither moves nor replaces the original. It never covers details that affect playback or cannot be recovered. The file still shows its warning line, and the Run Log marks the details as agreed by your setting. The dialog's checkbox **Don't ask again when only cosmetic details would be lost** sets the same choice. Joining always asks.
+
+### Originals
+
+Originals are kept unless you choose otherwise:
+
+- **Replace Same-Format Sources** saves under the original name and moves the old file to the Trash.
+- **Move Source to Trash After Export** moves the source to the Trash once the new file has been checked and saved.
+
+Some jobs always keep the original, and say so.
+
+### Library files
+
+**Save Tagged Media and Sidecars** writes tags into the new file and library files beside it. Under it you can turn on catalog lookup, artwork download and Jellyfin seek previews.
+
+## Joining
+
+1. Click **Add Clips…** or drop MKV, MP4, M4V or MOV files, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MPEG, EVO, MOD, TOD, VRO).
+2. Put them in order by dragging, or with the arrow buttons.
+3. To use only part of a clip, type a start, an end or both, or use the trim player.
+4. Choose **MKV**, **MP4** or **MOV** under **Output**.
+5. Check **Save to**. **Choose Folder…** picks another folder or drive.
+6. Click **Join Clips…** and give the new file a name that is not in use.
+
+The Run Log shows what was joined and the result of the checks. **Add Output to Remuxing** passes the new file on for further work. **Show in Finder** reveals it.
+
+### Details a join cannot keep
+
+When the joined file would not keep some detail of the clips, the app lists them before the join starts, in the same list as Remuxing (see **Details a format cannot keep** under Remuxing): chapters, a recording place, a language region, sound that runs longer than the first track and so on. The wording says "The joined MP4 would not keep 2 details. Your clips are not changed." The buttons are **Continue Without Them** and **Cancel**. The dialog says that another format keeps all of them only when the app has checked those clips for that format, it really loses nothing, and that format would accept the clips at all (MKV is not named for clips that change picture shape, and MP4 and MOV are not named for clips with picture subtitles such as PGS); for example two phone clips with different places and devices lose details in MP4, MOV and MKV alike, so no such line is shown. When it is shown, the way to use that format is to cancel, choose it and join again. A detail that can never be agreed to leaves only **Cancel**. Only the details shown are agreed to; anything else found after the join stops it and saves nothing. Joining always asks, whatever the setting for cosmetic details says. Where **Exact starts** apply, see **Starting a section on any frame** below.
+
+### Clips a join cannot carry yet
+
+The pieces of one DVD title (VTS_01_1.VOB, VTS_01_2.VOB and so on) cannot be joined as clips. A DVD splits a title into pieces of about 1 GB at any point, so the pieces are one recording, not separate clips. Joining a title needs its IFO files, which is not supported yet. The app names the piece, says so and saves nothing. A single VOB, MPG, MOD or TOD file can be joined with other clips, and was tested on generated files only: no real disc or camcorder file was used.
+
+A join into MP4 or MOV stops, with the reason, when a subtitle track has no cue at all in the parts you chose, because those files cannot hold an empty subtitle track. Choose MKV, leave the track out, or include a part that has a cue.
+
+Clips that are turned the same way but placed differently in the frame cannot be joined, because the joined file holds one placement. A clip with two views of the picture, one for each eye (Apple spatial video), cannot be joined yet, because only one view would be copied. In both cases the app names the clip, gives the reason and saves nothing. To keep such a clip as it is in another container, remux it to MP4 or MOV. Side-by-side 3D video joins into MKV and MP4, and a 360-degree clip joins into MKV only; the app says so when it refuses another output. Details that tell when or where a clip began, such as its recording date and place, are kept from the first clip as the file states them, and the Run Log says when the first clip is joined from a later start, so they may not match the start you chose.
+
+### Files that hide pictures in a join
+
+A clip whose edit list hides some of its stored pictures cannot be joined yet, whole or trimmed, into any output: what players skip would come back. Such a clip may come from an exact start made by this app, or from a trim in QuickTime Player, Photos or another app. The same applies to a clip whose sound or subtitles play several separate stretches or at another speed, such as some MP4 and MOV files this app has joined. The app names the clip, gives the reason and saves nothing. Join the original clips instead. To keep such a file as it is in another container, remux it to MP4 or MOV (see **Files that hide pictures** under Remuxing).
+
+### Clips cut from a longer file
+
+Some cuts made with stream copy, such as FFmpeg's, leave a few pictures at the start of the clip that need pictures from before the cut. No player can show them, and at the very start of a file nothing is wrong. After another clip in a join they would be decoded against that clip and shown mixed with it. So a clip like that can be the first clip of a join, but not a later one: the app names the clip, says why and saves nothing. Put it first, start it at a later keyframe, or join the file it was cut from. A cut that gives such pictures no time at all cannot be joined in any place. Remuxing such a file works as before.
+
+### Parts of clips
+
+Choose **Time** or **Frame**. A blank box means the very start or the very end. Times can be seconds, minutes and seconds, or hours, minutes and seconds, to the millisecond. Frames count from 1 and the end frame is included.
+
+- A **start** on a keyframe is copied as it is. A start between keyframes is exact for some video: see **Starting a section on any frame** below. Otherwise the start moves back to the nearest keyframe, and the app says how many frames early the section then starts.
+- An **end** is exact where the video allows. Where the video stores pictures out of order, it moves a few frames later.
+
+The trim player and the Run Log show what will really be kept. A section cannot be cut through a subtitle that is on screen. Some clips cannot be trimmed at all, and the Run Log explains why.
+
+### Starting a section on any frame
+
+A copied section normally has to begin on a keyframe, a picture stored complete. A start on a keyframe is copied as it is. For a start between keyframes, what happens depends on the output and the video.
+
+In an **MP4** or **MOV** join, including a single trimmed clip, the app can start exactly on the frame you chose in two ways. **Automatic** prefers the first where it can be used.
+
+- **Re-compression**, for **HEVC** video: the pictures from your frame up to the next keyframe are encoded again without any loss, so that each one decodes exactly as before, and everything from that keyframe on is copied. Nothing is hidden in the new file. In tests, FFmpeg and Apple's video reader decoded exactly the original pictures; no player was watched, and VLC, IINA and televisions were not tried. It works for video with B-frames too. It is not used for more than 250 pictures in a section, or where it would need more than about 2 GB of room: those sections use a hidden lead-in instead.
+- **Hidden lead-in**: the app copies the section from the keyframe before, and tells players to skip the pictures before your frame. Nothing is re-encoded, and the file holds those few extra pictures. This is done for H.264 and HEVC video **without B-frames** (pictures stored out of the order they are shown). With B-frames, Apple's video reader was seen to stall on some hidden starts, so such a section starts at the keyframe before unless it can be re-compressed.
+
+A section starts at the keyframe when neither can be used, and the app says why. A hidden lead-in is not used when the join converts sound or adds a silent track to that clip, when the clip's sound cannot be lined up (such as ALAC, FLAC, Opus or Dolby TrueHD, or **PCM** in any section but the first). Dolby Vision video is started in the same ways, but starting it on an exact frame has been tried only on generated clips, so check such a join before you rely on it. Re-compression follows the same limits as for MKV below, and needs FFmpeg with the x265 encoder and MKVToolNix. If a re-compressed start in MP4 or MOV fails a check, the app uses a hidden lead-in for that section where it can, and then the keyframe, and says so.
+
+**Choosing the method.** In **Settings**, under **Joining**, choose **Automatic** (recommended), **Prefer hidden lead-in**, **Prefer re-compression** or **Always start at a keyframe** for MP4 and MOV, and **Automatic** or **Always start at a keyframe** for MKV. In the trim player, the **Start method** menu changes one section only. A method that cannot be used for a section gives way to the next, and the Run Log says why, for example that H.264 cannot be re-compressed in a way players show correctly, or that hidden lead-ins are not yet confirmed for video with B-frames. A very long re-compressed run (Prefer re-compression lifts the limits of 250 pictures and about 2 GB) takes a while to encode, and Apple's decoder is given 60 seconds plus a quarter of a second for each picture over 60 to check it; if it cannot, the join gives way to the next method only after that work. Before a join starts, the app checks that there is room for the staged files and the new pieces, and stops with the amount needed if there is not. Stop ends the encoding and removes every staged file.
+
+An **MKV** cannot hide pictures this way. Instead, for **HEVC** video, the app can start exactly by re-compressing without loss: the pictures from your frame up to the next keyframe are encoded again, so that each one decodes exactly as before, and everything from that keyframe on is copied. Sound and subtitles are copied, starting at your frame as they would at a keyframe. Nothing is hidden in the new file, and it can be joined again.
+
+- This is done for 8-bit and 10-bit HEVC with ordinary (4:2:0) colour that is not interlaced, where the section runs past its next keyframe. It needs FFmpeg with the x265 encoder, and MKVToolNix: use **Set Up Tools**.
+- The data the old pictures carried (**HDR10+**, captions, time codes and other messages) is copied onto the new pictures unchanged, and the HDR10 mastering and light-level details, 3D packing and display turn that the keyframe before sets are copied onto the first of them. The app then reads the finished section again and compares that data with the source's. Tested on generated clips and on files made with the hdr10plus_tool program, but not on real HDR10+ recordings.
+- **Dolby Vision** (profiles 5 and 8; the per-picture Dolby Vision data is copied and compared like the other data) starts exactly too, in MKV, MP4 and MOV, and a join into MOV keeps the Dolby Vision record. It is tested on generated clips only, not on real recordings. It is not done where the pictures carry data that cannot be copied, such as a Dolby Vision second layer (profile 7) or any other second video layer, data the container keeps beside the picture, or a message that changes partway through the group of pictures. Those sections start at the keyframe, and the app says why.
+- A join of clips that differ in Dolby Vision is refused before anything is written: one clip with Dolby Vision and another without, or clips with a different Dolby Vision profile, level or compatibility ID. The joined file can declare only one setting, and a television that trusts it could show the other clip wrongly. Join clips that match, or remove Dolby Vision from the others first.
+- It is not done in a join holding **PCM**, **FLAC** or **Vorbis** sound, or converting sound to PCM: MKVToolNix cannot join those packet for packet, which this method needs.
+- It is not done where pairing tracks changes their order. **H.264** in MKV starts at the keyframe, because the only way to start it exactly would need a kind of H.264 that common players decode wrongly. Other video formats start at the keyframe too. Where MP4 or MOV would start the section exactly, the app says so.
+- The re-compressed pictures take far more room than the originals and may exceed what some televisions and streaming boxes can play. These were not tested. If a file must play on a television, choose **Always start at a keyframe** in **Settings** under **Joining**. MP4 and MOV re-compress HEVC starts first too, and that was not tested on televisions either.
+- The encoding takes a short while: longer for large pictures and for keyframes that are far apart. **Stop** ends it and nothing is saved.
+
+**Where you see what will happen.** The trim player says it under the picture, and offers the next keyframe where your start cannot be exact. When you click **Join Clips…**, a note under each clip with a start says what the join expects to do. The join reads more of the file than these previews and has the last word: the Run Log says how each section starts.
+
+**Checks.** For hidden pictures, the app checks the pictures where each exact start falls, with FFmpeg and with Apple's own video reader. For a re-compressed start in MP4 or MOV, it also checks, with FFmpeg and with Apple's video reader, that the new pictures and the first copied ones after them are the same as the source's own, and that every keyframe carries its setup data. For a re-compressed start, it checks that every new picture decodes the same as the original, that the copied pictures up to the keyframe after the next one do too, and that sound and text keep their packets and times. A section that cannot be made or fails these checks gives way to the next method, and the app says so: in MP4 and MOV a failed re-compression goes to a hidden lead-in where one can be used, and then to the keyframe; in MKV it goes to the keyframe. If the join as a whole then fails with an exact start in it, the app makes it again with those sections starting at their keyframes. These checks look at a short stretch and cannot rule out every fault in a player. The Apple check needs the helper inside the app, and is skipped, with a note, when it is missing.
+
+**Players.** For MKV, tests compared pictures decoded by FFmpeg; no player was watched. For hidden pictures, Apple's video reader and FFmpeg, which players such as IINA are built on, gave exactly the chosen pictures in tests; no player was watched. VLC may show a frame or two of the hidden part where the section starts. Players and televisions that ignore this instruction show the hidden pictures. Seeking in an FFmpeg-based player to the very end of the section before may jump to the next section. If a file must play on a television, start on keyframes.
+
+**Using the new file again.** For now, a file with hidden pictures cannot be used in another join in this app, or remuxed to MKV: the app refuses and says why. It can be remuxed to MP4 or MOV, which keep the pictures hidden. Keep the original clips if you may want to join again. The app says this when such a join finishes.
+
+**Space.** A join with hidden pictures needs room for one more copy of the output while it works. A re-compressed start needs room for the new pictures and several working copies of its section.
+
+### Using a file more than once
+
+Add the same file again, or click **Use Again**, and give each entry its own section. This builds an edit such as an introduction from one file, the middle from another, and the ending from the first. Two entries of one file cannot be next to each other.
+
+### Clips that do not match
+
+When you choose to go on without some details in a join, that approval covers only the losses the app showed. If the finished file would lose anything else, the join stops, nothing is saved, and the Run Log lists it. The advice for a join that cannot go on is to choose MKV, which keeps them. A clip that has a later sound track longer than its first gets a notice in the join check: in MP4 and MOV that track is lined up with edit lists, and players built on FFmpeg can lose about the first fiftieth of a second of it after each join.
+
+If clips have different audio or subtitle tracks, a table lets you say which tracks belong together. If audio formats or speaker layouts differ, the app lists the changes and waits for your choice. Nothing is converted without it. Video must match: the same format, picture size, frame settings and orientation (how the player turns or mirrors the picture). One file cannot hold two orientations without re-encoding.
+
+### Auro-3D audio
+
+Auro-3D hides extra height speakers inside ordinary lossless sound. Re-encoding such a track, or reducing it to fewer bits, destroys them. A protected track is copied untouched, or converted only from a lossless source to 24-bit PCM at the same sample rate, with the same number of channels.
+
+**This has been tried on one real Auro-3D film only.** Detection found both Auro-3D tracks and correctly passed over the other tracks. The method was worked out by others by studying how Auro-3D behaves, not from its makers' specification. Do not rely on it alone: if you know a track is Auro-3D, check the line under the clip, and choose the track yourself if it is not listed.
+
+- The app examines lossless 24-bit sound (TrueHD, DTS-HD MA, FLAC, ALAC, PCM and other lossless formats) when a clip is added, and again when clips are compared and joined. A 16-bit or 20-bit track, or compressed sound that loses detail, cannot hold Auro-3D and is not examined.
+- It reads short parts of the track: a short file from start to end, a longer one in a few places. A track counts as detected only when several Auro-3D data blocks pass their checksum. A track with Auro-3D data only in places that were not read would be missed.
+- A detected track is protected without any action, and the line under the clip says **detected**. It cannot be switched off.
+- **Not checked** means the app has no answer for the track: for example any error while decoding it, less sound than the file says it holds, sound that decodes only as a lossy version (as DTS-HD MA can), the time limit being reached, or silence in every part read. It does not mean the track is not Auro-3D.
+- **Files on cloud drives.** Some cloud drives that appear in Finder (under Locations) must download a whole file before any app can read part of it. A large film can then take minutes before the app can examine it, and the drive may give up first. The Auro-3D check then says **not checked**, and the track is protected while the setting is on. Copy the file to this Mac, or have the drive keep it downloaded, before adding it.
+- A track that is not checked is protected while **Protect tracks that can't be checked** is on (see Remuxing). With it off, such a track is protected only if its name says Auro-3D or you choose it. Right-click the clip and choose **Check for Auro-3D Again** to retry.
+- When clips differ, a conversion that would change a protected track is not offered. If no conversion is left, the app says the clips cannot be joined, and the Run Log names the track, says why and says what you can do: choose **Convert to PCM** where it keeps the track's channels, join clips whose sound already matches, or, for a track that could not be checked, switch the setting off.
+- The join treats no track as less protected than the list or the comparison showed, even if its own check finds nothing or runs out of time.
+- While the line says the sound is being examined, you can carry on. A join examines the sound itself before converting anything. **Stop** ends it.
+- When you pair tracks by hand and the track that said Auro-3D by name does not give the output track its title, **Auro-3D** is added to that title, so that the new file is still recognised. The whole output track is then treated as Auro-3D by name.
+- A track whose name or description says Auro-3D is also protected without any action.
+- To protect a track the app did not detect, right-click the clip, choose **Treat as Auro-3D** and choose the track. The list shows the clip's TrueHD, DTS-HD MA, FLAC, ALAC and 24-bit PCM tracks, with each one's number, language, format, channels and title. Choose each track that is Auro-3D; choose it again to stop. Other tracks of the clip are treated as usual.
+- A line under the clip says which tracks are treated as Auro-3D, and whether each was detected, comes from its name, or is your choice.
+- Your choice belongs to that entry in the list. **Use Again** copies it to the new entry. It is not kept after the entry is removed or the app is closed.
+- Before a join starts, the app reads the chosen tracks again. If the file has changed so that a track is no longer the one you chose, the join stops, the choice for that clip is cleared and you are asked to choose again.
+
+### Sound at join points
+
+AAC and most other compressed sound needs a short start-up stretch before the first sound a player should hear. A join keeps it, and no sound is re-encoded or cut at a join.
+
+- **MKV** keeps sound and pictures in step. At each join point after the first, a little of the decoder's start-up sound, and sometimes of the end sound of the clip before (a few hundredths of a second for AAC), is played while the previous picture stays on screen. When a section starts partway through an AAC clip, the app keeps the sound packets it needs from before the cut, so the start of the section is not lost.
+- **Dolby TrueHD** can only start at a marked point that comes about every 13 thousandths of a second. When a section is cut from a TrueHD clip, its sound starts at the first such point after the cut, so it can begin up to about 13 thousandths of a second after the section's first picture. That stretch is silent, nothing is decoded or re-made, and the sound stays in step with the pictures.
+- **MP4** and **MOV** do the same. The app keeps the sound in step by moving the pictures, not by cutting the sound: at each join the earlier picture may stay a moment longer, up to about a tenth of a second, while its sound ends and the next section's sound starts. Where a section's sound runs out first, its last picture ends a moment early instead (see below). After a cut, that moment can include a few hundredths of a second of the next clip's own sound from just before the cut. The joined file is a little longer than its sections added together. The Run Log gives the longest such moment.
+- An MP4 or MOV join of two or more sections can use **AAC**, Dolby Digital (**AC-3**), Dolby Digital Plus (**E-AC-3**), **MP3**, **DTS** and **PCM** sound. With other sound, such as ALAC, FLAC, Opus or Dolby TrueHD, the app stops before writing the file, names the clip and suggests **MKV**. MP2 sound often cannot be joined into MP4 or MOV; choose **MKV** for it.
+- **MP3** sound in MP4 or MOV files made this way is not played by Apple's players, and it is not played from the source MP4 clips by them either. Choose **MKV**, or check the file in the player you will use.
+- A clip's sound often ends a few thousandths of a second before its pictures, above all at 29.97, 23.976 and 59.94 pictures a second. The last picture of that clip then ends that much early, so that the next clip starts with its sound. That picture stays in the file, but it may be too brief to see. The Run Log names the clip and the time by which it ends early.
+- A clip whose sound stops a whole picture or more before its pictures do, or starts after them while the clip before has no sound left over to cover it, cannot be joined into MP4 or MOV. The app names the clip and suggests **MKV**. **PCM** clips whose sound ends even slightly early are refused too.
+- A hole inside one clip's sound (the sound stops for a moment and carries on later) cannot be kept in step in an MP4 or MOV join, because those files store the sound as one unbroken run and would play everything after the hole too early. This is checked for AAC, AC-3, E-AC-3, MP3, MP2, DTS and PCM, and the app names the clip and suggests **MKV**, which is not affected. The check covers the whole clip, so a hole in a part you did not choose with a start or end time still refuses the join.
+- With two sound tracks that do not end together, such as AAC beside Dolby Digital, the pictures follow the track that ends first. A longer AAC track is lined up with edit lists (notes in the file that say which part of the sound to play), and the Run Log says so. Apple players, and players that follow the file's timing, keep that track in step, though FFmpeg-based players can lose about the first fiftieth of a second of it after a join. A player that plays sound as one continuous run could let it drift later, by up to the figure the Run Log gives. For now, such a file cannot be used in another join or remuxed to MKV; it can be remuxed to MP4 or MOV. A longer track of any other kind stops the join.
+- Cut sections of MP3 or Dolby sound sampled below 48,000 times a second can run too far past their pictures. The join then stops and suggests **MKV**.
+- Before an MP4 or MOV join is saved, the app checks the finished file. If a check fails, nothing is saved and the app suggests **MKV**.
+- A single clip on its own, with no join and no hidden pictures, is saved with its AAC sound lined up with its pictures. Other sound stays where the export put it, and the file is saved only if that is within half a picture.
+- An MP4 or MOV clip with text subtitles (the kind MP4 files use) can be joined. The text is carried as plain text, and the words, line breaks, bold, italic and underline are kept. Fonts, sizes, colours, positions, highlights and links are not kept, so the join check lists the clip and asks you to approve before it starts. The joined MP4 or MOV holds MP4 text subtitles again. A re-compressed exact start is not used for such a clip yet: the section starts with a hidden lead-in where that is possible, otherwise at the keyframe, and the Run Log says why.
+- An MP4 or MOV clip that has chapters can be joined, whole or trimmed, into MKV, MP4 or MOV. The text track such a file keeps for its chapter names is not treated as a track of its own: the chapters are carried by the usual chapter rules, and the joined file has no extra track.
+- Subtitles and chapters in an MP4 or MOV join are moved with their pictures, in both chapter lists the file holds, and checked. One that would fall wholly where nothing is shown is left out.
+- **Opus** sound cut into an MKV keeps at least 80 thousandths of a second of sound from before the cut, as Opus and Matroska ask. The start skip stored in the section says how much of it to throw away, so the first sound heard is the sound at the cut, within half a thousandth of a second (MKVToolNix places sound in whole thousandths). Tested on generated clips with packets of 10, 20 and 60 thousandths of a second: the sound at the cut matched the source by at least 15 dB in the first hundredth of a second (the design's measurement of a cut with no pre-roll was about 1 dB) and by at least 60 dB from a fifth of a second in. At a later join point in an MKV join, that sound from before the cut is played while the previous picture stays on screen (the Run Log gives the time, about 0.08 to 0.1 s), and the section's sound is in step with its pictures. This needs MKVToolNix: without it the join stops before anything is written. Two things are not done: an MKV whose Opus track states a longer pre-roll than 80 thousandths of a second is still cut with 80, and a join of Opus sections whose video carries delimiter or filler units (which MKVToolNix removes unless told not to) stops, because that way of running it loses Opus's start settings. Opus in an MP4 or MOV join of two or more sections is still refused, and an Opus cut saved as MP4 is still stopped by the start-offset check. Players other than FFmpeg-based ones were not listened to.
+- Other sound with a start-up stretch, such as MP3, may start a little after the first picture at a cut in an MKV join or when cutting one clip on its own. The Run Log gives the time, counted from the first picture to the first sound heard (the packet's own distance from the cut plus the start skip).
+
+HEVC video is sometimes copied once more first, so that every keyframe carries the settings a decoder needs. For MP4 and MOV, settings added this way are taken out again, together with the copied notes about the encoder. Where the video also carries notes of its own, the copies cannot be told apart from them, so they stay and the Run Log says so. The pictures are unchanged and checked.
+
+### Chapters
+
+Chapters from every clip are kept and moved to their new times. MP4 and MOV hold a plain list, so the app asks before simplifying a more detailed one. To change chapters, edit the joined file from Metadata (see **Chapter editor**).
+
+MP4 and MOV also cannot hold a gap between one chapter and the next, in a remux or a join. A chapter before a gap then ends where the next one starts, and the Run Log names it and the length of the gap. Small gaps are usual in joins, where a clip's sound runs slightly past its last chapter. Chapter names and starts are kept. Choose **MKV** to keep the gaps. Apple players show the last chapter as running to the end of the file, even where the file says it ends sooner.
+
+A clip whose chapters are stored out of order, or that has two chapters starting at the same time, cannot be joined, and cannot be copied from MKV to MP4 or MOV: the tool that reads the chapters would quietly lose some. The app says so, naming the clip, before it writes anything. When MKVToolNix is not installed, or cannot read the chapters of an MKV that has some, the copy to MP4 or MOV is refused for the same reason; put the chapters in order, install MKVToolNix, or choose MKV.
+
+An MP4 or MOV job still stops, and saves nothing, when a chapter runs past the start of the next one. A remux to MP4 or MOV starts the first chapter at the beginning of the file, because those files cannot begin a chapter later; when it started more than a tenth of a second in, the Run Log names the chapter and where it started. Choose MKV to keep its start.
+
+### Dates
+
+The joined file carries the first clip's date. If that clip has no date, none is added, so the time of joining is never mistaken for the time of recording.
+
+### Space and time
+
+A join needs free space of several times the size of the chosen sections while it works. The app reads and checks the source files, so large files take a while even when the result is short. A section cut from a large file reads only its own stretch of the file, and a join of two 5-second sections from two 1.9 GB files took 11 s where it took 17 s before (the same checks still run on every copied packet). Video that carries delimiter or filler units, which MKVToolNix would remove, is joined by running MKVToolNix again told to copy packets unchanged; the Run Log says so. Any drive format can be used. On exFAT and FAT32 a force-quit or a power cut at the very moment of saving can leave an empty file under the new name; delete it and save again, and an existing file is never replaced. A FAT32 drive cannot hold a file larger than 4 GB.
+
+## Trim player
+
+Open it with the scissors beside a clip, or select a clip and press **Command-T**.
+
+- **Space**: play or pause
+- **Left** and **Right** arrows, or comma and full stop: one frame back or forward
+- **Shift** with an arrow: ten frames
+- **Option** with an arrow: one second
+- **Up** and **Down** arrows: next or previous keyframe
+- **Home** and **End**: first and last frame
+- **I**: set the start here
+- **O**: set the end here
+- **Escape**: close
+
+Under the picture the player says which frames will be kept, for the output chosen on the Joining tab, and how the section will start: see **Starting a section on any frame** under Joining. Where your start cannot be exact, it offers to start at the next keyframe instead. The arrows at the top move between clips.
+
+The preview shows HDR video without converting its colours, so it can look dull. This does not affect the saved file.
+
+## Queue
+
+**Run Queue** works through the waiting jobs one at a time. Each job keeps the settings it had when you queued it, so later changes do not affect it. Remove a waiting job with the minus button.
+
+**Current Job** shows the stage, progress, time taken and speed.
+
+A queue run does not stop to ask questions. Where a choice would be needed it takes the safe one and records it in the Run Log. A job that stops because a detail was not on the list you agreed to does not stop the queue: the queue moves on, and the stopped job waits under **Stopped for review**, where **Review…** shows the details and offers **Run Again Without Them** (see Remuxing, under **Details a format cannot keep**).
+
+## Properties
+
+Drop any media file, or click **Choose File…**. **Standard** and **Full** set how much detail is shown. **Switch File** moves between files you have already added.
+
+**Find** searches the report, **Copy Report** copies it, and **Save Report…** writes a text file.
+
+### Measure whole file
+
+- **Bit rates, timing and Dolby settings**: reads the whole file to report average, lowest and highest bit rates, timing gaps, keyframe spacing and Dolby settings.
+- **Loudness and peaks**: measures loudness, peaks and silences.
+- **Picture check**: counts picture types and notes interlacing and decoding problems.
+
+The last two take longer. **Stop** ends a measurement. Nothing in the file is changed.
+
+## Metadata
+
+Drop one MKV, MP4, M4V or MOV file. Its tags and tracks are listed. A television recording can be opened, but only read: copy it to MKV, MP4 or MOV from Remuxing first if you want to edit it.
+
+Click **Chapters…** to edit the file's chapters (see **Chapter editor**). Click **Edit** to change the title, description, dates, genres, credits, rating, episode details, the video quality label, and track settings such as language and default track.
+
+- **Save Changes…** checks the edited file, keeps its name and place, and moves the earlier version to the Trash after you agree.
+- **Export Library Package…** saves a separate copy with sidecars.
+- **Look Up & Tag…** searches online catalogs and saves a tagged copy.
+
+In MP4, M4V and MOV, a new title replaces the earlier one in each place the file records it, so players do not show both. A title the file also holds in another language is kept.
+
+### Catalog accounts
+
+Apple lookup needs no key. TheTVDB and TMDB need your own key, entered in **Settings** under **Catalogs**. Keys are stored in the macOS Keychain. IMDb uses data files that you download yourself.
+
+## File types and what is kept
+
+Orientation, the setting that tells a player to turn or mirror the picture (as in video from a phone held upright), is kept when files are copied or joined.
+
+### File titles
+
+An MKV file can hold a segment title and a separate TITLE tag. A remux to MKV keeps both, which needs MKVToolNix when the two differ. MP4 and MOV have one title, which takes the TITLE tag; the segment title is kept beside it as a tag named segment_title.
+
+### MKV into MKV
+
+A remux of an MKV into an MKV keeps what the file holds: every chapter set (with its names, languages, hidden, disabled, ordered and linked chapters, chapters inside chapters and menu commands), every tag and what it is about, attached files with their names and descriptions, the links to a previous and next file, the file's title and date, and each track's name, language, flags, identifier and picture and sound properties. One thing may change on purpose: the best sound track is marked as default. The app looks only at tracks with the same language and role (main sound, commentary and so on) as the one marked as default, or as the first main track when none is. It picks spatial audio first, then more channels, and keeps the present default on a tie. Every other sound track loses the default mark. All other marks stay as they were. The app needs MKVToolNix for this; use **Set Up Tools…**.
+
+Before saving, the app compares the new file with the original, element by element. Anything it could not keep is named, and nothing is saved unless you agree. A queued job asks before it starts about what it already knows it cannot keep:
+
+- encrypted tracks, and tracks packed in a rare way (LZO) that the app cannot check
+- the file family identifier and the menu chapter translation, used by some disc menus
+- menu track translations on sound or subtitles, combined 3D views, linked attachments and a few other rarely used track settings
+- the codec setup data of some VP9 video
+- the cache and decoding hints that some older files give to players
+- unusual descriptions of extra picture data (Dolby Vision's are kept)
+- a time precision other than the usual thousandth of a second
+
+Some tracks are stored compressed inside the MKV, disc subtitles (PGS and VobSub) among them. The new file stores them uncompressed, so it can be a little larger. The app compares every picture, sound and subtitle packet of those tracks, and counts nothing as lost when they are the same.
+
+A video track with a menu track translation is refused. If something it did not expect would be lost, a queued job stops and names it. **Advanced…** asks you instead. A track you leave out takes its own tags with it. A track you replace or add takes a copy of the tags of the track it was made from. MKV joins are not covered by this.
+
+Saving tags in an MKV on the **Metadata** tab, or in a library package, changes only what you edit or look up. The segment title changes only when the title does.
+
+### Cover pictures
+
+A remux keeps cover pictures in MKV, MP4 and MOV. MP4 and MOV show only the pictures to other players, so the app stores each picture's file name and description beside them and gives them back in a later remux. A library package keeps them too. A poster you supply for a package, or one downloaded from a catalog, becomes the front (first) cover picture in an MP4 or MOV copy. Every earlier picture, including the old front one, stays after it with its file name and description. If the pictures have names, the new one is named cover.jpg or cover.png, with a number added if an earlier picture has that name. A poster the file already holds further back moves to the front and is not stored twice. In an MKV package the poster is only saved beside the file, and the pictures inside the file stay as they were. MP4 and MOV take JPEG, PNG and BMP covers. A cover that is carried in another kind of picture (a GIF, or a WebP stored in an MKV as an attached image) is converted once to a JPEG of at most 5000 pixels when you remux to MP4 or MOV, and the change is listed before the job as a cosmetic detail, "Cover picture converted", that you approve like any other; an MKV copy keeps carried covers exactly as they are. Joining does not accept files with cover pictures. See **Pictures** for the sizes and the accepted formats.
+
+### Audio files
+
+Audio can be saved to the formats below without re-encoding. Only suitable formats are offered, the original is always kept, and the summary names anything left out. Sound that a file plays in several separate stretches, or at another speed, cannot be saved on its own yet; the app says so before copying anything and suggests remuxing the file to MP4 or MOV.
+
+- **M4A**: AAC, Apple Lossless, Dolby Digital, Dolby Digital Plus and Apple spatial audio
+- **MP3**: a file with exactly one MP3 track
+- **OGG**: Opus, Vorbis and FLAC (some players play only the first track)
+
+### What a copy is checked for
+
+After every copy the app compares the new file with the original. Beyond the tracks and tags it already checked, it now also looks at the picture's field order and chroma position, the start delay of the sound, whether several programmes were mixed into one file, and the messages and setup data inside the video (such as captions and HDR details). If the new file would not hold one of them, nothing is saved and the Run Log names it. Before a file is queued the app lists the details the chosen format is likely to lose, and **Continue Without Them** approves exactly those and nothing else. MP4 and MOV keep a track's name, so a name is never listed as lost there. A chroma position is listed only when the MKV states one that the video itself does not state in the same way. If the check after the copy finds a loss that was not on the list, nothing is saved and the Run Log names it; the other files in the queue carry on. The Run Log starts with the details you agreed to lose. A loss of the messages or setup data inside the video is never approved that way: choose another format. Software and downloader tags (such as the encoder name) are not counted as losses. A join lists what the first clip would lose in the chosen format, and approving it covers exactly that list.
+
+HDR10 details that only the video states inside itself (HEVC or H.264) are also written as the file's own, so players and tools that read the file's details see them. In a join they are written, in MKV, MP4 and MOV, only when every clip states the same details. If the clips state different details inside their video, none is written and the Run Log says so; each clip's video keeps its own. If the clips' own tags state different details, the join is refused, because one file can state only one set. The same holds for a single file whose details change partway: none is written as the file's own, and the Run Log gives how many different sets it found. Apple's video framework was shown to read the written details in MP4 and MOV for HEVC and H.264; whether QuickTime Player and other players show the picture right was not tried. A time code track in a QuickTime file is kept: MKV holds it as a tag of the video, and MP4 and MOV hold it as the track again.
+
+A file whose index is damaged (a box cut short, a missing table, a size that runs past the end) is refused with a message that says what is damaged. The app never guesses a size to carry on. It was tested by damaging small generated files at random, not with real damaged recordings.
+
+Motion JPEG video stated as limited range, from any source, is not saved to MOV, because MOV cannot say a range and a player would show it with the wrong blacks and whites; choose MKV. A file tag called encoded_by is kept or asked about like any other tag, unless its text names software such as Lavf, HandBrake, x264, x265 or MKVToolNix. Joining two MOV clips that state a location both as a keyed entry and in user data (as FFmpeg writes them) is refused with the reason, because the joined file would state it twice. The check that Apple's decoder shows the planned pictures at a section start now stops after 10 minutes at most and falls back to starting at the keyframe.
+
+Picture boundary markers (access-unit delimiters) and padding (filler data) in H.264 and HEVC video may be dropped by MKVToolNix. The markers are not a loss: they only mark where a picture begins in a raw stream, MKV and MP4 already keep each picture as its own packet, and a transport stream written from such a file gets them again. The padding is different: nothing makes it again, so a constant-bit-rate file (one padded to a fixed rate) is smaller afterwards and no longer holds that fixed rate. This does not change how the video plays, but the file is not byte-for-byte the same. The copy and join checks do not report either removal (D-111).
+
+### Other video and audio types
+
+Many other types, such as WebM, MPEG, transport streams (also named M2T, TP or TRP), DVD and camcorder recordings (VOB, EVO, EVOB, MOD, TOD, VRO), AVI and DivX, WMV, F4V, DV, NUT, IVF, AV1 streams (OBU) and Windows Media Center recordings (WTV), can be copied into a container that holds their tracks. Save as MKV first if you want the other options.
+
+Clips that differ only in picture shape, such as one in 4:3 and one in 16:9, can be joined into **MP4** or **MOV**, which keep each shape, so each clip is shown in its own shape. The join is the ordinary join, so start and end times, chapters, subtitles, other tracks, PCM sound in MOV, HEVC and the placement of sound at each join all work as for clips of one shape, and clips that also differ in frame rate (25 and 29.97 a second were tried) join with every picture. Each clip keeps its own video packets unchanged; the joined file gets one description of the picture for each stretch whose shape differs from the one before, and the app reads the file back and compares it before saving. Where H.264 or HEVC clips had no setup data inside their keyframes, it is added for the join and taken out again afterwards. The sound of each later clip now sits on its own pictures with no delay (in tests the difference was below a thousandth of a second), where the older route delayed it by about 5 ms per join. The encoder's start-up sound still plays at each join while the earlier picture is held, for up to a few hundredths of a second, as in any join, and the Run Log says how long. Tested on generated clips with Apple's video reader; no real recordings and no click-through of the app. MKV can declare only one shape, so joining such clips into MKV is refused; choose MP4 or MOV. Only a change of the pictures' shape on screen counts: clips of different sizes, such as 1280 by 720 and 1920 by 1080, or turned (portrait) clips, are not joined this way and are refused. Clips whose setup data differs while their size and shape are the same (for example different HDR10 or encoder messages inside it) are not a change of shape: they are refused with that reason. A television recording that changes shape inside itself is refused for MP4 and MOV in a join, because its temporary MKV holds one shape; save it on its own as MP4 or MOV, or join into MKV. Clips with MP2 sound cannot be joined into MP4 (MP4 cannot hold it as it is); the app says so before it starts and suggests MKV or MOV.
+
+Clips of the same picture shape must also have been made with the same encoder settings. If two clips of one shape differ in those settings, the join is refused with the reason, because one description could not decode both. After a join across shapes the app also decodes every picture of the new file, and saves nothing if one cannot be decoded. A clip whose shape is stated only by its file wrapper (an aspect set while copying, with no matching picture inside the video) is refused early. HEVC clips whose section starts between keyframes start with a hidden lead-in or at the keyframe in such a join, never with re-compressed pictures, and the Run Log says so.
+
+Television recordings (TS, M2TS, MTS and their other names M2T, TP and TRP) can also be added in **Joining**, opened in **Metadata** and previewed in the clip player. In Joining, each recording is first copied, without re-encoding and checked, into a temporary MKV beside the output, and the join works on that copy, so cutting and joining behave as they do for MKV clips; the temporary files are removed afterwards, and the recording itself is never changed. This needs free space about the size of the recordings, and the check before a join makes the same copies. DVD and camcorder files (program streams: VOB, MPG, MPEG, EVO, EVOB, MOD, TOD, VRO) are added to Joining in the same way: each is copied into a temporary MKV, checked, and then joined, and the file itself is never changed. What the file holds decides how it is treated, not its name, so a file that is neither a program stream nor a television recording is refused. DVD sound is joined as plain PCM, as in Remuxing, and a join that holds it can be saved as MKV only: MP4 and MOV are refused, with a reason that names the temporary MKV, and nothing is saved. Metadata does not open these files. Joining offers its Preview and Trim button for them as for any clip, but whether the clip player can show a program stream was not tested, because no app was launched in this work. A recording with several programmes (channels) is refused in Joining, because only one could be joined; save it as MKV first, which writes one file for each programme. Data tracks (teletext, ad markers) are not carried into a join, and the Run Log says which are left out. In Metadata a recording is shown as it is and cannot be edited or tagged; save it as MKV, MP4 or MOV from Remuxing first, then open that file.
+
+A damaged transport stream recording is copied exactly as it was received, and the log names the times where it is damaged. Nothing is removed or repaired. DVD and HD DVD style program streams (MPG, VOB and EVO) sometimes give two frames of sound the same time, which MP4 and MOV cannot hold. The app corrects only those times, and only when they clearly fall on the regular frame spacing. The sound data itself is never changed, and the log says when this was done.
+
+Blu-ray and DVD disc sound (LPCM) cannot be held as it is by MKV, MP4 or MOV. It is written as plain PCM with the same samples, 16 bits stay 16 bits and 20 or 24 bits become 24 bits, and the app checks that the new sound decodes to exactly the same samples before saving. WebM does not take it. A transport stream that holds several programmes (channels) is saved as one file per programme, each with only its own tracks and its own channel name. The first programme is saved under the name you chose and the others beside it as the name followed by a dash and the channel name. To save only some of them, open **Options for This File** from the list and untick the channels you do not want under **Channels**. At least one stays ticked, and with no choice made every channel is saved.
+
+A transport stream with PGS picture subtitles gets the full options: it is first copied into a temporary MKV, which is checked and removed afterwards, and that file then goes through the full Remux workflow, so MP4 and MOV get the subtitles as sidecar files. MKV does not record where the speakers of PCM sound are, only how many channels there are. Disc sound laid out the usual way for its number of channels (stereo, 5.1 and 7.1) loses nothing in MKV. 5.1 with side speakers is read back from MKV as 5.1 with back speakers: the same six channels in the same order, only the name differs, and the Run Log says so. That also applies to a recording with picture subtitles, whose MP4 or MOV then says 5.1 and not "5.1 (side)". Sound laid out in a way that is not the usual one for its channels, such as 4.0 or quad, is refused for MKV, and the Run Log says so; choose MP4 or MOV, which keep the layout. A recording with picture subtitles and such sound cannot be saved yet, because it passes through a temporary MKV first.
+
+### Recordings that change picture shape
+
+A television recording can switch between 4:3 and 16:9 partway through, with no break. MP4 and MOV keep the change: the app writes one description of the picture for each shape, so players that follow it show each part in its own shape, and the pictures themselves are not touched. MKV can state only one shape for the whole file. The Run Log names the shapes and the times each is shown. The file states the shape that is shown longest, unless you choose otherwise. In Settings under Remuxing, **When a recording changes picture shape (MKV)** offers the longest-running part (the default), the first part, or to ask for each file. For one file, open **Options for This File** and use **Picture shape** to pick the first part or one of the listed shapes. The list is read when the file is added, and not for a file larger than 4 GB, which is still saved with every shape kept and the longest-running shape stated in MKV. A transport stream file that holds two recordings one after another, the second in another shape, is saved as one file with both. If the second recording has different tracks from the first, the app stops before saving anything and names the difference. Joining separate clips of different shapes is described under **Other video and audio types**. If a change cannot be kept in MP4 or MOV, nothing is saved and the Run Log says why; MKV can be used instead.
+
+### Programme guide details
+
+A digital television recording carries a programme guide beside the pictures. When a transport stream holds one, the app reads the programme that was on when the recording began and writes its name as the title, its description, its kind (such as News / Current affairs) and its start date and time into the new file, together with the channel name it already wrote. The Run Log lists what was added. A title the file already has is never replaced. If the format cannot hold one of these, the Run Log says so. Texts in the older ISO 6937 character set are read with their accents joined to their letters. Texts in the Unicode, Korean, Chinese (GB 2312 and Big 5), UTF-8 and ISO 8859 sets are read as they are. A text the app cannot read, such as the compressed form some satellite services use, is left out rather than guessed, control characters are removed, and very long texts are cut. If anything goes wrong reading the guide, only its tags are left out and the copy goes on.
+
+Text in the guide's default character set (ISO 6937) is read with its accents joined to their letters, so a title such as Pokémon is saved correctly. A recording of one programme gets its guide even when the service table lists several channels. Joiners and direction marks that spell words in some scripts are kept.
+
+### Data a copy cannot hold
+
+A television recording may carry data tracks, such as teletext, ad markers and timed ID3 or KLV data, that MKV, MP4 and MOV cannot hold. When you copy such a recording, the app saves those tracks in a transport stream file beside the new file, named like it and ending in "- data". The file holds the recording's own packets of those tracks, copied byte for byte and each on the stream number it had, with the tables that describe them; it is not decoded or played, and the app checks the saved packets against the original before it saves anything. The programme guide is not kept this way: what it says about the programme is written as tags. If you save the same recording in two formats in the same folder, the second save reuses the file when it is identical, and stops only if a different file has that name. A recording with several channels gets one such file for the whole recording. A track with no readable stream number is left out, and the Run Log says so. If bytes of the recording do not fit the packet layout (damage, extra bytes, junk at the start), the app steps over them, counts them in the Run Log and checks the packet count of each kept stream number a second way; the file beside the copy may then be missing packets, so the job ends with a message not to delete the original, and the original is never moved to the Trash. In Settings under Remuxing, **Keep data a copy cannot hold in a file beside it** can be switched off; the data is then left out and the Run Log names it.
+
+### Names and track flags
+
+MP4 and MOV keep a track's name, so a titled MKV track going to MP4 or MOV is not listed as a loss. When copying other file types, the app writes the channel name of a TV recording and each track's flags (such as audio description) into the new file. If something cannot be written in the chosen format, the app names it and asks before saving without it.
+
+### Recordings from a phone or camera
+
+The device, lens, location, date and other recording details are kept for QuickTime-family files. If the format you chose cannot keep something, the app lists it and asks whether to switch format, continue without it, or cancel.
+
+An iPhone, and other Apple software, keeps the camera maker, model, software, location, title and recording date in one particular place in the file, where apps read them by name. MOV, MP4 and M4A copies, joins included, keep them in that place, and the app checks for it. A file that has been through MKV holds the same words, but Apple apps cannot read them by name in a MOV or MP4 made from that MKV, so keep the original recording.
+
+Ordinary tags such as the title, artist, comment and release date, and the tags a library package adds, are kept the same way. MOV, MP4 and M4A copies hold them as the source did. A list of tags that the source keeps in the movie's own metadata box stays there, and no tag is written a second time beside it. The app checks that the new file states no tag more often than the source does, and saves nothing if it would. Apple apps do not show tags kept in that particular place, in the source or in the copy. An MKV remux writes them as tags; one that MKV software has no usual name for gets a name starting with “quicktime_”. A value that is neither text nor a number cannot be written to MKV, so the app asks about it.
+
+A track's regional language, such as en-GB, is kept when an MKV is copied to MP4 or MOV and when an MP4 or MOV is copied to MKV; the app writes it back after the copy and checks that it reads back, and no sound or picture data changes. AAC sound copied from MKV into MP4 or MOV keeps the start-up setting its source declared (1024 samples, not 1008), so it decodes sample for sample as the original did. An M4A saved from an MKV also gets the tags FFmpeg leaves out (any other tag, kept under its own name, and the recording date as the release date) and the track's original mark.
+
+MP4 and MOV can state a file's creation date twice. MKV holds one: a second, different date, or one naming a time zone, is kept as a tag named quicktime_creation_time. Each track's own creation date goes back in place when an MKV is remuxed to MP4 or MOV again.
+
+### Apple spatial audio and spatial video
+
+A recording with Apple spatial audio can go to MOV or MP4 as a complete copy, or to M4A for the sound only. Other formats are refused because the sound would not play. Apple's own copy keeps each sound track's language, including a regional one such as en-GB, and the chapters, also in the sound-only M4A. After every such copy the app reads the languages and chapters back, and if any is missing it names it and asks you to agree before saving. Spatial video keeps both views in MOV or MP4. Apple Immersive Video and the studio format ASAF are not supported.
+
+## Recordings that change picture shape
+
+Some recordings switch between 4:3 and 16:9 inside the video itself. Broadcast video can also carry Active Format Description (AFD), a small note that tells a television where the real picture sits inside the frame. AFD is not a change of shape.
+
+### What each format keeps
+
+MKV can declare only one shape. MeedyaMuxer declares the one you choose (the longest-running by default). The video inside still carries every change and every AFD note unchanged, so players that follow the picture's own signals show each part in its own shape, but many players by default show the declared shape.
+
+MP4 and MOV keep each shape as its own description, and Apple's players follow it. For HEVC, the setup data of the 16:9 part lives only in the second description, because the MP4 and MOV writer in FFmpeg leaves in-stream setup data out. Whether Apple's players accept that setup data put back inside the pictures has not been tested.
+
+### Limits
+
+This was tested on generated files only, not on real recordings. Shape changes are found in television recordings, DVD or camcorder files, and (when saving to MP4 or MOV) in MKV, MP4 and MOV files, by reading the video itself. This reads the whole video, so saving a large MKV to MP4 or MOV takes longer. A file that already holds several picture descriptions (one for each shape) is not saved again as MP4 or MOV: the app refuses it with the reason, because Apple players would show every part in the last shape; save it as MKV, or keep the original (D-110). If the video and the file do not list the same key pictures, the shape changes cannot be placed; the file is saved as before and the window says so. Copies are not yet checked picture by picture for lost AFD notes (#215).
+
+## Chapter editor
+
+The chapter editor changes the chapters of a file without remuxing it, or chooses the chapters a remux writes into its new file. It was built and checked on generated files and through the worker; the window itself has not yet been clicked through by a person, so tell us about anything that behaves oddly.
+
+### Opening the editor
+
+On **Metadata**, with a file open, click **Chapters…** to edit that file's own chapters. It works for MKV, WebM, MP4, M4A, M4V, MOV, MP3, FLAC and Ogg files. On **Remuxing**, right-click a file and choose **Chapters…**, or click **Chapters…** on its row, to choose the chapters of the new file; the row then says "Edited chapters will be written", and **Use the File's Own Chapters Again** undoes that. Joins keep their automatic chapter plan: join first, then edit the joined file from Metadata.
+
+The window shows the chapter sets and chapters as a tree with their start, end and flags, the details of the selected row on the right, the player and the list of checks below. Undo and Redo work back to the chapters the file had when you opened it.
+
+### Adding and moving chapters
+
+Right-click the tree, or use the **Edit** menu above it, for these actions: Add New Edition Before or After; Add New Chapter Before or After; Add New Sub-chapter Inside; Generate Sub-chapters, at a regular step or as equal parts; Duplicate Selected Edition or Chapter; Copy to Another File; Remove Selected Edition or Chapter; Renumber Sub-chapters (only when the chapter has some); Additional Modifications, which shift all times, stretch them, set one language on all names, rename by a pattern such as Chapter {n}, or sort; and Expand All and Collapse All. Chapters of one list always stay in time order. A set can be moved up or down in the details; moving a single chapter is not built, because its time decides its place.
+
+Copy to Another File works between files open in the editor: use **Open Another File…** to add a second file, which gets its own tab.
+
+### Picking times with the player
+
+Click a chapter and the player goes to its start. For a file with pictures the player steps one picture at a time and sends the picture number to the worker, which works out the exact time from the file's own picture times. For a sound file it steps by one millisecond and sends milliseconds. The editor shows the time the worker will write. The buttons are **Set Start Here**, **Set End Here**, **Add Chapter Here** and **Go to Start**, also on the Chapters menu. A file that cannot be previewed says so, and you can still type the times. A time that is not on a picture is marked, and **Snap to Picture** in the checks moves it; nothing is moved silently.
+
+### Names in several languages
+
+Each chapter has a table of names with a language for each. Type a language tag, or click the arrow beside the box to open the picker. MKV, WebM, MP4, M4A and MOV hold names in several languages; MP3, FLAC and Ogg keep the main language only, and the rest are listed before saving.
+
+### Languages and regions
+
+A language tag can say more than the language: `en-ZA` is English as used in South Africa, `zh-Hant-TW` is Chinese in the Traditional script as used in Taiwan, and `sr-Latn` is Serbian in Latin letters. In the picker, search for the language by its English or its own name or by its code, then choose a script, a region and a variant if you want them. The line under the picker shows the tag and its name, or says why it is not valid, for example that a region is not in the official list. **Custom Tag…** takes a tag typed by hand, such as `de-CH-1996` or `x-private`. The tags you used lately are at the top of the list. Every tag is checked against the official language registry of IANA, and is stored the way MKVToolNix stores it (for example `hbs` becomes `sh`, and `en-za` becomes `en-ZA`). The Metadata tab uses the same picker for a track's language.
+
+MKV and MKA keep the whole tag. MP4, M4A and MOV keep the whole tag too: the track's language field gets the closest three-letter code, and an extra box holds the full tag only when the tag says more than that code (a region, a script, or a language such as Cantonese with no code of its own). Apple's players then show the bare language beside the full one, for example "English" beside "English (South Africa)". WebM keeps the three-letter code and a two-letter country, but not a script or variant, and MP3, FLAC and Ogg chapter names carry no language at all, so each of those losses is listed before you save.
+
+### Chapter pictures
+
+A chapter can have a picture. The chapter list has a **Picture** column with a small thumbnail (a dash when there is none, an A on a picture the app added itself), and the details of a chapter have a **Picture** section with a preview, its size, where it came from and these buttons: **Choose Image…** (PNG, JPEG, SVG, AVIF, HEIC, JPEG XL or WebP; see **Pictures**), **Use Frame at Marker**, **Remove Picture**, and, when the setting below is on, **Reset to Automatic**. You can also drop a picture file on a row or on the preview. In the player, **Use Frame at Marker (P)** takes the shown picture of the video. It goes to the chapter you selected when the shown time lies inside it, otherwise to the top-level chapter that holds that time, and the status line names the chapter. Every change is one undo step. The same actions are in the Chapters menu and the right-click menu, and **Show Chapter Pictures** turns the column on or off.
+
+A picture is stored as JPEG. A JPEG that is small enough is kept byte for byte (without the place it was taken, see **Pictures**); anything else is converted once, in sRGB, with transparency flattened onto black, and made smaller if its longest side is over 2160 pixels (or the lower number you set) or it is larger than 2 MB. A picture is never cropped, stretched or enlarged. A picture taken from the video is exact (the picture is found by its number) and at most 1280 pixels wide. A picture from HDR video is refused with the reason unless the video tools in use can convert HDR to normal colours, and so is Dolby Vision profile 5.
+
+MP4, M4A, M4B, MOV and MP3 files keep chapter pictures; the app reads the pictures a file already has and keeps them when you edit its chapters. MKV, WebM, FLAC and Ogg cannot hold them, so each picture left out is listed before you save. In an MP4, M4A or MOV file either every chapter has a picture or none does, because Apple's players show the picture of the chapter before for a chapter without one; the checks say so and offer **Use First Frame for the Others** or **Remove All Pictures**. In an MP3 file the pictures go inside each chapter, and the file's tag is written as version 2.3, which readers need to find chapter pictures and very long chapter names; a version 2.4 tag is converted frame by frame, and each frame that has no 2.3 form is listed before you save. A remux of an MP4, M4A or MOV that has chapter pictures carries them into MP4 and MOV output and leaves them out of MKV, where each one is predicted in the list of details. Chapter pictures are not carried through audio exports or joins yet.
+
+### Chapter sets and sub-chapters
+
+A set (edition) is one chapter list. MKV and WebM hold several, with chapters inside chapters up to eight levels deep, and one set marked default. A sub-chapter must lie inside its parent's times. Sets that play parts of the file or of other files in an order (ordered chapters and segment links) are kept exactly but are read-only, and the editor says so.
+
+### What each format keeps
+
+Rows the chosen output cannot keep carry a warning mark, and the checks list says what is left out and how much it matters. MP4, M4A and MOV keep the first set and its top-level chapters only, drop hidden and disabled chapters, and start the first chapter at 0. MP3, FLAC and Ogg keep the first set's top level and one language. MKV keeps everything but chapter pictures. A WebM file cannot hold hidden or disabled chapters.
+
+### Saving without remuxing
+
+**Save…** checks the chapters, shows anything the format would leave out, and asks before replacing the file. The new chapters are written into a copy beside the file, the copy is checked (the chapters, the tracks, every picture and sound packet and, for MP3 and FLAC, every other tag), and only then does it replace the original, which goes to the Trash. MKV and WebM are edited in place on the copy. MP4, M4A and MOV get their movie index rewritten. MP3 and FLAC change only their chapter frames or comments and copy every other tag and every sound byte exactly; a file whose tag the app cannot rewrite safely is refused with the reason. Ogg is rewritten whole with the sound copied. If the drive has no room for a copy, the save is refused with the amounts, and nothing is written.
+
+### Importing and exporting
+
+**Import…** reads Matroska chapter XML, OGM text, CUE sheets, plain lists of times and names, or the chapters of another media file, as UTF-8 text. For MKV you choose whether the imported chapters replace the list or are added as a new set. **Export…** writes Matroska XML (everything), an OGM text file or a plain list (first set, top level) as a new file.
+
+### Checks before saving
+
+Errors stop Save; warnings do not. The checks cover an end before a start, a start after the end of the file, two chapters starting together, a chapter running into the next, a sub-chapter outside its parent, an empty set, a missing name, two names in one language, a language tag that is not valid, duplicate identifiers, and times not on a picture. Several have a safe fix button. Files stored in pieces (fragmented MP4), files whose picture track for chapters does not match the chapter names, and an MP4 with a chapter track in another language that does not line up with the main one are refused with the reason, because saving would lose that track.
+
+## Pictures
+
+This is how the app treats a picture you choose for a cover, a poster or a chapter, and a cover that a file already carries.
+
+### What is accepted
+
+The app accepts PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP pictures. It tells which one a file is from the file's own first bytes, not from its name. Anything else is refused with the list of accepted formats and nothing changes: GIF (even a still one), TIFF, BMP, PDF, Photoshop and camera RAW files, icons and video. If this Mac's macOS cannot read one of the seven (the app asks the Mac when it needs to), the message names the format. AVIF, JPEG XL and SVG could not be tried on macOS 13, the oldest this app runs on.
+
+A moving picture (animated PNG, WebP, AVIF or JPEG XL) uses its first frame, and the picture's details say so. A HEIC file that holds several pictures uses its main picture.
+
+### Sizes
+
+Cover art is at most 5000 pixels on its longest side and a chapter picture at most 2160. The shape is kept: a widescreen picture becomes at most 2160 by 1215, and a picture is never enlarged, stretched or cropped. **Settings**, under **Pictures**, lets you lower either number; it cannot be raised, because the numbers keep reading a picture from running the Mac short of memory. A picture already inside a file is copied as it is, whatever its size.
+
+Before a picture is opened the app reads only its header and refuses a file over 50 MB (an SVG over 5 MB), a picture wider or taller than 16384 pixels or over 268 million pixels, and a WebP or JPEG XL over 150 million pixels. A PNG that has a colour palette or is interlaced has to be opened whole, so it is refused over 64 million pixels; save it as a plain full-colour PNG or a JPEG instead. Every refusal says what the picture is, which limit it broke and ends with "Nothing was changed."
+
+The picture is shrunk while it is read, by a small helper program that runs on its own. A 16000 by 16000 transparent PNG that used about 1.2 GB before now needs about 140 MB for a chapter picture and about 500 MB for cover art (measured on macOS 27).
+
+### What is changed
+
+A JPEG within the limits (and a PNG within the cover limits) is used exactly as it is. Anything else is converted once to a JPEG in sRGB, with transparency filled with black and the camera's turn applied, and made smaller or less sharp only as far as the size limit needs. The picture's details say what was done, for example "Scaled down from 16000 by 16000 to 2160 by 2160 pixels", "Converted from WebP to JPEG" or "Transparency filled with black". These are not lost details: nothing the file had is lost.
+
+The place a picture was taken (its GPS position) and the camera's serial number are removed from a picture you choose, and nothing else in it changes. A picture that has to be converted carries no camera details at all. **Keep the place a picture was taken** in **Settings** keeps them in a picture that is stored as it is.
+
+### Covers in the other formats
+
+A library package puts its poster in as the front cover of an MP4 or MOV, within the cover limits; the poster file saved beside it is a byte-for-byte copy of what you chose. A poster can be any accepted format; a JPEG or PNG is kept, any other is converted to a JPEG. FLAC and Ogg exports keep the first cover picture: a FLAC keeps it as a picture block, an Ogg as a comment that players read as a cover. A cover that is not a JPEG or PNG, or is over 8 MB for FLAC or 1 MB for Ogg, is converted and listed before the job like the other converted covers.
+
+### SVG pictures
+
+An SVG is checked before it is drawn. A script, an event handler, a declaration of its own entities, or anything that points to another file or a web address makes the app refuse it, naming what it found, because those could run code, read files on this Mac or reach the internet. Save the SVG with the picture built in, or as PNG. Animation in an SVG is removed and the picture shows its starting state, since a still picture shows nothing else. The cleaned copy is drawn by macOS in a separate helper program; tests showed that it fetches nothing. Drawing an SVG is also held to limits, because the cost of drawing one cannot be known in advance: the app refuses an SVG whose repeated parts (use, masks, patterns and the like) would draw too many copies, whose built-in pictures add up to more than 48 million pixels, or that has an absurd size, and it stops the helper when drawing takes more than 20 seconds or uses roughly 1.5 GB of memory (the memory check is made from outside the helper and is approximate, so a picture that grows very fast may use somewhat more before it is stopped). A style sheet inside an SVG may not apply a mask, clip path, filter, pattern or marker (set those on the parts themselves). A parts list that names a font, a cursor, a colour profile or another file is refused, not quietly dropped; the standard W3C SVG 1.0 or 1.1 header line is accepted and left out of the cleaned copy, and any other header line that names an outside file is refused.
+
+### Black bars
+
+On a chapter's picture, **Remove Black Bars…** looks for bars above and below, or beside, the picture. When it finds some it shows the picture before and after with their sizes; **Keep as It Is** is the default, and nothing is cropped unless you choose **Remove Bars**. A dark picture can look like bars, which is why the app never removes them by itself. The menu item can be turned off in **Settings**, under **Pictures**.
+
+## Stopping, notifications and logs
+
+**Stop** (**Command-.**) ends a remux or join after asking. Unfinished files are removed and source files are not changed. If the app is already saving the result, it finishes first. A stopped queue job goes back to the front and the queue pauses.
+
+The Mac is kept awake while a job runs, but closing a laptop lid still puts it to sleep. If you are using another app, a notification tells you when a job ends.
+
+The **Run Log** records each choice and check. **Open Logs** shows saved logs.
+
+## Keyboard shortcuts
+
+- **Command-O**: open or add files
+- **Command-1** to **Command-5**: Remuxing, Joining, Queue, Properties, Metadata
+- **Shift-Command-A**: queue ready files
+- **Command-R**: run the queue
+- **Command-J**: join clips
+- **Command-T**: preview and trim the selected clip
+- **Command-.**: stop the running job
+- **Option-Command-N**, **I**, **O**, **G**, **S**: in the chapter editor, add a chapter at the player position, set the start, set the end, go to the chapter's start, and save; **P** plays or pauses, and **Option-Command** with the arrow keys steps (Shift for ten). In the player the single keys **I**, **O**, **N** and **G** do the first four, and **P** uses the shown picture as the chapter picture, and **Space**, the arrow keys, **Shift**, **Option** step and play when the player has the keyboard
+- **Command-F**: find in the Properties report
+- **Command-S**: save the Properties report
+- **Command-comma**: settings
+- **Command-Shift-/**: this guide
+
+## Settings
+
+- **Remuxing**: whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**), and **Make MP4 and MOV files web-optimised** (on by default; see **Web-optimised MP4 and MOV files** under Remuxing).
+- **Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV (see **Starting a section on any frame** under Joining).
+- **Track Titles**: which kinds of track are renamed by default.
+- **Pictures**: the largest cover picture and the largest chapter picture (they start at 5000 and 2160 pixels and can only be made smaller), whether chapters offer **Remove Black Bars…**, and whether a picture keeps the place it was taken (off by default; see **Pictures**).
+- **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only).
+- **Subtitles**: whether subtitles are kept, and whether captions are created.
+- **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing).
+- **Catalogs**: keys for online catalogs and the IMDb data folder.
+- **Credits**: the services and programs the app uses, including MKVToolNix.
+
+The app also remembers the last tab, output folder, join output format, join save folder, whether you enter times or frames, and whether the chapter editor shows times or picture numbers. The chapter editor's only settings are in **Chapters**.
+
+## When something goes wrong
+
+- **A file is not accepted**: its type or contents are not supported. The message says why.
+- **A format is not offered**: it cannot hold one of the tracks without re-encoding. Try MKV.
+- **A join is refused**: the clips differ in a way that cannot be copied. The Run Log names the file and the difference.
+- **Not enough space**: choose another folder or drive.
+- **A tool is missing**: click **Set Up Tools…**.
+- **A job fails**: source files are left as they were. The Run Log gives the reason.

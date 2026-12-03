@@ -22,6 +22,47 @@ class BitRateTests(unittest.TestCase):
         self.assertEqual(found, [(16000.0, 0), (8000.0, 1)])
         self.assertEqual(analysis.window_rates(timed, 10), [])
 
+    def test_times_are_file_times(self):
+        timed = [(10 + n * 0.5, 500, 0.5) for n in range(4)]
+        self.assertEqual([when for _, when in analysis.window_rates(timed, 1)], [10, 11])
+
+    def test_negative_times(self):
+        self.assertEqual(analysis.clock(-0.005), '-0:00:00.005')
+
+    def test_picture_captions(self):
+        packets = analysis.Packets()
+        for when, size in ((1, 900), (3, 30), (10, 800), (11.5, 30)):
+            packets.add(when, when, size, True, 0.0)
+        self.assertEqual(analysis.subtitle_lines('hdmv_pgs_subtitle', packets),
+                         ['  Subtitle events              : 2', '  Time on screen               : 0:00:03.500'])
+
+    def test_picture_captions_split_into_segments(self):
+        packets = analysis.Packets()
+        for when, sizes in ((1, (22, 13, 400, 900, 3)), (3, (14, 13, 3)), (10, (22, 900, 3)), (10.5, (14, 400, 3))):
+            for number, size in enumerate(sizes):
+                packets.add(when + number * 0.00001, when + number * 0.00001, size, True, 0.0)
+        self.assertEqual(analysis.subtitle_lines('hdmv_pgs_subtitle', packets), [
+            '  Subtitle events              : 2',
+            '  Changes while on screen      : 1 (fades, or a caption replacing another)',
+            '  Time on screen               : 0:00:02.000 (the last caption has no end time)'])
+
+    def test_a_failed_stage_is_reported_as_incomplete(self):
+        def fail(*_):
+            raise RuntimeError('missing')
+
+        saved = analysis.probe, analysis.loudness
+        analysis.probe, analysis.loudness = lambda path: {'format': {}, 'streams': []}, fail
+        try:
+            self.assertFalse(analysis.analyse('x', {'loudness'}, emit=lambda line: None))
+        finally:
+            analysis.probe, analysis.loudness = saved
+
+    def test_reordered_pictures_are_shown_in_order(self):
+        packets = analysis.Packets()
+        for pts in (0.0, 0.08, 0.04, None):
+            packets.add(None, pts, 100, False, 0.04)
+        self.assertEqual([when for when, _ in analysis.shown_packets(packets)], [0.0, 0.04, 0.08])
+
     def test_gaps_and_overlaps(self):
         gaps, overlaps, typical = analysis.timing_breaks([(0, .04), (.04, .04), (.2, .04), (.21, .04), (.25, .04)])
         self.assertEqual((len(gaps), len(overlaps)), (1, 1))
@@ -43,6 +84,23 @@ class DolbyTests(unittest.TestCase):
         self.assertEqual((found['dialnorm'], found['kbps'], length), (-27, 224, 896))
         self.assertAlmostEqual(found['compr'], 0.0, places=2)
         self.assertAlmostEqual(found['dynrng'], 0.0, places=2)
+
+    def test_frame_times_follow_packets(self):
+        packets = analysis.Packets()
+        for when in (5.0, 5.032, 9.0):
+            packets.add(when, when, 100, True, 0.032)
+        clock = analysis.FrameClock(packets)
+        self.assertEqual([clock.at(offset, 0.032) for offset in (0, 100, 200)], [5.0, 5.032, 9.0])
+
+    def test_reserved_sample_rate_is_not_a_frame(self):
+        bits = '0000101101110111' + '00' + '000' + '00001111111' + '11' + '11' + '010' + '0' + '10000'
+        self.assertIsNone(analysis.read_dolby_frame(frame(bits)))
+
+    def test_extension_frames_are_declared(self):
+        base = {'format': 'AC-3', 'rate': 48000, 'mode': 7, 'lfe': 1, 'kbps': 576, 'dialnorm': -27, 'compr': None}
+        report = '\n'.join(analysis.dolby_report([(0, base)], 1, 8))
+        self.assertIn('Core format at the start', report)
+        self.assertIn('(8 in total)', report)
 
     def test_rejects_other_data(self):
         self.assertIsNone(analysis.read_dolby_frame(bytes(64)))

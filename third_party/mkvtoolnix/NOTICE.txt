@@ -1,0 +1,50 @@
+MKVToolNix, included in MeedyaMuxer
+===================================
+
+MeedyaMuxer carries three programs from MKVToolNix (mkvmerge, mkvpropedit and
+mkvextract), version 104.0 for Apple silicon, as built by the MKVToolNix
+project (https://mkvtoolnix.download/). They are used as separate programs; the
+app does not link them. They sit in the app at Contents/MacOS/mkvtoolnix.
+
+Licence
+-------
+MKVToolNix is free software under the GNU General Public License, version 2 or
+(at your option) any later version. The licence text is in the file COPYING
+beside this notice (also in the app at Contents/Resources/MKVToolNix Notices).
+Copyright (C) Moritz Bunkus and contributors.
+
+Because of this licence, a build that includes MKVToolNix is not suited to the
+Mac App Store.
+
+Qt
+--
+The programs use the Qt Core library (Qt 6.11.2, libQt6Core), which is
+distributed under the GNU Lesser General Public License, version 3 (and other
+terms). It is included unchanged, as a separate library file in
+Contents/MacOS/mkvtoolnix/libs, so it can be replaced. Qt: https://www.qt.io/
+
+Source code
+-----------
+The complete corresponding source code of MKVToolNix 104.0 is available from
+https://mkvtoolnix.download/sources/ (file mkvtoolnix-104.0.tar.xz). The source
+code of Qt 6.11.2 is available from https://download.qt.io/official_releases/qt/.
+If these addresses stop working, write to the MeedyaMuxer project (the address
+is on its GitHub page) and the source code will be sent for at least three years
+after the release that carries the programs. Each release must keep this offer.
+
+Who signed these files, and where the checksums come from
+----------------------------------------------------------
+The programs and Qt Core are taken from the official MKVToolNix app for macOS (https://mkvtoolnix.download/),
+which is signed with the Developer ID of its maintainer. The team identifier of that signature is
+H4MM26UAYB (read on 2 December 2026 with codesign -dv --verbose=4 from the official 104.0 app, and kept in the
+file TEAM_ID beside this one). The build checks it before it copies anything, and stops if another signer made
+the files. The checksums in SHA256SUMS were taken from the same official 104.0 download (MKVToolNix-104.0-1-arm64.dmg, SHA-256
+ce35092310e8f51a0cc0a1b5ba52fe2ca8fea8af4a8c0e4cf9f07bb70ecd3bd5, equal to the value the project publishes).
+The build also checks that the three programs import no Qt JSON, CBOR, XML or DOM reader code (D-118). The app then signs its
+own copies again, with its own certificate and the hardened runtime.
+
+A copy you installed yourself
+-----------------------------
+If you installed MKVToolNix yourself and it is newer than this copy, the app
+uses yours and says so in the Run Log. The app never changes, moves or replaces
+a copy you installed.

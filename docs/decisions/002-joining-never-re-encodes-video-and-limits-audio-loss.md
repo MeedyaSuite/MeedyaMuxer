@@ -12,3 +12,5 @@
 **Issue:** [#34](https://github.com/MeedyaSuite/MacRemuxHelper/issues/34)
 
 **Superseded in part by:** D-005
+
+**Superseded in part by:** D-038

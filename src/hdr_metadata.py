@@ -9,7 +9,6 @@ here so sample count, order and timestamps stay exact.
 """
 from fractions import Fraction
 import hashlib
-import json
 from pathlib import Path
 import re
 import struct
@@ -378,8 +377,14 @@ def dovi_box(record):
     return box(dovi_box_type(record), record)
 
 
-# Build a native record from existing FFprobe Dolby Vision fields.
+# FFprobe prints the metadata compression as a word.
+COMPRESSION_CODES = {'none': 0, 'limited': 1, 'extended': 2}
+
+
+# Build a native record from existing FFprobe Dolby Vision fields. The compression may be a word or a number.
 def record_from_side_data(item):
+    given = item.get('dv_md_compression', 0)
+    item = dict(item, dv_md_compression=COMPRESSION_CODES.get(given, 0) if isinstance(given, str) else given)
     return dovi_record(
         item['dv_profile'], item['dv_level'], item.get('dv_bl_signal_compatibility_id', 0),
         rpu=bool(item.get('rpu_present_flag')), el=bool(item.get('el_present_flag')),
@@ -591,6 +596,65 @@ def _stsd_with_record(stsd, record):
             children.append((dovi_box_type(record), record))
         entries.append((entry_type, entry[:78] + encode_boxes(children)))
     return stsd[:8] + encode_boxes(entries)
+
+
+MASTERING_BOX, LIGHT_BOX = b'mdcv', b'clli'
+
+
+def _scaled(value, scale):
+    return int(Fraction(value) * scale + Fraction(1, 2))
+
+
+def hdr_boxes(items):
+    """The mastering display (mdcv) and content light level (clli) boxes for ffprobe's side data items."""
+    boxes = []
+    for item in items:
+        kind = item.get('side_data_type')
+        if kind == 'Mastering display metadata':
+            # Green, blue and red, then the white point, in steps of 0.00002; then the two luminances, in 0.0001 nits.
+            numbers = [_scaled(item[f'{colour}_{axis}'], 50000) for colour in ('green', 'blue', 'red')
+                       for axis in ('x', 'y')]
+            numbers += [_scaled(item['white_point_x'], 50000), _scaled(item['white_point_y'], 50000)]
+            boxes.append((MASTERING_BOX, struct.pack('>8H2I', *numbers, _scaled(item['max_luminance'], 10000),
+                                                     _scaled(item['min_luminance'], 10000))))
+        elif kind == 'Content light level metadata':
+            boxes.append((LIGHT_BOX, struct.pack('>2H', int(item['max_content']), int(item['max_average']))))
+    return boxes
+
+
+def _stsd_with_boxes(stsd, boxes):
+    """Replace the mastering display and content light level boxes of every sample entry."""
+    replaced = {kind for kind, _ in boxes}
+    entries = []
+    for entry_type, entry in atoms(stsd[8:]):
+        if len(entry) < 78:
+            raise ValueError('Invalid video sample entry.')
+        children = [(kind, data) for kind, data in atoms(entry[78:]) if kind not in replaced]
+        entries.append((entry_type, entry[:78] + encode_boxes(children + boxes)))
+    return stsd[:8] + encode_boxes(entries)
+
+
+def set_mp4_hdr_boxes(path, items_by_track_id):
+    """Write HDR10 mastering display and content light level boxes into a final MP4/MOV whose moov is at the end."""
+    with Path(path).open('r+b') as file:
+        offset, at_end, movie = mp4_movie_index(file)
+        if not at_end:
+            raise ValueError('HDR10 MP4 metadata needs a staged tail index.')
+        pending = {track_id: hdr_boxes(items) for track_id, items in items_by_track_id.items()}
+        for i, (kind, payload) in enumerate(movie):
+            if kind != b'trak':
+                continue
+            track_id, _ = mp4_track_header(list(atoms(payload)))
+            if track_id not in pending:
+                continue
+            boxes = pending.pop(track_id)
+            movie[i] = kind, _edit_path(payload, (b'mdia', b'minf', b'stbl', b'stsd'),
+                                        lambda data, boxes=boxes: _stsd_with_boxes(data, boxes))
+        if pending:
+            raise ValueError('Could not match all HDR10 MP4 tracks.')
+        file.seek(offset)
+        file.write(box(b'moov', encode_boxes(movie)))
+        file.truncate()
 
 
 def read_video_track(path):

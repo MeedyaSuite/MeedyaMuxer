@@ -1,0 +1,23 @@
+# Settings for the P40 security scan (docs/plans/security-scan-report.md). Run: ruff check --no-cache src tools tests
+# Only reviewed false positives and policy are listed here; every other finding stays visible.
+line-length = 130
+
+[lint]
+select = ["F", "E9", "B", "S"]
+ignore = [
+    # Every subprocess call in this app takes an argument list and never a shell (checked by hand and by a test),
+    # so these two only flag that a subprocess exists. The tools are found by tool(), not by a bare name.
+    "S603", "S607",
+    # zip() without strict=: lists of equal length by construction in most places, and strict= needs Python 3.10
+    # while the app runs on the system Python 3.9 on older Macs. A style rule, not a fault.
+    "B905",
+    # Reviewed one by one (34 sites): each inner function is called inside the loop that defines it, never kept
+    # for later, so the late-binding fault B023 warns about cannot happen.
+    "B023",
+    # `for ... in ebml_children(file, end)` with `end` rebound by the loop: the iterable is evaluated once, first.
+    "B020",
+]
+
+[lint.per-file-ignores]
+# Tests use assert, and use random for fixtures, never for secrets.
+"tests/*" = ["S101", "S311"]

@@ -5,51 +5,18 @@ import AppKit
 import Security
 import SwiftUI
 
-/// Stores catalog secrets in the macOS Keychain and separates them by provider account.
-struct TVDBCredentials: Codable {
-    var key = ""
-    var pin = ""
+/// Reads and writes one secret in the Keychain, named by service and account.
+struct SecretStore {
+    var read: (_ service: String, _ account: String) throws -> Data?
+    var write: (_ data: Data, _ service: String, _ account: String) throws -> Void
+    var delete: (_ service: String, _ account: String) throws -> Void
 
-    /// Describe the service and account for a generic-password Keychain lookup.
-    private static func query(_ account: String) -> [String: Any] {
+    private static func query(_ service: String, _ account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            // Keep the service stable across bundle ID upgrades.
-            kSecAttrService as String: AppIdentity.legacyBundleID,
+            kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-    }
-
-    /// Read stored catalog settings without placing secrets in preferences.
-    static func load(account: String = "TheTVDB") throws -> Self {
-        var request = query(account)
-        request[kSecReturnData as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return Self() }
-        try check(status)
-        guard let data = result as? Data else { throw CocoaError(.fileReadCorruptFile) }
-        return try JSONDecoder().decode(Self.self, from: data)
-    }
-
-    /// Update the account’s Keychain item, or remove it when settings are cleared.
-    func save(account: String = "TheTVDB") throws {
-        let query = Self.query(account)
-        let trimmed = Self(key: key.trimmingCharacters(in: .whitespacesAndNewlines),
-                           pin: pin.trimmingCharacters(in: .whitespacesAndNewlines))
-        if trimmed.key.isEmpty {
-            let status = SecItemDelete(query as CFDictionary)
-            if status != errSecItemNotFound { try Self.check(status) }
-            return
-        }
-        let attributes: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(trimmed)]
-        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if status == errSecItemNotFound {
-            try Self.check(SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil))
-        } else {
-            try Self.check(status)
-        }
     }
 
     /// Translate a failed Keychain status into a caller-visible error.
@@ -57,6 +24,81 @@ struct TVDBCredentials: Codable {
         if status != errSecSuccess {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
+    }
+
+    static let keychain = SecretStore(
+        read: { service, account in
+            var request = query(service, account)
+            request[kSecReturnData as String] = true
+            request[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(request as CFDictionary, &result)
+            if status == errSecItemNotFound { return nil }
+            try check(status)
+            guard let data = result as? Data else { throw CocoaError(.fileReadCorruptFile) }
+            return data
+        },
+        write: { data, service, account in
+            let item = query(service, account)
+            let attributes: [String: Any] = [kSecValueData as String: data]
+            let status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
+            if status == errSecItemNotFound {
+                try check(SecItemAdd(item.merging(attributes) { _, new in new } as CFDictionary, nil))
+            } else {
+                try check(status)
+            }
+        },
+        delete: { service, account in
+            let status = SecItemDelete(query(service, account) as CFDictionary)
+            if status != errSecItemNotFound { try check(status) }
+        })
+}
+
+/// Stores catalog secrets in the macOS Keychain and separates them by provider account.
+struct TVDBCredentials: Codable {
+    var key = ""
+    var pin = ""
+
+    /// Marks an account whose item no longer needs to be looked for under the old name.
+    private static func movedKey(_ account: String) -> String { "keychainMoved." + account }
+
+    /// Read stored catalog settings without placing secrets in preferences.
+    /// An item saved under the earliest app name is moved the first time. The old name is not read again.
+    static func load(account: String = "TheTVDB", store: SecretStore = .keychain,
+                     defaults: UserDefaults = .standard) throws -> Self {
+        if let data = try store.read(AppIdentity.bundleID, account) {
+            return try JSONDecoder().decode(Self.self, from: data)
+        }
+        guard !defaults.bool(forKey: Self.movedKey(account)) else { return Self() }
+        // A refused or failed read throws here, so the move is tried again another time.
+        guard let old = try store.read(AppIdentity.legacyBundleID, account) else {
+            defaults.set(true, forKey: Self.movedKey(account))
+            return Self()
+        }
+        let value = try JSONDecoder().decode(Self.self, from: old)
+        do {
+            try store.write(old, AppIdentity.bundleID, account)
+            defaults.set(true, forKey: Self.movedKey(account))
+        } catch {
+            // The setting still works. The copy is tried again at the next read.
+        }
+        return value
+    }
+
+    /// Update the account’s Keychain item, or remove it when settings are cleared.
+    func save(account: String = "TheTVDB", store: SecretStore = .keychain,
+              defaults: UserDefaults = .standard) throws {
+        let trimmed = Self(key: key.trimmingCharacters(in: .whitespacesAndNewlines),
+                           pin: pin.trimmingCharacters(in: .whitespacesAndNewlines))
+        if trimmed.key.isEmpty {
+            // Clearing a setting removes the secret, including the copy under the old name, so it cannot return.
+            try store.delete(AppIdentity.bundleID, account)
+            try store.delete(AppIdentity.legacyBundleID, account)
+        } else {
+            try store.write(try JSONEncoder().encode(trimmed), AppIdentity.bundleID, account)
+        }
+        // The saved choice now replaces anything under the old name, including an empty one.
+        defaults.set(true, forKey: Self.movedKey(account))
     }
 }
 
@@ -182,6 +224,12 @@ struct CatalogCredits: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Link("IMDb non-commercial datasets", destination: URL(string: "https://developer.imdb.com/non-commercial-datasets/")!)
+            Link("MKVToolNix, included in this app (GPL-2.0-or-later)", destination: URL(string: "https://mkvtoolnix.download/")!)
+            Text("The licence, the Qt notice and where to get the source code are in the app's Resources folder, in MKVToolNix Notices. A newer MKVToolNix that you installed yourself is used instead when there is one.")
+                .font(.footnote)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(20)
         .frame(width: 420, alignment: .leading)
