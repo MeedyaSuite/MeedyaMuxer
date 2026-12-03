@@ -248,12 +248,12 @@ class CoverArtTests(GeneratedFileTests):
         self.assertEqual(worker.user_tags(cover)['filename'], 'cover.jpg')
         self.assertEqual(worker.picture_bytes(output, cover['index']), front.read_bytes())
 
-    def test_a_cover_mp4_cannot_hold_is_refused(self):
+    def test_a_cover_mp4_cannot_hold_is_converted_not_refused(self):   # D-131: it is listed and approved instead
         movie = {'format': {'format_name': 'matroska,webm'}, 'streams': [
             {'index': 0, 'codec_type': 'video', 'codec_name': 'webp', 'disposition': {'attached_pic': 1}}]}
-        with self.assertRaisesRegex(RuntimeError, 'Use MKV'):
-            worker.check_mux_compatibility(movie, '.mp4')
+        worker.check_mux_compatibility(movie, '.mp4')   # no longer refused here: remux converts it after approval
         worker.check_mux_compatibility(movie, '.mkv')
+        self.assertTrue(worker.converts_cover(movie['streams'][0], '.mp4'))
 
 
 class CoverPackageTests(GeneratedFileTests):
