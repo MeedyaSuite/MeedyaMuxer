@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 import web_optimised
 
-SETTING = re.compile(r'environment\["MEEDYA_WEB_OPTIMISED"\]\s*=\s*RemuxSettings\.makesWebOptimised\s*\?\s*"1"\s*:\s*"0"')
+SETTING = re.compile(r'environment\["MEEDYA_WEB_OPTIMISED"\]\s*=\s*(?:RemuxSettings\.makesWebOptimised|WebOptimisedSetting\.isOn)'
+                     r'\s*\?\s*"1"\s*:\s*"0"')
 
 
 class WebOptimisedReachesTheWorkers(unittest.TestCase):
@@ -26,6 +27,11 @@ class WebOptimisedReachesTheWorkers(unittest.TestCase):
     def test_the_main_worker_launch_passes_the_setting(self):
         source = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         self.assertRegex(source, SETTING)
+
+    def test_both_launches_read_the_one_setting(self):
+        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        self.assertIn('static var makesWebOptimised: Bool { WebOptimisedSetting.isOn }', app)
+        self.assertIn('enum WebOptimisedSetting', (ROOT / 'src' / 'ChapterPictures.swift').read_text(encoding='utf-8'))
 
     def test_the_chapter_helper_launch_passes_the_setting_before_it_starts_the_process(self):
         source = (ROOT / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')

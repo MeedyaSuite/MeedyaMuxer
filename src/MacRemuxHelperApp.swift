@@ -119,8 +119,8 @@ private struct RemuxSettings: View {
     static let dataSidecarKey = "keepDataSidecar"
     static var keepsDataSidecar: Bool { UserDefaults.standard.object(forKey: dataSidecarKey) as? Bool ?? true }
     /// Put the index of every new MP4, M4A and MOV file in front of its media data (D-116). On unless switched off.
-    static let webOptimisedKey = "webOptimisedQuickTime"
-    static var makesWebOptimised: Bool { UserDefaults.standard.object(forKey: webOptimisedKey) as? Bool ?? true }
+    static let webOptimisedKey = WebOptimisedSetting.key
+    static var makesWebOptimised: Bool { WebOptimisedSetting.isOn }
     @AppStorage(Self.webOptimisedKey) private var webOptimised = true
     @AppStorage(Self.trashSourceKey) private var trashSource = false
     @AppStorage(PictureShapeChoice.key) private var pictureShape = "longest"

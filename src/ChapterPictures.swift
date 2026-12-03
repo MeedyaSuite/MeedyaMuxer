@@ -47,6 +47,13 @@ enum ChapterPictureSettings {
     static var showColumn: Bool { UserDefaults.standard.object(forKey: showKey) as? Bool ?? true }
 }
 
+/// "Make MP4 and MOV files web-optimised" (Settings, Remuxing; D-116). On unless switched off. The main worker launch and
+/// the chapter helper launch both pass it to the worker as MEEDYA_WEB_OPTIMISED (the worker treats a missing value as on).
+enum WebOptimisedSetting {
+    static let key = "webOptimisedQuickTime"
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+}
+
 extension ChapterSession {
     /// MP4, M4A, M4V, MOV and MP3 hold chapter pictures; MKV, WebM, FLAC and Ogg do not (D-126).
     var holdsPictures: Bool { ["mp4", "m4a", "m4v", "mov", "mp3"].contains(output) }
