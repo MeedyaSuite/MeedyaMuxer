@@ -2,7 +2,7 @@
 
 Current state only, overwritten each time. Written for any model or tool
 picking the project up cold: read [plans/resume-guide.md](plans/resume-guide.md)
-next. Last refreshed 3 December 2026 (chapter editor C0 to C8 built, with worker review fixes).
+next. Last refreshed 3 December 2026 (chapter editor review fixes, not yet re-reviewed).
 
 - **Branch:** `feature/audio-formats`, worktree `../MacRemuxHelper-apac`,
   pushed; HEAD is the newest commit of `git log`. `main` is at `5327eff` and
@@ -21,17 +21,28 @@ next. Last refreshed 3 December 2026 (chapter editor C0 to C8 built, with worker
   [plans/ux-design-217-219.md](plans/ux-design-217-219.md)), shape work
   (frozen, gaps in #215), R9 part A, B and re-check fixes (#224; tests
   `tests/test_review_r9a.py`, `tests/test_review_r9c.py`).
-- **Tests:** at `7c9e897` (3 December 2026) every test file was run one at a time with scratch HOME and TMPDIR:
-  100 files, 1341 tests, all OK (some skipped where a tool or encoder is missing). `test_timed_text.py` only imports
-  with `PYTHONPATH=src` when run alone (a missing path line in that file, not new). A single `discover` run was not
-  repeated. Swift is only type-checked; no app launch, no playback.
-- **Next:** (1) Opus review of the R9 re-check fixes. (2) Opus review of R19-A and
-  B6 to B8. (3) Left of #215 and Auro-3D (#153, #216). (4) P3-B, P3-A, P1-B,
-  P3-C of the design. (5) Build 66 with notarisation (P41). (6) Plan
-  [plans/chapter-editor-and-release-items.md](plans/chapter-editor-and-release-items.md):
-  owner answers of 2 December 2026: Q1 = move to MKVToolNix 104.0 (D-118),
-  Q2 = no FDK offer (D-117, K1 and K2 not built). Q1 is built (pin 104.0, Qt 6.11.2, Qt symbols check) and F1-F3 are built (web-optimised MP4/MOV, `make_fast_start`, `src/web_optimised.py`, the setting; D-116); both not yet reviewed, F needs its own Opus review (writes indexes); the first review found S1 (attributes lost on replace) and S2 (offsets other than chunk tables), both fixed and tested; open issues for the rest: #235 (reserve not used by in-place edits), #236 (`_digest_tracks` cost), #237 (library tab layout check earlier than the old message). Other writers checked: `replace_verified_source` fixed the same way; `picture_shapes` only rewrites staged files. Order: Opus review of F, then the chapter editor (D-119 to D-121). **Worker side C0 to C5 is built** (3 December 2026, not yet reviewed; C3 and C4 each need their own Opus review, they replace files and write indexes): `src/chapters.py`, `chapter_files.py`, `chapter_save.py`, `chapter_mp4.py`, commands `--read-chapters`, `--check-chapters`, `--import-chapters`, `--export-chapters`, `--modify-chapters`, `--save-chapters`, job field `chapters` on a remux job; contract in `docs/PROJECT_PLAN.md` (last section); deferrals #241 to #246. **C6 to C8 are built (3 December 2026, not yet reviewed, window never clicked):** `src/ChapterModel.swift`, `ChapterEditor.swift`, `ChapterPlayer.swift`, entry points in Metadata and Remuxing, guide topic, README, PROJECT_PLAN; contract test `tests/test_chapter_editor_contract.py`; human click-through list in #253. The Opus review of the worker side found three serious faults, fixed with tests (32 language codes crashed saves; MP3 and FLAC saves dropped tags and blocks, now `src/chapter_sound.py` writes only the chapter frames or comments; a chapter-language track in MP4 was deleted, now the save refuses) and smaller ones; deferrals #247 to #252. **Next: Opus review of C6 and C7 and the worker fixes, the owner's click-through (#253), then R-final, then P42 (v0.21.0).** After the next release build, the owner wants the project documentation brought fully up to date and the surplus worktrees cleaned up or merged: the lead does it, with a dry run, each worktree clean and fully pushed, nothing lost (candidates: MacRemuxHelper-hdr-merge, MacRemuxHelper-apac-main after PR #61; keep MacRemuxHelper-swift-port and this worktree). Issues #225 to #234. No tag, upload, PR or merge
-  without the owner.
+- **Tests:** at `f06bdbe` one `discover` run (scratch HOME and TMPDIR, `PYTHONPATH=src`) passed: 1369 tests OK, 4 skipped,
+  42 minutes. After the review fixes below the same run gave 1386 tests, OK, 3 skipped, 46 minutes (run plan, last entry). Swift is only type-checked plus two window-less
+  harnesses (`tests/chapter_editor_check.swift`, `tests/chapter_session_check.swift`); no app launch, no playback.
+- **Chapter editor status (3 December 2026):** worker side C0 to C5 and window C6 to C8 are built, **not yet reviewed
+  again after the fixes**; the window was never clicked (human list: #253). The Opus review of `f06bdbe` found four
+  serious faults, now fixed with tests that fail on the old code: Undo after closing a tab crashed (one undo list per
+  tab now, cleared on close); edits during a save were thrown away (the list is locked while saving or checking, a reread
+  keeps newer edits); MP3 pictures and links went to the wrong chapter (they follow the chapter's CHAP frame id, copies
+  and non-MP3 outputs are listed as losses); an MP3 with no tag could not get chapters (fixed). Small fixes in the same
+  round: quit asks about unsaved chapters, bulk-change numbers and UIDs checked, U+2028/2029 refused, edited remux
+  output staged in a swept folder, staging cleanup leaves the published file's mode alone, FLAC with a leading ID3 tag,
+  900 KB guard on the remux job's chapter list (type-checked only), a CHAP frame FFmpeg cannot read refuses the save.
+  Open from that review: #254 (picture numbers copied between files), #255 (output format changed after Use These
+  Chapters), #256 (yue and hbs are not ISO 639-2; MKVToolNix 103.0 accepts both). Earlier deferrals #241 to #252.
+- **Next:** (1) Opus re-check of the review fixes (commits after `f06bdbe`). (2) Owner's click-through (#253). (3) Opus
+  review of R9 re-check fixes, R19-A and B6 to B8; left of #215, Auro-3D (#153, #216); P3-B, P3-A, P1-B, P3-C.
+  (4) R-final, then build 66 with notarisation and P42 (v0.21.0). Plan
+  [plans/chapter-editor-and-release-items.md](plans/chapter-editor-and-release-items.md): owner answers of 2 December
+  2026: Q1 = MKVToolNix 104.0 (D-118, built), Q2 = no FDK offer (D-117). F1-F3 (web-optimised MP4/MOV) built, need
+  their own Opus review. After the next release build the owner wants documentation brought fully up to date and surplus
+  worktrees cleaned up (dry run first; candidates MacRemuxHelper-hdr-merge, MacRemuxHelper-apac-main after PR #61).
+  No tag, upload, PR or merge without the owner.
 - **Waits on the owner:** the Auro-3D sample path; listening in other players (#189); a real
   spatial file (#194); checks in #196; questions #126, #147, #179, #180;
   merging PR #61 and the branch; worktree
