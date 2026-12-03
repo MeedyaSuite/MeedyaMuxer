@@ -15782,6 +15782,7 @@ def save_chapters(job, tools):
         raise ValueError('The file changed while it was open in the editor. Close the editor and open the file again.')
     job['source'] = str(source)
     document, info, kind = chapter_save.prepare(job, tools)
+    job_control.sweep_staging('.meedya-chapters-', source.parent)
     with job_control.staging('.meedya-chapters-', source.parent) as folder:
         staged = chapter_save.stage(source, Path(folder), document, kind, tools, progress)
         library.copy_file_attributes(source, staged)

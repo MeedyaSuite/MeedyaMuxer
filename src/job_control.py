@@ -91,7 +91,51 @@ def staging(prefix, folder):
             _stop()
         yield holder.name
     finally:
-        holder.cleanup()
+        remove_folder(holder.name)
+        holder._finalizer.detach()
+
+
+# Remove a staging folder even when something in it cannot be deleted at first (a "deny delete" access rule, or a
+# locked flag). A folder that still cannot be removed is reported plainly and never hides the error that ended the
+# job, which a failure raised from here would do.
+def remove_folder(path):
+    import shutil
+    import subprocess
+    for attempt in range(2):
+        try:
+            shutil.rmtree(path)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            if attempt == 0:
+                for command in (['/bin/chmod', '-R', '-N', str(path)], ['/usr/bin/chflags', '-R', 'nouchg,noschg', str(path)],
+                                ['/bin/chmod', '-R', 'u+rwX', str(path)]):
+                    try:
+                        subprocess.run(command, capture_output=True, timeout=60)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+    _say(f'The temporary folder {path} could not be removed. It holds only copies; you can move it to the Trash.')
+    return False
+
+
+# Remove the staging folders a crashed or killed worker left behind, once they are a day old (so that none in use by
+# another running job is touched).
+def sweep_staging(prefix, folder, age=86400):
+    import time
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return 0
+    removed = 0
+    for entry in entries:
+        try:
+            if entry.name.startswith(prefix) and entry.is_dir(follow_symlinks=False) \
+                    and time.time() - entry.stat(follow_symlinks=False).st_mtime > age and remove_folder(entry.path):
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 # Call as the job ends. A late request must not kill a worker that has already reported its result,

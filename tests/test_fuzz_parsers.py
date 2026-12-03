@@ -29,6 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broadcast_fixtures as broadcast
 import broadcast_guide
 import chapter_files
+import chapter_mp4
+import chapter_sound
 import chapter_fixtures
 import chapters
 import library_metadata
@@ -518,6 +520,15 @@ class ChapterParserTests(FuzzBase):
                              b'FILE "a.wav" WAVE\n  TRACK 01 AUDIO\n    TITLE "One"\n    INDEX 01 00:00:00\n'
                              b'  TRACK 02 AUDIO\n    TITLE "Two"\n    INDEX 01 03:20:37\n',
                              b'0:00 Intro\n1:02:03.5 - Long part\n[2:00:00] End\n', b'', b'\xef\xbb\xbf0:00 x\r\n']
+        def id3_frame(identifier, body):
+            return identifier + len(body).to_bytes(4, 'big') + b'\0\0' + body
+        chap = (b'chp0\0' + struct.pack('>IIII', 0, 2000, 0xFFFFFFFF, 0xFFFFFFFF) + id3_frame(b'TIT2', b'\x00One'))
+        frames = (id3_frame(b'TIT2', b'\x00Title') + id3_frame(b'POPM', b'a\0\xc4\0\0\0\7') + id3_frame(b'CHAP', chap)
+                  + id3_frame(b'CTOC', b'toc\0\x03\x01chp0\0'))
+        size = len(frames) + 32
+        cls.seeds['id3'] = [b'ID3\x03\0\0' + bytes([0, 0, size >> 7 & 127, size & 127]) + frames + b'\0' * 32, b'ID3', b'']
+        cls.seeds['flacmeta'] = [b'fLaC\x00\x00\x00\x22' + b'\0' * 34 + b'\x84\x00\x00\x08' + b'\x00\x00\x00\x00' * 2,
+                                 b'fLaC', b'']
         if TOOLS:
             seed = cls.folder / 'seed.mp4'
             chapter_fixtures.flat_mp4(cls.folder, 'seed.mp4', source=media_fixtures.make_clip(
@@ -552,6 +563,37 @@ class ChapterParserTests(FuzzBase):
             kind = chapters.guess_kind(data)
             chapters.import_text(data, kind)
         self.run_target('chapters.import_text', 'text', 'plain', both)
+
+    def test_id3_tags_and_the_mp3_chapter_writer(self):
+        def both(data, folder):
+            version, frames, _ = chapter_sound.read_tag(data)
+            rows = [(0, 1_000_000_000, 'One'), (1_500_000_000, None, 'Two')]
+            rows = [(a, b if b is not None else 2_000_000_000, c) for a, b, c in rows]
+            chapter_sound.chapter_frames(rows, frames, version or 4)
+        self.run_target('chapter_sound.chapter_frames', 'id3', 'plain', both)
+
+    def test_flac_metadata_blocks_and_the_comment_writer(self):
+        def both(data, folder):
+            path = folder / 'a.flac'
+            path.write_bytes(data)
+            target = folder / 'b.flac'
+            target.unlink(missing_ok=True)
+            chapter_sound.write_flac(path, target, [(0, None, 'One')])
+        self.run_target('chapter_sound.write_flac', 'flacmeta', 'plain', both, plain=(struct.error,))
+
+    def test_the_chapter_writers_accept_any_document_the_reader_can_make(self):
+        def write(data, folder):
+            document = chapters.from_matroska_xml(data)
+            chapters.fill_uids(document)
+            chapters.matroska_xml_text(document)
+            for output in ('mp4', 'mp3', 'flac', 'mkv'):
+                rows, languages = chapters.plain_list(document, output)
+                for start, end, names in rows:
+                    chapter_mp4.text_sample(names[languages[0]])
+                    chapter_mp4.packed_language(languages[0])
+            chapters.export_ogm(document)
+            chapters.export_plain(document)
+        self.run_target('chapters.writers', 'xml', 'plain', write)
 
     def test_mp4_chapters(self):
         if not TOOLS:

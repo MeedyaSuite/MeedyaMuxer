@@ -333,7 +333,7 @@ def read_matroska(path, tools):
 
 def read_document(path, tools):
     """(document, info) for a file. info: format, duration, frameRate, frameNs, hasVideo, notes, size."""
-    path = Path(path)
+    path = Path(path).expanduser().absolute()   # never a bare name a tool could read as an option
     if not path.is_file():
         raise ValueError('The file does not exist.')
     kind, notes = family(path), []
@@ -389,7 +389,7 @@ def check_job(job, tools):
     'checkFrames': bool (warn about starts that are not on a picture)}. Returns the document with every time in
     nanoseconds, the problems, the loss items and the Run Log notes for that output.
     """
-    path = Path(job['source'])
+    path = Path(job['source']).expanduser().absolute()
     info = probe_summary(path, tools)
     output = job.get('output') or family(path)
     if output not in ('mkv', 'webm', 'mp4', 'm4a', 'mov', 'mp3', 'ogg', 'flac'):

@@ -26,6 +26,7 @@ from fractions import Fraction
 from functools import lru_cache
 import random
 import re
+import unicodedata
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -314,7 +315,10 @@ def to_matroska_xml(document):
     editable set is the default (the first marked one, else the first), unless a read-only one is marked default."""
     root = ElementTree.Element('Chapters')
     editions = document['editions']
-    marked = next((e for e in editions if e.get('default')), editions[0] if editions else None)
+    # A read-only set is written as it was, with its own default flag. When it is the default, no other set is.
+    fixed_default = any(e.get('readOnly') and e.get('raw') and e.get('default') for e in editions)
+    marked = None if fixed_default else next((e for e in editions if e.get('default') and not e.get('readOnly')),
+                                             next((e for e in editions if not e.get('readOnly')), None))
     for edition in editions:
         if edition.get('readOnly') and edition.get('raw'):
             root.append(safe_xml.fromstring(edition['raw']))
@@ -630,7 +634,10 @@ def _check_list(problems, chapters, path, edition, plain_output, output, shortes
                 problems.append(_problem('error', 'outside-parent', f'{label} is not inside its parent chapter\'s '
                                          'times.', here, 'fit-in-parent', edition))
         if not any(entry.get('name', '').strip() for entry in chapter.get('names', [])):
-            problems.append(_problem('error', 'no-name', f'{label} has no name.', here, 'name-it', edition))
+            # Matroska allows a chapter with no name, so an untouched one must not block a save; the other formats
+            # need a name to write.
+            problems.append(_problem('error' if plain_output else 'warning', 'no-name', f'{label} has no name.', here,
+                                     'name-it', edition))
         seen_languages = set()
         for entry in chapter.get('names', []):
             language = entry.get('language') or 'und'
@@ -641,7 +648,7 @@ def _check_list(problems, chapters, path, edition, plain_output, output, shortes
                 problems.append(_problem('error', 'duplicate-language', f'{label} has two names in one language.',
                                          here, edition=edition))
             seen_languages.add(language.casefold())
-            if '\x00' in entry.get('name', '') or '\n' in entry.get('name', '') or '\r' in entry.get('name', ''):
+            if any(unicodedata.category(c) == 'Cc' and c != '\t' for c in entry.get('name', '')):
                 problems.append(_problem('error', 'bad-name', f'{label} has a name with a line break or a control '
                                          'character.', here, edition=edition))
         if on_frame is not None and start not in on_frame:
