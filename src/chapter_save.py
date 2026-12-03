@@ -21,7 +21,9 @@ import shutil
 import subprocess
 
 import chapter_files
+import chapter_mp4
 import chapters
+import mp4_edits
 import library_metadata as library
 import safe_xml
 
@@ -179,9 +181,73 @@ def prepare(job, tools):
     return document, info, kind
 
 
-def stage(source, folder, document, kind, tools, say=None, free_bytes=None):
+# ---------------------------------------------------------------- MP4, M4A, M4V and MOV (package C4)
+
+TICK_NS = chapters.NS / chapter_mp4.TICKS
+
+
+def intended_rows(document, kind):
+    """(rows, languages) the file will hold: the first set's top level, hidden and disabled chapters left out, the
+    first chapter at 0 (D-090), names in every language the format keeps (D-121)."""
+    rows, languages = chapters.plain_list(document, kind)
+    if rows and rows[0][0] > 0:
+        rows[0] = (0, rows[0][1], rows[0][2])
+    return rows, languages
+
+
+def stage_quicktime(source, staged, document, kind, tools, say=None, free_bytes=None, report=None):
+    say = say or (lambda text: None)
+    rows, languages = intended_rows(document, kind)
+    for note in chapters.losses_for(document, kind)[1]:
+        say(note)
+    layout = chapter_mp4.layout_or_refuse(staged)
+    before = chapter_mp4.other_tracks(staged)
+    say('Writing the chapters into the copy…')
+    staged = chapter_mp4.write_chapters(staged, rows, languages, say, free_bytes, report)
+    say('Checking the copy…')
+    if layout['fast_start'] and not library.movie_layout(staged)['fast_start']:
+        raise ValueError('The copy lost its web-optimised layout. Nothing was changed.')
+    if chapter_mp4.other_tracks(staged) != before:
+        raise ValueError('The other tracks of the copy changed. Nothing was changed.')
+    verify_quicktime(staged, rows, languages, tools)
+    say('Checking every packet of the copy against the original…')
+    if packet_digest(staged, tools) != packet_digest(source, tools):
+        raise ValueError('The pictures or sound of the copy differ from the original. Nothing was changed.')
+    return staged
+
+
+def verify_quicktime(path, rows, languages, tools):
+    """The chapters the file now holds equal the intended ones: read by this app's reader (every language) and by
+    FFprobe (the main language)."""
+    document, _ = chapter_files.read_mp4(path)
+    read = document['editions'][0]['chapters'] if document['editions'] else []
+    if len(read) != len(rows):
+        raise ValueError('The copy holds a different number of chapters than was asked for. Nothing was changed.')
+    for chapter, (start, _, names) in zip(read, rows):
+        if abs(chapter['start'] - start) > TICK_NS:
+            raise ValueError('A chapter in the copy starts at a different time than was asked for. Nothing was changed.')
+        found = {entry['language']: entry['name'] for entry in chapter['names']}
+        for tag in languages:
+            code = chapters.tag_from_iso(chapters.iso_639_2(tag, terminologic=True))
+            if found.get(code, found.get(tag)) != names[tag]:
+                raise ValueError('A chapter name in the copy is not the name that was asked for. Nothing was '
+                                 'changed.')
+    probed = json.loads(run_tool([tools['ffprobe'], '-v', 'error', '-show_chapters', '-of', 'json', path]).stdout)
+    probed = probed.get('chapters', [])
+    if len(probed) != len(rows):
+        raise ValueError('FFprobe reads a different number of chapters from the copy. Nothing was changed.')
+    for item, (start, _, names) in zip(probed, rows):
+        if (item.get('tags') or {}).get('title') != names[languages[0]]:
+            raise ValueError('FFprobe reads a different chapter name from the copy. Nothing was changed.')
+        if abs(chapters.seconds_to_ns(chapter_files.Fraction(item['start_time'])) - start) > TICK_NS + 1000:
+            raise ValueError('FFprobe reads a different chapter time from the copy. Nothing was changed.')
+
+
+def stage(source, folder, document, kind, tools, say=None, free_bytes=None, report=None):
     """The verified staged copy for any format. Raises ValueError (or another error) and leaves nothing published."""
     staged = staged_copy(source, folder, free_bytes, say)
     if kind in ('mkv', 'webm'):
         return stage_matroska(source, staged, document, tools, say, kind == 'webm')
+    if kind in ('mp4', 'm4a', 'mov'):
+        return stage_quicktime(source, staged, document, kind, tools, say, free_bytes, report)
     raise ValueError('Saving chapters in this kind of file is not available yet.')

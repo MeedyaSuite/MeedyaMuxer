@@ -1,0 +1,398 @@
+# Write the chapters of an MP4, M4A, M4V or MOV file by rewriting only the movie index (package C4, D-120, D-121).
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""Plan section 6.4. The staged copy is changed here; the original is never opened for writing.
+
+What is written, in the layout FFmpeg itself writes (the test compares them): one chapter text track for each
+language, every one a single chunk of samples (a two-byte length, the UTF-8 name, and the 12-byte `encd` box), with
+the track named last in the `chap` reference being the main language (D-121); and the Nero `chpl` list of the main
+language when there are 255 chapters or fewer. The new samples go into a small `mdat` at the END of the file, so no
+picture or sound byte moves. Then:
+
+- index at the end of the file: the old index is cut off, the new samples and the new index follow;
+- index in front, and the new index fits in the old index plus the free space right behind it: the new index is
+  written over that space and the rest becomes a `free` box (nothing else moves: the cheap case);
+- index in front and it does not fit: the old index becomes a `free` box, the samples and a new index go at the end,
+  and `mp4_edits.make_fast_start` rewrites the file once with the index in front and its reserve.
+
+The old chapter samples are overwritten with zeros, so the old names do not linger in the file.
+"""
+import os
+from pathlib import Path
+import secrets
+import shutil
+import struct
+
+import chapters
+import library_metadata as library
+import mp4_edits
+from damaged_input import plain_damage
+
+TICKS = 90_000                       # the chapter tracks' own clock
+LARGEST_32 = 0xFFFFFFFF
+
+# The boxes of FFmpeg's chapter track that do not depend on the chapters (read from FFmpeg 9.0.2's output).
+HDLR = bytes.fromhex('0000003068646c720000000000000000746578740000000000000000000000005375627469746c6548616e646c657200')
+GMHD = bytes.fromhex('0000004c676d686400000018676d696e000000000040800080008000000000000000002c746578740001000000000000'
+                     '00000000000000000001000000000000000000000000000040000000')
+DINF = bytes.fromhex('0000002464696e660000001c6472656600000000000000010000000c75726c2000000001')
+# The sample description (a 'text' entry, its font table and a 'btrt' box) is FFmpeg's, but for the bit rate in the
+# last box, which FFmpeg works out from the samples: 8 bits for each byte of the samples, over the track's length.
+STSD_HEAD = bytes.fromhex(
+    '0000005f7374736400000000000000010000004f7465787400000000000000010000000100000000000000000000000000000000000000'
+    '010000000000000000000d6674616200010001000000001462747274000000000000004a0000004a')[:-8]
+
+
+def sample_description(sizes, total):
+    rate = sizes * 8 * TICKS // max(total, 1)
+    return STSD_HEAD + struct.pack('>II', rate, rate)
+
+
+# After its duration, a chapter track's header: no layer, group, volume, the plain matrix, no width or height.
+TKHD_TAIL = (bytes(8) + struct.pack('>HHHH', 0, 0, 0, 0)
+             + struct.pack('>9I', 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000) + bytes(8))
+
+
+def text_sample(text):
+    data = text.encode('utf-8')
+    if len(data) > 65535:
+        raise ValueError('A chapter name is longer than a chapter track can hold (65 535 bytes).')
+    return struct.pack('>H', len(data)) + data + struct.pack('>I4sI', 12, b'encd', 0x100)
+
+
+def packed_language(tag):
+    code = chapters.iso_639_2(tag, terminologic=True)
+    letters = code if len(code) == 3 and code.isalpha() and code.islower() else 'und'
+    return ((ord(letters[0]) - 0x60) << 10) | ((ord(letters[1]) - 0x60) << 5) | (ord(letters[2]) - 0x60)
+
+
+def ticks(nanoseconds):
+    return round(nanoseconds * TICKS / chapters.NS)
+
+
+def full(kind, version_flags, payload):
+    return library.box(kind, struct.pack('>I', version_flags) + payload)
+
+
+def chapter_track(number, tag, texts, starts, total, movie_duration, chunk_offset):
+    """One chapter text track as bytes. starts and total are in TICKS; movie_duration in the movie's own clock."""
+    samples = [text_sample(text) for text in texts]
+    durations = [(starts[i + 1] if i + 1 < len(starts) else total) - start for i, start in enumerate(starts)]
+    if any(duration <= 0 for duration in durations) or total > LARGEST_32:
+        raise ValueError('The chapter times cannot be written: two chapters start at the same instant, or the file is '
+                         'longer than a chapter track can describe (about 13 hours).')
+    runs = []
+    for duration in durations:
+        if runs and runs[-1][1] == duration:
+            runs[-1][0] += 1
+        else:
+            runs.append([1, duration])
+    wide = chunk_offset + sum(map(len, samples)) > LARGEST_32
+    tkhd = struct.pack('>I4sI', 92, b'tkhd', 2) + struct.pack('>IIII', 0, 0, number, 0) \
+        + struct.pack('>I', min(movie_duration, LARGEST_32)) + TKHD_TAIL
+    mdhd = library.box(b'mdhd', struct.pack('>IIIIIHH', 0, 0, 0, TICKS, total, packed_language(tag), 0))
+    stbl = library.box(b'stbl', b''.join((
+        sample_description(sum(map(len, samples)), total),
+        full(b'stts', 0, struct.pack('>I', len(runs)) + b''.join(struct.pack('>II', *run) for run in runs)),
+        full(b'stsc', 0, struct.pack('>IIII', 1, 1, len(samples), 1)),
+        full(b'stsz', 0, struct.pack('>II', 0, len(samples)) + b''.join(struct.pack('>I', len(s)) for s in samples)),
+        full(b'co64' if wide else b'stco', 0, struct.pack('>I' + ('Q' if wide else 'I'), 1, chunk_offset)))))
+    minf = library.box(b'minf', GMHD + DINF + stbl)
+    return library.box(b'trak', tkhd + library.box(b'mdia', mdhd + HDLR + minf)), b''.join(samples)
+
+
+def chpl_box(rows):
+    """The Nero chapter list (main language), or None when there are more than 255 chapters."""
+    if len(rows) > chapters.NERO_LIMIT:
+        return None
+    body = struct.pack('>I', 1 << 24) + bytes(4) + bytes([len(rows)])
+    for start, _, names in rows:
+        title = next(iter(names.values())).encode('utf-8')[:255]
+        while True:
+            try:
+                title.decode('utf-8')
+                break
+            except UnicodeDecodeError:
+                title = title[:-1]
+        body += struct.pack('>QB', round(start / 100), len(title)) + title
+    return library.box(b'chpl', body)
+
+
+# ---------------------------------------------------------------- reading what is there
+
+def _children(payload):
+    return list(library.atoms(payload))
+
+
+def _track_boxes(payload):
+    return dict(library.atoms(payload))
+
+
+def _handler(track):
+    return dict(library.atoms(track[b'mdia']))[b'hdlr'][8:12]
+
+
+def movie_header(movie):
+    """(timescale, duration, next track id, position of next track id) of the mvhd box payload."""
+    header = dict(movie)[b'mvhd']
+    if header[0] == 1:
+        scale, duration = struct.unpack_from('>IQ', header, 20)
+        at = 108
+    else:
+        scale, duration = struct.unpack_from('>II', header, 12)
+        at = 96
+    return scale, duration, struct.unpack_from('>I', header, at)[0], at
+
+
+def chapter_plan(movie):
+    """(numbers of the text tracks that hold chapters, numbers of the tracks that refer to them, number -> track).
+
+    A `chap` reference to a track that is not a text track (chapter pictures) is refused: dropping it would lose
+    pictures the editor cannot show."""
+    tracks = {}
+    for kind, payload in movie:
+        if kind == b'trak':
+            boxes = _track_boxes(payload)
+            tracks[mp4_edits._track_number(boxes)] = boxes
+    named, referring = [], []
+    for number, boxes in tracks.items():
+        for kind, value in library.atoms(boxes.get(b'tref', b'')):
+            if kind == b'chap':
+                referring.append(number)
+                named.extend(struct.unpack(f'>{len(value) // 4}I', value[:len(value) // 4 * 4]))
+    text = []
+    for number in dict.fromkeys(named):
+        track = tracks.get(number)
+        if track is None:
+            continue
+        if not mp4_edits._is_text(_handler(track), track):
+            raise ValueError('This file keeps its chapters as pictures, which the editor cannot change. Nothing was '
+                             'changed.')
+        text.append(number)
+    return text, referring, tracks
+
+
+def default_referrer(tracks):
+    """The track a new chapter reference goes on: the first enabled picture track, else the first sound track."""
+    for wanted in (b'vide', b'soun'):
+        for number, boxes in tracks.items():
+            flags = struct.unpack_from('>I', boxes[b'tkhd'])[0] & 0xFFFFFF
+            if _handler(boxes) == wanted and (flags & 1 or wanted == b'soun'):
+                return number
+    raise ValueError('The file has no picture or sound track to attach chapters to.')
+
+
+def build_movie(movie, rows, languages, chunk_offset, old_text, referring, tracks):
+    """The new moov box, and the bytes of the new chapter samples."""
+    scale, duration, next_id, id_at = movie_header(movie)
+    total = max(ticks(round(duration * chapters.NS / scale)), 1)
+    starts = [ticks(0 if number == 0 else row[0]) for number, row in enumerate(rows)]
+    if rows:
+        starts[0] = 0
+    ids = list(old_text)
+    ids += [next_id + number for number in range(max(0, len(languages) - len(ids)))]
+    ids = ids[:len(languages)]
+    new_next = max([next_id] + [number + 1 for number in ids])
+    # The main language is the track named last, which is the one FFmpeg-based players read (D-121).
+    reference = (list(reversed(ids[1:])) + [ids[0]]) if ids else []
+    if rows and len(starts) != len(set(starts)):
+        raise ValueError('Two chapters would start at the same instant in this file.')
+    referrers = list(dict.fromkeys(referring)) or ([default_referrer(tracks)] if rows else [])
+    pieces, new_tracks, offset = [], [], chunk_offset
+    if rows:
+        for number, tag in zip(ids, languages):
+            texts = [row[2][tag] for row in rows]
+            trak, data = chapter_track(number, tag, texts, starts, total, duration, offset)
+            new_tracks.append(trak)
+            pieces.append(data)
+            offset += len(data)
+    body = b''
+    for kind, payload in movie:
+        if kind == b'trak':
+            boxes = _track_boxes(payload)
+            number = mp4_edits._track_number(boxes)
+            if number in old_text:
+                continue
+            if number in referrers and rows:
+                payload = _with_reference(payload, reference)
+            elif number in referrers:
+                payload = _without_reference(payload)
+        elif kind == b'mvhd':
+            payload = payload[:id_at] + struct.pack('>I', new_next) + payload[id_at + 4:]
+        elif kind == b'udta':
+            payload = b''.join(library.box(k, v) for k, v in library.atoms(payload) if k != b'chpl')
+            continue
+        body += library.box(kind, payload)
+    body += b''.join(new_tracks)
+    udta = next((p for k, p in movie if k == b'udta'), b'')
+    udta = b''.join(library.box(k, v) for k, v in library.atoms(udta) if k != b'chpl')
+    chpl = chpl_box(rows) if rows else None
+    if chpl:
+        udta += chpl
+    if udta:
+        body += library.box(b'udta', udta)
+    return library.box(b'moov', body), b''.join(pieces)
+
+
+def _with_reference(payload, reference):
+    children, result, placed = _children(payload), [], False
+    chap = library.box(b'chap', struct.pack(f'>{len(reference)}I', *reference))
+    for kind, value in children:
+        if kind == b'tref':
+            kept = b''.join(library.box(k, v) for k, v in library.atoms(value) if k != b'chap')
+            result.append(library.box(b'tref', kept + chap))
+            placed = True
+        elif kind == b'mdia' and not placed:
+            result.append(library.box(b'tref', chap))
+            result.append(library.box(kind, value))
+            placed = True
+        else:
+            result.append(library.box(kind, value))
+    return b''.join(result)
+
+
+def _without_reference(payload):
+    result = []
+    for kind, value in _children(payload):
+        if kind == b'tref':
+            kept = b''.join(library.box(k, v) for k, v in library.atoms(value) if k != b'chap')
+            if kept:
+                result.append(library.box(b'tref', kept))
+        else:
+            result.append(library.box(kind, value))
+    return b''.join(result)
+
+
+def _signature(payload):
+    """A track with its chapter reference and chunk offsets left out, to compare tracks that should not have changed."""
+    result = b''
+    for kind, value in library.atoms(payload):
+        if kind == b'tref':
+            continue
+        if kind in mp4_edits.CONTAINERS:
+            value = _signature(value)
+        elif kind in (b'stco', b'co64'):
+            value = struct.pack('>I', struct.unpack_from('>I', value, 4)[0])
+        result += library.box(kind, value)
+    return result
+
+
+def other_tracks(path):
+    """Every track that is not a chapter track, as comparable bytes (chapter reference and chunk offsets left out)."""
+    movie = mp4_edits.read_movie(path)
+    text, _, tracks = chapter_plan(movie)
+    return [_signature(payload) for kind, payload in movie if kind == b'trak'
+            and mp4_edits._track_number(_track_boxes(payload)) not in text]
+
+
+def _kinds(boxes):
+    return [item[0] for item in boxes]
+
+
+# ---------------------------------------------------------------- writing
+
+def fits(room, new):
+    """True when a new index of `new` bytes can go in `room` bytes (the old index and the free box behind it), the
+    rest being nothing or a free box of at least 8 bytes."""
+    return new == room or new + 8 <= room
+
+
+def layout_or_refuse(path):
+    """library.movie_layout, with a fragmented file refused in the editor's words."""
+    try:
+        return library.movie_layout(path)
+    except ValueError as error:
+        if 'ragmented' in str(error):
+            raise ValueError('This file is stored in pieces (fragmented); save a new copy from Remuxing to edit its '
+                             'chapters.') from None
+        raise
+
+
+@plain_damage('movie index of this file')
+def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=None):
+    """Change the chapters of the staged copy. rows is [(start ns, end ns or None, {tag: name})], languages the
+    tags with the main one first; rows == [] removes the chapters. Returns the path of the finished staged file
+    (the same path, or the path of a rewritten file that replaced it)."""
+    say = say or (lambda text: None)
+    report = report if report is not None else {}
+    staged = Path(staged)
+    with open(staged, 'r+b') as file:
+        size = file.seek(0, 2)
+        boxes = list(library.find_boxes(file, 0, size))
+        kinds = _kinds(boxes)
+        if b'moof' in kinds or b'mfra' in kinds:
+            raise ValueError('This file is stored in pieces (fragmented); save a new copy from Remuxing to edit its '
+                             'chapters.')
+        if kinds.count(b'moov') != 1:
+            raise ValueError('This file does not have exactly one movie index, so its chapters cannot be edited.')
+        index = kinds.index(b'moov')
+        _, moov_at, moov_size, moov_header = boxes[index]
+        file.seek(moov_at + moov_header)
+        movie = list(library.atoms(file.read(moov_size - moov_header)))
+        if b'cmov' in dict(movie):
+            raise ValueError('This file has a compressed movie index, so its chapters cannot be edited.')
+        old_text, referring, tracks = chapter_plan(movie)
+        # Overwrite the old chapter samples with zeros, so the old names do not linger.
+        for number in old_text:
+            for _, _, offset, length, _ in mp4_edits.text_samples(tracks[number]):
+                file.seek(offset)
+                file.write(bytes(length))
+        free_after = boxes[index + 1] if index + 1 < len(boxes) and kinds[index + 1] == b'free' else None
+        room = moov_size + (free_after[2] if free_after else 0)
+        last = index == len(boxes) - 1
+        front = b'mdat' in kinds and index < kinds.index(b'mdat')
+        if last:
+            chunk = moov_at + 8
+            moov, data = build_movie(movie, rows, languages, chunk, old_text, referring, tracks)
+            file.seek(moov_at)
+            if data:
+                file.write(library.box(b'mdat', data))
+            file.write(moov)
+            file.truncate()
+            report['method'] = 'index at the end'
+            return staged
+        chunk = size + 8
+        moov, data = build_movie(movie, rows, languages, chunk, old_text, referring, tracks)
+        if front and fits(room, len(moov)):
+            file.seek(moov_at)
+            file.write(moov)
+            rest = room - len(moov)
+            if rest:
+                file.write(library.box(b'free', bytes(rest - 8)))
+            file.seek(size)
+            if data:
+                file.write(library.box(b'mdat', data))
+            file.flush()
+            os.fsync(file.fileno())
+            report['method'] = 'in place'
+            return staged
+        # The index does not fit, or it is not in front of the media data: the old one becomes empty space, the new
+        # samples and index go at the end, and one rewrite puts the index in front with its reserve again.
+        file.seek(moov_at)
+        file.write(library.box(b'free', bytes(moov_size - 8)))
+        file.seek(size)
+        if data:
+            file.write(library.box(b'mdat', data))
+        file.write(moov)
+        file.flush()
+        os.fsync(file.fileno())
+    report['method'] = 'rewrite'
+    if not front:
+        report['method'] = 'index at the end'
+        return staged
+    needed = int(size * 1.02) + 256 * 1024 * 1024
+    free = free_bytes if free_bytes is not None else shutil.disk_usage(staged.parent).free
+    if free < needed:
+        raise ValueError(f'The new chapters do not fit in the space reserved in this file, so it would have to be '
+                         f'rewritten, which needs {needed / 1e9:.1f} GB free; {free / 1e9:.1f} GB is free. Nothing '
+                         'was changed.')
+    say('The new chapters did not fit in the reserved space, so the file is being rewritten once, with its index in '
+        'front…')
+    second = staged.with_name(f'.mm-{secrets.token_hex(6)}.tmp')
+    try:
+        mp4_edits.make_fast_start(staged, second, mp4_edits.reserve_for(staged))
+        library.copy_file_attributes(staged, second)
+        os.replace(second, staged)
+    finally:
+        second.unlink(missing_ok=True)
+    return staged

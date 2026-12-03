@@ -19,6 +19,7 @@ import re
 import struct
 import subprocess
 
+import chapter_mp4
 import chapters
 from damaged_input import plain_damage
 import library_metadata as library
@@ -149,6 +150,8 @@ def mp4_chapter_tracks(file, movie):
     result = []
     for number in order:
         track = by_number[number]
+        if not mp4_edits._is_text(chapter_mp4._handler(track), track):
+            continue  # chapter pictures are not names; the editor does not show them
         scale, _, packed = _mdhd(track)
         if scale <= 0:
             raise ValueError('A chapter track has no time scale.')
@@ -180,8 +183,7 @@ def read_mp4(path):
         header = file.read(8)
         if len(header) < 8 or header[4:8] not in mp4_edits.FIRST_BOXES:
             raise ValueError('This file is not an MP4 or MOV file.')
-        index = library.movie_layout(path)  # refuses fragmented files and files with two indexes
-        del index
+        chapter_mp4.layout_or_refuse(path)  # refuses fragmented files and files with two indexes
         _, _, movie = library.mp4_movie_index(file)
         found = mp4_chapter_tracks(file, movie)
         if found:
