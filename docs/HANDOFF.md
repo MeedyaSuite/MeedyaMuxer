@@ -7,17 +7,18 @@ next. Last refreshed 3 December 2026 (picture review fixes, not yet reviewed).
 - **Branch:** `feature/audio-formats`, worktree `../MacRemuxHelper-apac`,
   pushed; HEAD is the newest commit of `git log`. `main` is at `5327eff` and
   has the APAC fault; PR #61 (that refusal only) awaits the owner.
-- **Release candidate:** v0.21.0 build 67 (build ID `20261203-065040`, from
-  `0e5d4bf`), in the main checkout's `build/release/`: signed, hardened
-  runtime, notarised (submission `3f6ab202-3a92-4602-ac51-5543a558df1f`,
+- **Release candidate:** v0.21.0 build 68 (build ID `20261203-180306`, from
+  `a195d77`), in the main checkout's `build/release/`: signed, hardened
+  runtime, notarised (submission `24e7dc37-8cd9-4063-8619-ce760a1f4104`,
   Accepted), stapled; not through the final review, not published, no tag.
-  ZIP SHA-256 `4a5498cb11ea37cca59d6ccf4f2f8f794da5a0aaf98057a5dad9428fbcc7aff5`
+  ZIP SHA-256 `9ab3cbb7fa2244444f49a9a1e49df159c0b2ca178bcd6b5e730f78a72b594061`
   (re-made from the stapled app). Fresh-unpack checks passed: codesign deep
   strict, spctl "Notarized Developer ID", stapler validate, version and build
-  ID, bundled MKVToolNix 104.0 under `env -i`, `--setup-tools`, two-clip join.
-  Build 66 (notarised, `ec68466f-6c30-4fb0-aafd-1f1df339d55c`) is in
-  `build/release/previous-0.20.0-66/`. Later work needs a new build (run plan
-  section 7, D-095, D-098).
+  ID, ImagePrepare with hardened runtime, bundled MKVToolNix 104.0 under
+  `env -i`, `--setup-tools`, two-clip join (moov before mdat).
+  Build 67 (notarised, `3f6ab202-3a92-4602-ac51-5543a558df1f`) is in
+  `build/release/previous-0.21.0-67/`; build 66 in `previous-0.20.0-66/`.
+  Later work needs a new build (run plan section 7, D-095, D-098).
 - **Reviewed:** everything up to `34e298b`, R13, R14, R17.
 - **Built, not yet reviewed:** chapter editor C0 to C8 (below), P10 to P38, B1 to B8, R18 and R19-A fixes,
   P1-A, P2-A, P1-C, P2-B (#217 to #219, design in
