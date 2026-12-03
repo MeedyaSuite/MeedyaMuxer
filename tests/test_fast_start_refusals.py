@@ -4,6 +4,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -110,6 +111,32 @@ class RefusalTests(unittest.TestCase):
         entry = box(b'url ', full(0, b'other.mov\0'))
         with_extra_box(self.tail, path, dref_entry=full(0, struct.pack('>I', 1) + entry))
         self.refuses(path, 'another file')
+
+
+    def test_a_damaged_index_is_kept_with_a_reason_instead_of_raising(self):
+        path = self.folder / 'damaged.mp4'
+        with open(self.tail, 'rb') as file:
+            boxes = mp4_edits._top_boxes(file)
+        _, start, size, header = next(item for item in boxes if item[0] == b'moov')
+        data = self.tail.read_bytes()
+        movie = [(k, v) for k, v in library.atoms(data[start + header:start + size])]
+        # The first track loses its media box: looking it up fails with a KeyError.
+        movie = [(k, library.encode_boxes([(a, b) for a, b in library.atoms(v) if a != b'mdia']) if k == b'trak' else v)
+                 for k, v in movie]
+        path.write_bytes(data[:start] + box(b'moov', library.encode_boxes(movie)) + data[start + size:])
+        before, said = path.read_bytes(), []
+        self.assertEqual(web_optimised.optimise(path, say=said.append, setting=True), 'kept')
+        self.assertEqual(path.read_bytes(), before)
+        self.assertIn('damaged', said[0])
+
+    def test_the_new_file_and_its_folder_are_flushed_to_disk_before_and_after_the_swap(self):
+        path = self.folder / 'flush.mp4'
+        shutil.copyfile(self.tail, path)
+        calls = []
+        real = web_optimised.os.fsync
+        with patch.object(web_optimised.os, 'fsync', side_effect=lambda fd: calls.append(real(fd))):
+            self.assertEqual(web_optimised.optimise(path, setting=True), 'done')
+        self.assertEqual(len(calls), 2)
 
 
 if __name__ == '__main__':

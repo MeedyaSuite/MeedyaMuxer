@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import shutil
 
+from damaged_input import DAMAGE
 import library_metadata as library
 import mp4_edits
 
@@ -33,6 +34,22 @@ def needed_space(path):
     return int(size * (1 + EXTRA_FRACTION)) + EXTRA_BYTES
 
 
+def plain(error):
+    """The reason in words a person can read: a damaged-file fault has no useful text of its own."""
+    if isinstance(error, (ValueError, OSError)):
+        return str(error)
+    return 'the movie index of the file is damaged and could not be read'
+
+
+def flush_to_disk(path):
+    """Make the bytes of a file (or the entry in a folder) reach the disk before the next step relies on them."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None):
     """Make the file at path web-optimised. Returns one of 'done', 'already', 'off', 'no room' or 'kept'."""
     say = say or (lambda text: None)
@@ -43,8 +60,8 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
         reserve = mp4_edits.reserve_for(path)
         if mp4_edits.already_web_optimised(path, reserve):
             return 'already'
-    except (ValueError, OSError) as error:
-        say(f'Not web-optimised: {error}')
+    except (ValueError, OSError, *DAMAGE) as error:
+        say(f'Not web-optimised: {plain(error)}')
         return 'kept'
     needed = needed_space(path)
     free = free_bytes if free_bytes is not None else shutil.disk_usage(path.parent).free
@@ -58,9 +75,11 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
         if not mp4_edits.make_fast_start(path, temporary, reserve, update_progress):
             return 'already'
         library.copy_file_attributes(path, temporary)
+        flush_to_disk(temporary)
         os.replace(temporary, path)
-    except (ValueError, OSError) as error:
-        say(f'Not web-optimised: {error}. The file was saved with its index at the end.')
+        flush_to_disk(path.parent)
+    except (ValueError, OSError, *DAMAGE) as error:
+        say(f'Not web-optimised: {plain(error)}. The file was saved with its index at the end.')
         return 'kept'
     finally:
         temporary.unlink(missing_ok=True)
