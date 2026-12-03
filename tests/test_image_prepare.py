@@ -280,6 +280,7 @@ class BuildScript(unittest.TestCase):
         self.assertIn('"${sign[@]}" --force "$bundle/Contents/MacOS/ImagePrepare"', self.BUILD)
         listed = re.search(r'cp "\$sources"/\{(.*?)\}', self.BUILD, re.S).group(1)
         self.assertIn('image_rules.py', listed)
+        self.assertIn('svg_clean.py', listed)
         self.assertLess(self.BUILD.index('image_prepare.swift'), self.BUILD.index('"${sign[@]}" --force "$bundle/Contents/MacOS/ImagePrepare"'))
 
     def test_the_helper_finds_itself_beside_the_resources_folder(self):
