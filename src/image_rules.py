@@ -334,7 +334,7 @@ def details(kind, facts, reply, limit_text, svg_notes=()):
         lines.append('Transparency filled with black.')
     if reply.get('turned'):
         lines.append('Turned as its camera said.')
-    if reply.get('colorModel') == 'CMYK' and not reply.get('profile'):
+    if reply.get('colorModel') == 'CMYK' and reply.get('profile') in ('', None, 'Generic CMYK Profile'):
         lines.append('This CMYK picture has no colour profile, so its colours may be slightly off.')
     lines.extend(svg_notes)
     lines.extend(f'The picture was {note}.' for note in reply.get('steps') or [])

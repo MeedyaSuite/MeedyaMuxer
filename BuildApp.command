@@ -223,7 +223,7 @@ if [[ "$release_build" == false ]]; then
     cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
-cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,audio_export.py,plain_copy.py,inventory.py,loss_items.py,recording_details.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,chapter_files.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
+cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,audio_export.py,plain_copy.py,inventory.py,loss_items.py,recording_details.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,chapter_files.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,image_rules.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
     "$bundle/Contents/Resources/"
 # Credit and licences for the Auro-3D detection code that auro_detect.py was rewritten from.
 mkdir -p "$bundle/Contents/Resources/Auro-3D Detection Notices"
@@ -286,7 +286,13 @@ PLIST
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$sources/apple_decode_check.swift" -o "$bundle/Contents/MacOS/AppleDecodeCheck"
+# The picture helper: reads one picture file in its own process, shrinking it while it decodes (D-131).
+/usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
+    -target "$(/usr/bin/uname -m)-apple-macos13.0" \
+    -module-cache-path "$scratch/cache" \
+    "$sources/image_prepare.swift" -o "$bundle/Contents/MacOS/ImagePrepare"
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleDecodeCheck"
+"${sign[@]}" --force "$bundle/Contents/MacOS/ImagePrepare"
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleAudioCopy"
 "${sign[@]}" "$bundle/Contents/MacOS/TrashOriginal"
 if [[ "$release_build" == false ]]; then
