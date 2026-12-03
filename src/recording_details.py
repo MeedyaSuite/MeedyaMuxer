@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import re
 import shutil
+import secrets
 import struct
 import subprocess
 import tempfile
@@ -1274,7 +1275,7 @@ def restore(source, output, title=None, cover=None, packaged=None):
     with output.open('r+b') as file:
         file.seek(start + length)
         # Media data after the index is moved in place, from a copy, so large files stay in step.
-        tail = output.with_name(output.name + '.tail')
+        tail = output.with_name(f'.mm-{secrets.token_hex(6)}.tail')
         with tail.open('wb') as spare:
             while block := file.read(8 << 20):
                 spare.write(block)

@@ -10,7 +10,9 @@ the Run Log says why, and the job does not fail: the optimisation is a convenien
 """
 import os
 from pathlib import Path
+import secrets
 import shutil
+import stat
 
 from damaged_input import DAMAGE
 import library_metadata as library
@@ -37,7 +39,7 @@ def needed_space(path):
 def plain(error):
     """The reason in words a person can read: a damaged-file fault has no useful text of its own."""
     if isinstance(error, (ValueError, OSError)):
-        return str(error)
+        return str(error).rstrip('. ') or 'the file could not be rewritten'
     return 'the movie index of the file is damaged and could not be read'
 
 
@@ -48,6 +50,29 @@ def flush_to_disk(path):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def remove_quietly(path):
+    """Delete a temporary file, whatever its flags, and never raise: cleanup must not turn a kept file into a failure."""
+    try:
+        os.unlink(path)
+        return
+    except FileNotFoundError:
+        return
+    except OSError:
+        pass
+    try:
+        if hasattr(os, 'chflags'):
+            flags = os.lstat(path).st_flags
+            os.chflags(path, flags & ~(stat.UF_IMMUTABLE | stat.UF_APPEND), follow_symlinks=False)
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def temporary_name(path):
+    """A short hidden name in the same folder: the source's own name can already fill the 255 bytes a name may have."""
+    return path.with_name(f'.mm-{secrets.token_hex(6)}.tmp')
 
 
 def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None):
@@ -69,8 +94,7 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
         say(f'Not web-optimised: needs {gigabytes(needed)} free, {gigabytes(free)} free. '
             'The file was saved with its index at the end.')
         return 'no room'
-    temporary = path.with_name(f'.{path.name}.web-optimised')
-    temporary.unlink(missing_ok=True)
+    temporary = temporary_name(path)
     try:
         if not mp4_edits.make_fast_start(path, temporary, reserve, update_progress):
             return 'already'
@@ -82,5 +106,5 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
         say(f'Not web-optimised: {plain(error)}. The file was saved with its index at the end.')
         return 'kept'
     finally:
-        temporary.unlink(missing_ok=True)
+        remove_quietly(temporary)
     return 'done'

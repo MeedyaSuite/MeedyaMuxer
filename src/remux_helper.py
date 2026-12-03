@@ -23,6 +23,7 @@ import math
 import os
 import re
 import shlex
+import secrets
 import shutil
 import signal
 import struct
@@ -12574,7 +12575,7 @@ def check_join_sound(joined, facts, sources):
 
 # Write the sound-led layout into the exported file and check it (4.12).
 def write_join_layout(exported, facts, sources):
-    output = exported.with_name(f'aligned-{exported.name}')
+    output = exported.with_name(f'.mm-aligned-{secrets.token_hex(6)}{exported.suffix}')
     try:
         sections = join_layout_sections(exported, facts, sources)
         plan = mp4_edits.write_join_edits(exported, output, sections)

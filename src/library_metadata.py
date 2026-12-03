@@ -2257,7 +2257,7 @@ def _rename_without_replacing(staged, destination):
 
 
 # Keep a second copy of a file that stays where it is, on any kind of drive.
-COPYFILE_STAT, COPYFILE_XATTR = 2, 4
+COPYFILE_ACL, COPYFILE_STAT, COPYFILE_XATTR = 1, 2, 4
 
 
 def _copyfile_metadata(source, target):
@@ -2269,7 +2269,7 @@ def _copyfile_metadata(source, target):
     if function is None:
         return False
     function.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32]
-    if function(os.fsencode(source), os.fsencode(target), None, COPYFILE_STAT | COPYFILE_XATTR) != 0:
+    if function(os.fsencode(source), os.fsencode(target), None, COPYFILE_ACL | COPYFILE_STAT | COPYFILE_XATTR) != 0:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), str(target))
     return True
@@ -2284,6 +2284,13 @@ def copy_file_attributes(source, target):
             for name in os.listxattr(source, follow_symlinks=False):
                 os.setxattr(target, name, os.getxattr(source, name, follow_symlinks=False), follow_symlinks=False)
         os.chmod(target, stat.S_IMODE(info.st_mode))
+    # A Finder-locked source must not lock the file that replaces it before its times are set (or before cleanup).
+    if hasattr(os, 'chflags'):
+        flags = os.stat(target).st_flags
+        loose = flags & ~(stat.UF_IMMUTABLE | stat.UF_APPEND | getattr(stat, 'SF_IMMUTABLE', 0)
+                          | getattr(stat, 'SF_APPEND', 0))
+        if loose != flags:
+            os.chflags(target, loose)
     os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
 
 
