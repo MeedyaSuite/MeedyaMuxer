@@ -3,10 +3,16 @@
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
 read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 3 December 2026.
 
-- **Branch:** `feature/audio-formats`, worktree `../MacRemuxHelper-apac`, pushed; HEAD is the newest commit of `git log`.
-  **`main` now holds all of this work:** on 3 Dec 2026 `origin/main` was merged into this branch (807c5b0, no code change:
-  the APAC refusal from PR #61 was already here), then PR #292 merged this branch into `main` (merge commit 1a060b4,
-  approved by the owner). New work should branch from `main`; this branch is now only a record of the 442 commits.
+- **Branch:** `feature/dmg-release`, worktree `../MacRemuxHelper-apac`, pushed, from `main` (which holds all the earlier work,
+  merge 1a060b4). It adds the release DMG: `tools/make_dmg.zsh`, called by `BuildApp.command --release` (D-135, not yet
+  reviewed, no pull request). `feature/audio-formats` is now only a record of the 442 commits.
+- **Release DMG (D-135):** the DMG plus its `.sha256` are the published assets; the ZIP stays local and the notarisation record
+  is not published (owner question pending: whether to remove the ZIP and record from the existing release; nothing deleted).
+  Tested: `tests/test_dmg.py` (stand-in app, test-only skip switch refused by `--release`), `tests/test_notarisation.py`, the
+  decision check. Run for real on build 68's stapled app in a scratch folder (not the main checkout): DMG notarised by Apple
+  (submission `cdeabaa8-d643-4e70-99f2-3975773ab410`, Accepted), stapled, Gatekeeper `Notarized Developer ID`, app inside
+  verified from a read-only mount. DMG SHA-256 `41874f5f9aed709c0b89e1168e61d0e88a5e122d376274dc64567b0645999a12`.
+  Not yet done: a full `--release` build through the new step, and uploading the DMG to the release (owner approval).
 - **Newest build:** v0.21.0 build 68 (build ID `20261203-180306`, source commit `a195d77`), notarised (submission
   `24e7dc37-8cd9-4063-8619-ce760a1f4104`, Accepted), stapled, and **published as the GitHub pre-release
   [v0.21.0-build68](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build68)** (D-134, #291). ZIP SHA-256
@@ -19,7 +25,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 3 Decem
   re-check fixes, web-optimised edits (D-122) and the shape work (gaps in #215).
 - **Tests:** last full run at `2bcb0f8`: 1671 tests OK, 3 skipped (`/usr/bin/python3` 3.9.6). Since then only focused
   tests ran. Swift is type-checked plus two window-less harnesses; no app launch, no playback, generated files only.
-- **Settled, not open:** D-001 to D-134 in [decisions/README.md](decisions/README.md); search it before asking the owner.
+- **Settled, not open:** D-001 to D-135 in [decisions/README.md](decisions/README.md); search it before asking the owner.
   Documentation was brought up to date after build 68 (README, guide, project plan, run plan, resume guide, this file).
 - **Open tracker issues, by theme (numbers only; the tracker has the text):**
   - Joins and exact starts: #91 to #123, #138 to #143, #146 to #181, #185 to #194, #195, #197,

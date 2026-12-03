@@ -835,7 +835,7 @@ The findings and their triage go in the run's scan report, and anything left bec
    - MediaInfo is reused from `build/MeedyaMuxer.app`, or `MEEDYA_MEDIAINFO_BUILD` is set;
    - MKVToolNix is taken from the official DMG named by `MEEDYA_MKVTOOLNIX_BUILD` at the pinned version (104.0 after Q1);
    - `dovi_tool`, `hdr10plus_tool` and `librsvg` must be present;
-   - run `./BuildApp.command --release`. This writes `build/release/MeedyaMuxer.app` and `build/release/MeedyaMuxer-macOS-arm64.zip` **in this worktree**.
+   - run `./BuildApp.command --release`. This writes `build/release/MeedyaMuxer.app`, the local ZIP, and (when notarised) `MeedyaMuxer-<version>-build<N>-macOS-arm64.dmg` with its `.sha256` **in this worktree** (D-135: the DMG is built from the stapled app by `tools/make_dmg.zsh`, then signed, notarised, stapled and checked, including the app inside it).
 4. **Checks** (README, "Before publication"):
    - extract the ZIP into a new temporary folder;
    - `codesign --verify --deep --strict`, and the version and build ID with PlistBuddy;
@@ -853,8 +853,8 @@ The findings and their triage go in the run's scan report, and anything left bec
 
    Nothing is deleted or overwritten.
 6. **Publish as a pre-release (D-134, owner answer of 3 December 2026).** Only when the build is notarised and the checks above passed (a NOT NOTARISED build is never published). Write a plain-English notes file (what is new, checks run, not tested, source commit), then:
-   `gh release create v<version>-build<N> -R MeedyaSuite/MacRemuxHelper --target <full sha> --prerelease --title "MeedyaMuxer <version> (build <N>) - pre-release" --notes-file <notes> <zip> <zip>.sha256 <notarisation.txt>`
-   where `<full sha>` is the commit the build was made from (a working-branch commit, not `main`). Then download the ZIP asset into a new folder and compare its SHA-256 with the `.sha256` file and the handoff. First done for v0.21.0-build68 (source `a195d77`).
+   `gh release create v<version>-build<N> -R MeedyaSuite/MacRemuxHelper --target <full sha> --prerelease --title "MeedyaMuxer <version> (build <N>) - pre-release" --notes-file <notes> <dmg> <dmg>.sha256`
+   where `<full sha>` is the commit the build was made from (a working-branch commit, not `main`). The ZIP and the notarisation record are not published (D-135). Then download the DMG asset into a new folder and compare its SHA-256 with the `.sha256` file and the handoff. First done for v0.21.0-build68 (source `a195d77`).
 7. **Still no final release, tag on a protected branch, public repository, deletion, pull request or merge** without the owner. HANDOFF names the published build, its checks and what waits on the owner.
 
 ---
