@@ -33,6 +33,7 @@ import chapter_mp4
 import chapter_sound
 import chapter_fixtures
 import chapters
+import language_tags
 import library_metadata
 import matroska_details
 import matroska_fixtures
@@ -520,6 +521,8 @@ class ChapterParserTests(FuzzBase):
                              b'FILE "a.wav" WAVE\n  TRACK 01 AUDIO\n    TITLE "One"\n    INDEX 01 00:00:00\n'
                              b'  TRACK 02 AUDIO\n    TITLE "Two"\n    INDEX 01 03:20:37\n',
                              b'0:00 Intro\n1:02:03.5 - Long part\n[2:00:00] End\n', b'', b'\xef\xbb\xbf0:00 x\r\n']
+        cls.seeds['tags'] = [b'en', b'en-ZA', b'zh-Hant-TW', b'de-CH-1996', b'zh-cmn-Hans', b'i-klingon', b'x-private',
+                             b'en-u-ca-gregory-x-a', b'sr-Latn-RS', b'es-419', b'hbs', b'', b'-', b'en--ZA']
         def id3_frame(identifier, body):
             return identifier + len(body).to_bytes(4, 'big') + b'\0\0' + body
         chap = (b'chp0\0' + struct.pack('>IIII', 0, 2000, 0xFFFFFFFF, 0xFFFFFFFF) + id3_frame(b'TIT2', b'\x00One'))
@@ -545,6 +548,21 @@ class ChapterParserTests(FuzzBase):
                                    'sine=d=1', '-c:a', codec, *comments, path)
                 sound.append(path.read_bytes())
             cls.seeds['sound'] = sound + [b'fLaC', b'OggS']
+
+    def test_language_tags(self):
+        def call(data):
+            text = data.decode('utf-8', 'replace')
+            language_tags.problem(text)
+            for form in ('bibliographic', 'terminologic'):
+                language_tags.legacy_code(text, form)
+            try:
+                language_tags.parts(text)
+            except ValueError:
+                pass
+            chapters.case_tag(text)
+            chapters.valid_language(text)
+            language_tags.canonical(text)
+        self.run_target('language_tags.canonical', 'tags', 'plain', _read(call))
 
     def test_matroska_xml(self):
         self.run_target('chapters.from_matroska_xml', 'xml', 'plain', _read(chapters.from_matroska_xml))

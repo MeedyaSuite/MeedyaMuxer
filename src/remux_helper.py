@@ -15390,19 +15390,18 @@ def track_editor_state(path, movie, tracks):
 ISO_639_TERMINOLOGIC = dict(recording_details.SAME_LANGUAGE)
 
 
-# Validate a language tag and derive the ISO code needed for native headers.
+# Validate a language tag and derive the ISO code needed for native headers. A track and a chapter accept exactly the
+# same tags (D-125): a BCP 47 tag whose parts are all in the IANA registry, or a plain ISO 639-2 code such as fre.
 def editor_language(value):
-    if not re.fullmatch(r'[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,12}', value):
-        raise ValueError('Enter a language code such as eng, en-US or und.')
-    base = value.split('-')[0].lower()
-    icu = ctypes.CDLL('/usr/lib/libicucore.A.dylib')
-    iso3 = icu.uloc_getISO3Language
-    iso3.argtypes = [ctypes.c_char_p]
-    iso3.restype = ctypes.c_char_p
-    legacy = iso3(base.encode('ascii')).decode('ascii') or base
-    if len(legacy) != 3:
-        raise ValueError('Use a recognised language code or a three-letter ISO code.')
-    return value, ISO_639_TERMINOLOGIC.get(legacy, legacy)
+    import language_tags
+    value = value.strip() if isinstance(value, str) else value
+    if isinstance(value, str) and re.fullmatch(r'[A-Za-z]{3}', value) and language_tags.is_iso_639_2(value):
+        return value, language_tags.to_terminologic(value)
+    try:
+        tag = language_tags.canonical(value)
+    except ValueError as error:
+        raise ValueError(f'{error} Examples: eng, en-US, zh-Hant-TW or und.') from None
+    return tag, language_tags.legacy_code(tag, 'terminologic')
 
 
 # Validate typed changes, then create a readback check for the staged file.

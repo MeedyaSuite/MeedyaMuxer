@@ -46,6 +46,7 @@ next. Last refreshed 3 December 2026 (chapter editor re-check fixes, not yet rev
   the app sources); the full suite was not re-run (1386 OK, 3 skipped was at `c69e167`). Smaller items filed: #257 to #264.
   Open from the first review: #254 (picture numbers copied between files), #255 (output format changed after Use These
   Chapters), #256 (yue and hbs are not ISO 639-2; MKVToolNix 103.0 accepts both). Earlier deferrals #241 to #252.
+- **Chapter pictures and language tags (3 December 2026, plan [plans/chapter-pictures-and-language-tags.md](plans/chapter-pictures-and-language-tags.md), issues #266 to #274, owner answers Q-A1 = no chapter pictures in MKV, Q-B1 = `elng` only when a tag says more than its code):** built, not yet reviewed: LT0 (MKV saves of region, script, yue, sh tags), LT1 (`src/language_tags.py`, bundled IANA registry, D-123). Next in that plan: LT2, CP0, CP1 to CP5, LT3, DOC. Progress lines: run plan, last entries.
 - **Next:** (1) Opus re-check of the review fixes (commits after `f06bdbe`). (2) Owner's click-through (#253). (3) Opus
   review of R9 re-check fixes, R19-A and B6 to B8; left of #215, Auro-3D (#153, #216); P3-B, P3-A, P1-B, P3-C.
   (4) R-final, then build 66 with notarisation and P42 (v0.21.0). Plan

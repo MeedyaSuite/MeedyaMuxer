@@ -43,7 +43,7 @@ class LanguageCodes(unittest.TestCase):
             self.assertEqual(chapters.iso_639_2(tag), code)
         for tag in OLD_GAPS:
             self.assertNotEqual(chapters.iso_639_2(tag), 'und', tag)
-            self.assertEqual(chapters.tag_from_iso(chapters.iso_639_2(tag)), tag if tag != 'ji' else 'ji')
+            self.assertEqual(chapters.tag_from_iso(chapters.iso_639_2(tag)), chapters.case_tag(tag))   # ji and bh are deprecated: the registry's preferred tags are yi and bih
 
     def test_three_letter_only_languages_are_kept(self):
         for tag in ('haw', 'fil', 'gsw'):

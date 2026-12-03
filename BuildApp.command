@@ -41,6 +41,14 @@ if [[ "${1:-}" == --release ]]; then
         exit 1
     fi
     release_build=true
+    # The bundled language registry's date is printed; one over 180 days old is a reminder to run
+    # tools/update_language_registry.py (the build never downloads anything).
+    registry_date=$(/usr/bin/sed -n '1s/^File-Date: //p' "$sources/language-subtag-registry.txt")
+    print "Language registry (IANA) File-Date: ${registry_date:-unknown}"
+    registry_seconds=$(/bin/date -j -f '%Y-%m-%d' "${registry_date:-1970-01-01}" +%s 2>/dev/null || print 0)
+    if (( $(/bin/date +%s) - registry_seconds > 180 * 86400 )); then
+        print -u2 "WARNING: the bundled language registry is over 180 days old. Run tools/update_language_registry.py."
+    fi
     destination="$release_destination"
     mkdir -p "${destination:h}"
 else
@@ -215,7 +223,7 @@ if [[ "$release_build" == false ]]; then
     cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
-cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,audio_export.py,plain_copy.py,inventory.py,loss_items.py,recording_details.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,chapter_files.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt} \
+cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,audio_export.py,plain_copy.py,inventory.py,loss_items.py,recording_details.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,chapter_files.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
     "$bundle/Contents/Resources/"
 # Credit and licences for the Auro-3D detection code that auro_detect.py was rewritten from.
 mkdir -p "$bundle/Contents/Resources/Auro-3D Detection Notices"

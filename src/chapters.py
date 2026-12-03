@@ -30,6 +30,7 @@ import unicodedata
 from pathlib import Path
 from xml.etree import ElementTree
 
+import language_tags
 import safe_xml
 
 NS = 1_000_000_000
@@ -48,79 +49,34 @@ READ_ONLY_REASON = ('This chapter set plays parts of the file, or of other files
                     'it exactly as it is, but cannot change it yet.')
 
 
-# ---------------------------------------------------------------- languages (from the app's own list)
+# ---------------------------------------------------------------- languages (BCP 47, checked in language_tags.py)
 
 @lru_cache(maxsize=1)
 def _language_table():
-    """(every valid tag in lower case, {two-letter code: the three-letter codes of its line})."""
-    tags, pairs = set(), {}
+    """(every tag in the app's display list in lower case,): the names in language-names.txt are for display only;
+    whether a tag is valid is decided by `language_tags` against the IANA registry (D-125)."""
+    tags = set()
     path = Path(__file__).with_name('language-names.txt')
     for line in path.read_text(encoding='utf-8-sig').splitlines():
         line = line.strip()
         if not line or line.startswith('#') or '=' not in line:
             continue
         keys = [key.strip().casefold() for key in line.partition('=')[0].split(',')]
-        keys = [key for key in keys if re.fullmatch(r'[a-z]{2,8}(?:-[a-z0-9]{1,8})*', key)]
-        tags.update(keys)
-        if keys and len(keys[0]) == 2 and all(len(key) == 3 for key in keys[1:]):
-            # A line with no three-letter code of its own gets the ISO 639-2 code from the table below.
-            codes = tuple(keys[1:]) or ((TWO_TO_THREE[keys[0]],) if keys[0] in TWO_TO_THREE else ())
-            if codes:
-                pairs[keys[0]] = codes
-    return tags, pairs
-
-
-# Languages the app lists by a three-letter tag only, that Matroska and the MP4 track header can still hold. A
-# language with a longer or unlisted code has no ISO 639-2 code and is carried by its BCP 47 tag alone.
-THREE_LETTER_ONLY = {'haw', 'fil', 'gsw', 'ceb', 'hsb', 'dsb', 'nds', 'sco', 'fur', 'lad', 'mul', 'zxx', 'mis'}
-
-# Two-letter languages whose line in language-names.txt carries no three-letter code (ISO 639-2, the bibliographic
-# form where there are two, as Matroska writes it). 'ji' is the old code for Yiddish.
-TWO_TO_THREE = {'he': 'heb', 'id': 'ind', 'la': 'lat', 'ji': 'yid', 'aa': 'aar', 'ab': 'abk', 'ae': 'ave',
-                'an': 'arg', 'av': 'ava', 'ay': 'aym', 'bh': 'bih', 'bi': 'bis', 'ch': 'cha', 'cu': 'chu',
-                'fj': 'fij', 'ho': 'hmo', 'hz': 'her', 'ik': 'ipk', 'kg': 'kon', 'kj': 'kua', 'kr': 'kau',
-                'kv': 'kom', 'li': 'lim', 'mh': 'mah', 'na': 'nau', 'ng': 'ndo', 'nr': 'nbl', 'oj': 'oji',
-                'pi': 'pli', 'tw': 'twi', 'ty': 'tah', 'vo': 'vol'}
-
-
-# ISO 639-2 gives 20 languages two three-letter codes; Matroska writes the first (bibliographic) one.
-BIBLIOGRAPHIC = dict(zip('sqi hye eus mya zho ces nld fra kat deu ell isl mkd mri msa fas ron slk bod cym'.split(),
-                         'alb arm baq bur chi cze dut fre geo ger gre ice mac mao may per rum slo tib wel'.split()))
-TERMINOLOGIC = {value: key for key, value in BIBLIOGRAPHIC.items()}
-
-
-# Languages that have no ISO 639-2 code of their own but belong to a macrolanguage that has one: the three-letter code
-# of the parent is the most compatible one (D-125 rule: own code, else the parent's, else 'und'; MKVToolNix does the
-# same, measured). 'yue' (Cantonese) is ISO 639-3 only. The full tag is kept wherever the format can hold it.
-PARENT_LANGUAGE = {'yue': 'zh', 'cmn': 'zh', 'wuu': 'zh', 'hak': 'zh', 'nan': 'zh', 'gan': 'zh', 'hsn': 'zh',
-                   'cdo': 'zh', 'cjy': 'zh', 'cpx': 'zh', 'czh': 'zh', 'czo': 'zh', 'mnp': 'zh'}
-
-# Registered tags that replace a tag the app lists: 'hbs' (Serbo-Croatian) is not in the IANA registry, 'sh' is.
-REPLACED_TAGS = {'hbs': 'sh'}
-
-
-def case_tag(tag):
-    """A tag in the case RFC 5646 recommends (en-ZA, zh-Hant-TW, es-419) with 'hbs' replaced by its registered 'sh',
-    the form MKVToolNix stores. Anything that is not a plain tag is returned as it was."""
-    text = str(tag or 'und')
-    parts = text.split('-')
-    if not all(re.fullmatch(r'[A-Za-z0-9]{1,8}', part) for part in parts):
-        return text
-    result = [REPLACED_TAGS.get(parts[0].casefold(), parts[0].casefold())]
-    for position, part in enumerate(parts[1:], 1):
-        if result[0] in ('x', 'i') or any(len(earlier) == 1 for earlier in parts[1:position]):
-            result.append(part.casefold())   # private use and extensions are lower case
-        elif len(part) == 4 and part.isalpha():
-            result.append(part.title())
-        elif len(part) == 2 and part.isalpha():
-            result.append(part.upper())
-        else:
-            result.append(part.casefold())
-    return '-'.join(result)
+        tags.update(key for key in keys if re.fullmatch(r'[a-z]{2,8}(?:-[a-z0-9]{1,8})*', key))
+    return (tags,)
 
 
 def valid_language(tag):
-    return isinstance(tag, str) and tag.casefold() in _language_table()[0]
+    """True when the tag is a well-formed BCP 47 tag whose parts are all in the IANA registry."""
+    return isinstance(tag, str) and language_tags.check(tag)
+
+
+def case_tag(tag):
+    """The stored form of a tag (en-ZA, zh-Hant-TW, hbs as sh). A tag that is not valid is returned as it was."""
+    try:
+        return language_tags.canonical(tag or 'und')
+    except ValueError:
+        return str(tag or 'und')
 
 
 def primary(tag):
@@ -128,34 +84,14 @@ def primary(tag):
 
 
 def iso_639_2(tag, terminologic=False):
-    """The three-letter ISO 639-2 code of a tag's language, or 'und' where the language has none (it is then
-    carried by the BCP 47 tag alone, which is what MKVToolNix does)."""
-    language = primary(tag)
-    if language in ('und', 'sh', 'hbs'):
-        return 'und'   # Serbo-Croatian is a macrolanguage with no ISO 639-2 code (D-125 rule)
-    pairs = _language_table()[1]
-    if language not in {code for codes in pairs.values() for code in codes} and language in PARENT_LANGUAGE:
-        language = PARENT_LANGUAGE[language]
-    if len(language) == 2 and pairs.get(language):
-        code = pairs[language][0]
-    elif len(language) == 3 and language.isalpha() and (any(language in codes for codes in pairs.values())
-                                                         or language in THREE_LETTER_ONLY):
-        code = language   # a language that has only a three-letter tag (haw, fil, gsw, yue) keeps it
-    else:
-        return 'und'
-    if terminologic:
-        return TERMINOLOGIC.get(code, code)
-    return BIBLIOGRAPHIC.get(code, code)
+    """The three-letter ISO 639-2 code of a tag: its language's own, else its macrolanguage's, else 'und' (the
+    full tag is then carried by the BCP 47 tag alone, which is what MKVToolNix does; D-125)."""
+    return language_tags.legacy_code(tag, 'terminologic' if terminologic else 'bibliographic')
 
 
 def tag_from_iso(code):
-    """The tag the app lists for a three-letter code read from a file, or 'und'."""
-    code = str(code or 'und').casefold()
-    code = TERMINOLOGIC.get(code, code)
-    for two, codes in _language_table()[1].items():
-        if code in codes or BIBLIOGRAPHIC.get(code) in codes:
-            return two
-    return code if valid_language(code) else 'und'
+    """The tag for a three-letter code read from a file ('eng' gives 'en'), or 'und'."""
+    return language_tags.tag_from_code(code)
 
 
 # ---------------------------------------------------------------- times

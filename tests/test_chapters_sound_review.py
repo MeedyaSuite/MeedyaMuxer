@@ -123,7 +123,7 @@ class PartsFollowTheirChapter(unittest.TestCase):
         def change(doc):
             rows = doc['editions'][0]['chapters']
             del rows[0]
-            rows.insert(0, {'uid': 777, 'start': 0, 'end': 1_000_000_000, 'names': [{'name': 'New', 'language': 'eng'}],
+            rows.insert(0, {'uid': 777, 'start': 0, 'end': 1_000_000_000, 'names': [{'name': 'New', 'language': 'en'}],
                             'hidden': False, 'enabled': True})
         self.saver.save(path, change)
         by_title = {}
@@ -155,7 +155,7 @@ class PartsFollowTheirChapter(unittest.TestCase):
         rows = document['editions'][0]['chapters']
         copy = dict(rows[0])
         copy.pop('id3Element')
-        copy['names'] = [{'name': 'Copy of One', 'language': 'eng'}]
+        copy['names'] = [{'name': 'Copy of One', 'language': 'en'}]
         rows.insert(0, copy)
         phrases, _ = chapters.losses_for(document, 'mp3')
         self.assertEqual(len([p for p in phrases if p.startswith('chapter pictures:')]), 1, phrases)
