@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 
 # ---------------------------------------------------------------- limits (IR-1, IR-4, IR-9)
 COVER_SIDE = 5000                 # cover art: longest side (owner, 3 December 2026)
@@ -31,6 +32,9 @@ MAX_PIXELS = 268_435_456          # 16384 x 16384, width x height
 MAX_WHOLE_PIXELS = 150_000_000    # formats the reader cannot shrink while decoding (measured: 583 MB at 144 million)
 MAX_PALETTE_PIXELS = 64_000_000   # palette and interlaced PNG: measured decoded whole, 4 bytes a pixel (1.07 GB at 256 million)
 TIMEOUT = 60                      # seconds the helper may take
+SVG_TIMEOUT = 20                  # a drawing that takes longer than this is stopped (CoreSVG's own cost cannot be predicted)
+HELPER_MEMORY_MB = 3000           # the helper stops itself above this (it is also stopped from outside at 1.3 times this)
+SVG_MEMORY_MB = 1500              # the same for drawing an SVG
 MAX_REPLY = 1_000_000
 QUALITIES = (90, 82, 74, 66, 58)
 BYTE_LIMIT = {'chapter': 2_000_000, 'cover': 8_000_000, 'ogg-cover': 1_000_000}
@@ -78,6 +82,10 @@ def refuse_text(what):
 
 DAMAGED = refuse_text('This picture could not be read (it may be damaged).')
 MISMATCH = refuse_text('This picture is damaged or not what it claims to be.')
+TOO_HEAVY = refuse_text('This picture needs more memory to read than the app allows, so it was stopped. Save it as a smaller '
+                        'PNG or JPEG and choose it again.')
+TOO_SLOW = refuse_text('This picture took too long to read, so it was stopped. Save it as a simpler PNG or JPEG and choose '
+                       'it again.')
 
 
 def not_accepted(name):
@@ -254,21 +262,52 @@ def helper_path():
     return os.environ.get('MEEDYA_IMAGE_PREPARE') or str(Path(__file__).resolve().parent.parent / 'MacOS' / 'ImagePrepare')
 
 
+def _resident_mb(pid):
+    """Resident memory of process `pid` in MB, or 0 when it cannot be read (macOS does not enforce RLIMIT_AS or
+    RLIMIT_DATA, so the memory ceiling is a watchdog: the helper watches itself, and this watches the helper)."""
+    try:
+        done = subprocess.run(['/bin/ps', '-o', 'rss=', '-p', str(pid)], capture_output=True, timeout=5)
+        return int(done.stdout.strip() or 0) / 1024
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
+
+
 def _call(request):
-    """Run the helper with `request` (a dict). The reply dict, or PictureRefused with the helper's plain sentence."""
+    """Run the helper with `request` (a dict). The reply dict, or PictureRefused with the helper's plain sentence. An SVG
+    drawing has its own, shorter time limit, and every call has a memory ceiling: the helper ends itself above it, and if it
+    does not, the helper is killed from here."""
+    svg = request.get('command') == 'svg'
+    timeout = SVG_TIMEOUT if svg else TIMEOUT
+    memory = SVG_MEMORY_MB if svg else HELPER_MEMORY_MB
+    request = dict(request, memoryMB=memory)
     environment = {'HOME': os.environ.get('HOME', ''), 'TMPDIR': os.environ.get('TMPDIR', '/tmp')}
     try:
-        done = subprocess.run([helper_path()], input=json.dumps(request).encode(), capture_output=True, timeout=TIMEOUT,
-                              env=environment)
-    except (OSError, subprocess.TimeoutExpired):
+        process = subprocess.Popen([helper_path()], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   env=environment)
+    except OSError:
         raise PictureRefused(DAMAGED) from None
+    deadline, payload = time.monotonic() + timeout, json.dumps(request).encode()
     try:
-        reply = json.loads(done.stdout[:MAX_REPLY].decode(errors='replace') or '{}')
+        while True:
+            try:
+                stdout, _stderr = process.communicate(input=payload, timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                payload = None
+                if time.monotonic() > deadline or _resident_mb(process.pid) > memory * 1.3:
+                    process.kill()
+                    process.communicate()
+                    raise PictureRefused(TOO_SLOW if time.monotonic() > deadline else TOO_HEAVY) from None
+    except BaseException:
+        process.kill()
+        raise
+    try:
+        reply = json.loads(stdout[:MAX_REPLY].decode(errors='replace') or '{}')
     except ValueError:
         reply = {}
-    if done.returncode == 2 and isinstance(reply.get('error'), str):
+    if process.returncode == 2 and isinstance(reply.get('error'), str):
         raise PictureRefused(reply['error'])
-    if done.returncode or not isinstance(reply, dict):
+    if process.returncode or not isinstance(reply, dict):
         raise PictureRefused(DAMAGED)
     return reply
 

@@ -20,11 +20,15 @@ import base64
 import binascii
 from pathlib import Path
 import re
+import time
 from xml.parsers import expat
 
 import image_rules
 from image_rules import PictureRefused, refuse_text
 
+# The DOCTYPE lines that editors write for SVG 1.0 and 1.1 name a W3C file by its public name. The cleaned copy has no
+# DOCTYPE and nothing is ever fetched (parameter entities are off), so only these standard ones are let through.
+STANDARD_DOCTYPE = ('-//W3C//DTD SVG ',)
 SVG_NS = 'http://www.w3.org/2000/svg'
 XLINK_NS = 'http://www.w3.org/1999/xlink'
 XML_NS = 'http://www.w3.org/XML/1998/namespace'
@@ -32,9 +36,16 @@ MAX_ELEMENTS = 10_000
 MAX_DEPTH = 64
 MAX_EMBEDDED_PIXELS = 20_000_000       # each embedded picture
 MAX_EMBEDDED_BASE64 = 20_000_000       # all embedded pictures together
+MAX_EMBEDDED_TOTAL_PIXELS = 48_000_000  # the decoded pixels of all embedded pictures together
+MAX_DRAWN_PIXELS = 150_000_000          # pixels of embedded pictures counted once for every time a repeat draws them
 MAX_USE_DEPTH = 16
 MAX_DRAWN_COPIES = 10_000
 MAX_BLUR = 100.0
+MAX_VALUE_CHARS = 2_000_000             # one attribute value or one style sheet
+MAX_SIZE_NUMBER = 1e7                   # width and height
+MAX_VIEWBOX_NUMBER = 1e9
+MIN_VIEWBOX_SIDE = 1e-6
+CLEAN_SECONDS = 20.0                    # the cleaner gives up (a plain refusal) after this long
 
 SHAPES = {'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon'}
 ALLOWED = SHAPES | {
@@ -44,7 +55,11 @@ ALLOWED = SHAPES | {
     'feMorphology', 'feImage', 'image', 'style', 'a'}
 DROPPED_QUIETLY = {'metadata'}
 ANIMATION = {'animate', 'set', 'animateTransform', 'animateMotion', 'animateColor', 'mpath'}
-REFUSED_ELEMENTS = {'script': 'a script', 'foreignObject': 'embedded web content (foreignObject)',
+REFUSED_ELEMENTS = {'tref': 'a reference to text elsewhere (tref)', 'cursor': 'a cursor picture (cursor)',
+                    'font-face-uri': 'a font loaded from elsewhere (font-face-uri)',
+                    'color-profile': 'a colour profile loaded from elsewhere (color-profile)',
+                    'handler': 'a script handler (handler)', 'listener': 'a script listener (listener)',
+                    'script': 'a script', 'foreignObject': 'embedded web content (foreignObject)',
                     'iframe': 'embedded web content (iframe)', 'embed': 'embedded content (embed)',
                     'object': 'embedded content (object)', 'audio': 'sound (audio)', 'video': 'a video',
                     'canvas': 'a canvas'}
@@ -71,7 +86,10 @@ ATTRIBUTES = {
     'surfaceScale', 'diffuseConstant', 'specularConstant', 'specularExponent', 'result', 'stitchTiles', 'baseFrequency',
     'numOctaves', 'seed', 'xChannelSelector', 'yChannelSelector', 'scale', 'crossorigin', 'decoding'}
 
-CSS_REFUSED = (('expression(', 'a CSS expression'), ('behavior:', 'a CSS behaviour'), ('-moz-binding', 'a CSS binding'))
+CSS_REFUSED = (('expression(', 'a CSS expression'), ('behavior:', 'a CSS behaviour'), ('-moz-binding', 'a CSS binding'),
+               ('image-set(', 'a CSS picture list (image-set)'), ('cross-fade(', 'a CSS picture blend (cross-fade)'),
+               ('src(', 'a CSS source address (src)'), ('image(', 'a CSS picture (image)'), ('element(', 'a CSS element picture'),
+               ('paint(', 'a CSS paint worklet'))
 
 
 def refused_script(what):
@@ -96,6 +114,15 @@ def refused_embedded(shown):
 def refused_limit(what):
     return PictureRefused(refuse_text(f'This SVG picture is too complicated for the app: {what}. Save it as PNG and choose '
                                       'it again.'))
+
+
+_deadline = [None]
+
+
+def tick():
+    """A plain refusal once the cleaner has run longer than CLEAN_SECONDS (a watchdog that the loops below call)."""
+    if _deadline[0] is not None and time.monotonic() > _deadline[0]:
+        raise refused_limit('checking it takes too long')
 
 
 # ---------------------------------------------------------------- the tree
@@ -127,12 +154,16 @@ def parse(data):
     def refuse_doctype(name, system, public, subset):
         if subset:
             raise refused_script('its own declarations (entities)')
+        if (system or public) and not (public or '').startswith(STANDARD_DOCTYPE[0]):
+            raise refused_reference('a DOCTYPE that names an outside file')
 
     def refuse_instruction(target, _data):
         raise refused_script(f'a processing instruction ({target})')
 
     def start(name, attributes):
         count[0] += 1
+        if count[0] % 256 == 0:
+            tick()
         if count[0] > MAX_ELEMENTS:
             raise refused_limit(f'it has more than {MAX_ELEMENTS} elements')
         if len(stack) >= MAX_DEPTH:
@@ -161,7 +192,9 @@ def parse(data):
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
     try:
         parser.Parse(data, True)
-    except expat.ExpatError:
+    except PictureRefused:
+        raise
+    except Exception:   # expat errors, and ValueError or LookupError for a text encoding it cannot read (UTF-7 and the like)
         raise PictureRefused(image_rules.DAMAGED) from None
     if len(root) != 1:
         raise PictureRefused(image_rules.DAMAGED)
@@ -169,11 +202,43 @@ def parse(data):
 
 
 # ---------------------------------------------------------------- what a value may say
-URL = re.compile(r'url\(\s*(?P<quote>[\'"]?)(?P<target>.*?)(?P=quote)\s*\)', re.I | re.S)
+def url_targets(value):
+    """The target of every `url(...)` in `value`, found in one pass from left to right (no regular expression, so a long run
+    of `url(` cannot make it slow). ValueError when a `url(` does not close."""
+    low, at, found = value.lower(), 0, []
+    while True:
+        at = low.find('url(', at)
+        if at < 0:
+            return found
+        at += 4
+        while at < len(value) and value[at].isspace():
+            at += 1
+        quote = value[at] if at < len(value) and value[at] in '\'"' else ''
+        if quote:
+            at += 1
+            end = value.find(quote, at)
+            if end < 0:
+                raise ValueError('open quote')
+            close = end + 1
+            while close < len(value) and value[close].isspace():
+                close += 1
+            if close >= len(value) or value[close] != ')':
+                raise ValueError('not closed')
+            found.append(value[at:end])
+            at = close + 1
+        else:
+            end = value.find(')', at)
+            if end < 0:
+                raise ValueError('not closed')
+            found.append(value[at:end].strip())
+            at = end + 1
 
 
 def check_references(value, where=''):
     """PictureRefused for any `url(...)` that is not `url(#fragment)`, for `javascript:` and for CSS that loads something."""
+    if len(value) > MAX_VALUE_CHARS:
+        raise refused_limit('one of its values is far too long')
+    tick()
     low = value.lower()
     if 'javascript:' in low or 'vbscript:' in low:
         raise refused_script('a javascript: address')
@@ -183,45 +248,85 @@ def check_references(value, where=''):
     for needle, what in CSS_REFUSED:
         if needle in low:
             raise refused_script(what)
-    for found in URL.finditer(value):
-        if not found.group('target').strip().startswith('#'):
-            raise refused_reference(found.group('target').strip())
-    if len(URL.findall(value)) != len(re.findall(r'url\(', value, re.I)):
-        raise refused_reference('url(...)')   # a url( that did not close
+    try:
+        targets = url_targets(value)
+    except ValueError:
+        raise refused_reference('url(...)') from None   # a url( that did not close
+    for target in targets:
+        if not target.strip().startswith('#'):
+            raise refused_reference(target.strip())
+
+
+KEYFRAMES = re.compile(r'@(?:-\w+-)?keyframes\b')
+BRACES = re.compile(r'[{}]')
+
+
+def strip_comments(text):
+    """`text` without /* ... */ comments, in one pass (an unclosed comment runs to the end, as CSS reads it)."""
+    parts, at = [], 0
+    while True:
+        start = text.find('/*', at)
+        if start < 0:
+            parts.append(text[at:])
+            return ''.join(parts)
+        parts.append(text[at:start])
+        end = text.find('*/', start + 2)
+        if end < 0:
+            return ''.join(parts)
+        at = end + 2
+
+
+def strip_keyframes(text, notes):
+    """`text` with every @keyframes block (any vendor prefix) removed with its braces, in one pass."""
+    parts, at = [], 0
+    while True:
+        found = KEYFRAMES.search(text, at)
+        if not found:
+            parts.append(text[at:])
+            return ''.join(parts)
+        tick()
+        parts.append(text[at:found.start()])
+        notes.add('animation')
+        open_at = text.find('{', found.end())
+        if open_at < 0:
+            return ''.join(parts)
+        depth, at = 0, open_at
+        for brace in BRACES.finditer(text, open_at):
+            depth += 1 if brace.group() == '{' else -1
+            if depth == 0:
+                at = brace.end()
+                break
+        else:
+            return ''.join(parts)
 
 
 def clean_css(text, notes):
-    """`text` of a style sheet or a `style` attribute with animation taken out; PictureRefused when it loads anything."""
+    """`text` of a style sheet or a `style` attribute with animation taken out; PictureRefused when it loads anything.
+    The text is checked before and AFTER every removal, because taking a block out can join the pieces on either side of it
+    into something new (`u@keyframes k{}rl(...)`); what is left must also hold no @keyframes again."""
+    if len(text) > MAX_VALUE_CHARS:
+        raise refused_limit('a style sheet in it is far too long')
     if '\\' in text:
         raise refused_script('CSS written with escape characters, which the app cannot check')
-    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    text = strip_comments(text)
     check_references(text, 'css')
-    # @keyframes blocks (with any vendor prefix): removed with their braces.
-    while True:
-        found = re.search(r'@(?:-\w+-)?keyframes\b', text)
-        if not found:
-            break
-        open_at = text.find('{', found.end())
-        if open_at < 0:
-            text = text[:found.start()]
-            break
-        depth, at = 0, open_at
-        while at < len(text):
-            depth += text[at] == '{'
-            depth -= text[at] == '}'
-            at += 1
-            if depth == 0:
-                break
-        text = text[:found.start()] + text[at:]
-        notes.add('animation')
+    text = strip_keyframes(text, notes)
+    check_references(text, 'css')
+    if KEYFRAMES.search(text):
+        raise refused_script('CSS that builds its own animation from pieces, which the app cannot check')
     cleaned = re.sub(r'(?<![\w-])(?:-\w+-)?(?:animation|transition)[\w-]*\s*:[^;}]*;?', lambda m: (notes.add('animation') or ''),
                      text, flags=re.I)
+    if cleaned != text:
+        check_references(cleaned, 'css')
+        if KEYFRAMES.search(cleaned):
+            raise refused_script('CSS that builds its own animation from pieces, which the app cannot check')
     return cleaned
 
 
 def data_picture(value):
     """The size check of an embedded `data:` picture: PictureRefused unless it is a PNG or JPEG of at most 20 million
-    pixels. Returns the length of its base64 text. Only the first part is decoded (the header is all that is read)."""
+    pixels. Returns (the length of its base64 text, its pixels). Only the first part is decoded (the header is all that
+    is read)."""
     match = re.fullmatch(r'data:image/(png|jpeg|jpg);base64,(.*)', value.strip(), re.S | re.I)
     if not match:
         if not value.strip().lower().startswith('data:'):
@@ -248,7 +353,7 @@ def data_picture(value):
     if size['width'] > image_rules.MAX_SIDE or size['height'] > image_rules.MAX_SIDE or size['width'] * size['height'] > MAX_EMBEDDED_PIXELS:
         raise refused_limit(f'a picture inside it is {size["width"]} by {size["height"]} pixels, and the largest the app '
                             f'reads inside an SVG is {MAX_EMBEDDED_PIXELS // 1_000_000} million pixels')
-    return len(body)
+    return len(body), size['width'] * size['height']
 
 
 def number_list(value):
@@ -259,10 +364,16 @@ def number_list(value):
 def clean_tree(root):
     """(root Node cleaned in place, notes). PictureRefused as the module text says."""
     notes = set()
-    embedded = [0]
+    embedded = [0, 0]   # base64 characters, decoded pixels (all embedded pictures together)
     ids = {}
+    pixels = {}
+    sheets = []         # the url(#...) targets named in style sheets
+    seen = [0]
 
     def walk(node):
+        seen[0] += 1
+        if seen[0] % 256 == 0:
+            tick()
         namespace, name = local(node.name)
         if namespace not in ('', SVG_NS) or name in DROPPED_QUIETLY:
             return None   # metadata, editor data and other-namespace parts are not drawn
@@ -275,6 +386,7 @@ def clean_tree(root):
             notes.add('animation')
             return None
         if name not in ALLOWED:
+            refuse_inside(node)   # a part that is not drawn may still hold something that must be refused, not hidden
             notes.add('removed:' + name)
             return None
         attributes = {}
@@ -287,10 +399,12 @@ def clean_tree(root):
                 continue
             if space not in ('', XML_NS):
                 continue
+            if space == XML_NS and short not in ('space', 'lang'):
+                continue   # xml:id, xml:href, xml:base and the rest are not kept: only xml:space and xml:lang
             if key == 'style':
                 value = clean_css(value, notes)
                 check_references(value)
-            elif short not in ATTRIBUTES and not (space == XML_NS and short in ('space', 'lang')):
+            elif short not in ATTRIBUTES:
                 continue
             else:
                 check_references(value)
@@ -299,14 +413,17 @@ def clean_tree(root):
             if short == 'radius' and name == 'feMorphology' and any(abs(n) > MAX_BLUR for n in number_list(value)):
                 raise refused_limit(f'it uses a filter radius over {int(MAX_BLUR)}')
             attributes['xml:' + short if space == XML_NS else short] = value
+        if name == 'svg':
+            check_size(attributes)
         if name == 'style':
             node.text = clean_css(node.text, notes)
+            sheets.extend(url_targets(node.text))
             node.children = []
             if attributes.get('type', 'text/css') not in ('', 'text/css'):
                 return None
         node.attributes = attributes
         if 'id' in attributes:
-            ids[attributes['id']] = node
+            ids.setdefault(attributes['id'].strip(), []).append(node)
         kept = []
         for child in node.children:
             done = walk(child)
@@ -320,6 +437,15 @@ def clean_tree(root):
         node.children = kept
         return node
 
+    def refuse_inside(node):
+        stack = list(node.children)
+        while stack:
+            below = stack.pop()
+            namespace, inner = local(below.name)
+            if namespace in ('', SVG_NS) and inner in REFUSED_ELEMENTS:
+                raise refused_script(REFUSED_ELEMENTS[inner])
+            stack.extend(below.children)
+
     def reference(node, name, value, attributes):
         value = value.strip()
         if 'javascript:' in value.lower() or 'vbscript:' in value.lower():
@@ -328,9 +454,15 @@ def clean_tree(root):
             notes.add('links')           # a link draws nothing: its address is removed and listed
             return
         if name == 'image':
-            embedded[0] += data_picture(value)
+            length, count = data_picture(value)
+            embedded[0] += length
+            embedded[1] += count
             if embedded[0] > MAX_EMBEDDED_BASE64:
                 raise refused_limit('the pictures inside it add up to more than 20 MB')
+            if embedded[1] > MAX_EMBEDDED_TOTAL_PIXELS:
+                raise refused_limit('the pictures inside it add up to more than '
+                                    f'{MAX_EMBEDDED_TOTAL_PIXELS // 1_000_000} million pixels')
+            pixels[id(node)] = count
             attributes['href'] = value
             return
         if value.startswith('#') and len(value) > 1 and name in ('use', 'textPath', 'pattern', 'linearGradient',
@@ -344,43 +476,84 @@ def clean_tree(root):
     top = walk(root)
     if top is None or local(root.name)[1] != 'svg':
         raise PictureRefused(image_rules.DAMAGED)
-    limit_use(top, ids)
+    limit_use(top, ids, pixels, sheets)
     return top, notes
 
 
-def limit_use(top, ids):
-    """Refuse `use` chains deeper than 16, more than 10,000 drawn copies (the "billion laughs" of SVG) and loops. Each part
-    is measured once, so a bomb is refused without being expanded."""
+def check_size(attributes):
+    """Refuse a width, height or viewBox that is absurdly large or small (the renderer cannot make a picture of it)."""
+    for key in ('width', 'height'):
+        if any(abs(n) > MAX_SIZE_NUMBER for n in number_list(attributes.get(key, ''))):
+            raise refused_limit('its size is far too large')
+    numbers = number_list(attributes.get('viewBox', ''))
+    if any(abs(n) > MAX_VIEWBOX_NUMBER or n != n for n in numbers):
+        raise refused_limit('its view box is far too large')
+    if len(numbers) == 4 and any(0 < abs(n) < MIN_VIEWBOX_SIDE for n in numbers[2:]):
+        raise refused_limit('its view box is far too small')
+
+
+REFERENCE = re.compile(r'url\(\s*[\'"]?\s*#([^\'")]*)')
+
+
+def limit_use(top, ids, pixels=None, sheets=()):
+    """One work budget for everything that makes the renderer draw a part again: `use`, and references to a mask, pattern,
+    clip path, marker, filter, gradient or `feImage` (by `href` or by `url(#...)` in an attribute or a `style`), and the
+    pictures inside it. Refuses chains deeper than 16, more than 10,000 drawn parts (the "billion laughs" of SVG, in any of
+    those forms and mixed) and more than 150 million embedded pixels drawn, and loops. Each part is measured once, so a bomb
+    is refused without being expanded. A style sheet that names `url(#x)` may apply it to every element, so it counts once
+    for each."""
+    pixels = pixels or {}
     memo, active = {}, set()
+    count = [0]
+
+    def targets(node):
+        found = []
+        for key, value in node.attributes.items():
+            if key == 'href':
+                if value.strip().startswith('#'):
+                    found.append(value.strip()[1:].strip())
+            elif 'url' in value.lower():
+                found.extend(m.strip() for m in REFERENCE.findall(value))
+        return [n for name in found for n in ids.get(name, ())]
 
     def measure(node):
         key = id(node)
         if key in memo:
             return memo[key]
         if key in active:
-            raise refused_limit('a repeated part (use) refers back to itself')
+            raise refused_limit('a repeated part (use, mask, pattern or the like) refers back to itself')
+        count[0] += 1
+        if count[0] % 256 == 0:
+            tick()
         active.add(key)
-        size, depth = 1, 0
-        if local(node.name)[1] == 'use':
-            target = ids.get(node.attributes.get('href', '')[1:])
-            if target is not None:
-                target_size, target_depth = measure(target)
-                size, depth = size + target_size, 1 + target_depth
+        size, depth, drawn = 1, 0, pixels.get(key, 0)
+        for target in targets(node):
+            target_size, target_depth, target_drawn = measure(target)
+            size, depth, drawn = size + target_size, max(depth, 1 + target_depth), drawn + target_drawn
         for child in node.children:
-            child_size, child_depth = measure(child)
-            size, depth = size + child_size, max(depth, child_depth)
+            child_size, child_depth, child_drawn = measure(child)
+            size, depth, drawn = size + child_size, max(depth, child_depth), drawn + child_drawn
         active.discard(key)
         if depth > MAX_USE_DEPTH:
-            raise refused_limit('its repeated parts (use) are nested more than 16 deep')
+            raise refused_limit('its repeated parts (use, mask, pattern and the like) are nested more than 16 deep')
         if size > MAX_DRAWN_COPIES:
-            raise refused_limit('its repeated parts (use) would draw more than 10,000 copies')
-        memo[key] = (size, depth)
+            raise refused_limit('its repeated parts (use, mask, pattern and the like) would draw more than 10,000 copies')
+        if drawn > MAX_DRAWN_PIXELS:
+            raise refused_limit('its repeated parts would draw its built-in pictures too many times')
+        memo[key] = (size, depth, drawn)
         return memo[key]
 
     try:
-        measure(top)
+        total = measure(top)
+        everywhere = 0
+        for name in sheets:
+            if name.strip().startswith('#'):
+                for target in ids.get(name.strip()[1:].strip(), ()):
+                    everywhere += measure(target)[0]
+        if everywhere and total[0] * (1 + everywhere) > MAX_DRAWN_COPIES * 100:
+            raise refused_limit('a style sheet in it applies a mask, pattern or the like to too much')
     except RecursionError:
-        raise refused_limit('its repeated parts (use) are nested too deeply') from None
+        raise refused_limit('its repeated parts are nested too deeply') from None
 
 
 def escape(text, quote=False):
@@ -410,7 +583,15 @@ def clean_bytes(data):
     """(cleaned SVG bytes, [plain note lines]) for the bytes of an SVG file. PictureRefused when it must not be drawn."""
     if len(data) > image_rules.MAX_SVG_BYTES:
         raise PictureRefused(image_rules.file_too_big(len(data), image_rules.MAX_SVG_BYTES))
-    root = parse(data)
+    _deadline[0] = time.monotonic() + CLEAN_SECONDS
+    try:
+        root = parse(data)
+        return _clean_parsed(root)
+    finally:
+        _deadline[0] = None
+
+
+def _clean_parsed(root):
     if local(root.name)[1] != 'svg' or local(root.name)[0] not in ('', SVG_NS):
         raise PictureRefused(image_rules.DAMAGED)
     top, found = clean_tree(root)
@@ -438,7 +619,12 @@ def clean_file(path, folder):
         data = Path(path).read_bytes()
     except OSError:
         raise PictureRefused(refuse_text('The picture file could not be read.')) from None
-    cleaned, notes = clean_bytes(data)
+    try:
+        cleaned, notes = clean_bytes(data)
+    except PictureRefused:
+        raise
+    except (ValueError, LookupError, RecursionError, MemoryError):
+        raise PictureRefused(image_rules.DAMAGED) from None
     target = folder / 'clean.svg'
     target.write_bytes(cleaned)
     return {'path': target, 'notes': notes}

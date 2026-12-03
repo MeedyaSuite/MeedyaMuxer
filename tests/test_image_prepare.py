@@ -189,7 +189,8 @@ class Helper(unittest.TestCase):
                     mock.patch.object(rules, 'TIMEOUT', 2), mock.patch.dict(rules._FORMATS, {str(script): {'read': ['public.png'], 'svg': True}}):
                 with self.assertRaises(rules.PictureRefused) as caught:
                     rules.prepare(path, 'chapter')
-                self.assertEqual(str(caught.exception), rules.DAMAGED)
+                # a hang now says it took too long (the launcher's time limit); a crash is still the damaged-picture sentence
+                self.assertEqual(str(caught.exception), rules.TOO_SLOW if script is hang else rules.DAMAGED)
 
     def test_an_over_large_header_is_refused_before_decoding(self):
         path = self.make('toowide.png', size='16385x2')   # cheap to make; a real picture, wider than the limit

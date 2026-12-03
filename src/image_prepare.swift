@@ -18,6 +18,7 @@ import CryptoKit
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import Darwin
 
 struct Refusal: Error { let message: String }
 
@@ -29,6 +30,36 @@ func emit(_ object: [String: Any], code: Int32 = 0) -> Never {
 }
 
 func refuse(_ message: String) -> Never { emit(["error": message], code: 2) }
+
+/// This process's own memory in use (what Activity Monitor calls Memory), in bytes; 0 when it cannot be read.
+func footprint() -> UInt64 {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    return result == KERN_SUCCESS ? info.phys_footprint : 0
+}
+
+/// A hard memory ceiling. macOS does not enforce RLIMIT_AS or RLIMIT_DATA, and the cost of drawing an SVG cannot be
+/// predicted (measured: a nest of repeated parts reached 12 GB in 9 seconds), so a watching thread checks every 20
+/// milliseconds and ends the process with a plain refusal when it passes `megabytes`. The launcher also watches from outside.
+func startMemoryWatch(megabytes: Int) {
+    guard megabytes > 0 else { return }
+    let ceiling = UInt64(megabytes) * 1_048_576
+    let watcher = Thread {
+        while true {
+            if footprint() > ceiling {
+                refuse("This picture needs more memory to read than the app allows, so it was stopped. Save it as a smaller PNG or JPEG and choose it again.")
+            }
+            usleep(20_000)
+        }
+    }
+    watcher.stackSize = 1 << 20
+    watcher.start()
+}
 
 let damaged = "This picture could not be read (it may be damaged). Nothing was changed."
 
@@ -224,6 +255,10 @@ func run(_ request: [String: Any]) throws -> Never {
         }
         var width = Double(image.size.width), height = Double(image.size.height)
         if width < 1 || height < 1 || !width.isFinite || !height.isFinite { width = Double(side); height = Double(side) }
+        // A size no picture can have (1e38 and the like) would overflow the whole-number sizes below: refused, not crashed.
+        guard width <= 1e7, height <= 1e7 else {
+            throw Refusal(message: "This SVG picture is too large to draw. Save it as PNG and choose it again. Nothing was changed.")
+        }
         // A drawing has no pixels of its own: it is drawn at its own size when that is between 1024 and the limit, larger
         // when it is smaller than 1024 (a vector loses nothing), and scaled down when it is larger than the limit.
         let longest = max(width, height)
@@ -254,6 +289,7 @@ func run(_ request: [String: Any]) throws -> Never {
         guard input.count < 100_000, let parsed = try? JSONSerialization.jsonObject(with: input) as? [String: Any] else {
             refuse("The picture request was not understood.")
         }
+        if let megabytes = parsed["memoryMB"] as? Int { startMemoryWatch(megabytes: megabytes) }
         do { try run(parsed) } catch let error as Refusal { refuse(error.message) } catch { refuse(damaged) }
     }
 }
