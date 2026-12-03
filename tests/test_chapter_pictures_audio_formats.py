@@ -119,6 +119,8 @@ class PngPictures(unittest.TestCase):
     """A file whose chapter pictures are PNG takes new pictures as PNG, and the check says what the save will do."""
     @classmethod
     def setUpClass(cls):
+        import picture_fixtures
+        picture_fixtures.helper()   # a chosen picture file is read by the picture helper (D-131)
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         cls.root = Path(folder.name)

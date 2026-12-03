@@ -711,8 +711,8 @@ def picture_job(job, tools):
         return {'picture': chapter_pictures.grab_frame(
             job.get('path') or '', job['frame'], folder, tools, kind='png' if job.get('format') == 'png' else 'jpeg')}
     if isinstance(job.get('image'), str) and job['image']:
-        has_video = job.get('hasVideo') is True
-        return {'picture': chapter_pictures.convert_image(job['image'], folder, has_video, tools)}
+        picture, details = chapter_pictures.choose_image(job['image'], folder)
+        return {'picture': picture, 'details': details}
     raise ValueError('Give a picture number (frame) or a picture file (image).')
 
 

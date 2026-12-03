@@ -32,6 +32,11 @@ def peak_megabytes(request):
     return json.loads(done.stdout), int(match[1]) / 1e6
 
 
+# The FFmpeg filter chain the app used before D-129 (chapter_pictures._still_filter, removed): scale, then flatten onto black.
+OLD_FILTER = ("scale=w='min(2160,iw)':h='min(2160,ih)':force_original_aspect_ratio=decrease,"
+              'format=rgba,split[a][b];[a]drawbox=c=black:t=fill[bg];[bg][b]overlay=format=auto,format=yuvj420p')
+
+
 @NEEDED
 class Helper(unittest.TestCase):
     @classmethod
@@ -252,13 +257,12 @@ class Memory(unittest.TestCase):
     def test_the_old_ffmpeg_route_fails_the_same_bound(self):
         """The route the app used before: FFmpeg scales and flattens the whole picture. Recorded here so that the bound is
         known to be one the old code did not meet."""
-        import chapter_pictures as old
         ffmpeg = shutil.which('ffmpeg')
         if not ffmpeg:
             self.skipTest('FFmpeg is needed')
         out = self.root / 'old.jpg'
         command = ['/usr/bin/time', '-l', ffmpeg, '-v', 'error', '-nostdin', '-y', '-f', 'image2', '-pattern_type', 'none', '-i',
-                   str(self.big), '-frames:v', '1', '-vf', old._still_filter(2160, flatten=True), '-q:v', '3', str(out)]
+                   str(self.big), '-frames:v', '1', '-vf', OLD_FILTER, '-q:v', '3', str(out)]
         done = subprocess.run(command, capture_output=True, timeout=300)
         peak = int(re.search(rb'(\d+)\s+maximum resident set size', done.stderr)[1]) / 1e6
         print(f'\nold FFmpeg route to 2160: peak {peak:.0f} MB', file=sys.stderr)

@@ -864,7 +864,8 @@ struct ChapterPictureJob: Encodable {
     var hasVideo: Bool
 }
 
-struct ChapterPictureReply: Decodable { var picture: ChapterPicture }
+/// `details` are the plain lines that say what was done to a chosen picture (scaled, converted, transparency, location).
+struct ChapterPictureReply: Decodable { var picture: ChapterPicture; var details: [String]? }
 
 /// The rules of "which chapter gets the shown frame" and of the picture column, with no window.
 extension ChapterDocument {

@@ -130,7 +130,7 @@ extension ChapterSession {
                                                                          mode: "--chapter-picture", job: job, owner: self)
             guard let target = stillThere(uid, was: path) else { return }
             setPicture(reply.picture, at: target, name: "Choose Chapter Picture")
-            message = "Picture set for \(chapterLabel(target))."
+            message = (["Picture set for \(chapterLabel(target))."] + (reply.details ?? [])).joined(separator: " ")
             messageIsError = false
         } catch {
             message = "No picture was set: \(error.localizedDescription)"
@@ -138,11 +138,19 @@ extension ChapterSession {
         }
     }
 
-    /// The open panel for a chapter picture (JPEG, PNG, HEIC, TIFF, WebP).
+    /// The picture formats the app accepts (D-130): PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP. AVIF and JPEG XL are listed
+    /// only when this macOS knows the type; the worker still checks the file's first bytes and asks the picture helper what
+    /// this Mac can read, so a renamed file or a format this Mac cannot read gets a plain refusal.
+    static var acceptedPictureTypes: [UTType] {
+        [.jpeg, .png, .heic, .heif, .webP, .svg, UTType("public.avif"), UTType("public.jpeg-xl")].compactMap { $0 }
+    }
+
+    /// The open panel for a chapter picture (PNG, JPEG, SVG, AVIF, HEIC, JPEG XL, WebP).
     func chooseImage(for path: ChapterPath) {
         let panel = NSOpenPanel()
         panel.title = "Choose a chapter picture"
-        panel.allowedContentTypes = [.jpeg, .png, .heic, .tiff, .webP]
+        panel.message = "PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP pictures are accepted. Pictures larger than 2160 pixels on the longest side are made smaller."
+        panel.allowedContentTypes = ChapterSession.acceptedPictureTypes
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await choosePicture(file: url, for: path) }

@@ -10,10 +10,12 @@ and the JPEG itself sits in `<pictureFolder>/<sha256>.jpg`, a folder the app mak
 stored file again before using it, so a changed or missing file stops a save with a plain message.
 
 Everything is one format: JPEG, baseline, sRGB, no transparency (D-126). A JPEG that is within the limits is stored byte
-for byte as given; anything else is converted once, at quality 90 (macOS `sips` reads the picture, converts to sRGB and
-scales; FFmpeg is used where `sips` would be wrong: a picture with transparency, which sips flattens onto white, and a
-JPEG with an EXIF turn, which sips drops). A larger picture is scaled down, never cropped, stretched or enlarged.
-Refuses plainly (D-092); runs only the fixed programs `sips`, `ffmpeg` and `ffprobe`, with an argument list.
+for byte as given (minus the place it was taken and the camera's serial number, D-131); anything else is read by the picture
+helper in its own process (`image_rules.prepare`, D-129 to D-132), which shrinks it WHILE decoding it, so that a huge picture
+never needs a huge amount of memory, turns it, flattens transparency onto black and writes one JPEG at quality 90. A larger
+picture is scaled down to at most 2160 pixels on the longest side (the person's setting may lower that), never cropped,
+stretched or enlarged. Refuses plainly (D-092); runs only the fixed programs `ffmpeg` and `ffprobe`, with an argument list,
+and the picture helper.
 """
 import hashlib
 import json
@@ -22,16 +24,13 @@ import re
 import subprocess
 import tempfile
 
-MAX_SOURCE_BYTES = 50_000_000     # a picture file larger than this is refused
-MAX_SOURCE_SIDE = 16_000          # so is one wider or taller than this (pixels)
+import image_rules
+
+MAX_SOURCE_BYTES = image_rules.MAX_FILE_BYTES   # a picture file larger than this is refused (D-129)
 MAX_BYTES = 2_000_000             # each stored picture
-SIDE_VIDEO = 1920                 # longest side for a file with pictures
-SIDE_SOUND = 3000                 # longest side for a sound-only file (Apple's chapter art size)
-GRAB_SIDE = 1280                  # a grabbed frame is scaled down to this
+CHAPTER_SIDE = image_rules.CHAPTER_SIDE   # longest side of a chapter picture: 2160 for every file (D-129; D-127's 1920 and 3000 are replaced)
+GRAB_SIDE = 1280                  # a grabbed frame is scaled down to this (or to the person's lower setting)
 ORIGINS = ('kept', 'file', 'frame', 'automatic')
-SRGB = '/System/Library/ColorSync/Profiles/sRGB Profile.icc'
-SIPS = '/usr/bin/sips'
-QUALITIES = (90, 82, 74, 66, 58)  # sips quality steps when a picture is over the size limit
 TIMEOUT = 120
 
 
@@ -166,12 +165,15 @@ def unify_formats(document, tools):
 
 
 def to_png(data, tools):
-    """PNG bytes of the decoded picture `data` (a JPEG): the one place a PNG is made from a picture."""
+    """PNG bytes of the decoded picture `data` (a JPEG), at most the chapter size on the longest side (D-129): the one place
+    a PNG is made from a picture."""
     with tempfile.TemporaryDirectory(prefix='.chapter-picture-') as scratch:
         source, out = Path(scratch) / 'in.jpg', Path(scratch) / 'out.png'
         source.write_bytes(data)
+        cap = image_rules.side_limit('chapter')
         done = _run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-y', '-i', str(source), '-frames:v', '1', '-vf',
-                     'format=rgb24', str(out)], 'FFmpeg')
+                     f"scale=w='min({cap},iw)':h='min({cap},ih)':force_original_aspect_ratio=decrease,format=rgb24", str(out)],
+                    'FFmpeg')
         if done.returncode or not out.exists():
             raise ValueError('A picture could not be made into a PNG to match the file. Nothing was changed.')
         return out.read_bytes()
@@ -206,7 +208,7 @@ def store_path(folder, digest):
 def store(folder, data, origin, label='', kind=None):
     """Write picture bytes into the picture folder and return their description. A picture of origin 'kept' (already in
     the file) is a JPEG or a PNG of any size and is stored byte for byte; every other picture is a JPEG within the size
-    limit. `kind='png'` stores a new picture as a PNG, which is only for a file whose own pictures are PNG (a picture track
+    limit and within the chapter picture size (D-129). `kind='png'` stores a new picture as a PNG, which is only for a file whose own pictures are PNG (a picture track
     holds one kind). ValueError otherwise."""
     found = image_kind(data)
     if found == 'png' and (origin == 'kept' or kind == 'png'):
@@ -215,6 +217,11 @@ def store(folder, data, origin, label='', kind=None):
     else:
         info = jpeg_info(data)
         kind = 'jpeg'
+    if origin != 'kept':
+        cap = image_rules.side_limit('chapter')
+        if max(info['width'], info['height']) > cap:
+            raise ValueError(f'The picture is {info["width"]} by {info["height"]} pixels; the largest chapter picture is '
+                             f'{cap} pixels on its longest side.')
     limit = MAX_KEPT_BYTES if origin == 'kept' else MAX_NEW_PNG_BYTES if kind == 'png' else MAX_BYTES
     if len(data) > limit:
         raise ValueError(f'The picture is {len(data) / 1e6:.1f} MB; the largest stored is {limit / 1e6:.0f} MB.')
@@ -264,106 +271,47 @@ def _run(arguments, what):
     return done
 
 
-def _sips_facts(path):
-    done = _run([SIPS, '-g', 'pixelWidth', '-g', 'pixelHeight', '-g', 'hasAlpha', '-g', 'format', str(path)], 'The picture reader')
-    facts = dict(re.findall(r'^\s+(\w+): (.*)$', done.stdout.decode(errors='replace'), re.M))
-    try:
-        width, height = int(facts['pixelWidth']), int(facts['pixelHeight'])
-    except (KeyError, ValueError):
-        raise ValueError('This file is not a picture the app can read.') from None
-    return {'width': width, 'height': height, 'alpha': facts.get('hasAlpha') == 'yes', 'format': facts.get('format', '')}
-
-
-def _limit_side(width, height, limit):
-    return max(width, height) > limit
-
-
-def _still_filter(side, flatten=False):
-    """The FFmpeg filters for one still: transparency flattened onto black, scaled down (never up) to `side` pixels on
-    the longest side, in the pixel format JPEG wants. FFmpeg turns the picture as its metadata says."""
-    filters = [f"scale=w='min({side},iw)':h='min({side},ih)':force_original_aspect_ratio=decrease"]
-    if flatten:
-        # Scaled first, so a very large picture is flattened at the size that is kept, not at its full size.
-        filters.append('format=rgba,split[a][b];[a]drawbox=c=black:t=fill[bg];[bg][b]overlay=format=auto')
-    filters.append('format=yuvj420p')
-    return ','.join(filters)
-
-
-def convert_image(path, folder, has_video, tools):
-    """Read a picture file the person chose and store it as a chapter picture. Returns the description."""
+def choose_image(path, folder):
+    """Read a picture file the person chose and store it as a chapter picture. Returns (the description, [plain lines saying
+    what was done to it]). A JPEG within the limits is stored as it is; the rest goes through the picture helper."""
     path = Path(path).expanduser().absolute()
     if not path.is_file():
         raise ValueError('The picture file does not exist.')
-    size = path.stat().st_size
-    if size > MAX_SOURCE_BYTES:
-        raise ValueError(f'This picture is {size / 1e6:.0f} MB; the largest accepted is {MAX_SOURCE_BYTES // 1_000_000} MB.')
-    side = SIDE_VIDEO if has_video else SIDE_SOUND
-    head = path.read_bytes()[:MAX_BYTES + 1] if size <= MAX_BYTES else b''
+    try:
+        kind, facts = image_rules.read_header(path)
+    except image_rules.PictureRefused as refused:
+        raise ValueError(str(refused)) from None
+    side = image_rules.side_limit('chapter')
     label = path.name
-    if head[:3] == b'\xff\xd8\xff' and size <= MAX_BYTES:
-        info = jpeg_info(head)
-        if (info['baseline'] and info['components'] in (1, 3) and info['orientation'] == 1
-                and max(info['width'], info['height']) <= side):
-            return store(folder, path.read_bytes(), 'file', label)   # within the limits: byte for byte
-    facts = _sips_facts(path)
-    if max(facts['width'], facts['height']) > MAX_SOURCE_SIDE:
-        raise ValueError(f'This picture is {facts["width"]} by {facts["height"]} pixels; the largest side accepted is '
-                         f'{MAX_SOURCE_SIDE}.')
-    turned = False
-    if head[:3] == b'\xff\xd8\xff' or (size > MAX_BYTES and path.suffix.lower() in ('.jpg', '.jpeg')):
-        try:
-            with open(path, 'rb') as file:
-                turned = jpeg_info(file.read(1_000_000))['orientation'] != 1
-        except ValueError:
-            turned = False
-    with tempfile.TemporaryDirectory(prefix='.chapter-picture-') as scratch:
-        out = Path(scratch) / 'out.jpg'
-        if facts['alpha'] or turned:
-            # Transparency goes onto black (sips would use white) and an EXIF turn is applied (sips drops it).
-            vf = _still_filter(side, flatten=facts['alpha'])
-            data = None
-            for quality in (3, 5, 8, 12, 16):
-                done = _run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-y', '-f', 'image2', '-pattern_type', 'none',
-                             '-i', str(path), '-frames:v', '1', '-vf',
-                             vf, '-q:v', str(quality), str(out)], 'FFmpeg')
-                if done.returncode or not out.exists():
-                    raise ValueError('This file is not a picture the app can read.')
-                data = out.read_bytes()
-                if len(data) <= MAX_BYTES:
-                    break
-        else:
-            data = _sips_jpeg(path, out, facts, side)
-        return store(folder, data, 'file', label)
+    if kind == 'jpeg':
+        size = path.stat().st_size
+        if size <= MAX_BYTES:
+            data = path.read_bytes()
+            info = jpeg_info(data)
+            if (info['baseline'] and info['components'] in (1, 3) and info['orientation'] == 1
+                    and max(info['width'], info['height']) <= side):
+                lines = []
+                if not image_rules.keep_location():
+                    data, removed = image_rules.strip_private(data)
+                    if removed:
+                        lines.append('The place this picture was taken and the camera\'s serial number were removed.')
+                return store(folder, data, 'file', label), lines   # within the limits: as given
+    try:
+        done = image_rules.prepare(path, 'chapter', kind=kind, facts=facts, max_bytes=MAX_BYTES)
+    except image_rules.PictureRefused as refused:
+        raise ValueError(str(refused)) from None
+    lines = list(done['details'])
+    if facts.get('location') or facts.get('serial'):
+        lines.append('The place this picture was taken and the camera\'s serial number are not kept: a picture that has to '
+                     'be converted carries no camera details.' if image_rules.keep_location() else
+                     'The place this picture was taken and the camera\'s serial number were removed.')
+    return store(folder, done['data'], 'file', label), lines
 
 
-def _sips_jpeg(path, out, facts, side):
-    data = None
-    width, height = facts['width'], facts['height']
-    scale = side if _limit_side(width, height, side) else None
-    for quality in QUALITIES:
-        arguments = [SIPS, '-s', 'format', 'jpeg', '-s', 'formatOptions', str(quality), '--matchTo', SRGB]
-        if scale:
-            arguments += ['-Z', str(scale)]
-        done = _run(arguments + [str(path), '--out', str(out)], 'The picture reader')
-        if done.returncode or not out.exists():
-            raise ValueError('This file is not a picture the app can read.')
-        data = out.read_bytes()
-        if len(data) <= MAX_BYTES:
-            return data
-        out.unlink()
-    # Still over the limit at the lowest quality: scale it down step by step.
-    current = scale or max(width, height)
-    for _ in range(6):
-        current = int(current * 0.8)
-        done = _run([SIPS, '-s', 'format', 'jpeg', '-s', 'formatOptions', str(QUALITIES[-1]), '--matchTo', SRGB,
-                     '-Z', str(current), str(path), '--out', str(out)], 'The picture reader')
-        if done.returncode or not out.exists():
-            break
-        data = out.read_bytes()
-        if len(data) <= MAX_BYTES:
-            return data
-        out.unlink()
-    raise ValueError('This picture cannot be made small enough (2 MB) without becoming very small.')
+def convert_image(path, folder, has_video=None, tools=None):
+    """`choose_image` without the lines. (`has_video` and `tools` are no longer needed: the chapter size is 2160 for every file
+    and the picture helper reads the file.)"""
+    return choose_image(path, folder)[0]
 
 
 # ---------------------------------------------------------------- frame grabs
@@ -422,7 +370,7 @@ def automatic_unavailable(path, tools, info=None):
 
 def grab_frame(path, frame, folder, tools, info=None, kind='jpeg'):
     """Store picture number `frame` (counting from 0) of the file as a chapter picture. The frame is found by its exact
-    presentation time, made square, turned as the file says, and scaled to at most 1280 pixels (D-126). Refuses HDR
+    presentation time, made square, turned as the file says, and scaled to at most 1280 pixels, or the person's lower chapter picture size (D-126). Refuses HDR
     pictures unless this FFmpeg can tone-map them, and Dolby Vision profile 5."""
     import chapter_files
     path = Path(path).expanduser().absolute()
@@ -452,6 +400,7 @@ def grab_frame(path, frame, folder, tools, info=None, kind='jpeg'):
     # picture's time minus that start. -copyts keeps the file's times, and the filter lets through only a picture at or
     # after this time; the first one is then checked against the time asked for, so a wrong picture is never stored.
     seek = max(at - start - 0.0004, 0.0)
+    grab_side = min(GRAB_SIDE, image_rules.side_limit('chapter'))
     square = "scale=w='trunc(iw*sar/2)*2':h=ih,setsar=1"
     filters = ','.join(filter(None, [tone, square]))
     with tempfile.TemporaryDirectory(prefix='.chapter-picture-') as scratch:
@@ -462,7 +411,7 @@ def grab_frame(path, frame, folder, tools, info=None, kind='jpeg'):
             command = [tools['ffmpeg'], '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}',
                        '-i', str(path), '-map', f'0:{info["videoIndex"]}', '-frames:v', '1', '-vf',
                        f"select='gte(t\\,{at - 0.0004:.6f})',showinfo,{filters},"
-                       f"scale=w='min({GRAB_SIDE},iw)':h='min({GRAB_SIDE},ih)':force_original_aspect_ratio=decrease,"
+                       f"scale=w='min({grab_side},iw)':h='min({grab_side},ih)':force_original_aspect_ratio=decrease,"
                        + ('format=rgb24' if png else 'format=yuvj420p'), *(() if png else ('-q:v', str(quality))), str(out)]
             done = _run(command, 'FFmpeg')
             text = done.stderr.decode(errors='replace')

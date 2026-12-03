@@ -32,6 +32,8 @@ def left_behind():
 class SmallerFaults(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        import picture_fixtures
+        picture_fixtures.helper()
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         cls.root = Path(folder.name)
@@ -67,12 +69,10 @@ class SmallerFaults(unittest.TestCase):
                                '-'], capture_output=True).stdout[0]
         self.assertGreater(grey, 100)   # the half-transparent white picture on black (about 128), not the red one (about 76)
 
-    def test_a_transparent_picture_is_scaled_before_it_is_flattened(self):
-        filters = pictures._still_filter(1920, flatten=True)
-        self.assertLess(filters.index('scale='), filters.index('overlay'))
+    def test_a_transparent_picture_is_scaled_while_it_is_decoded(self):
         path = self.transparent_png('wide.png', '3000x200')
         picture = pictures.convert_image(path, self.folder / 'store', True, fx.TOOLS)
-        self.assertEqual(picture['width'], 1920)
+        self.assertEqual(picture['width'], 2160)   # D-129; and the picture helper scales while decoding, so no flatten-then-scale
 
     def test_reading_chapters_leaves_no_temporary_picture_folder_behind(self):
         before = left_behind()

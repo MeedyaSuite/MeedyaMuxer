@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chapter_fixtures as fx
 import chapter_pictures as pictures
 import media_fixtures as media
+import picture_fixtures
 
 TOOLS = fx.TOOLS
 HAVE = bool(media.FFMPEG and TOOLS.get('ffprobe'))
@@ -161,10 +162,11 @@ class FramesOnATimelineThatDoesNotStartAtZero(unittest.TestCase):
         self.assertRegex(str(caught.exception), r'Picture 5 \(at [0-9.]+ seconds\) could not be taken exactly')
 
 
-@unittest.skipUnless(HAVE and Path(pictures.SIPS).exists(), 'FFmpeg and sips are needed')
+@unittest.skipUnless(HAVE and picture_fixtures.MAGICK and picture_fixtures.SWIFTC, 'FFmpeg, ImageMagick and the Swift compiler are needed')
 class PictureFiles(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        picture_fixtures.helper()
         holder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(holder.cleanup)
         cls.root = Path(holder.name)
@@ -186,14 +188,17 @@ class PictureFiles(unittest.TestCase):
         self.assertEqual(picture['sha256'], hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertEqual((picture['origin'], picture['label']), ('file', 'ok.jpg'))
 
-    def test_a_jpeg_over_the_side_limit_is_scaled_down_and_the_limit_depends_on_the_file(self):
+    def test_a_jpeg_over_the_side_limit_is_scaled_down_to_2160_for_every_file(self):
+        """D-129 replaces D-127's 1920 (video) and 3000 (sound) with 2160 for every file."""
         path = self.jpeg('wide.jpg', size='3000x2000')
         video = pictures.convert_image(path, self.folder, True, TOOLS)
-        self.assertEqual(max(video['width'], video['height']), 1920)
+        self.assertEqual((video['width'], video['height']), (2160, 1440))
         self.assertEqual(round(video['width'] / video['height'], 2), 1.5)   # never cropped or stretched
         sound = pictures.convert_image(path, self.folder, False, TOOLS)
-        self.assertEqual((sound['width'], sound['height']), (3000, 2000))   # within 3000 and 2 MB: byte for byte
-        self.assertEqual(sound['sha256'], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual((sound['width'], sound['height']), (2160, 1440))
+        within = self.jpeg('within.jpg', size='2160x1215')
+        kept = pictures.convert_image(within, self.folder, True, TOOLS)
+        self.assertEqual(kept['sha256'], hashlib.sha256(within.read_bytes()).hexdigest())   # within the limit: byte for byte
 
     def test_a_small_picture_is_never_enlarged(self):
         png = self.root / 'tiny.png'
@@ -218,21 +223,22 @@ class PictureFiles(unittest.TestCase):
         picture = pictures.convert_image(path, self.folder, True, TOOLS)
         self.assertEqual((picture['width'], picture['height']), (360, 640))
 
-    def test_heic_is_read_through_sips_when_the_system_has_one(self):
+    def test_heic_is_read_through_the_picture_helper_when_the_system_has_one(self):
         heic = Path('/System/Library/Desktop Pictures/Mac Blue.heic')
         if not heic.exists():
             self.skipTest('no system HEIC picture')
         picture = pictures.convert_image(heic, self.folder, True, TOOLS)
-        self.assertEqual(max(picture['width'], picture['height']), 1920)
+        self.assertEqual(max(picture['width'], picture['height']), 2160)
         self.assertLessEqual(picture['bytes'], pictures.MAX_BYTES)
 
     def test_refusals(self):
         junk = self.root / 'junk.png'
         junk.write_bytes(b'this is not a picture at all')
-        with self.assertRaisesRegex(ValueError, 'not a picture'):
+        with self.assertRaisesRegex(ValueError, 'accepts PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP'):
             pictures.convert_image(junk, self.folder, True, TOOLS)
         huge = self.root / 'huge.png'
         with open(huge, 'wb') as file:
+            file.write(b'\x89PNG\r\n\x1a\n')
             file.truncate(pictures.MAX_SOURCE_BYTES + 1)
         with self.assertRaisesRegex(ValueError, 'largest accepted is 50 MB'):
             pictures.convert_image(huge, self.folder, True, TOOLS)
