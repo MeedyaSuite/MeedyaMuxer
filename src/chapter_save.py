@@ -24,6 +24,7 @@ import subprocess
 
 import chapter_files
 import chapter_mp4
+import web_optimised
 import chapter_sound
 import chapters
 import job_control
@@ -213,6 +214,13 @@ def stage_quicktime(source, staged, document, kind, tools, say=None, free_bytes=
     before = chapter_mp4.other_tracks(staged)
     say('Writing the chapters into the copy…')
     staged = chapter_mp4.write_chapters(staged, rows, languages, say, free_bytes, report)
+    if web_optimised.enabled() and not library.movie_layout(staged)['fast_start']:
+        # D-122: with the setting on, a saved edit leaves the file web-optimised. The staged copy is rewritten after
+        # the room check; with no room, or if it cannot be done, the layout stays and the Run Log says why.
+        say('Putting the index of the copy in front of the media data (the web-optimised setting is on)…')
+        result = web_optimised.optimise(staged, say=say, setting=True)
+        if report is not None:
+            report['web_optimised'] = result
     say('Checking the copy…')
     if layout['fast_start'] and not library.movie_layout(staged)['fast_start']:
         raise ValueError('The copy lost its web-optimised layout. Nothing was changed.')

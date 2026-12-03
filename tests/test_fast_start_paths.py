@@ -182,16 +182,19 @@ class FastStartPathTests(unittest.TestCase):
             with self.subTest(setting=value), self.setting(value):
                 self.assert_front_with_reserve(self.metadata_save(source))
 
-    def test_metadata_save_leaves_a_tail_index_file_as_it_is_even_with_the_setting_on(self):
+    def test_metadata_save_leaves_a_tail_index_file_as_it_is_with_the_setting_off(self):
+        # D-122 narrowed D-116: with the setting ON an edit makes the file fast start (tests/test_web_optimised_edits.py).
         source = self.out('edit-tail.mp4')
         shutil.copyfile(self.tail, source)
         self.assertFalse(fast(source))
-        self.assertFalse(fast(self.metadata_save(source)))
+        with self.setting('0'):
+            self.assertFalse(fast(self.metadata_save(source)))
 
-    def test_a_title_edit_in_place_never_changes_the_layout(self):
+    def test_a_title_edit_with_the_setting_off_never_changes_the_layout(self):
         tail = self.out('title-tail.mp4')
         shutil.copyfile(self.tail, tail)
-        worker.edit_mp4_titles(tail, worker.probe(tail), worker.file_revision(tail))
+        with self.setting('0'):
+            worker.edit_mp4_titles(tail, worker.probe(tail), worker.file_revision(tail))
         self.assertFalse(fast(tail))
         front = self.out('title-front.mp4')
         mp4_edits.make_fast_start(self.tail, front, mp4_edits.RESERVE_VIDEO)

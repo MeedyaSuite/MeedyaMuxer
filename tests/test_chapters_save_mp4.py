@@ -144,9 +144,10 @@ class SaveQuickTimeTests(unittest.TestCase):
     def test_index_at_the_end(self):
         path = self.flat('tail.mp4')
         self.assertFalse(library.movie_layout(path)['fast_start'])
-        self.save(path, self.add_chapter)
+        with patch.dict('os.environ', {'MEEDYA_WEB_OPTIMISED': '0'}):
+            self.save(path, self.add_chapter)
         self.assertEqual(self.report['method'], 'index at the end')
-        self.assertFalse(library.movie_layout(path)['fast_start'])  # a file's layout is kept (D-116)
+        self.assertFalse(library.movie_layout(path)['fast_start'])  # setting off: the layout is kept (D-116, D-122)
         self.assertEqual(len(self.rows(path)), 3)
 
     def test_the_rewrite_is_refused_before_writing_when_there_is_no_room(self):

@@ -693,8 +693,9 @@ def optimise_layout(path, report, update_progress=None):
 
 def layout_step(keep_fast_start=False):
     """The fast-start step a library package runs on its tagged copy: the function takes (path, update_progress).
-    With keep_fast_start (the file being edited already was fast start) it runs whatever the setting says, so an
-    edit never turns a fast-start file into another layout (D-116)."""
+    With keep_fast_start (kept for a FLAC removal, which rewrites the index) the step runs even with the setting off,
+    so that edit never turns a fast-start file into another layout. Otherwise the setting decides (D-122): an edit of
+    an existing file is web-optimised when the setting is on, and keeps its layout when it is off."""
     def step(path, update_progress=None):
         return web_optimised.optimise(path, say=progress, update_progress=update_progress,
                                       setting=True if keep_fast_start else None)
@@ -5696,6 +5697,8 @@ def edit_mp4_titles(source, before, revision, auto_titles=True):
         staged = Path(folder, source.name)
         run('/bin/cp', '-cp', str(source), str(staged))
         library.write_mp4_track_names(staged, names)
+        # D-122: with the setting on, the staged copy is made web-optimised (room checked, the original untouched).
+        optimise_layout(staged, progress)
         after = probe(staged)
         for movie in (expected, after):
             for key in ('filename', 'size', 'bit_rate'):
@@ -15659,9 +15662,11 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
     replace_original = changes.get('replaceOriginal') is True
     if replace_original and not can_replace_source(source):
         raise ValueError('This file is not eligible for replacement. Save a tagged copy instead.')
+    # D-122: the setting decides. On: the saved file is web-optimised, a full rewrite if need be (after the room check).
+    # Off: a fast-start file stays so (the index edit keeps it), anything else keeps its layout.
     faststart = None
-    if not matroska_tools and library.movie_layout(source)['fast_start']:
-        faststart = layout_step(keep_fast_start=True)
+    if not matroska_tools:
+        faststart = layout_step(keep_fast_start=library.movie_layout(source)['fast_start'])
     revision = tuple(document['revision'])
     if file_revision(source) != revision:
         raise ValueError('The source changed while editing. Close the editor and reopen the file.')
