@@ -207,10 +207,12 @@ struct ChapterPicture: Codable, Equatable {
     /// "kept" (read from the file), "file" (chosen by the person), "frame" (taken from the player) or "automatic".
     var origin: String
     var label: String
+    /// "jpeg" or "png": a picture already in a file is kept in the form it has (a PNG in a MOV stays a PNG).
+    var format: String
 
-    init(sha256: String, width: Int, height: Int, bytes: Int, origin: String, label: String) {
+    init(sha256: String, width: Int, height: Int, bytes: Int, origin: String, label: String, format: String = "jpeg") {
         self.sha256 = sha256; self.width = width; self.height = height; self.bytes = bytes
-        self.origin = origin; self.label = label
+        self.origin = origin; self.label = label; self.format = format
     }
 
     init(from decoder: Decoder) throws {
@@ -221,11 +223,13 @@ struct ChapterPicture: Codable, Equatable {
         bytes = try c.value("bytes", 0)
         origin = try c.value("origin", "file")
         label = try c.value("label", "")
+        format = try c.value("format", "jpeg")
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: AnyKey.self)
         try c.encode(sha256, forKey: AnyKey("sha256"))
+        try c.encode(format, forKey: AnyKey("format"))
         try c.encode(width, forKey: AnyKey("width"))
         try c.encode(height, forKey: AnyKey("height"))
         try c.encode(bytes, forKey: AnyKey("bytes"))
@@ -780,10 +784,14 @@ struct ChapterCheckReply: Decodable {
     var losses: [LossItem]
     var notes: [String]
     var hasErrors: Bool
+    /// The tag frames (or parts of one) of an MP3 that saving would leave out; the save is sent this list back as the one
+    /// the person agreed to, and refuses to leave out anything else.
+    var tagLost: [String]
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: AnyKey.self)
         document = try c.decode(ChapterDocument.self, forKey: AnyKey("document"))
+        tagLost = try c.value("tagLost", [])
         problems = try c.value("problems", [])
         losses = (try c.value("losses", [Lenient<LossItem>]())).compactMap(\.value)
         notes = try c.value("notes", [])
@@ -812,6 +820,7 @@ struct ChapterSaveJob: Encodable {
     var replaceOriginal: Bool
     var pictureFolder: String?
     var automaticPictures: Bool?
+    var agreedTagLoss: [String]?
 }
 
 /// `--import-chapters`.

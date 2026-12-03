@@ -500,26 +500,33 @@ def check_job(job, tools):
     problems = chapters.check(document, output, info['duration'], info['frameNs'], grid)
     phrases, notes = chapters.losses_for(document, output)
     problems, notes = _picture_checks(job, document, output, info, problems, notes, tools)
-    phrases = phrases + _tag_phrases(path, document, output, job)
+    plan = _tag_plan(path, document, output)
+    phrases = phrases + _tag_phrases(plan)
     return {'document': document, 'problems': problems, 'losses': _loss_items(phrases, output), 'notes': notes,
-            'hasErrors': bool(chapters.blocking(problems)), 'info': {k: info[k] for k in ('duration', 'frameNs')}}
+            'hasErrors': bool(chapters.blocking(problems)), 'tagLost': list(plan['lost']) if plan else [], 'info': {k: info[k] for k in ('duration', 'frameNs')}}
 
 
-def _tag_phrases(path, document, output, job):
-    """One phrase for each frame of a version 2.4 MP3 tag that cannot be written in version 2.3, when saving these chapters
-    into this MP3 makes the tag version 2.3 (D-127)."""
+def _tag_plan(path, document, output):
+    """The plan (`chapter_sound.tag_plan`) for saving these chapters into this MP3, or None. The rows are the ones the save
+    makes (`chapter_save.sound_rows`: the main language's name), so the check and the save agree."""
     if output != 'mp3' or family(path) != 'mp3':
-        return []
+        return None
     try:
         import chapter_save
-        rows = [(c['start'], c['end'] or c['start'], next((n['name'] for n in c['names']), ''))
-                for c in chapters.plain_chapters(document)]
-        folder = job.get('pictureFolder') or ''
-        pictures = [bool(c.get('picture')) or None for c in chapters.plain_chapters(document)]
-        plan = chapter_sound.tag_plan(path, rows, [b'1' if p else None for p in pictures])
+        rows = chapter_save.sound_rows(document, 'mp3')
+        pictures = [b'1' if c.get('picture') else None for c in chapters.plain_chapters(document)]
+        return chapter_sound.tag_plan(path, rows, pictures)
     except (ValueError, struct.error):
+        return None
+
+
+def _tag_phrases(plan):
+    """One phrase for each frame (or part of one) of a version 2.4 MP3 tag that cannot be written in version 2.3, when saving
+    these chapters into this MP3 makes the tag version 2.3 (D-127)."""
+    if not plan:
         return []
-    return [f'tag frame: {name} has no version 2.3 form and is left out' for name in plan['lost']]
+    return [f'tag frame: {name} has no version 2.3 form and is left out' if '(' not in name
+            else f'tag frame: {name} cannot be held in version 2.3 and is left out' for name in plan['lost']]
 
 
 def _picture_checks(job, document, output, info, problems, notes, tools):

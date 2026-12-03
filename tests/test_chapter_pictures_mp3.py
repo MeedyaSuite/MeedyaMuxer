@@ -132,7 +132,8 @@ class Mp3Pictures(unittest.TestCase):
                                           'pictureFolder': str(self.saver.pictures)}, fx.TOOLS)
         self.assertEqual([i['id'] for i in result['losses'] if i['kind'] == 'tag-frames'],
                          ['tag frame: TSOP has no version 2.3 form and is left out'])
-        self.saver.save(path, self.give())
+        self.assertEqual(result['tagLost'], ['TSOP'])
+        self.saver.save(path, self.give(), agreedTagLoss=result['tagLost'])
         self.assertEqual(self.version_of(path), 3)
         after = {identifier for identifier, _ in chapter_sound.read_tag(chapter_sound.tag_head(path))[1]}
         self.assertTrue({'TYER', 'TDAT', 'TPE1'} <= after)
@@ -155,7 +156,8 @@ class Mp3Pictures(unittest.TestCase):
         path = self.mp3('long.mp3', version=4)
         long_name = 'Chapitres ' + 'é' * 145   # 300 bytes in UTF-8
         self.assertEqual(len(long_name.encode()), 300)
-        self.saver.save(path, lambda d: d['editions'][0]['chapters'][1]['names'].__setitem__(0, name(long_name)))
+        self.saver.save(path, lambda d: d['editions'][0]['chapters'][1]['names'].__setitem__(0, name(long_name)),
+                        agreedTagLoss=['TSOP'])
         self.assertEqual(self.version_of(path), 3)
         self.assertEqual(probe_chapters(path), ['Intro', long_name, 'End'])
         if chapter_apple.available():

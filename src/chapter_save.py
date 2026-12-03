@@ -199,6 +199,8 @@ def prepare(job, tools):
     chapter_files.validate_shape(document)
     document['pictureFolder'] = job.get('pictureFolder') or ''
     document['automaticPictures'] = job.get('automaticPictures') is True
+    agreed = job.get('agreedTagLoss', [])   # what the person agreed to lose from an MP3 tag; none when not sent
+    document['agreedTagLoss'] = [str(item) for item in agreed] if isinstance(agreed, list) else []
     for _, chapter in chapter_pictures.pictured(document):
         chapter_pictures.load(document['pictureFolder'], chapter['picture'])   # missing or changed: stop before any work
     if kind in chapters.MP4_FAMILY:
@@ -409,7 +411,7 @@ def stage_sound(source, folder, document, kind, tools, say=None, free_bytes=None
                           for start, end, text in rows]
                 chapter_sound.write_mp3(source, target, filled, say,
                                         [chapter.get('id3Element') for chapter in chapters.plain_chapters(document)],
-                                        picture_bytes(document))
+                                        picture_bytes(document), document.get('agreedTagLoss'))
             else:
                 chapter_sound.write_flac(source, target, rows)
         except (ValueError, OSError, struct.error):

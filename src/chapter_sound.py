@@ -108,10 +108,10 @@ def convert_frame_to_23(identifier, raw):
     try:
         if identifier in ('TDRC', 'TDOR'):
             value = _decode(_split_term(body[1:], body[0])[0], body[0]) if body else ''
-            found = re.fullmatch(r'(\d{4})(?:-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?)?', value)
+            found = re.fullmatch(r'(\d{4})(?:-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::\d{2})?)?)?', value)
             if not found or (identifier == 'TDOR' and found[2]):
                 return None
-            year, month, day, hour, minute = found.groups()
+            year, month, day, hour, minute = found.groups()   # seconds have no place in version 2.3 (`partial_loss`)
             if identifier == 'TDOR':
                 return [_make23('TORY', b'\x00' + year.encode())]
             made = [_make23('TYER', b'\x00' + year.encode())]
@@ -138,6 +138,19 @@ def convert_frame_to_23(identifier, raw):
         return [_make23(identifier, body)]
     except (UnicodeDecodeError, IndexError, ValueError):
         return None
+
+
+def partial_loss(identifier, raw):
+    """A phrase for what a converted frame still cannot keep, or None: a version 2.4 date with seconds is held as year,
+    day and time (TYER, TDAT, TIME), which have no seconds."""
+    if identifier != 'TDRC' or raw[8:10] != b'\0\0':
+        return None
+    body = raw[10:]
+    try:
+        value = _decode(_split_term(body[1:], body[0])[0], body[0]) if body else ''
+    except (UnicodeDecodeError, IndexError, ValueError):
+        return None
+    return 'TDRC (the seconds of the time)' if re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}', value) else None
 
 
 def _decode_all(data, encoding):
@@ -228,7 +241,9 @@ def tag_plan(source, rows, pictures=None):
     if version is None:
         return {'version': 4, 'convert': False, 'lost': []}
     if version == 4 and want3:
-        _, lost = convert_frames_to_23([(i, r) for i, r in frames if i not in ('CHAP', 'CTOC')])
+        others = [(i, r) for i, r in frames if i not in ('CHAP', 'CTOC')]
+        _, lost = convert_frames_to_23(others)
+        lost += [phrase for i, r in others if convert_frame_to_23(i, r) is not None and (phrase := partial_loss(i, r))]
         for identifier, raw in frames:
             if identifier == 'CHAP':
                 for name, sub in _chap_parts(raw, version)[3]:
@@ -469,12 +484,20 @@ def chapter_frames(rows, old_frames, version, say=None, elements=None, pictures=
     return made, table
 
 
-def write_mp3(source, target, rows, say=None, elements=None, pictures=None):
+def write_mp3(source, target, rows, say=None, elements=None, pictures=None, agreed_loss=None):
     """Copy `source` to `target` with its chapter frames replaced and every other frame and every byte after the tag
     exactly as it was. Chapter pictures go in as APIC sub-frames. A tag with pictures, or with a name or link too long
     for version 2.4 readers, is written as version 2.3 (D-127); a version 2.4 tag is converted with every frame that
-    has an exact 2.3 form, and the others are left out (`tag_plan` lists them before the save). Returns the version."""
+    has an exact 2.3 form, and the others are left out (`tag_plan` lists them before the save). `agreed_loss` is the list
+    the person was shown and agreed to (None: not checked): a save that would leave out anything not in it refuses.
+    Returns the version."""
     plan = tag_plan(source, rows, pictures)
+    if agreed_loss is not None and plan['convert']:
+        from collections import Counter
+        more = Counter(plan['lost']) - Counter(agreed_loss)
+        if more:
+            raise ValueError('Saving would leave out tag frames you were not told about (' + ', '.join(sorted(more))
+                             + '). Check the chapters again before saving. Nothing was changed.')
     with open(source, 'rb') as file:
         head = file.read(10)
         size = _syncsafe(head[6:10]) + 10 if head[:3] == b'ID3' and len(head) == 10 and not any(

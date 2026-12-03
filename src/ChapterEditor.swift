@@ -941,7 +941,8 @@ final class ChapterSession: ObservableObject, Identifiable {
         let atSave = document
         do {
             let job = ChapterSaveJob(source: source.path, document: reply.document, revision: info.revision, replaceOriginal: true,
-                                     pictureFolder: pictureFolder.path, automaticPictures: ChapterPictureSettings.automatic)
+                                     pictureFolder: pictureFolder.path, automaticPictures: ChapterPictureSettings.automatic,
+                                     agreedTagLoss: reply.tagLost)
             let _: ChapterSaveReply = try await ChapterWorker.call(ChapterSaveReply.self, script: script,
                                                                    mode: "--save-chapters", job: job, owner: self)
         } catch {
