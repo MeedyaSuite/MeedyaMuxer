@@ -531,7 +531,15 @@ Each chapter has a table of names with a language for each. Type a language tag,
 
 A language tag can say more than the language: `en-ZA` is English as used in South Africa, `zh-Hant-TW` is Chinese in the Traditional script as used in Taiwan, and `sr-Latn` is Serbian in Latin letters. In the picker, search for the language by its English or its own name or by its code, then choose a script, a region and a variant if you want them. The line under the picker shows the tag and its name, or says why it is not valid, for example that a region is not in the official list. **Custom Tag…** takes a tag typed by hand, such as `de-CH-1996` or `x-private`. The tags you used lately are at the top of the list. Every tag is checked against the official language registry of IANA, and is stored the way MKVToolNix stores it (for example `hbs` becomes `sh`, and `en-za` becomes `en-ZA`). The Metadata tab uses the same picker for a track's language.
 
-MKV and MKA keep the whole tag. MP4, M4A and MOV keep the whole tag too: the track's language field gets the closest three-letter code, and an extra box holds the full tag only when the tag says more than that code (a region, a script, or a language such as Cantonese with no code of its own). Apple's players then show the bare language beside the full one, for example "English" beside "English (South Africa)". A plain English track beside an English (United States) track is kept in the file, but Apple's players show the United States names under "English", so the plain track is listed before saving. WebM keeps the three-letter code and a two-letter country, but not a script or variant, and MP3, FLAC and Ogg chapter names carry no language at all, so each of those losses is listed before you save.
+MKV and MKA keep the whole tag. MP4, M4A and MOV keep the whole tag too: the track's language field gets the closest three-letter code, and an extra box holds the full tag only when the tag says more than that code (a region, a script, or a language such as Cantonese with no code of its own). Apple's players then show the bare language beside the full one, for example "English" beside "English (South Africa)". WebM keeps the three-letter code and a two-letter country, but not a script or variant, and MP3, FLAC and Ogg chapter names carry no language at all, so each of those losses is listed before you save.
+
+### Chapter pictures
+
+A chapter can have a picture. The chapter list has a **Picture** column with a small thumbnail (a dash when there is none, an A on a picture the app added itself), and the details of a chapter have a **Picture** section with a preview, its size, where it came from and these buttons: **Choose Image…** (JPEG, PNG, HEIC, TIFF or WebP), **Use Frame at Marker**, **Remove Picture**, and, when the setting below is on, **Reset to Automatic**. You can also drop a picture file on a row or on the preview. In the player, **Use Frame at Marker (P)** takes the shown picture of the video. It goes to the chapter you selected when the shown time lies inside it, otherwise to the top-level chapter that holds that time, and the status line names the chapter. Every change is one undo step. The same actions are in the Chapters menu and the right-click menu, and **Show Chapter Pictures** turns the column on or off.
+
+A picture is stored as JPEG. A JPEG that is small enough is kept byte for byte; anything else is converted once, in sRGB, with transparency flattened onto black, and made smaller if it is wider than 1920 pixels (3000 for sound files) or larger than 2 MB. A picture is never cropped, stretched or enlarged. A picture taken from the video is exact (the picture is found by its number) and at most 1280 pixels wide. A picture from HDR video is refused with the reason unless the video tools in use can convert HDR to normal colours, and so is Dolby Vision profile 5.
+
+MP4, M4A, M4B, MOV and MP3 files keep chapter pictures; the app reads the pictures a file already has and keeps them when you edit its chapters. MKV, WebM, FLAC and Ogg cannot hold them, so each picture left out is listed before you save. In an MP4, M4A or MOV file either every chapter has a picture or none does, because Apple's players show the picture of the chapter before for a chapter without one; the checks say so and offer **Use First Frame for the Others** or **Remove All Pictures**. In an MP3 file the pictures go inside each chapter, and the file's tag is written as version 2.3, which readers need to find chapter pictures and very long chapter names; a version 2.4 tag is converted frame by frame, and each frame that has no 2.3 form is listed before you save. A remux of an MP4, M4A or MOV that has chapter pictures carries them into MP4 and MOV output and leaves them out of MKV, where each one is predicted in the list of details. Chapter pictures are not carried through audio exports or joins yet.
 
 ### Chapter sets and sub-chapters
 
@@ -539,7 +547,7 @@ A set (edition) is one chapter list. MKV and WebM hold several, with chapters in
 
 ### What each format keeps
 
-Rows the chosen output cannot keep carry a warning mark, and the checks list says what is left out and how much it matters. MP4, M4A and MOV keep the first set and its top-level chapters only, drop hidden and disabled chapters, and start the first chapter at 0. MP3, FLAC and Ogg keep the first set's top level and one language. MKV keeps everything. A WebM file cannot hold hidden or disabled chapters.
+Rows the chosen output cannot keep carry a warning mark, and the checks list says what is left out and how much it matters. MP4, M4A and MOV keep the first set and its top-level chapters only, drop hidden and disabled chapters, and start the first chapter at 0. MP3, FLAC and Ogg keep the first set's top level and one language. MKV keeps everything but chapter pictures. A WebM file cannot hold hidden or disabled chapters.
 
 ### Saving without remuxing
 
@@ -551,7 +559,7 @@ Rows the chosen output cannot keep carry a warning mark, and the checks list say
 
 ### Checks before saving
 
-Errors stop Save; warnings do not. The checks cover an end before a start, a start after the end of the file, two chapters starting together, a chapter running into the next, a sub-chapter outside its parent, an empty set, a missing name, two names in one language, a language tag that is not valid, duplicate identifiers, and times not on a picture. Several have a safe fix button. Files stored in pieces (fragmented MP4), files that keep their chapters as pictures, and an MP4 with a chapter track in another language that does not line up with the main one are refused with the reason, because saving would lose that track.
+Errors stop Save; warnings do not. The checks cover an end before a start, a start after the end of the file, two chapters starting together, a chapter running into the next, a sub-chapter outside its parent, an empty set, a missing name, two names in one language, a language tag that is not valid, duplicate identifiers, and times not on a picture. Several have a safe fix button. Files stored in pieces (fragmented MP4), files whose picture track for chapters does not match the chapter names, and an MP4 with a chapter track in another language that does not line up with the main one are refused with the reason, because saving would lose that track.
 
 ## Stopping, notifications and logs
 
@@ -570,7 +578,7 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 - **Command-J**: join clips
 - **Command-T**: preview and trim the selected clip
 - **Command-.**: stop the running job
-- **Option-Command-N**, **I**, **O**, **G**, **S**: in the chapter editor, add a chapter at the player position, set the start, set the end, go to the chapter's start, and save; **P** plays or pauses, and **Option-Command** with the arrow keys steps (Shift for ten). In the player the single keys **I**, **O**, **N** and **G** do the first four, and **Space**, the arrow keys, **Shift**, **Option** step and play when the player has the keyboard
+- **Option-Command-N**, **I**, **O**, **G**, **S**: in the chapter editor, add a chapter at the player position, set the start, set the end, go to the chapter's start, and save; **P** plays or pauses, and **Option-Command** with the arrow keys steps (Shift for ten). In the player the single keys **I**, **O**, **N** and **G** do the first four, and **P** uses the shown picture as the chapter picture, and **Space**, the arrow keys, **Shift**, **Option** step and play when the player has the keyboard
 - **Command-F**: find in the Properties report
 - **Command-S**: save the Properties report
 - **Command-comma**: settings
@@ -581,12 +589,13 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 - **Remuxing**: whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**), and **Make MP4 and MOV files web-optimised** (on by default; see **Web-optimised MP4 and MOV files** under Remuxing).
 - **Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV (see **Starting a section on any frame** under Joining).
 - **Track Titles**: which kinds of track are renamed by default.
+- **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only).
 - **Subtitles**: whether subtitles are kept, and whether captions are created.
 - **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing).
 - **Catalogs**: keys for online catalogs and the IMDb data folder.
 - **Credits**: the services and programs the app uses, including MKVToolNix.
 
-The app also remembers the last tab, output folder, join output format, join save folder, whether you enter times or frames, and whether the chapter editor shows times or picture numbers. The chapter editor has no settings of its own.
+The app also remembers the last tab, output folder, join output format, join save folder, whether you enter times or frames, and whether the chapter editor shows times or picture numbers. The chapter editor's only settings are in **Chapters**.
 
 ## When something goes wrong
 

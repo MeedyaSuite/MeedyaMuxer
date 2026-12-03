@@ -48,6 +48,7 @@ struct ChapterEditorCheck {
         case "checked": checked(arguments[2])
         case "savejob": savejob(arguments[2], arguments[3], arguments[4])
         case "languages": languages(arguments[2])
+        case "pictures": pictures()
         default:
             print("FAIL: unknown mode")
             failures += 1
@@ -152,6 +153,55 @@ struct ChapterEditorCheck {
         expect(check.valid && check.tag == "en-ZA" && check.reason == nil, "a check reply is decoded")
         let bad = try! JSONDecoder().decode(LanguageCheck.self, from: Data(#"{"valid": false, "reason": "\"WW\" is not a registered region."}"#.utf8))
         expect(!bad.valid && bad.reason?.contains("WW") == true, "a refusal is decoded")
+    }
+
+    /// The chapter picture rules: the field survives the JSON, and the chapter that gets a grabbed frame.
+    static func pictures() {
+        func chapter(_ start: Int64, end: Int64? = nil) -> Chapter {
+            var c = Chapter(); c.start = .nanoseconds(start); c.end = end.map { .nanoseconds($0) }
+            c.names = [ChapterName(name: "c\(start)")]; return c
+        }
+        let second: Int64 = 1_000_000_000
+        var document = ChapterDocument()
+        var edition = ChapterEdition()
+        var parent = chapter(0, end: 10 * second)
+        parent.children = [chapter(2 * second, end: 4 * second), chapter(4 * second, end: 6 * second)]
+        edition.chapters = [parent, chapter(10 * second, end: 20 * second), chapter(20 * second)]
+        document.editions = [edition]
+        let end: Int64? = 30 * second
+        // the selected chapter wins when the time is inside it, even a sub-chapter
+        expect(document.pictureTarget(atNanoseconds: 3 * second, selected: ChapterPath(edition: 0, chapter: [0, 0]), endOfFile: end)
+               == ChapterPath(edition: 0, chapter: [0, 0]), "the selected sub-chapter gets a frame inside it")
+        // otherwise the top-level chapter that holds the time
+        expect(document.pictureTarget(atNanoseconds: 12 * second, selected: ChapterPath(edition: 0, chapter: [0]), endOfFile: end)
+               == ChapterPath(edition: 0, chapter: [1]), "a time outside the selected chapter goes to the one that holds it")
+        expect(document.pictureTarget(atNanoseconds: 25 * second, selected: nil, endOfFile: end)
+               == ChapterPath(edition: 0, chapter: [2]), "the last chapter runs to the end of the file")
+        expect(document.pictureTarget(atNanoseconds: 31 * second, selected: nil, endOfFile: end) == nil, "nothing holds a time after the end")
+        expect(document.pictureTarget(atNanoseconds: 10 * second, selected: ChapterPath(edition: 0, chapter: [0]), endOfFile: end)
+               == ChapterPath(edition: 0, chapter: [1]), "a chapter's end is exclusive")
+        // a picture round-trips through the JSON, and a chapter with none has no key
+        var withPicture = chapter(0)
+        withPicture.picture = ChapterPicture(sha256: String(repeating: "a", count: 64), width: 1280, height: 720, bytes: 154_000, origin: "frame", label: "picture 12")
+        let data = try! JSONEncoder().encode(withPicture)
+        let back = try! JSONDecoder().decode(Chapter.self, from: data)
+        expect(back.picture == withPicture.picture && back.picture?.sizeText == "1280 by 720, 150 KB", "a picture survives the JSON")
+        expect(String(decoding: try! JSONEncoder().encode(chapter(0)), as: UTF8.self).contains("picture") == false, "no picture, no key")
+        expect(back.picture?.spoken == "Chapter picture, 1280 by 720, taken from the video", "VoiceOver text of a grabbed frame")
+        var chosen = withPicture.picture!; chosen.origin = "file"; chosen.label = "holiday.jpg"
+        expect(chosen.spoken == "Chapter picture, 1280 by 720, chosen from holiday.jpg", "VoiceOver text of a chosen file")
+        expect(document.pictureCount == 0, "no pictures yet")
+        _ = document.update(ChapterPath(edition: 0, chapter: [1])) { $0.picture = withPicture.picture }
+        expect(document.pictureCount == 1, "one picture counted")
+        let copy = document.chapter(at: ChapterPath(edition: 0, chapter: [1]))!
+        expect(copy.picture != nil, "a copied chapter carries its picture")
+        // a worker reply with the field decodes into the typed value
+        let reply = try! JSONDecoder().decode(ChapterPictureReply.self, from: Data(#"{"picture": {"sha256": "\#(String(repeating: "b", count: 64))", "width": 10, "height": 5, "bytes": 99, "origin": "file", "label": "x.png"}}"#.utf8))
+        expect(reply.picture.width == 10 && reply.picture.label == "x.png", "a picture reply is decoded")
+        for (fix, title) in [("first-frames", "Use First Frame for the Others"), ("remove-pictures", "Remove All Pictures"), ("remove-picture", "Remove Picture")] {
+            let problem = try! JSONDecoder().decode(ChapterProblem.self, from: Data(#"{"level": "error", "code": "x", "message": "m", "path": [], "fix": "\#(fix)"}"#.utf8))
+            expect(problem.fixTitle == title, "the fix button words for \(fix)")
+        }
     }
 
     static func rules() {

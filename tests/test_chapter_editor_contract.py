@@ -29,7 +29,7 @@ import remux_helper as worker
 
 SWIFTC = shutil.which('swiftc')
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
-NEW_FILES = ('ChapterModel.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift')
+NEW_FILES = ('ChapterModel.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'ChapterPictures.swift')
 MODEL_FILES = ('ChapterModel.swift', 'LossNotice.swift')
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 
@@ -122,6 +122,24 @@ class FromTheWorker(unittest.TestCase):
 
     def test_the_fixed_rules_of_the_model(self):
         self.swift('rules')
+
+    def test_the_chapter_picture_rules(self):
+        self.swift('pictures')
+
+    def test_a_chapter_picture_survives_the_worker_to_app_to_worker_round_trip(self):
+        # The worker describes a kept picture; the app decodes it as a typed field and sends it back unchanged.
+        import chapter_pictures as pictures
+        import chapters
+        jpeg = (b'\xff\xd8\xff\xc0\x00\x11\x08\x00\x10\x00\x20\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01\xff\xd9')
+        document = chapters.from_matroska_xml(fx.RICH)
+        document['editions'][0]['chapters'][0]['picture'] = pictures.store(self.folder / 'pics', jpeg, 'kept', 'from the file')
+        reply = {'document': document, 'info': {'format': 'mp4', 'hasVideo': True, 'notes': [], 'revision': [1, 2], 'readOnly': False},
+                 'problems': [], 'losses': []}
+        file = self.folder / 'pic.read.json'
+        file.write_text(json.dumps(reply), encoding='utf-8')
+        echoed = json.loads(self.swift('echo', file))
+        first = echoed['editions'][0]['chapters'][0]
+        self.assertEqual(first['picture'], document['editions'][0]['chapters'][0]['picture'])
 
     def test_the_language_picker_rules_against_the_workers_lists(self):
         reply = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--language-tags', '-'],

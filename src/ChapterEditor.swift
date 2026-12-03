@@ -107,9 +107,15 @@ enum ChapterWorker {
         }
     }
 
-    /// `--read-chapters PATH`.
-    static func read(script: URL, path: String, owner: AnyObject? = nil) async throws -> ChapterReadReply {
-        let answer = try await reply(script: script, mode: "--read-chapters", argument: path, owner: owner)
+    /// `--read-chapters PATH`, or with the picture folder `{"path": PATH, "pictureFolder": FOLDER}` so that the file's own
+    /// chapter pictures are stored there.
+    static func read(script: URL, path: String, pictureFolder: URL? = nil, owner: AnyObject? = nil) async throws -> ChapterReadReply {
+        var argument = path
+        if let pictureFolder,
+           let data = try? JSONSerialization.data(withJSONObject: ["path": path, "pictureFolder": pictureFolder.path]) {
+            argument = String(decoding: data, as: UTF8.self)
+        }
+        let answer = try await reply(script: script, mode: "--read-chapters", argument: argument, owner: owner)
         do { return try JSONDecoder().decode(ChapterReadReply.self, from: answer) } catch {
             throw Failure(message: "The helper's answer could not be read.")
         }
@@ -122,7 +128,7 @@ struct ChapterSaveReply: Decodable {
     var revision: [Int64]
 }
 
-private struct ChapterModifyReply: Decodable { var document: ChapterDocument }
+struct ChapterModifyReply: Decodable { var document: ChapterDocument }
 private struct ChapterImportReply: Decodable { var document: ChapterDocument; var kind: String }
 private struct ChapterExportReply: Decodable { var path: String }
 
@@ -308,6 +314,9 @@ final class ChapterSession: ObservableObject, Identifiable {
     @Published private(set) var busy = false
     @Published private(set) var loaded = false
     @Published var bulk: ChapterBulkRequest?
+    /// Where this session's chapter pictures are kept (the worker reads them from here), and whether a picture is being made.
+    let pictureFolder: URL
+    @Published var picturesWorking = false
 
     /// This file's own undo list, so that Undo in one tab never changes another tab. It lives and dies with the session, so
     /// it can never hold a step for a session that has gone (an UndoManager does not keep its targets alive).
@@ -340,7 +349,11 @@ final class ChapterSession: ObservableObject, Identifiable {
         self.purpose = purpose
         self.script = script
         self.starting = starting
+        self.pictureFolder = ChapterPictureFolder.make(for: id)
+        ChapterPictureFolder.sweepOld()
     }
+
+    deinit { try? FileManager.default.removeItem(at: pictureFolder) }
 
     // MARK: Facts
 
@@ -376,7 +389,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         busy = true
         defer { busy = false }
         do {
-            let reply = try await ChapterWorker.read(script: script, path: source.path, owner: self)
+            let reply = try await ChapterWorker.read(script: script, path: source.path, pictureFolder: pictureFolder, owner: self)
             adopt(reply, keepingEdits: keepingEdits)
         } catch {
             if afterSave {
@@ -458,7 +471,8 @@ final class ChapterSession: ObservableObject, Identifiable {
     func check(fromTimer: Bool = false) async -> ChapterCheckReply? {
         guard info != nil else { return nil }
         let sent = document
-        let job = ChapterCheckJob(source: source.path, document: sent, output: output, checkFrames: hasVideo)
+        let job = ChapterCheckJob(source: source.path, document: sent, output: output, checkFrames: hasVideo,
+                                  pictureFolder: pictureFolder.path, automaticPictures: ChapterPictureSettings.automatic)
         do {
             let reply: ChapterCheckReply = try await ChapterWorker.call(ChapterCheckReply.self, script: script,
                                                                        mode: "--check-chapters", job: job, owner: self)
@@ -722,6 +736,12 @@ final class ChapterSession: ObservableObject, Identifiable {
         switch fix {
         case "remove-edition":
             remove(ChapterPath(edition: edition))
+        case "remove-picture":
+            removePicture(at: path)
+        case "remove-pictures":
+            removeAllPictures()
+        case "first-frames":
+            Task { await firstFramesForOthers() }
         case "new-uid":
             newUID(path)
         case "end-at-next-start":
@@ -822,7 +842,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         busy = true
         defer { busy = false }
         do {
-            let reply = try await ChapterWorker.read(script: script, path: url.path, owner: self)
+            let reply = try await ChapterWorker.read(script: script, path: url.path, pictureFolder: pictureFolder, owner: self)
             importDocument(reply.document, adding: adding)
             return nil
         } catch {
@@ -917,7 +937,8 @@ final class ChapterSession: ObservableObject, Identifiable {
         defer { busy = false }
         let atSave = document
         do {
-            let job = ChapterSaveJob(source: source.path, document: reply.document, revision: info.revision, replaceOriginal: true)
+            let job = ChapterSaveJob(source: source.path, document: reply.document, revision: info.revision, replaceOriginal: true,
+                                     pictureFolder: pictureFolder.path, automaticPictures: ChapterPictureSettings.automatic)
             let _: ChapterSaveReply = try await ChapterWorker.call(ChapterSaveReply.self, script: script,
                                                                    mode: "--save-chapters", job: job, owner: self)
         } catch {
@@ -1176,9 +1197,28 @@ final class ChapterEditorModel: ObservableObject {
                 guard let self, let session, let path = session.selection, let chapter = session.document.chapter(at: path) else { return }
                 self.player.seek(toNanoseconds: session.ns(chapter.start))
             },
+            usePicture: { [weak self, weak session] in
+                guard let self, let session else { return }
+                self.useShownFrame(session)
+            },
             canSet: editableChapter && !session.locked && !session.busy,
             canAdd: session.loaded && !session.locked && !session.busy,
-            canGo: selected.map { !$0.isEdition } ?? false)
+            canGo: selected.map { !$0.isEdition } ?? false,
+            canPicture: session.hasVideo && session.loaded && !session.locked && !session.busy && !session.picturesWorking)
+    }
+
+    /// Take the picture shown in the player as the picture of the chapter that holds its time (plan section 4.3): the
+    /// selected chapter when the time lies inside it, otherwise the top-level chapter that holds it.
+    func useShownFrame(_ session: ChapterSession) {
+        guard session.hasVideo, !session.picturesWorking, case .frame(let number)? = player.startTime(),
+              let time = player.nanoseconds(ofFrame: number) else { return }
+        guard let target = session.document.pictureTarget(atNanoseconds: time, selected: session.selection,
+                                                          endOfFile: session.info?.duration) else {
+            session.message = "No chapter holds the shown picture, so no picture was set."
+            session.messageIsError = true
+            return
+        }
+        Task { await session.grabPicture(frame: number, for: target) }
     }
 
     /// Marks on the slider: every chapter start of the active file.
@@ -1214,6 +1254,11 @@ struct ChapterActions {
     var exportChapters: () -> Void = {}
     var revert: () -> Void = {}
     var save: () -> Void = {}
+    var canPicture = false
+    var canRemovePicture = false
+    var choosePicture: () -> Void = {}
+    var usePicture: () -> Void = {}
+    var removePicture: () -> Void = {}
     /// Undo and Redo of the file shown now (each tab has its own list).
     var canUndo = false
     var canRedo = false
@@ -1234,6 +1279,7 @@ extension FocusedValues {
 /// letters I, O, N and G work in the player too; these use Option and Command so that they never clash with typing.
 struct ChapterCommands: Commands {
     @FocusedValue(\.chapterActions) private var actions
+    @AppStorage(ChapterPictureSettings.showKey) private var showPictures = true
 
     /// Undo and redo through the responder chain, as the system's own items do.
     private func sendToResponders(_ name: String) { NSApp.sendAction(Selector((name)), to: nil, from: nil) }
@@ -1271,6 +1317,12 @@ struct ChapterCommands: Commands {
                 .keyboardShortcut("o", modifiers: [.option, .command]).disabled(actions?.canSet != true)
             Button("Go to Chapter Start") { actions?.goToStart() }
                 .keyboardShortcut("g", modifiers: [.option, .command]).disabled(actions?.canGo != true)
+            Divider()
+            Button("Choose Chapter Picture…") { actions?.choosePicture() }.disabled(actions?.canPicture != true)
+            Button("Use Shown Frame as Chapter Picture") { actions?.usePicture() }
+                .disabled(actions?.canPicture != true || !(actions?.canUse ?? false))
+            Button("Remove Chapter Picture") { actions?.removePicture() }.disabled(actions?.canRemovePicture != true)
+            Toggle("Show Chapter Pictures", isOn: $showPictures)
             Divider()
             Button("Play or Pause") { actions?.playPause() }
                 .keyboardShortcut("p", modifiers: [.option, .command]).disabled(actions?.canUse != true)
@@ -1328,6 +1380,10 @@ private struct ChapterMenuContent: View {
         Divider()
         Button("Duplicate Selected Edition or Chapter") { if let path { session.duplicate(path) } }
             .disabled(path == nil || !editable)
+        Button("Choose Chapter Picture…") { if let path { session.chooseImage(for: path) } }
+            .disabled(!isChapter || !editable)
+        Button("Remove Chapter Picture") { if let path { session.removePicture(at: path) } }
+            .disabled(!isChapter || !editable || path.flatMap { session.document.chapter(at: $0)?.picture } == nil)
         Menu("Copy to Another File") {
             ForEach(model.sessions.filter { $0.id != session.id }) { other in
                 Button(other.name) { if let path { model.copy(path, from: session, to: other) } }
@@ -1349,6 +1405,7 @@ private struct ChapterMenuContent: View {
 private struct ChapterRowView: View {
     @ObservedObject var session: ChapterSession
     let row: ChapterSession.Row
+    @AppStorage(ChapterPictureSettings.showKey) private var showPictures = true
 
     var body: some View {
         let path = row.path
@@ -1374,6 +1431,7 @@ private struct ChapterRowView: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if showPictures { ChapterThumbnail(session: session, chapter: path.isEdition ? nil : chapter) }
             Text(chapter.map { session.timeText($0.start) } ?? "").monospacedDigit().frame(width: 104, alignment: .leading)
             Text(chapter?.end.map { session.timeText($0) } ?? "").monospacedDigit().frame(width: 104, alignment: .leading)
             Text(session.flags(path)).foregroundStyle(.secondary).lineLimit(1).frame(width: 130, alignment: .leading)
@@ -1390,12 +1448,14 @@ private struct ChapterRowView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(session.spoken(path))
         .accessibilityAction(named: row.collapsed ? "Expand" : "Collapse") { if row.hasChildren { session.toggle(path) } }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in session.dropPicture(providers, on: path) }
     }
 }
 
 private struct ChapterTreeView: View {
     @ObservedObject var session: ChapterSession
     let model: ChapterEditorModel
+    @AppStorage(ChapterPictureSettings.showKey) private var showPictures = true
 
     private var selection: Binding<Set<ChapterPath>> {
         Binding(get: { session.selection.map { [$0] } ?? [] },
@@ -1406,6 +1466,7 @@ private struct ChapterTreeView: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Text("Name").frame(maxWidth: .infinity, alignment: .leading)
+                if showPictures { Text("Picture").frame(width: 44, alignment: .leading) }
                 Text("Start").frame(width: 104, alignment: .leading)
                 Text("End").frame(width: 104, alignment: .leading)
                 Text("Flags").frame(width: 130, alignment: .leading)
@@ -1795,6 +1856,7 @@ private struct ChapterDetailView: View {
                              },
                              setFromPlayer: live ? { if let time = player.endTime() { session.setTimes(path, end: .some(time), name: "Set Chapter End") } } : nil)
         }
+        ChapterPictureSection(session: session, path: path, editable: editable, useShownFrame: live ? { model.useShownFrame(session) } : nil)
         Section("Flags") {
             Toggle("Enabled", isOn: Binding(get: { chapter.enabled },
                                             set: { value in session.change("Enable Chapter") { $0.update(path) { $0.enabled = value } } }))
@@ -2194,6 +2256,13 @@ private struct ChapterEditorBody: View {
         actions.exportChapters = { exportChapters() }
         actions.revert = { revert() }
         actions.save = { save() }
+        let picturePath = session.selection.flatMap { $0.isEdition ? nil : $0 }
+        let editableHere = picturePath.map { session.isEditable($0) } ?? false
+        actions.canPicture = editableHere && session.loaded && !session.locked && !session.busy
+        actions.canRemovePicture = actions.canPicture && picturePath.flatMap { session.document.chapter(at: $0)?.picture } != nil
+        actions.choosePicture = { if let picturePath { session.chooseImage(for: picturePath) } }
+        actions.usePicture = { chosen.usePicture() }
+        actions.removePicture = { if let picturePath { session.removePicture(at: picturePath) } }
         return actions
     }
 

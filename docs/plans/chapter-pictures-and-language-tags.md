@@ -1,7 +1,9 @@
 # Plan: chapter pictures, and full language tags for chapters
 
-Written 3 December 2026 by the planner (Opus, high effort) for two owner requests of the same day. Analysis and design
-only: nothing here is built. Branch `feature/audio-formats`. Read with
+Written 3 December 2026 by the planner (Opus, high effort) for two owner requests of the same day. Analysis and design.
+**Built 3 December 2026** (all packages, not yet reviewed; owner answers Q-A1 = (a) and Q-B1 = (a); what was
+measured and what changed while building is in section 11 and in D-123 to D-128 and `docs/plans/run-plan.md`).
+Branch `feature/audio-formats`. Read with
 [chapter-editor-and-release-items.md](chapter-editor-and-release-items.md) (sections 6 and 11) and decisions D-113,
 D-114, D-119, D-120 and D-121.
 
@@ -1015,3 +1017,13 @@ not touched); Apple's reader through scratch Swift programs; a scratch picture-t
   1280 px: 153 to 422 KB; 1920 px: 314 to 808 KB; 3000 px: 0.8 to 1.8 MB. So the table of 4.6 is low for photographs:
   100 chapters at 1280 px are about 15 to 42 MB. The warning at 50 MB added stands; a 3000 px picture can reach the
   2 MB limit and is then saved at lower quality.
+- **Correction to section 1.7 (found while building, D-125):** the table says Apple's `en` entry "shows the en-ZA names"
+  and that a plain track would be hidden. That came from a measuring program that printed the first item of each
+  chapter group. A group for a bare language holds the title of every track of that language, each with its own
+  locale; picking the item with the locale asked for gives each track's own names (`en` beside `en-US`, and `en-GB`
+  beside `en-ZA`). Nothing is hidden. The extra bare-language entry remains.
+- **Found while building:** the remux of a file with chapter pictures stopped with "Track 3 changed its disposition"
+  (issue 6, #271): FFmpeg lists the picture track as a cover picture. Fixed in CP4 (D-126). In a version 2.4 MP3 tag,
+  FFmpeg fails when a sub-frame body is 128 bytes or more (a title of about 126 bytes); Apple's reader still read
+  long titles without a picture, so the plan's "Apple also failed" holds only with a picture (D-128). WebM gets
+  `ChapterCountry` from mkvpropedit (two-letter region kept, script lost).

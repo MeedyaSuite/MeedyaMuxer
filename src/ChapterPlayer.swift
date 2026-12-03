@@ -309,10 +309,13 @@ struct ChapterPlayerActions {
     var setEnd: () -> Void
     var addHere: () -> Void
     var goToStart: () -> Void
+    /// Uses the shown picture as the chapter picture of the chapter that holds its time (video files only).
+    var usePicture: () -> Void
     /// False when nothing is selected or the selected row cannot be edited.
     var canSet: Bool
     var canAdd: Bool
     var canGo: Bool
+    var canPicture: Bool
 }
 
 /// The window the player is in, so that keys meant for another window or a text field are left alone.
@@ -359,7 +362,7 @@ struct ChapterPlayerView: View {
             }
             actionRow
             Text(player.hasVideo
-                 ? "Keys: Space play · \u{2190} \u{2192} one picture · Shift ten · Option one second · I start · O end · N add · G go to start"
+                 ? "Keys: Space play · \u{2190} \u{2192} one picture · Shift ten · Option one second · I start · O end · N add · G go to start · P picture"
                  : "Keys: Space play · \u{2190} \u{2192} 1 ms · Shift 10 ms · Option 100 ms · both one second · I start · O end · N add · G go to start")
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -392,6 +395,11 @@ struct ChapterPlayerView: View {
             Button("Go to Start (G)", action: actions.goToStart)
                 .disabled(!player.isReady || !actions.canGo)
                 .accessibilityLabel("Go to the start of the selected chapter")
+            Button("Use Frame at Marker (P)", action: actions.usePicture)
+                .disabled(!player.isReady || !player.hasVideo || !actions.canPicture)
+                .help(player.hasVideo ? "Use the shown picture as the chapter picture of the chapter that holds this time."
+                                      : "Sound files have no pictures to take a frame from.")
+                .accessibilityLabel("Use the shown picture as the chapter picture")
         }
         .controlSize(.small)
     }
@@ -409,6 +417,7 @@ struct ChapterPlayerView: View {
         case "o" where !option: if player.isReady && actions.canSet { actions.setEnd() }; return true
         case "n" where !option: if player.isReady && actions.canAdd { actions.addHere() }; return true
         case "g" where !option: if player.isReady && actions.canGo { actions.goToStart() }; return true
+        case "p" where !option: if player.isReady && player.hasVideo && actions.canPicture { actions.usePicture() }; return true
         default: break
         }
         guard focused else { return false }

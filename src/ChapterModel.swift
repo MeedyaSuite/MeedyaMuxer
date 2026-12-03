@@ -197,6 +197,52 @@ struct ChapterName: Codable, Equatable {
     }
 }
 
+/// A chapter's picture (D-126): the worker's description of a JPEG that sits in the session's picture folder as
+/// `<sha256>.jpg`. The bytes never travel in the JSON.
+struct ChapterPicture: Codable, Equatable {
+    var sha256: String
+    var width: Int
+    var height: Int
+    var bytes: Int
+    /// "kept" (read from the file), "file" (chosen by the person), "frame" (taken from the player) or "automatic".
+    var origin: String
+    var label: String
+
+    init(sha256: String, width: Int, height: Int, bytes: Int, origin: String, label: String) {
+        self.sha256 = sha256; self.width = width; self.height = height; self.bytes = bytes
+        self.origin = origin; self.label = label
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyKey.self)
+        sha256 = try c.value("sha256", "")
+        width = try c.value("width", 0)
+        height = try c.value("height", 0)
+        bytes = try c.value("bytes", 0)
+        origin = try c.value("origin", "file")
+        label = try c.value("label", "")
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: AnyKey.self)
+        try c.encode(sha256, forKey: AnyKey("sha256"))
+        try c.encode(width, forKey: AnyKey("width"))
+        try c.encode(height, forKey: AnyKey("height"))
+        try c.encode(bytes, forKey: AnyKey("bytes"))
+        try c.encode(origin, forKey: AnyKey("origin"))
+        try c.encode(label, forKey: AnyKey("label"))
+    }
+
+    /// What VoiceOver reads for the picture.
+    var spoken: String {
+        let from = origin == "file" && !label.isEmpty ? ", chosen from \(label)" : origin == "frame" ? ", taken from the video" : ""
+        return "Chapter picture, \(width) by \(height)\(from)"
+    }
+
+    /// "1280 by 720, 154 KB" for the details.
+    var sizeText: String { "\(width) by \(height), \(max(1, (bytes + 512) / 1024)) KB" }
+}
+
 struct Chapter: Codable, Equatable {
     var uid: UInt64 = 0
     var start: ChapterTime = .nanoseconds(0)
@@ -208,10 +254,11 @@ struct Chapter: Codable, Equatable {
     var segmentEditionUid: UInt64?
     var extra: [String] = []
     var children: [Chapter] = []
+    var picture: ChapterPicture?
     var rest: [String: JSONValue] = [:]
 
     static let known: Set<String> = ["uid", "start", "end", "hidden", "enabled", "names", "segmentUid",
-                                     "segmentEditionUid", "extra", "children"]
+                                     "segmentEditionUid", "extra", "children", "picture"]
 
     init() {}
 
@@ -230,11 +277,13 @@ struct Chapter: Codable, Equatable {
         segmentEditionUid = try c.decodeIfPresent(UInt64.self, forKey: AnyKey("segmentEditionUid"))
         extra = try c.value("extra", [])
         children = try c.value("children", [])
+        picture = try c.decodeIfPresent(ChapterPicture.self, forKey: AnyKey("picture"))
         rest = try c.others(Self.known)
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: AnyKey.self)
+        if let picture { try c.encode(picture, forKey: AnyKey("picture")) }
         try c.encode(uid, forKey: AnyKey("uid"))
         try c.encode(start, forKey: AnyKey("start"))
         try c.encode(end, forKey: AnyKey("end"))
@@ -674,6 +723,9 @@ struct ChapterProblem: Decodable, Equatable, Identifiable {
         case "name-it": return "Name It \u{201C}Chapter NN\u{201D}"
         case "new-uid": return "New UID"
         case "snap-to-frame": return "Snap to Frame"
+        case "remove-picture": return "Remove Picture"
+        case "remove-pictures": return "Remove All Pictures"
+        case "first-frames": return "Use First Frame for the Others"
         default: return nil
         }
     }
@@ -747,6 +799,9 @@ struct ChapterCheckJob: Encodable {
     var document: ChapterDocument
     var output: String
     var checkFrames: Bool
+    /// The session's picture folder, and the setting that adds first-frame pictures at a save (D-127).
+    var pictureFolder: String?
+    var automaticPictures: Bool?
 }
 
 /// `--save-chapters`: replace the file with a copy that has these chapters. Only after the person agrees.
@@ -755,6 +810,8 @@ struct ChapterSaveJob: Encodable {
     var document: ChapterDocument
     var revision: [Int64]
     var replaceOriginal: Bool
+    var pictureFolder: String?
+    var automaticPictures: Bool?
 }
 
 /// `--import-chapters`.
@@ -784,6 +841,61 @@ struct ChapterModifyJob: Encodable {
     var pattern: String?
     var stepMs: Double?
     var parts: Int?
+    /// For "first-frames": the file to take the frames from and the picture folder.
+    var source: String?
+    var pictureFolder: String?
+}
+
+/// `--chapter-picture`: store a chapter picture from a picture number of the file, or from a picture file.
+struct ChapterPictureJob: Encodable {
+    var path: String
+    var frame: Int?
+    var image: String?
+    var pictureFolder: String
+    var hasVideo: Bool
+}
+
+struct ChapterPictureReply: Decodable { var picture: ChapterPicture }
+
+/// The rules of "which chapter gets the shown frame" and of the picture column, with no window.
+extension ChapterDocument {
+    /// The chapter that gets a picture taken at `time` (nanoseconds): the selected chapter when the time lies inside it
+    /// (its end, or where the next chapter of its list starts, or the end of the file); otherwise the top-level chapter
+    /// of the selected set that contains the time. Nil when nothing contains it.
+    func pictureTarget(atNanoseconds time: Int64, selected: ChapterPath?, endOfFile: Int64?) -> ChapterPath? {
+        func span(_ list: [Chapter], _ position: Int) -> Range<Int64>? {
+            guard let start = list[position].start.knownNanoseconds else { return nil }
+            var end = list[position].end?.knownNanoseconds
+            if end == nil && position + 1 < list.count { end = list[position + 1].start.knownNanoseconds }
+            if end == nil { end = endOfFile }
+            guard let stop = end, stop > start else { return start..<Int64.max }
+            return start..<stop
+        }
+        func siblings(_ path: ChapterPath) -> [Chapter]? {
+            guard let holder = edition(path), !path.chapter.isEmpty else { return nil }
+            var list = holder.chapters
+            for position in path.chapter.dropLast() {
+                guard list.indices.contains(position) else { return nil }
+                list = list[position].children
+            }
+            return list
+        }
+        if let selected, !selected.isEdition, let list = siblings(selected), let position = selected.chapter.last,
+           list.indices.contains(position), let range = span(list, position), range.contains(time) {
+            return selected
+        }
+        let number = selected?.edition ?? 0
+        guard let chosen = edition(ChapterPath(edition: number)) else { return nil }
+        for position in chosen.chapters.indices where !chosen.chapters[position].hidden && chosen.chapters[position].enabled {
+            if let range = span(chosen.chapters, position), range.contains(time) {
+                return ChapterPath(edition: number, chapter: [position])
+            }
+        }
+        return nil
+    }
+
+    /// How many chapters of the document hold a picture.
+    var pictureCount: Int { allPaths.filter { chapter(at: $0)?.picture != nil }.count }
 }
 
 /// What each kind of output cannot hold, for the marks in the tree (plan section 6.1). The words of the loss list

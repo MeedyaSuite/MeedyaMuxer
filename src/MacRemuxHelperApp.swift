@@ -242,6 +242,25 @@ private struct TrackTitleSettings: View {
     }
 }
 
+/// Settings, Chapters: the one setting of the chapter editor so far (D-127).
+private struct ChapterSettings: View {
+    @AppStorage(ChapterPictureSettings.automaticKey) private var automatic = false
+    @AppStorage(ChapterPictureSettings.showKey) private var show = true
+
+    var body: some View {
+        Form {
+            Toggle("Give chapters without a picture the first frame of the chapter", isOn: $automatic)
+                .help("When you save an MP4, MOV or M4V, each chapter with no picture gets the frame at its start. Off by default: it adds data to the file and needs a pass through the video.")
+            Toggle("Show chapter pictures in the chapter list", isOn: $show)
+            Text("Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files. MKV, WebM, FLAC and Ogg cannot hold them, and the app lists each picture it leaves out before saving.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+}
+
 private let appTitle = "MeedyaMuxer"
 
 private let appVersion: String = {
@@ -5080,6 +5099,7 @@ struct MacRemuxHelperApp: App {
                 RemuxSettings().tabItem { Label("Remuxing", systemImage: "arrow.triangle.swap") }
                 JoiningSettings().tabItem { Label("Joining", systemImage: "rectangle.stack") }
                 TrackTitleSettings().tabItem { Label("Track Titles", systemImage: "tag") }
+                ChapterSettings().tabItem { Label("Chapters", systemImage: "list.bullet.indent") }
                 SubtitleSettings().tabItem { Label("Subtitles", systemImage: "captions.bubble") }
                 AudioSettings().tabItem { Label("Audio", systemImage: "waveform") }
                 CatalogSettings().tabItem { Label("Catalogs", systemImage: "tv") }
