@@ -34,8 +34,9 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 3 Decem
     #561 and #562, MeedyaDL #1550, MeedyaManager #273 and #274, MeedyaSuite-core #136 and #137, MeedyaDB #6 and #7.
   - Many old issues keep a stale status label (`on a branch` where the fix is built); the labels are not yet tidied.
 - **Waits on the owner:** click-throughs of the chapter editor (#253), chapter pictures (#275), pictures (#286) and the
-  pre-release checks (#196, with #189 and #194); a macOS 13 test machine (#283); merging PR #61 and the branch;
-  worktree clean-up (dry run first; candidates `MacRemuxHelper-hdr-merge`, and `MacRemuxHelper-apac-main` after #61);
+  pre-release checks (#196, with #189 and #194); a macOS 13 test machine (#283); merging `feature/audio-formats` into main
+  (PR #61 was merged on 3 Dec 2026 and `main` now has its APAC refusal, which this branch does not contain: reconcile at that merge);
+  worktrees: `hdr-merge` and `apac-main` folders removed on 3 Dec 2026 (clean, all commits on GitHub; branches kept), `swift-port` kept;
   the questions #126, #147 and #179; confirming the pinned MKVToolNix signing team `H4MM26UAYB` (D-106) is the
   project's own; a final release, any tag on `main` and every deletion.
 - **Next (no owner needed):** Opus re-check of the picture and chapter-picture fixes; Opus review of D-122 and the shape
