@@ -45,7 +45,9 @@ func footprint() -> UInt64 {
 
 /// A hard memory ceiling. macOS does not enforce RLIMIT_AS or RLIMIT_DATA, and the cost of drawing an SVG cannot be
 /// predicted (measured: a nest of repeated parts reached 12 GB in 9 seconds), so a watching thread checks every 20
-/// milliseconds and ends the process with a plain refusal when it passes `megabytes`. The launcher also watches from outside.
+/// milliseconds and ends the process with a plain refusal when it passes `megabytes`. This is a best effort only:
+/// `phys_footprint` can miss memory held in the ImageIO and CoreSVG layers. The check that is relied on for those is the
+/// launcher's resident-memory check from outside (`image_rules`, `_resident_mb`), which ends the helper at 1.3 times the ceiling.
 func startMemoryWatch(megabytes: Int) {
     guard megabytes > 0 else { return }
     let ceiling = UInt64(megabytes) * 1_048_576

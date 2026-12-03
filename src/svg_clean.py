@@ -20,6 +20,7 @@ import base64
 import binascii
 from pathlib import Path
 import re
+import threading
 import time
 from xml.parsers import expat
 
@@ -27,8 +28,9 @@ import image_rules
 from image_rules import PictureRefused, refuse_text
 
 # The DOCTYPE lines that editors write for SVG 1.0 and 1.1 name a W3C file by its public name. The cleaned copy has no
-# DOCTYPE and nothing is ever fetched (parameter entities are off), so only these standard ones are let through.
-STANDARD_DOCTYPE = ('-//W3C//DTD SVG ',)
+# DOCTYPE and nothing is ever fetched (parameter entities are off), so only these two whole identifiers are let through
+# (a prefix match would also pass `-//W3C//DTD SVG evil`). Issue #288: the standard DOCTYPE is accepted and stripped.
+STANDARD_DOCTYPE = ('-//W3C//DTD SVG 1.0//EN', '-//W3C//DTD SVG 1.1//EN')
 SVG_NS = 'http://www.w3.org/2000/svg'
 XLINK_NS = 'http://www.w3.org/1999/xlink'
 XML_NS = 'http://www.w3.org/XML/1998/namespace'
@@ -116,12 +118,15 @@ def refused_limit(what):
                                       'it again.'))
 
 
-_deadline = [None]
+# The time limit belongs to the thread that is cleaning, so two threads cleaning at once cannot clear or shorten each
+# other's limit.
+_clock = threading.local()
 
 
 def tick():
-    """A plain refusal once the cleaner has run longer than CLEAN_SECONDS (a watchdog that the loops below call)."""
-    if _deadline[0] is not None and time.monotonic() > _deadline[0]:
+    """A plain refusal once the cleaner has run longer than CLEAN_SECONDS (a time limit that the loops below call)."""
+    deadline = getattr(_clock, 'deadline', None)
+    if deadline is not None and time.monotonic() > deadline:
         raise refused_limit('checking it takes too long')
 
 
@@ -154,7 +159,7 @@ def parse(data):
     def refuse_doctype(name, system, public, subset):
         if subset:
             raise refused_script('its own declarations (entities)')
-        if (system or public) and not (public or '').startswith(STANDARD_DOCTYPE[0]):
+        if (system or public) and (public or '') not in STANDARD_DOCTYPE:
             raise refused_reference('a DOCTYPE that names an outside file')
 
     def refuse_instruction(target, _data):
@@ -202,10 +207,15 @@ def parse(data):
 
 
 # ---------------------------------------------------------------- what a value may say
+ASCII_LOWER = {c: c + 32 for c in range(ord('A'), ord('Z') + 1)}
+
+
 def url_targets(value):
     """The target of every `url(...)` in `value`, found in one pass from left to right (no regular expression, so a long run
     of `url(` cannot make it slow). ValueError when a `url(` does not close."""
-    low, at, found = value.lower(), 0, []
+    # Lower-case the ASCII letters only: str.lower() turns U+0130 into two characters, which would move every position
+    # after it so that the text read below no longer lines up with the text searched.
+    low, at, found = value.translate(ASCII_LOWER), 0, []
     while True:
         at = low.find('url(', at)
         if at < 0:
@@ -224,6 +234,8 @@ def url_targets(value):
                 close += 1
             if close >= len(value) or value[close] != ')':
                 raise ValueError('not closed')
+            if any(c in value[at:end] for c in '\n\r\f'):
+                raise ValueError('a string broken by a newline')   # CSS ends a string at a newline
             found.append(value[at:end])
             at = close + 1
         else:
@@ -232,6 +244,22 @@ def url_targets(value):
                 raise ValueError('not closed')
             found.append(value[at:end].strip())
             at = end + 1
+
+
+def broken_string(value):
+    """True when a quoted string in the CSS text meets a line break before it closes (CSS ends the string there, so the
+    text after it is read differently from how a scanner that looks for the next quote reads it). A backslash before the
+    break continues the string, but escapes are refused earlier in style sheets; here they are simply treated as broken."""
+    quote = ''
+    for c in value:
+        if quote:
+            if c == quote:
+                quote = ''
+            elif c in '\n\r\f':
+                return True
+        elif c in '\'"':
+            quote = c
+    return False
 
 
 def check_references(value, where=''):
@@ -248,6 +276,8 @@ def check_references(value, where=''):
     for needle, what in CSS_REFUSED:
         if needle in low:
             raise refused_script(what)
+    if broken_string(value):
+        raise refused_reference('a quoted string broken by a new line')
     try:
         targets = url_targets(value)
     except ValueError:
@@ -492,7 +522,10 @@ def check_size(attributes):
         raise refused_limit('its view box is far too small')
 
 
-REFERENCE = re.compile(r'url\(\s*[\'"]?\s*#([^\'")]*)')
+REFERENCE = re.compile(r'url\(\s*[\'"]?\s*#([^\'")]*)', re.I)   # CoreSVG honours URL(#g) too
+
+
+SHEET_REFUSED = ('mask', 'clipPath', 'filter', 'pattern', 'marker')
 
 
 def limit_use(top, ids, pixels=None, sheets=()):
@@ -512,7 +545,7 @@ def limit_use(top, ids, pixels=None, sheets=()):
             if key == 'href':
                 if value.strip().startswith('#'):
                     found.append(value.strip()[1:].strip())
-            elif 'url' in value.lower():
+            elif 'url' in value.lower():   # (REFERENCE is case-blind; this only skips values with no url at all)
                 found.extend(m.strip() for m in REFERENCE.findall(value))
         return [n for name in found for n in ids.get(name, ())]
 
@@ -549,6 +582,12 @@ def limit_use(top, ids, pixels=None, sheets=()):
         for name in sheets:
             if name.strip().startswith('#'):
                 for target in ids.get(name.strip()[1:].strip(), ()):
+                    # Simplest safe choice: a style sheet may not name a mask, clip path, filter, pattern or marker at all
+                    # (a class can reach any number of elements, nested, and the sheet cannot be counted per element), so
+                    # it is refused. Gradients and the like are still let through and counted once for each.
+                    if local(target.name)[1] in SHEET_REFUSED:
+                        raise refused_limit('a style sheet in it applies a mask, clip path, filter, pattern or marker; '
+                                            'set it on the parts themselves instead')
                     everywhere += measure(target)[0]
         if everywhere and total[0] * (1 + everywhere) > MAX_DRAWN_COPIES * 100:
             raise refused_limit('a style sheet in it applies a mask, pattern or the like to too much')
@@ -583,12 +622,12 @@ def clean_bytes(data):
     """(cleaned SVG bytes, [plain note lines]) for the bytes of an SVG file. PictureRefused when it must not be drawn."""
     if len(data) > image_rules.MAX_SVG_BYTES:
         raise PictureRefused(image_rules.file_too_big(len(data), image_rules.MAX_SVG_BYTES))
-    _deadline[0] = time.monotonic() + CLEAN_SECONDS
+    _clock.deadline = time.monotonic() + CLEAN_SECONDS
     try:
         root = parse(data)
         return _clean_parsed(root)
     finally:
-        _deadline[0] = None
+        _clock.deadline = None
 
 
 def _clean_parsed(root):
