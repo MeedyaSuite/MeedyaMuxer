@@ -210,7 +210,8 @@ def prepare(job, tools):
     chapters.resolve_times(document, frames)
     chapters.fill_uids(document)  # a chapter or set made in the editor has none yet
     errors = chapters.blocking(chapters.check(document, kind, info['duration'], info['frameNs']))
-    if document['automaticPictures'] and info.get('hasVideo') and kind in chapters.MP4_FAMILY and kind != 'm4a':
+    if document['automaticPictures'] and info.get('hasVideo') and kind in chapters.MP4_FAMILY and kind != 'm4a' \
+            and not chapter_pictures.automatic_unavailable(source, tools, info):
         errors = [error for error in errors if error['code'] != 'mixed-pictures']   # the save adds the missing ones
     if errors:
         more = f' (and {len(errors) - 1} more)' if len(errors) > 1 else ''
@@ -243,7 +244,13 @@ def add_automatic_pictures(source, document, kind, tools, say):
     """With the setting on, give each chapter of a video file that has no picture the frame at its start (D-126)."""
     if not document.get('automaticPictures') or kind not in chapters.MP4_FAMILY or kind == 'm4a':
         return 0
-    if not chapter_files.probe_summary(source, tools).get('hasVideo'):
+    info = chapter_files.probe_summary(source, tools)
+    if not info.get('hasVideo'):
+        return 0
+    cannot = chapter_pictures.automatic_unavailable(source, tools, info)
+    if cannot:
+        if any(not chapter.get('picture') for chapter in chapters.plain_chapters(document)):
+            say(cannot)   # the check told the person this before they agreed; the chapters are saved without them
         return 0
     say('Taking the first frame of each chapter that has no picture…')
     return chapter_pictures.first_frames(document, source, document.get('pictureFolder'), tools)

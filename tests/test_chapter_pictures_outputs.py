@@ -209,6 +209,31 @@ class AutomaticPictures(unittest.TestCase):
             'picture', document['editions'][0]['chapters'][0]['picture']), automaticPictures=True)
         self.assertEqual(len(self.held(path)), 3)
 
+    def test_hdr_video_with_the_automatic_setting_on_is_predicted_and_saved_without_the_pictures(self):
+        """The check must not promise pictures the save cannot make (review problem 7)."""
+        hdr = self.folder / 'hdr.mp4'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=gray:s=320x180:r=25:d=6',
+                  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-bsf:v',
+                  'h264_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9', self.folder / 'h.mp4')
+        path = fx.flat_mp4(self.folder, 'hdr-flat.mp4', THREE, source=self.folder / 'h.mp4')
+        pictured = self.held(path)
+        self.assertEqual(pictured, [])
+        document, info = self.saver.read(path)
+        job = {'source': str(path), 'document': json.loads(json.dumps(document)), 'output': 'mp4',
+               'pictureFolder': str(self.saver.pictures), 'automaticPictures': True}
+        if pictures.tonemapping_available(fx.TOOLS):
+            self.skipTest('this FFmpeg has zscale, so HDR pictures can be made (not tested here)')
+        result = chapter_files.check_job(job, fx.TOOLS)
+        self.assertFalse(any('will be added' in note for note in result['notes']))
+        self.assertTrue(any('HDR' in note and 'none are added' in note for note in result['notes']))
+        self.assertIn('automatic-pictures-hdr', [p['code'] for p in result['problems']])
+        self.assertFalse(result['hasErrors'])
+        renamed = lambda d: d['editions'][0]['chapters'][1]['names'].__setitem__(0, {'name': 'Renamed', 'language': 'en'})
+        self.saver.save(path, renamed, automaticPictures=True)   # saves, without pictures and without failing
+        self.assertEqual(self.held(path), [])
+        titles = [c['names'][0]['name'] for c in self.saver.read(path)[0]['editions'][0]['chapters']]
+        self.assertEqual(titles, ['Intro', 'Renamed', 'End'])
+
     def test_a_sound_only_file_gets_no_automatic_pictures(self):
         path = fx.flat_mp4(self.folder, 'sound.m4a', THREE, source=self.base)
         self.saver.save(path, lambda d: None, automaticPictures=True)

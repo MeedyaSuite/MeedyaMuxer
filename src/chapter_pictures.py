@@ -339,6 +339,31 @@ def _container_start(path, tools):
         return 0.0
 
 
+AUTOMATIC_HDR = ('Automatic chapter pictures cannot be made for HDR video with the FFmpeg in use (it cannot convert HDR '
+                 'colours to normal ones), so none are added. To give chapters pictures, choose an image file for each one, '
+                 'or turn the automatic setting off.')
+
+
+def automatic_unavailable(path, tools, info=None):
+    """A plain sentence when the automatic first-frame pictures cannot be made for this video (HDR that this FFmpeg cannot
+    convert, or Dolby Vision profile 5), else None. The check and the save both ask this, so that a promise made before
+    saving is never one the save then breaks."""
+    import chapter_files
+    try:
+        info = info or chapter_files.probe_summary(path, tools)
+        if info.get('videoIndex') is None:
+            return None
+        transfer, profiles = _video_facts(path, tools, info['videoIndex'])
+    except ValueError:
+        return None
+    if 5 in profiles:
+        return ('Automatic chapter pictures cannot be made for Dolby Vision profile 5 video (its colours cannot be shown '
+                'correctly without its own processing), so none are added. Choose an image file for each chapter instead.')
+    if transfer in ('smpte2084', 'arib-std-b67') and not tonemapping_available(tools):
+        return AUTOMATIC_HDR
+    return None
+
+
 def grab_frame(path, frame, folder, tools, info=None):
     """Store picture number `frame` (counting from 0) of the file as a chapter picture. The frame is found by its exact
     presentation time, made square, turned as the file says, and scaled to at most 1280 pixels (D-126). Refuses HDR

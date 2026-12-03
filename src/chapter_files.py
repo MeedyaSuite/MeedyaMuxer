@@ -499,7 +499,7 @@ def check_job(job, tools):
         grid = [chapters.seconds_to_ns(time) for time in cache['times']]
     problems = chapters.check(document, output, info['duration'], info['frameNs'], grid)
     phrases, notes = chapters.losses_for(document, output)
-    problems, notes = _picture_checks(job, document, output, info, problems, notes)
+    problems, notes = _picture_checks(job, document, output, info, problems, notes, tools)
     phrases = phrases + _tag_phrases(path, document, output, job)
     return {'document': document, 'problems': problems, 'losses': _loss_items(phrases, output), 'notes': notes,
             'hasErrors': bool(chapters.blocking(problems)), 'info': {k: info[k] for k in ('duration', 'frameNs')}}
@@ -522,7 +522,7 @@ def _tag_phrases(path, document, output, job):
     return [f'tag frame: {name} has no version 2.3 form and is left out' for name in plan['lost']]
 
 
-def _picture_checks(job, document, output, info, problems, notes):
+def _picture_checks(job, document, output, info, problems, notes, tools):
     """The checks that need the picture folder (a stored picture missing or changed), and the automatic pictures the
     save will add when the setting is on (not a loss: the person is told what is added)."""
     import chapter_pictures
@@ -545,11 +545,18 @@ def _picture_checks(job, document, output, info, problems, notes):
     automatic = job.get('automaticPictures') is True and info.get('hasVideo') and output in chapters.MP4_FAMILY \
         and output != 'm4a'
     if automatic:
-        problems = [problem for problem in problems if problem['code'] != 'mixed-pictures']
+        cannot = chapter_pictures.automatic_unavailable(job['source'], tools, info)
         missing = sum(1 for chapter in chapters.plain_chapters(document) if not chapter.get('picture'))
-        if missing:
-            notes = notes + [f'{missing} chapter picture(s) will be added (the frame at the start of each chapter without '
-                             f'one), about {missing * 0.3:.0f} MB.']
+        if cannot:
+            # The save will not add them (it asks the same question), so the check promises nothing.
+            if missing:
+                problems = problems + [chapters._problem('warning', 'automatic-pictures-hdr', cannot)]
+                notes = notes + [cannot]
+        else:
+            problems = [problem for problem in problems if problem['code'] != 'mixed-pictures']
+            if missing:
+                notes = notes + [f'{missing} chapter picture(s) will be added (the frame at the start of each chapter '
+                                 f'without one), about {missing * 0.3:.0f} MB.']
     return problems, notes
 
 
