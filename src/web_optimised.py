@@ -57,6 +57,7 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
     try:
         if not mp4_edits.make_fast_start(path, temporary, reserve, update_progress):
             return 'already'
+        library.copy_file_attributes(path, temporary)
         os.replace(temporary, path)
     except (ValueError, OSError) as error:
         say(f'Not web-optimised: {error}. The file was saved with its index at the end.')

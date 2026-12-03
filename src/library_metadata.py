@@ -15,6 +15,7 @@ import os
 import plistlib
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import tempfile
@@ -2256,6 +2257,36 @@ def _rename_without_replacing(staged, destination):
 
 
 # Keep a second copy of a file that stays where it is, on any kind of drive.
+COPYFILE_STAT, COPYFILE_XATTR = 2, 4
+
+
+def _copyfile_metadata(source, target):
+    """macOS copyfile(3): permissions, flags and every extended attribute, in one call. False when it is not there."""
+    import ctypes
+    import ctypes.util
+    name = ctypes.util.find_library('c')
+    function = getattr(ctypes.CDLL(name, use_errno=True), 'copyfile', None) if name else None
+    if function is None:
+        return False
+    function.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32]
+    if function(os.fsencode(source), os.fsencode(target), None, COPYFILE_STAT | COPYFILE_XATTR) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(target))
+    return True
+
+
+def copy_file_attributes(source, target):
+    """Give target the permissions, flags, every extended attribute (Finder tags and comments among them) and the
+    times of source, for a file that replaces another one. Raises OSError when they cannot be carried over."""
+    info = os.stat(source)
+    if not _copyfile_metadata(source, target):
+        if hasattr(os, 'listxattr'):
+            for name in os.listxattr(source, follow_symlinks=False):
+                os.setxattr(target, name, os.getxattr(source, name, follow_symlinks=False), follow_symlinks=False)
+        os.chmod(target, stat.S_IMODE(info.st_mode))
+    os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
 def keep_copy(source, backup):
     try:
         os.link(source, backup)

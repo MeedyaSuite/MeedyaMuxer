@@ -5650,6 +5650,8 @@ def same_container(movie, extension):
 def replace_verified_source(staged, source, revision):
     if not can_replace_source(source) or file_revision(source) != revision:
         raise RuntimeError('The source changed during verification. The staged file was discarded.')
+    # The new file takes the old one's permissions, flags, Finder tags and comments.
+    library.copy_file_attributes(source, staged)
     os.replace(staged, source)
 
 
