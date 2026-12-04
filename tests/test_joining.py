@@ -78,7 +78,8 @@ class RepeatedClipTests(unittest.TestCase):
 
         movie = {'format': {'duration': '1000'}, 'streams': []}
         self.assertEqual(worker.section_bytes(File(), movie, (None, None)), 1000)
-        self.assertEqual(worker.section_bytes(File(), movie, (Fraction(100), Fraction(180))), 100)
+        # The kept share, two seconds for where the end falls, and a tenth for a busy stretch.
+        self.assertEqual(worker.section_bytes(File(), movie, (Fraction(100), Fraction(180))), 90)
         self.assertEqual(worker.section_bytes(File(), movie, (None, Fraction(2000))), 1000)
 
     def test_a_file_may_repeat_but_not_in_a_row(self):

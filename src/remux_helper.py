@@ -13344,6 +13344,7 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
         texts = [track['index'] for track in tracks if track.get('codec_name') == 'mov_text']
         if not needs_setup and not skips and not (texts and original):
             continue
+        require_room(scratch, file_bytes(part), f'preparing section {number + 1} for MKVToolNix')
         # Asked of the part's own packets, before any setup data is added to them.
         own_sei = bool(added_setup and codec == 'hevc' and sei_packet_count(part, video['index']))
         if original:
@@ -14574,17 +14575,128 @@ def has_mov_text(source):
     return 'mov_text' in found.split()
 
 
-# Roughly how large one clip's chosen section is. Cuts widen to keyframes, so allow some seconds more.
-def section_bytes(source, movie, trim):
+# Roughly how large one clip's chosen section is, from its average bit rate. widening is how many seconds its start
+# moves back to a keyframe.
+def section_bytes(source, movie, trim, widening=0):
     size = source.stat().st_size
     length = Fraction(movie['format'].get('duration') or 0)
     if trim == (None, None) or length <= 0:
         return size
-    rate = next((Fraction(t['avg_frame_rate']) for t in movie['streams']
-                 if is_motion_video(t) and t.get('avg_frame_rate') not in (None, '0/0')), Fraction(25))
+    rate = picture_rate(movie)
     start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in trim)
     kept = (length if end is None else min(end, length)) - (start or 0)
-    return int(size * min(Fraction(1), (max(kept, Fraction(0)) + 20) / length))
+    return join_space.trimmed_size(size, length, kept, widening)
+
+
+def picture_rate(movie):
+    return next((Fraction(t['avg_frame_rate']) for t in movie['streams']
+                 if is_motion_video(t) and t.get('avg_frame_rate') not in (None, '0/0')), Fraction(25))
+
+
+# Whether some keyframe in a clip's first ten seconds carries no setup data of its own, so that the clip, or a section
+# cut from it, is copied once more before MKVToolNix appends it. Read without decoding; where it cannot be told, the
+# copy is assumed.
+def keyframes_lack_setup(source, video):
+    unit = HEVC_SETUP_UNITS[1] if video.get('codec_name') == 'hevc' else H264_SETUP_UNITS[0]
+
+    def count(filters):
+        text = run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-t', '10', '-i', str(source), '-map',
+                   f'0:{video["index"]}', '-c', 'copy', '-bsf:v', 'noise=drop=not(key)' + filters,
+                   '-f', 'framehash', '-hash', 'md5', '-')
+        return sum(1 for line in text.splitlines() if line and not line.startswith('#'))
+
+    try:
+        keyframes = count('')
+        return not keyframes or count(f',filter_units=pass_types={unit}') < keyframes
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        LOG.warning('Where the setup data of a clip is could not be read.', exc_info=True)
+        return True
+
+
+# Whether a whole MP4 or MOV clip is first copied to MKV for its sound's start-up setting or its text subtitles
+# (stage_for_append).
+def clip_needs_staging_copy(source, movie):
+    if source.suffix.lower() not in ORIGINAL_CLIP_TYPES:
+        return False
+    try:
+        return any(track.get('codec_name') == 'mov_text' or track['codec_type'] == 'audio'
+                   and declared_skip(track, first_packet(source, track)) for track in movie['streams'])
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+        LOG.warning('The first sound of a clip could not be read.', exc_info=True)
+        return True
+
+
+# The ways of starting the sections in each attempt a join can make: as chosen, then with exact starts given up one
+# step at a time, as run_join_job does.
+def join_attempts(methods, choices):
+    methods, choices = list(methods), list(choices)
+    found = [(list(methods), list(choices))]
+    while any(method in EXACT_METHODS for method in methods):
+        giving = exact_starts.RECOMPRESS if exact_starts.RECOMPRESS in methods else None
+        for number, method in enumerate(list(methods)):
+            if method == giving or giving is None and method in EXACT_METHODS:
+                give_way(methods, choices, number)
+        found.append((list(methods), list(choices)))
+    return found
+
+
+# The space a join needs on the drive it stages on, as (bytes needed, the stage that needs them, finished size,
+# bytes needed with every section on a keyframe). movies are the clips as read, before pairing or converting.
+def join_space_estimate(sources, movies, trims, methods, choices, extension, layout=None, reference=None,
+                        reordered=False):
+    quicktime = extension in QUICKTIME_EXTENSIONS
+    mkvtoolnix = bool(mkv_tool_path('mkvmerge')) and not reordered
+    facts = {}
+
+    def clip_facts(source, movie):
+        if source not in facts:
+            video = next(track for track in movie['streams'] if is_motion_video(track))
+            codec = video.get('codec_name')
+            facts[source] = (video, (codec == 'hevc' or codec == 'h264' and SHAPE_JOIN)
+                             and keyframes_lack_setup(source, video), clip_needs_staging_copy(source, movie))
+        return facts[source]
+
+    def opus_cut(movie, trim):
+        return (extension == '.mkv' and trim[0] is not None
+                and any(track.get('codec_name') == 'opus' for track in movie['streams']))
+
+    def sections(methods, choices):
+        found = []
+        for number, (source, movie, trim) in enumerate(zip(sources, movies, trims)):
+            video, lacks, restaged = clip_facts(source, movie)
+            method, choice = methods[number], choices[number]
+            rate = picture_rate(movie)
+            cut = trim != (None, None)
+            early = (Fraction(choice['wanted'] - choice['first_key']) / rate
+                     if choice and method == exact_starts.KEYFRAME and 'first_key' in choice else 0)
+            size = section_bytes(source, movie, trim, early)
+            extra = recompression_bytes(movie, choice['frames']) if method == exact_starts.RECOMPRESS else 0
+            sound = 0
+            if reference == LOSSLESS_AUDIO:
+                length = Fraction(movie['format'].get('duration') or 0) * Fraction(size, max(source.stat().st_size, 1))
+                sound = sum(pcm_bytes(dict(track, codec_name='pcm_s24le'), length)
+                            for track in movie['streams'] if track['codec_type'] == 'audio')
+            layers = (size,) if layout is not None else ()
+            if reference is not None:
+                layers += (size + sound,)
+            found.append(join_space.Section(
+                size=size, cut=cut, method=method, extra=extra, layers=layers,
+                needs_copy=lacks or restaged and not cut and not layers,
+                rewrite=opus_cut(movie, trim) and bool(movie.get('chapters'))))
+        return found
+
+    opus = any(opus_cut(movie, trim) for movie, trim in zip(movies, trims))
+    attempts = [sections(*attempt) for attempt in join_attempts(methods, choices)]
+    needed, stage, finished = join_space.estimate(attempts, quicktime, mkvtoolnix, opus)
+    keyframes = None
+    if any(method in EXACT_METHODS for method in methods):
+        plain = join_attempts(methods, choices)[-1]
+        keyframes = join_space.estimate([sections(*plain)], quicktime, mkvtoolnix, opus)[0]
+    return needed, stage, finished, keyframes
+
+
+def file_bytes(*paths):
+    return sum(Path(path).stat().st_size for path in paths)
 
 
 # Room for re-compressing pictures without loss: about half their uncompressed size, in each of three staged files.
@@ -14623,6 +14735,22 @@ def leading_pictures(path, video_index):
 
 class CannotJoin(ValueError):
     """A clip that joining cannot use, with the reason in plain words. Making the join again would not help."""
+
+
+class NoRoom(CannotJoin):
+    """The free space a join needs next is not there. Making the join again would not help."""
+
+
+# Checked again before each heavy stage, since other work can fill a drive while a long join runs. more is what the
+# stage is about to write.
+def require_room(folder, more, doing):
+    more = int(more * 1.01) + 16 * 1000 * 1000
+    free = shutil.disk_usage(folder).free
+    if free < more:
+        raise NoRoom(f'Not enough free space left on {join_space.volume_name(folder)} for {doing}: about '
+                     f'{join_space.gigabytes(more)} more is needed and {join_space.gigabytes(free, up=False)} is free. '
+                     'The join stopped, and its unfinished files were removed. Your files are unchanged. Free some '
+                     'space, or choose another drive under Save to, then join again.')
 
 
 # Refuse a clip that a join could not carry because of what its first pictures need. A first clip may begin with
@@ -14830,7 +14958,7 @@ def forecast_start(source, movie, start, end, extension, reordered, obstacle=Non
     message = choice['message']
     if message.startswith('Frame '):
         message = 'About f' + message[1:]
-    return {'frame': first_frame + choice['wanted'] + 1, 'method': choice['method'], 'frames': choice['frames'],
+    return {'choice': choice, 'frame': first_frame + choice['wanted'] + 1, 'method': choice['method'], 'frames': choice['frames'],
             'extraBytes': (recompression_bytes(movie, choice['frames'])
                            if choice['method'] == exact_starts.RECOMPRESS else 0), 'message': message}
 
@@ -14857,8 +14985,9 @@ def recompression_forecast(source, video, packets, choice, first_frame):
         f'keyframe {first_frame + choice["first_key"] + 1}.'))
 
 
-# The join check's entry for each clip that has a start.
-def forecast_starts(job, sources, movies, trims):
+# The join check's entry for each clip that has a start. choices, one place for each clip, receives how each start
+# would be made, for the space estimate.
+def forecast_starts(job, sources, movies, trims, choices=None):
     extension = Path(job.get('destination') or '').suffix.lower() or '.mkv'
     reordered = forecast_reordered(movies, sources, job.get('layout'))
     rows = pairing_rows(job.get('layout'), movies)
@@ -14875,6 +15004,9 @@ def forecast_starts(job, sources, movies, trims):
             LOG.warning('Where a start falls could not be read.', exc_info=True)
             entry = {'frame': None, 'method': None, 'frames': None, 'extraBytes': 0,
                      'message': 'Where this start falls could not be read in advance. The join reports it.'}
+        choice = entry.pop('choice', None)
+        if choices is not None:
+            choices[number] = choice
         result.append(dict(entry, clip=number))
     return result
 
@@ -14890,6 +15022,26 @@ def refuse_sound_mp4_cannot_hold(sources, movies, extension, job):
         if any(track.get('codec_type') == 'audio' and track.get('codec_name') == 'mp2' for track in movie['streams']):
             raise ValueError(f'{source.name} has MP2 sound, which MP4 cannot keep as it is. Choose MKV or MOV, which '
                              'hold it unchanged, or convert the sound. Nothing was joined.')
+
+
+# What the join check says about space, for the destination the app named; None without one, or where it cannot be
+# worked out (the join then checks for itself). The numbers are bytes.
+def join_check_space(job, sources, movies, trims, choices):
+    if not job.get('destination'):
+        return None
+    destination = Path(job['destination']).absolute()
+    try:
+        methods = [choice['method'] if choice else exact_starts.KEYFRAME for choice in choices]
+        needed, stage, finished, keyframes = join_space_estimate(
+            sources, movies, trims, methods, choices, destination.suffix.lower(), job.get('layout'),
+            job.get('convertAudioTo'), forecast_reordered(movies, sources, job.get('layout')))
+        free = shutil.disk_usage(destination.parent).free
+    except (OSError, ValueError, RuntimeError, KeyError, StopIteration, subprocess.SubprocessError):
+        LOG.warning('The space this join needs could not be worked out in advance.', exc_info=True)
+        return None
+    return {'needed': needed, 'free': free, 'finished': finished, 'stage': stage, 'enough': free >= needed,
+            'keyframes': keyframes, 'message': join_space.report(needed, stage, finished, free, destination.parent,
+                                                               keyframes)}
 
 
 # Report whether the clips can be joined as they are, without writing any media.
@@ -14932,7 +15084,9 @@ def run_join_check(job):
             start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in (start, end))
             durations.append(max(Fraction(0), min(end if end is not None else length, length) - (start or 0)))
         # Read from the clips as they are, before pairing describes them differently.
-        starts = forecast_starts(job, sources, movies, trims)
+        choices = [None] * len(sources)
+        starts = forecast_starts(job, sources, movies, trims, choices)
+        space = join_check_space(job, sources, movies, trims, choices)
         result = {'ready': False, 'differences': [], 'options': []}
         if job.get('layout') is None and needs_pairing(movies):
             check_video_counts(sources, movies)
@@ -14962,6 +15116,8 @@ def run_join_check(job):
         if SHAPE_JOIN and result.get('ready'):
             result['information'] = [*result.get('information', []), SHAPE_JOIN_INFORMATION]
         result['starts'] = starts
+        if space:
+            result['space'] = space
         print('MEEDYA_JOIN_CHECK=' + json.dumps(result), flush=True)
     except Exception as error:
         report_failure('Checking join inputs', error)
@@ -15111,6 +15267,10 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     quicktime=extension in QUICKTIME_EXTENSIONS, first_section=i == 0, joined=len(sources) > 1,
                     method=method, choice=plan['choices'][i])
 
+            working = section_bytes(sources[i], movies[i], (start, end))
+            if methods[i] == exact_starts.RECOMPRESS:
+                working = 2 * working + recompression_bytes(movies[i], plan['choices'][i]['frames'])
+            require_room(attempt_folder, working, f'cutting section {i + 1}')
             untouched = deepcopy(movies[i])
             tries = 0
             while True:
@@ -15203,6 +15363,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 for i, part in enumerate(parts):
                     video = next(track for track in part_movies[i]['streams'] if is_motion_video(track))
                     check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
+                require_room(attempt_folder, file_bytes(*parts), 'appending the sections')
                 progress('Appending with MKVToolNix…')
                 passthrough = False
                 while True:
@@ -15274,6 +15435,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 raise refused from failure
             # FFmpeg appends the sections as they were before MKVToolNix's copies, which can now go.
             release_append_copies(attempt_folder, [*sources, *staged])
+            require_room(attempt_folder, 2 * file_bytes(*staged), 'appending the sections with FFmpeg')
             progress('Appending with FFmpeg stream copy…')
             append_join_clips(staged, output, None, movies, recorded)
             verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
@@ -15479,23 +15641,9 @@ def run_join_job(job, nested=False):
         with job_control.staging('.meedya-join-', destination.parent) as folder:
             scratch = Path(folder)
             reference = job.get('convertAudioTo')
-            staged_work = any(trim != (None, None) for trim in trims) or reference is not None
             layout = job.get('layout')
             if layout is None and needs_pairing(movies):
                 raise ValueError('These clips have different tracks. Approve how they are paired first.')
-            factor = (3 if extension == '.mkv' else 5) + staged_work + (layout is not None)
-            needed = factor * sum(section_bytes(source, movie, trim)
-                                  for source, movie, trim in zip(sources, movies, trims))
-            # Some parts are copied once more before MKVToolNix appends them.
-            needed += sum(section_bytes(source, movie, trim) for source, movie, trim in zip(sources, movies, trims)
-                          if any(track.get('codec_name') == 'hevc' for track in movie['streams'])
-                          or trim == (None, None) and source.suffix.lower() in ORIGINAL_CLIP_TYPES
-                          and any(track.get('codec_name') == 'aac' for track in movie['streams']))
-            if reference == LOSSLESS_AUDIO:
-                # Allow for uncompressed audio in every staged copy.
-                needed += factor * sum(
-                    pcm_bytes(dict(track, codec_name='pcm_s24le'), Fraction(movie['format'].get('duration') or 0))
-                    for movie in movies for track in movie['streams'] if track['codec_type'] == 'audio')
             # How each section starts. A start between keyframes that no method can make moves back to one.
             choices = join_start_choices(sources, original_movies, trims, extension,
                                          forecast_reordered(original_movies, sources, layout), layout,
@@ -15512,23 +15660,15 @@ def run_join_job(job, nested=False):
                 for source, movie in zip(sources, original_movies):
                     for stream in movie['streams']:
                         require_unbroken_join_sound(source, movie, stream)
-            # Writing the edit lists makes one more copy of the output.
-            if exact_starts.LEAD_IN in methods:
-                needed += sum(section_bytes(source, movie, trim)
-                              for source, movie, trim in zip(sources, movies, trims))
-            if exact_starts.RECOMPRESS in methods:
-                for source, movie, trim, choice, method in zip(sources, movies, trims, choices, methods):
-                    if method == exact_starts.RECOMPRESS:
-                        # The new pictures, and the pieces a section is put together from.
-                        needed += recompression_bytes(movie, choice['frames']) + 4 * section_bytes(source, movie, trim)
-                    elif trim == (None, None):
-                        # Any whole clip may be copied once more so that its keyframes carry their setup data.
-                        needed += section_bytes(source, movie, trim)
-            if shutil.disk_usage(scratch).free < needed:
-                free = shutil.disk_usage(scratch).free
-                raise RuntimeError(f'Not enough free space beside the destination. About {needed // 1_000_000_000 + 1} '
-                                   f'GB is needed while the join is staged and checked, and {free // 1_000_000_000} GB '
-                                   'is free. Choose another folder or drive under Save to, then join again.')
+            at('Checking the free space')
+            needed, busiest, finished_size, keyframes = join_space_estimate(
+                sources, original_movies, trims, methods, choices, extension, layout, reference,
+                forecast_reordered(original_movies, sources, layout))
+            free = shutil.disk_usage(scratch).free
+            said = join_space.report(needed, busiest, finished_size, free, destination.parent, keyframes)
+            if free < needed:
+                raise RuntimeError(said)
+            progress(said)
             for number, (source, choice) in enumerate(zip(sources, choices), 1):
                 if choice and choice['method'] == exact_starts.KEYFRAME:
                     progress(f'Clip {number} ({source.name}): {choice["message"]}')
@@ -15585,6 +15725,7 @@ def run_join_job(job, nested=False):
                 if extension in QUICKTIME_EXTENSIONS:
                     at(f'Exporting the verified join to {extension[1:].upper()}')
                     exported = folder / destination.name
+                    require_room(folder, 2 * file_bytes(output), f'writing the {extension[1:].upper()} file')
                     progress(f'Writing and verifying {extension[1:].upper()}…')
                     try:
                         # Setup data that only Joining added comes out again, so the file holds the clips' own
@@ -15617,6 +15758,7 @@ def run_join_job(job, nested=False):
                     progress('Lining up the sound at each join point and checking it…')
                     sections = [facts[number] for number in range(len(sources))]
                     unlaid = output
+                    require_room(folder, file_bytes(output), 'lining up the sound')
                     output = (lay_out_join(output, sections, sources, staged, [movie.get('run') for movie in movies])
                               if sound_led
                               else line_up_single_section(output, sections, sources))
@@ -15655,6 +15797,10 @@ def run_join_job(job, nested=False):
                                                              now))
                             progress(early[-1])
                     number += 1
+                    again = join_space_estimate(
+                        sources, original_movies, trims, methods, choices, extension, layout, reference,
+                        forecast_reordered(original_movies, sources, layout))[0]
+                    require_room(scratch, again - join_space.PAD, 'making the join again')
                     progress('Joining again with ' + (
                         'those sections starting with a hidden lead-in or at their keyframes…'
                         if exact_starts.LEAD_IN in methods else 'those sections starting at their keyframes…'))
@@ -15666,6 +15812,8 @@ def run_join_job(job, nested=False):
             agree_to_losses(join_inventory_check(sources[0], original_movies[0], output, *joined_parts),
                             progress, JOIN_INVENTORY_ADVICE if extension != '.mkv' else JOIN_INVENTORY_ADVICE_FOR_MKV,
                             inventory=True)
+            if extension in QUICKTIME_EXTENSIONS:
+                require_room(scratch, file_bytes(output), 'arranging the file for web use')
             optimise_layout(output, progress)
             library.publish_file(output, destination)
         print('MEEDYA_PROGRESS=1.000', flush=True)

@@ -59,7 +59,7 @@ Needs a new decision record, because D-093 names this under "Rules out".
 ## WP3: optional working-space drive
 
 A setting to stage on another drive, then copy the result across, compare hashes and publish without replacing
-anything. Deferred (its own issue): it touches every staging path, the two drives need separate estimates, and the
+anything. Deferred (#311): it touches every staging path, the two drives need separate estimates, and the
 estimate and release work above removes most of the need. The default stays beside the saved file.
 
 ## WP4: say it before the join starts
