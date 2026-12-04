@@ -926,3 +926,5 @@ Plan: [player-and-suite-folder.md](player-and-suite-folder.md), Part A. Branch `
 ## Added 4 December 2026: the Applications/MeedyaSuite folder (D-140, #298)
 
 Plan: [player-and-suite-folder.md](player-and-suite-folder.md), Part B. Same branch, built by Sonnet, not yet reviewed. WP-B1 and WP-B3 (`4718028`), WP-B2 (`2b4a04a`), WP-B4 documents. WP-B5, the Opus review, is not done; the "Never" list in the plan's B.3 is its checklist. The owner confirmed the approach in chat on 4 December 2026. Not built: a move with an administrator password (#300), copying straight from the disk image (#301). Human click-through: #303.
+
+**D-145 (4 December 2026, #301):** the DMG now has a background picture and the app installs itself from it; see [dmg-one-step-install.md](dmg-one-step-install.md) (click-through in its section 7) and the new release-notes sentence in the README's "Publishing" paragraph. Before the first release with it, look at the DMG window in the Finder.

@@ -8,3 +8,5 @@
 **Rules out:** publishing the ZIP as a release asset; publishing a DMG that is not notarised and stapled; making the DMG from an app that is not stapled; skipping DMG notarisation in a release build.
 **Where:** `tools/make_dmg.zsh`, called by `BuildApp.command --release`; `tests/test_dmg.py`; README "Build and publish a GitHub release"; `docs/plans/run-plan.md` section 7.
 **Supersedes:** nothing.
+
+**Superseded in part by:** D-145

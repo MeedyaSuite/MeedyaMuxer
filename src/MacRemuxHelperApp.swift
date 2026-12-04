@@ -115,26 +115,34 @@ private struct AudioSettings: View {
 /// Where the app is kept: the move into the MeedyaSuite folder in Applications, for someone who first kept it where it
 /// was (D-140). The button is shown only where the move can be made; "Don't ask again" does not hide it.
 private struct GeneralSettings: View {
-    @State private var offered = false
+    @State private var place = InstallPlace.Where.development
 
     var body: some View {
         Form {
-            if offered {
+            switch place {
+            case .applications:
                 Button("Move into Applications/MeedyaSuite…") {
                     InstallAlerts.offerMove(asked: true)
                     check()
                 }
-                Text("Moves MeedyaMuxer into the MeedyaSuite folder in Applications, where the other MeedyaSuite apps go, "
-                     + "and opens it again from there. It works the same either way.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("MeedyaMuxer can move itself into the MeedyaSuite folder in Applications when it is opened from "
-                     + "directly inside Applications. There is nothing to move from where this copy is.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                explain("Moves MeedyaMuxer into the MeedyaSuite folder in Applications, where the other MeedyaSuite apps "
+                        + "go, and opens it again from there. It works the same either way.")
+            case .copyFrom, .moveFrom:
+                Button("Install into Applications/MeedyaSuite…") {
+                    InstallAlerts.offerMove(asked: true)
+                    check()
+                }
+                explain("Puts MeedyaMuxer in the MeedyaSuite folder in Applications and opens it from there.")
+            case .suite:
+                explain("MeedyaMuxer is in the MeedyaSuite folder in Applications.")
+                Button("Look for Other Copies…") {
+                    InstallFlow.askAboutOtherCopies(here: Bundle.main.bundleURL, applications: InstallPlace.applications,
+                                                    ignoringKept: true, store: UserDefaults.standard, system: .live,
+                                                    questions: InstallAlerts())
+                }
+            case .development:
+                explain("This copy is a development build, or is not a signed and notarised release, so it is not "
+                        + "offered an install into Applications.")
             }
         }
         .padding(20)
@@ -142,8 +150,12 @@ private struct GeneralSettings: View {
         .onAppear(perform: check)
     }
 
+    private func explain(_ words: String) -> some View {
+        Text(words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
     private func check() {
-        offered = InstallPlace.canOffer(bundle: Bundle.main.bundleURL, applications: InstallPlace.applications)
+        place = InstallPlace.place(of: Bundle.main.bundleURL, applications: InstallPlace.applications, system: .live)
     }
 }
 
@@ -1558,6 +1570,8 @@ final class Workflow: ObservableObject {
     @Published fileprivate var options = QueueOptions()
     @Published fileprivate var overrides: [URL: QueueOptions] = [:]
     @Published fileprivate var alacOverrides: [URL: [String: Int]] = [:]
+    // The install offer could not be put at launch because the app was busy: said in a bar until chosen or dismissed.
+    @Published var pendingInstallOffer = false
     // The names typed for files in the list, without extensions. A file without one gets its default name.
     @Published fileprivate var customNames: [URL: String] = [:]
 
@@ -3703,8 +3717,17 @@ final class InstallAlerts: InstallQuestions {
     /// holds any work; when the move is made, the moved copy is opened and this one quits.
     static func offerMove(asked: Bool) {
         let bundle = Bundle.main.bundleURL, applications = InstallPlace.applications
+        let place = InstallPlace.place(of: bundle, applications: applications, system: .live)
         if let busy = Workflow.shared.installMoveBlocker {
-            guard asked else { return }
+            guard asked else {
+                // Said in the window instead of passing silently, and asked again when the person chooses.
+                let declined = UserDefaults.standard.bool(forKey: InstallPlace.declinedKey)
+                if !declined && [.applications, .copyFrom, .moveFrom].contains(place) {
+                    Workflow.shared.pendingInstallOffer = true
+                }
+                return
+            }
+            bringToFront()
             let alert = NSAlert()
             alert.messageText = "MeedyaMuxer cannot move itself just now"
             alert.informativeText = "Moving means quitting and opening again, and \(busy). Finish or clear that, or quit and "
@@ -3712,19 +3735,79 @@ final class InstallAlerts: InstallQuestions {
             alert.runModal()
             return
         }
+        Workflow.shared.pendingInstallOffer = false
+        let eject = place == .copyFrom ? InstallPlace.ejectCandidate(
+            bundle: bundle, mountedFrom: InstallPlace.mountedFrom(bundle),
+            volumes: URL(fileURLWithPath: "/Volumes", isDirectory: true), isDiskImage: InstallPlace.isDiskImage) : nil
         let outcome = InstallFlow.run(bundle: bundle, applications: applications, asked: asked, store: UserDefaults.standard,
-                                      system: .live, questions: InstallAlerts())
-        if let copy = outcome.open { openAndQuit(copy, moved: outcome.moved) }
+                                      system: .live, questions: InstallAlerts(), eject: eject)
+        if let copy = outcome.open { openAndQuit(copy, moved: outcome.moved, environment: outcome.environment) }
     }
 
-    private static func openAndQuit(_ copy: URL, moved: Bool) {
+    /// At launch: the ordinary offer, or, for a copy that an install has just opened, what is left to do.
+    static func atLaunch() {
+        switch InstallPlace.arrival(bundle: Bundle.main.bundleURL, environment: ProcessInfo.processInfo.environment) {
+        case .none:
+            offerMove(asked: false)
+        case .installed(let eject):
+            InstallFlow.askAboutOtherCopies(here: Bundle.main.bundleURL, applications: InstallPlace.applications,
+                                            ignoringKept: false, store: UserDefaults.standard, system: .live,
+                                            questions: InstallAlerts())
+            if let eject { ejectDisk(eject, after: ProcessInfo.processInfo.environment[InstallPlace.installedByVariable]) }
+        case .elsewhere(let installedAt):
+            bringToFront()
+            let alert = NSAlert()
+            alert.messageText = "MeedyaMuxer was installed, but opened from a temporary place"
+            alert.informativeText = InstallPlace.elsewhereWords(installedAt: installedAt)
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Show in Finder")
+            if alert.runModal() == .alertSecondButtonReturn {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: installedAt)])
+            }
+        }
+    }
+
+    /// Eject the disk image once the copy that installed us has gone, checking again that it is what it was.
+    private static func ejectDisk(_ volume: URL, after installer: String?) {
+        Task { @MainActor in
+            let process = installer.flatMap { pid_t($0) }
+            for _ in 0..<30 {
+                guard let process, kill(process, 0) == 0 else { break }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            for attempt in 0..<4 {
+                guard InstallPlace.ejectCandidate(bundle: Bundle.main.bundleURL,
+                                                  mountedFrom: volume.path + "/", volumes: URL(fileURLWithPath: "/Volumes"),
+                                                  isDiskImage: InstallPlace.isDiskImage) == volume else { return }
+                if (try? NSWorkspace.shared.unmountAndEjectDevice(at: volume)) != nil { return }
+                if attempt < 3 { try? await Task.sleep(nanoseconds: 2_000_000_000) }
+            }
+            bringToFront()
+            let alert = NSAlert()
+            alert.messageText = "The MeedyaMuxer disk could not be ejected"
+            alert.informativeText = "You can eject it in the Finder."
+            alert.runModal()
+        }
+    }
+
+    static func bringToFront() {
+        if #available(macOS 14, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    private static func openAndQuit(_ copy: URL, moved: Bool, environment: [String: String]) {
         let configuration = NSWorkspace.OpenConfiguration()
+        configuration.environment = environment
         // The same app is running (this one), so a new instance is asked for.
         configuration.createsNewApplicationInstance = true
         NSWorkspace.shared.openApplication(at: copy, configuration: configuration) { _, error in
             let reason = error?.localizedDescription
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
+                    // This copy quits only once the other one is open.
                     guard let reason else { NSApp.terminate(nil); return }
                     let alert = NSAlert()
                     alert.messageText = moved ? "MeedyaMuxer has moved, but could not be opened again" : "The other copy could not be opened"
@@ -3741,6 +3824,7 @@ final class InstallAlerts: InstallQuestions {
     }
 
     private func ask(_ title: String, _ text: String, _ buttons: [String]) -> Int {
+        InstallAlerts.bringToFront()
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = text
@@ -3750,7 +3834,28 @@ final class InstallAlerts: InstallQuestions {
 
     func mayMoveNow() -> Bool { Workflow.shared.installMoveBlocker == nil }
 
+    func offerInstall(to target: URL, mayStopAsking: Bool, eject: URL?) -> (install: Bool, stopAsking: Bool, eject: Bool) {
+        InstallAlerts.bringToFront()
+        let alert = NSAlert()
+        alert.messageText = "Install MeedyaMuxer?"
+        alert.informativeText = "MeedyaMuxer can install itself into the MeedyaSuite folder in Applications, where MeedyaDL "
+            + "and the other MeedyaSuite apps go, and open from there.\n\nNew place: \(target.path)"
+        alert.addButton(withTitle: "Install")
+        alert.addButton(withTitle: "Not Now").keyEquivalent = "\u{1b}"
+        let ejecting = NSButton(checkboxWithTitle: "Eject the MeedyaMuxer disk afterwards", target: nil, action: nil)
+        if eject != nil {
+            ejecting.state = .on
+            ejecting.sizeToFit()
+            alert.accessoryView = ejecting
+        }
+        alert.showsSuppressionButton = mayStopAsking
+        alert.suppressionButton?.title = "Don't ask again"
+        let install = alert.runModal() == .alertFirstButtonReturn
+        return (install, mayStopAsking && alert.suppressionButton?.state == .on, eject != nil && ejecting.state == .on)
+    }
+
     func offerMove(to target: URL, mayStopAsking: Bool) -> (move: Bool, stopAsking: Bool) {
+        InstallAlerts.bringToFront()
         let alert = NSAlert()
         alert.messageText = "Keep MeedyaMuxer with your other MeedyaSuite apps?"
         alert.informativeText = "MeedyaMuxer can move itself into the MeedyaSuite folder in Applications, where MeedyaDL and the "
@@ -3808,7 +3913,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Offer, once the app is up and before anything is added, to move into the MeedyaSuite folder in Applications
     /// (D-140). It is only offered when the app was opened from directly inside Applications.
     func applicationDidFinishLaunching(_ notification: Notification) {
-        DispatchQueue.main.async { MainActor.assumeIsolated { InstallAlerts.offerMove(asked: false) } }
+        DispatchQueue.main.async { MainActor.assumeIsolated { InstallAlerts.atLaunch() } }
     }
 
     /// Receive files from Open With and the Dock icon.
@@ -5376,6 +5481,19 @@ struct MacRemuxHelperApp: App {
     var body: some Scene {
         Window(appTitle, id: "main") {
             VStack(spacing: 0) {
+                if workflow.pendingInstallOffer {
+                    HStack(spacing: 10) {
+                        Text("MeedyaMuxer can install itself into Applications › MeedyaSuite when you have finished.")
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Install…") { InstallAlerts.offerMove(asked: true) }
+                        Button("Not Now") { workflow.pendingInstallOffer = false }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .background(Color.secondary.opacity(0.12))
+                }
                 Picker("Workflow", selection: $workflow.tab) {
                     Text("Remuxing").tag(WorkflowTab.remuxing)
                     Text("Joining").tag(WorkflowTab.joining)

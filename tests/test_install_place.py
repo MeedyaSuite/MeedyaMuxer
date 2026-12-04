@@ -33,14 +33,17 @@ def refuse_unless_scratch(folder, scratch):
 
 
 class Source(unittest.TestCase):
-    def test_nothing_is_ever_deleted(self):
-        self.assertNotIn('removeItem', PLACE)
+    def test_only_this_runs_own_unfinished_copy_is_ever_removed(self):
+        self.assertEqual(PLACE.count('removeItem'), 1)
+        clean = PLACE[PLACE.index('private static func removeOwnCopy'):PLACE.index('/// Install by copying')]
+        self.assertIn('there.st_dev == made.st_dev, there.st_ino == made.st_ino', clean)
+        self.assertIn('removeItem(at: copy)', clean)
         self.assertNotIn('rm ', PLACE)
         self.assertNotIn('unlink', PLACE)
         self.assertNotIn('replaceItem', PLACE)
-        # The only removal is of the empty folder the move itself made a moment before.
-        self.assertEqual(PLACE.count('rmdir('), 1)
+        # Otherwise only empty folders this run made a moment before.
         self.assertIn('if made { _ = rmdir(path(suite)) }', PLACE)
+        self.assertIn('if madeSuite { _ = rmdir(path(suite)) }', PLACE)
 
     def test_the_real_applications_folder_is_written_in_one_place(self):
         self.assertEqual(PLACE.count('/Applications'), 1)
@@ -49,8 +52,16 @@ class Source(unittest.TestCase):
     def test_the_move_never_overwrites_and_never_asks_for_a_password(self):
         self.assertIn('RENAME_EXCL', PLACE)
         self.assertIn('RENAME_SWAP', PLACE)
-        for forbidden in ('osascript', 'NSAppleScript', 'AuthorizationExecute', 'Process()', 'copyItem', 'moveItem'):
+        for forbidden in ('osascript', 'NSAppleScript', 'AuthorizationExecute', 'copyItem', '.moveItem(', 'xattr -',
+                          '/usr/bin/xattr', '--noqtn'):
             self.assertNotIn(forbidden, PLACE)
+        # The only program run is Apple's copy tool, and quarantine is changed in one way only (D-145).
+        self.assertEqual(PLACE.count('Process()'), 1)
+        self.assertIn('URL(fileURLWithPath: "/usr/bin/ditto")', PLACE)
+        self.assertEqual(PLACE.count('quarantineProperties = nil'), 1)
+        self.assertNotIn('removexattr', PLACE)
+        install = PLACE[PLACE.index('static func install(bundle'):PLACE.index('/// The disk image to offer')]
+        self.assertLess(install.index('whyNot(copy'), install.index('releaseQuarantine(copy)'))
         self.assertIn('hasPrefix("/Volumes/")', PLACE)
         self.assertIn('contains("/AppTranslocation/")', PLACE)
 
@@ -76,17 +87,17 @@ class Source(unittest.TestCase):
     def test_the_app_offers_at_launch_and_from_settings_and_never_while_busy(self):
         app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         launch = app[app.index('func applicationDidFinishLaunching'):]
-        self.assertIn('InstallAlerts.offerMove(asked: false)', launch[:400])
+        self.assertIn('InstallAlerts.atLaunch()', launch[:400])
+        for needed in ('"Install"', '"Not Now"', '"Eject the MeedyaMuxer disk afterwards"', 'pendingInstallOffer',
+                       'NSApp.activate', 'Button("Install into Applications/MeedyaSuite…")', 'Button("Look for Other Copies…")',
+                       'unmountAndEjectDevice', 'configuration.environment = environment'):
+            self.assertIn(needed, app)
         for needed in ('installMoveBlocker', 'ChapterEditorModel.unsavedWork.dirty', 'func mayMoveNow() -> Bool',
                        'createsNewApplicationInstance = true', '"Don\'t ask again"', '"Keep Here"', '"Move to Trash"', '"Keep It"',
                        '"Replace the Older Copy"', '"Open That Copy"', '"Open the Newer Copy"', '"Show in Finder"',
                        'Button("Move into Applications/MeedyaSuite…")', 'InstallAlerts.offerMove(asked: true)'):
             self.assertIn(needed, app)
         self.assertEqual(app.count('InstallPlace.move('), 0, 'the move is made only through InstallFlow')
-
-    def test_the_dmg_is_unchanged_by_this(self):
-        dmg = (ROOT / 'tools' / 'make_dmg.zsh').read_text(encoding='utf-8')
-        self.assertNotIn('MeedyaSuite', dmg.replace('MeedyaSuite.MeedyaMuxer', ''))
 
     def test_the_mover_is_built_into_the_app(self):
         line = next(line for line in BUILD.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
