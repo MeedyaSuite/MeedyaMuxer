@@ -4,34 +4,34 @@ Current state only, overwritten each time; about one screen. Written for any mod
 read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 December 2026.
 
 - **Branch:** `feature/player-and-suite-folder`, from `main` (which holds everything through build 69). Pushed; no pull
-  request. Nothing on it is reviewed.
+  request.
 - **Release DMG (D-135):** published files are the DMG and its `.sha256` only; the ZIP and notarisation record stay local.
-- **On this branch, built 4 Dec 2026 (plan [plans/player-and-suite-folder.md](plans/player-and-suite-folder.md)):** a
-  much bigger player in the chapter editor and trim player (D-139, #297); the app offers to move itself into
-  `Applications/MeedyaSuite` (D-140, #298, standing rule, approach confirmed by the owner); test programs no longer
-  write preference files (#299). **Next:** the Opus review of both (WP-A6, WP-B5), fixes, then a version bump and build
-  70 for a pre-release. No build was made from this branch and the app was never launched. Not possible offscreen:
-  dragging or double-clicking a divider, VoiceOver, and anything in the real Applications folder (#302, #303).
-- **Newest build:** v0.21.0 build 69 (build ID `20261204-015846`, source commit `6ad52a3`), notarised and stapled on
-  4 Dec 2026 without a rebuild: app submission `185adbf5-b8f2-43b4-b46c-279ca7cfffed`, DMG submission
-  `cdd098af-4d9c-48b1-832b-e245c99ea886`, both Accepted. `MeedyaMuxer-0.21.0-build69-macOS-arm64.dmg` SHA-256
-  `b4c852491f3819865bac52eeb965c650475ff235035d1f1a741455c76096d722`; local ZIP (from the stapled app)
-  `b7c61b373e19454b5793e3ef99d926df0cef76e18b743a5ca04c85626b48b646`. Checked: checksum file, Gatekeeper
-  `Notarized Developer ID` for DMG and the app inside (read-only mount), signature, staple, version, build ID,
-  `ImagePrepare`, Applications link. Installed in the main checkout's `build/release/` (D-137). **Published** as
-  [v0.21.0-build69](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build69) (downloaded back, hash matches).
-  Full suite (1699 OK, 3 skipped) and fresh-unzip checks ran before notarisation, not repeated. App never launched.
-  The notary profile was missing for about an hour earlier and has been intermittent.
-- **Previous build:** v0.21.0 build 68, published as
-  [v0.21.0-build68](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build68) (D-134, #291). Before
-  replacing it, the downloaded DMG matched SHA-256
-  `41874f5f9aed709c0b89e1168e61d0e88a5e122d376274dc64567b0645999a12` and its app matched the local app and ZIP (D-138).
-  Its local files were moved, not deleted, to a session scratch folder (may be cleared on reboot). The existing
-  `previous-*` folders stay until the owner agrees to delete them. Later work needs a new build (run plan section 7).
+- **On this branch (plan [plans/player-and-suite-folder.md](plans/player-and-suite-folder.md)):** a much bigger player
+  in the chapter editor and trim player (D-139, #297); the app offers to move itself into `Applications/MeedyaSuite`
+  (D-140, #298, standing rule); test programs no longer write preference files (#299). Smaller review items: #305.
+- **Newest build:** v0.22.0 build 70 (build ID `20261204-093348`, source commit `2dda274`), notarised and stapled on
+  4 Dec 2026: app submission `a7196c64-9fe7-4064-93cc-5e5381eae7d8`, DMG submission
+  `ef8e5b55-067d-4da2-a78f-7f3ed329a525`, both Accepted. `MeedyaMuxer-0.22.0-build70-macOS-arm64.dmg` SHA-256
+  `6b0c26203a16fa72fe0a0dd42cc904b2df131f8940eec5f4f49d01a714c2c588`; local ZIP
+  `0fcf799e8b919a0d4337b505f236c1f97e09891ae80d0a90ced10b45b6f9a22a`. Bundles MKVToolNix 104.0. Checked: checksum file,
+  Gatekeeper `Notarized Developer ID` for the DMG and the app inside (read-only mount), signature, staple, version,
+  build ID, `ImagePrepare`, Applications link, no FDK; from a fresh unzip: MKVToolNix 104.0, `--setup-tools`, a
+  two-clip join (fast start) and an en-ZA chapter edit on generated MKV and MP4. Full suite on `2dda274`: 1720 tests
+  OK, 3 skipped. App never launched. Installed in the main checkout's `build/release/` (D-137). **Publishing as a
+  pre-release (D-134) is the lead's step and was not done when this was written: check
+  `gh release view v0.22.0-build70`.**
+- **Previous build:** v0.21.0 build 69 (source `6ad52a3`), published as
+  [v0.21.0-build69](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build69). Before replacing it,
+  the downloaded DMG matched SHA-256 `b4c852491f3819865bac52eeb965c650475ff235035d1f1a741455c76096d722` and its app
+  matched the local app and ZIP (D-138). Its local files were moved, not deleted, to a session scratch folder (may be
+  cleared on reboot). The `previous-*` folders stay until the owner agrees to delete them.
+- **Auto-updater (#304), build 71:** planned in [plans/auto-updater.md](plans/auto-updater.md), not built. Owner
+  answers: their own website as the update source, test builds published without asking; decision files still to be
+  written. Waits on the owner for the website address, the upload method and the signing key.
 - **Reviewed and not:** Opus reviewed the chapter editor, chapter pictures and picture work and the fixes were made; the
   SVG cleaner re-check found no serious problem. Not re-checked: the picture-rule fixes, the second chapter-picture
   re-check fixes, web-optimised edits (D-122) and the shape work (gaps in #215).
-- **Tests:** full run at `854dc17`: 1720 tests OK, 3 skipped (`/usr/bin/python3` 3.9.6, scratch HOME and TMPDIR); no
+- **Tests:** full run at `2dda274`: 1720 tests OK, 3 skipped (`/usr/bin/python3` 3.9.6, scratch HOME and TMPDIR); no
   new file appeared in the real preferences folder. Swift: type check with the BuildApp list, window-less checks, and
   the real editor and trim player measured in windows never shown. No app launch, no playback, generated files only.
 - **Settled, not open:** D-001 to D-140 in [decisions/README.md](decisions/README.md); search it before asking the owner.
@@ -60,7 +60,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
   the questions #126, #147 and #179; confirming the pinned MKVToolNix signing team `H4MM26UAYB` (D-106) is the
   project's own; a final release, any tag on `main` and every deletion.
 - **Next (no owner needed):** Opus re-check of the picture and chapter-picture fixes; Opus review of D-122 and the shape
-  work; the unbuilt UX packages (P3-A, P3-B, P1-B, P3-C); then the next build and pre-release.
+  work; the unbuilt UX packages (P3-A, P3-B, P1-B, P3-C); the updater (build 71, #304) once the owner has given its details.
 - **Read first:** [plans/resume-guide.md](plans/resume-guide.md), [plans/run-plan.md](plans/run-plan.md) (section 7 is
   the release procedure), [decisions/README.md](decisions/README.md), [PROJECT_PLAN.md](PROJECT_PLAN.md) (last section),
   [USER_GUIDE.md](USER_GUIDE.md). Finished plans: [plans/history/](plans/history/).
