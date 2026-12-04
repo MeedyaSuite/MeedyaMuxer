@@ -50,7 +50,7 @@ These were settled by applying recorded decisions and the owner's standing princ
 5. **Opus cuts** keep today's rule. The log names the possible late start, and an issue is filed for pre-roll handling. Only AAC was tested (4.10.3). Replaced on 2 December 2026 by D-094 (Opus cuts keep 80 ms of pre-roll in MKV).
 6. **D-049 settings**: the three choices go under Settings → Remuxing as "When a recording changes picture shape (MKV)", with Longest-running part as the default (D-049). The same choice is offered for each file and each join when shapes differ.
 7. **CodeQL is not used.** Its licence allows only open-source codebases, or a GitHub Advanced Security licence. This repository is private with no licence, and the organisation is on GitHub Free. Other scanners are used instead (section 5).
-8. **The release goes to the main checkout's `build/release/`.** The files already there are moved, never deleted, into a subfolder named after their version and build ID before the new ones are copied in (P41).
+8. **The release goes to the main checkout's `build/release/`.** The folder holds only the newest build (D-137): the older build's files are replaced when the new ones are copied in, not archived; the GitHub pre-releases are the archive. The `previous-*` folders that exist are left alone until the owner agrees to delete them.
 9. **Method for each exact start in MP4 and MOV** (D-050, exact-starts 4.11). Automatic prefers lossless re-compression for HEVC where it can be used and the run is within the limits (250 pictures, 2 GB); otherwise a hidden lead-in; otherwise a keyframe start. MKV keeps D-047. **Amended after E17:** a lead-in is exact in FFmpeg-based players too once P04c's decode-delay rule is in (E17 c), so lead-ins need not be avoided for FFmpeg's sake; VLC 3 still shows a hidden picture (E6). **H.264 with B-frames gets a keyframe start with notice K** until the owner's QuickTime check (section 3), because AVFoundation's reader stalled on 12 of 99 decodes of such lead-in joins (E17 h); the lead-in stays available by choice with the caution shown.
     - **Why:** D-038 asks for the best supported method. E15 measured re-compression in one `hvc1` sample description exact in AVFoundation, FFmpeg (software and VideoToolbox) and VLC 3; a lead-in is exact in AVFoundation and, with the decode-delay rule, FFmpeg, but not in VLC (E6, E17 c).
     - **The user can change it:** a setting in Settings → Joining with a safe default (Automatic), and a per-section choice in the trim player, the same pattern as D-049.
@@ -846,12 +846,10 @@ The findings and their triage go in the run's scan report, and anything left bec
    - the Qt Core version is recorded in the notarisation record file;
    - record the signing identity, and record that the build is not notarised.
 5. **Into the main checkout's `build/release/`** (`../MacRemuxHelper/build/release/`, git-ignored):
-   - list what is there, with size, SHA-256, and the app's version and build ID. On 1 December it held `MeedyaMuxer-macOS-arm64.zip` (26 November) and `MeedyaMuxer.app` (1 December 00:34);
-   - make a new folder `previous-<version>-<build ID>/` for each set and move them in with `mv -n`, stopping if a target already exists;
-   - copy the new app and ZIP in with `ditto`, into names that do not exist yet;
-   - record their SHA-256 values in HANDOFF.
-
-   Nothing is deleted or overwritten.
+   - list what is there, with size, SHA-256, and the app's version and build ID, so the replaced build is recorded in the handoff line;
+   - copy the new app, DMG, `.sha256` file, ZIP and notarisation record in with `ditto`, then replace the older build's files with them (D-137: `build/release/` holds only the newest build; no `previous-<version>-<build>/` folders are made any more, because every build is on GitHub as a pre-release, D-134). Check that the new files are complete (SHA-256 of the DMG equals its `.sha256` file) before the older ones are removed;
+   - leave the existing `previous-*` folders alone; deleting them needs the owner's agreement;
+   - record the SHA-256 values in HANDOFF.
 6. **Publish as a pre-release (D-134, owner answer of 3 December 2026).** Only when the build is notarised and the checks above passed (a NOT NOTARISED build is never published). Write a plain-English notes file (what is new, checks run, not tested, source commit), then:
    `gh release create v<version>-build<N> -R MeedyaSuite/MacRemuxHelper --target <full sha> --prerelease --title "MeedyaMuxer <version> (build <N>) - pre-release" --notes-file <notes> <dmg> <dmg>.sha256`
    where `<full sha>` is the commit the build was made from (a working-branch commit, not `main`). The ZIP and the notarisation record are not published (D-135). Then download the DMG asset into a new folder and compare its SHA-256 with the `.sha256` file and the handoff. First done for v0.21.0-build68 (source `a195d77`).

@@ -20,14 +20,14 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
   [v0.21.0-build68](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build68)** (D-134, #291). ZIP SHA-256
   `9ab3cbb7fa2244444f49a9a1e49df159c0b2ca178bcd6b5e730f78a72b594061` (the local file in the main checkout's
   `build/release/` gives the same value). Fresh-unpack checks passed (signature, notarisation, MKVToolNix 104.0 under
-  `env -i`, setup, a two-clip join). Earlier builds sit in `build/release/previous-*`. Later work needs a new build
+  `env -i`, setup, a two-clip join). `build/release/` holds only the newest build from now on (D-137); the existing `previous-*` folders stay until the owner agrees to delete them. Later work needs a new build
   (run plan section 7; every notarised build that passes its checks is published as a pre-release, D-134).
 - **Reviewed and not:** Opus reviewed the chapter editor, chapter pictures and picture work and the fixes were made; the
   SVG cleaner re-check found no serious problem. Not re-checked: the picture-rule fixes, the second chapter-picture
   re-check fixes, web-optimised edits (D-122) and the shape work (gaps in #215).
 - **Tests:** last full run at `2bcb0f8`: 1671 tests OK, 3 skipped (`/usr/bin/python3` 3.9.6). Since then only focused
   tests ran. Swift is type-checked plus two window-less harnesses; no app launch, no playback, generated files only.
-- **Settled, not open:** D-001 to D-135 in [decisions/README.md](decisions/README.md); search it before asking the owner.
+- **Settled, not open:** D-001 to D-137 in [decisions/README.md](decisions/README.md); search it before asking the owner.
   Documentation was brought up to date after build 68 (README, guide, project plan, run plan, resume guide, this file).
 - **Open tracker issues, by theme (numbers only; the tracker has the text):**
   - Joins and exact starts: #91 to #123, #138 to #143, #146 to #181, #185 to #194, #195, #197,
@@ -43,7 +43,8 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
   - Cross-repository: MeedyaSuite-specs #9 and #10, MeedyaPlayer #41 and #42, NetPLAYERapp #236 and #237, MeedyaConverter
     #561 and #562, MeedyaDL #1550, MeedyaManager #273 and #274, MeedyaSuite-core #136 and #137, MeedyaDB #6 and #7.
   - Many old issues keep a stale status label (`on a branch` where the fix is built); the labels are not yet tidied.
-- **Waits on the owner:** click-throughs of the chapter editor (#253), chapter pictures (#275), pictures (#286) and the
+- **Waits on the owner:** click-through of the resizable sheets (#295); deleting the old `build/release/previous-*` folders (D-137);
+  click-throughs of the chapter editor (#253), chapter pictures (#275), pictures (#286) and the
   pre-release checks (#196, with #189 and #194); a macOS 13 test machine (#283);
   worktrees: `hdr-merge` and `apac-main` folders removed on 3 Dec 2026 (clean, all commits on GitHub; branches kept);
   surplus branches and the `swift-port` and old checkout folders are all inside `main` now: remove only after the owner agrees;
