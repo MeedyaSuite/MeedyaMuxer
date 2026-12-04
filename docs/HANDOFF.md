@@ -1,11 +1,13 @@
 # Handoff
 
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
-read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 3 December 2026.
+read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 December 2026.
 
-- **Branch:** `feature/dmg-release`, worktree `../MacRemuxHelper-apac`, pushed, from `main` (which holds all the earlier work,
-  merge 1a060b4). It adds the release DMG: `tools/make_dmg.zsh`, called by `BuildApp.command --release` (D-135, not yet
-  reviewed, no pull request). `feature/audio-formats` is now only a record of the 442 commits.
+- **Branch:** `feature/resizable-windows`, worktree `../MacRemuxHelper-apac`, pushed, from `main` (which now holds all the
+  earlier work, the DMG tooling D-135 and the chapter editor). Not yet reviewed, no pull request. It makes the chapter editor
+  and four other sheets resizable (D-136, click-through #295): `src/ResizableSheet.swift`, `tests/test_resizable_sheets.py`.
+  Tested without a window only (sizing rules, a source inventory of every sheet, the Swift type-check); nobody has dragged a
+  window. Next: Opus review of it, then the click-through.
 - **Release DMG (D-135):** the DMG plus its `.sha256` are the published assets; the ZIP stays local and the notarisation record
   is not published (owner question pending: whether to remove the ZIP and record from the existing release; nothing deleted).
   Tested: `tests/test_dmg.py` (stand-in app, test-only skip switch refused by `--release`), `tests/test_notarisation.py`, the

@@ -953,7 +953,7 @@ struct TrimPlayerView: View {
             }
         }
         .padding(16)
-        .frame(minWidth: 720, idealWidth: 900, minHeight: 600, idealHeight: 720)
+        .resizableSheet(minWidth: 720, minHeight: 600, idealWidth: 900, idealHeight: 720, autosaveName: "trimPlayer")
         .background(WindowReader(host: host))
         .onAppear {
             model.load(clip)
