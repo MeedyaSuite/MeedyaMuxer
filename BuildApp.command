@@ -40,6 +40,11 @@ if [[ "${1:-}" == --release ]]; then
         print -u2 'MEEDYA_TOOL_DIR is set, which makes the notarisation step use stand-in tools. Unset it for a release build.'
         exit 1
     fi
+    # The test switch of tools/make_dmg.zsh would let a release ship a DMG that was never notarised (D-135).
+    if [[ -n "${MEEDYA_DMG_TEST_SKIP_NOTARISATION:-}" ]]; then
+        print -u2 'MEEDYA_DMG_TEST_SKIP_NOTARISATION is for tests only. Unset it for a release build.'
+        exit 1
+    fi
     release_build=true
     # The bundled language registry's date is printed; one over 180 days old is a reminder to run
     # tools/update_language_registry.py (the build never downloads anything).
@@ -342,6 +347,13 @@ if [[ "$release_build" == true ]]; then
     /bin/cp -f -- "$notary_record" "${archive:r}-notarisation.txt"
     /usr/bin/head -n 3 "$notary_record"
     print -r -- "$archive"
+    # The DMG is what is published (D-135). It is made from the stapled app, notarised and stapled itself, and the app inside is
+    # checked. An app that is not notarised (ad hoc, or no profile) gets no DMG.
+    if /usr/bin/grep -q '^Notarisation status: Accepted' "$notary_record"; then
+        "$repo/tools/make_dmg.zsh" "$destination" "${destination:h}" --record "${archive:r}-notarisation.txt" --release
+    else
+        print 'No DMG made: the app is not notarised, so there is nothing that could be published.'
+    fi
 else
     print -r -- "$destination"
 fi
