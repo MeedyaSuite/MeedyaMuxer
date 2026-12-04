@@ -15,6 +15,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
   (submission `cdeabaa8-d643-4e70-99f2-3975773ab410`, Accepted), stapled, Gatekeeper `Notarized Developer ID`, app inside
   verified from a read-only mount. DMG SHA-256 `41874f5f9aed709c0b89e1168e61d0e88a5e122d376274dc64567b0645999a12`.
   Not yet done: a full `--release` build through the new step, and uploading the DMG to the release (owner approval).
+- **Build 69 attempt (4 Dec 2026):** v0.21.0 build 69 built at `6ad52a3` (build ID `20261204-015846`) but NOT NOTARISED, no DMG: the notarytool profile `MWBMPartners-Notary` was not found on every try for about an hour. Full suite 1699 OK (3 skipped) and fresh-unzip checks passed. Unnotarised ZIP only in this worktree's `build/release/`; build 68 in the main checkout was not replaced. Needs the owner to re-store the profile, then rebuild.
 - **Newest build:** v0.21.0 build 68 (build ID `20261203-180306`, source commit `a195d77`), notarised (submission
   `24e7dc37-8cd9-4063-8619-ce760a1f4104`, Accepted), stapled, and **published as the GitHub pre-release
   [v0.21.0-build68](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build68)** (D-134, #291). ZIP SHA-256
