@@ -45,7 +45,7 @@ Follow `docs/plans/run-plan.md` section 7 and D-095 and D-098. In short: build i
 
 ## Worktrees
 
-- `MacRemuxHelper`: the main checkout. Its `build/release/` holds only the newest build (D-137). Do not edit it.
+- `MacRemuxHelper`: the main checkout. Its `build/release/` holds only the newest build, replacing the older one only when that is published or agreed discardable (D-137, D-138). Do not edit it.
 - `MacRemuxHelper-apac`: the work worktree; the branch it is on is named in `docs/HANDOFF.md`. All current work happens here.
 - `MacRemuxHelper-apac-main`: a worktree for pull request #61, the APAC refusal on `main`. Cleanup proposed after #61 merges.
 - `MacRemuxHelper-hdr-merge`: an old trial (`hdr-merge-trial`). Cleanup proposed.

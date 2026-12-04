@@ -7,7 +7,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
   earlier work, the DMG tooling D-135 and the chapter editor). Not yet reviewed, no pull request. It makes the chapter editor
   and four other sheets resizable (D-136, click-through #295): `src/ResizableSheet.swift`, `tests/test_resizable_sheets.py`.
   Tested without a window only (sizing rules, a source inventory of every sheet, the Swift type-check); nobody has dragged a
-  window. Next: Opus review of it, then the click-through.
+  window. Opus review found the three content-sized sheets could open past the screen; fixed in `fbd1ed2` (fixed opening sizes, screen cap, top-left kept; probes measured it, still not reviewed again). Next: re-check by Opus, then the click-through (#295, now including the three formerly content-sized sheets).
 - **Release DMG (D-135):** the DMG plus its `.sha256` are the published assets; the ZIP stays local and the notarisation record
   is not published (owner question pending: whether to remove the ZIP and record from the existing release; nothing deleted).
   Tested: `tests/test_dmg.py` (stand-in app, test-only skip switch refused by `--release`), `tests/test_notarisation.py`, the
@@ -20,14 +20,14 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
   [v0.21.0-build68](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build68)** (D-134, #291). ZIP SHA-256
   `9ab3cbb7fa2244444f49a9a1e49df159c0b2ca178bcd6b5e730f78a72b594061` (the local file in the main checkout's
   `build/release/` gives the same value). Fresh-unpack checks passed (signature, notarisation, MKVToolNix 104.0 under
-  `env -i`, setup, a two-clip join). `build/release/` holds only the newest build from now on (D-137); the existing `previous-*` folders stay until the owner agrees to delete them. Later work needs a new build
+  `env -i`, setup, a two-clip join). `build/release/` holds only the newest build, replacing an older one only if it is published or agreed discardable (D-137, D-138); the existing `previous-*` folders stay until the owner agrees to delete them. Later work needs a new build
   (run plan section 7; every notarised build that passes its checks is published as a pre-release, D-134).
 - **Reviewed and not:** Opus reviewed the chapter editor, chapter pictures and picture work and the fixes were made; the
   SVG cleaner re-check found no serious problem. Not re-checked: the picture-rule fixes, the second chapter-picture
   re-check fixes, web-optimised edits (D-122) and the shape work (gaps in #215).
 - **Tests:** last full run at `2bcb0f8`: 1671 tests OK, 3 skipped (`/usr/bin/python3` 3.9.6). Since then only focused
   tests ran. Swift is type-checked plus two window-less harnesses; no app launch, no playback, generated files only.
-- **Settled, not open:** D-001 to D-137 in [decisions/README.md](decisions/README.md); search it before asking the owner.
+- **Settled, not open:** D-001 to D-138 in [decisions/README.md](decisions/README.md); search it before asking the owner.
   Documentation was brought up to date after build 68 (README, guide, project plan, run plan, resume guide, this file).
 - **Open tracker issues, by theme (numbers only; the tracker has the text):**
   - Joins and exact starts: #91 to #123, #138 to #143, #146 to #181, #185 to #194, #195, #197,

@@ -8,3 +8,4 @@
 **Rules out:** archiving old builds in `previous-*` folders from now on; deleting the existing `previous-*` folders without the owner agreeing; treating `build/release/` as the archive.
 **Where:** `docs/plans/run-plan.md` (rule 8 and section 7 step 5); `docs/plans/resume-guide.md` (release procedure); `README.md` (Build and publish a GitHub release); `docs/HANDOFF.md`.
 **Supersedes:** nothing.
+**Superseded in part by:** [D-138](138-the-previous-build-in-build-release-is-replaced-only-after-it-is-published-or-the-owner-agreed-to-discard-it.md) (the older build is replaced only after it is published or the owner agreed to discard it).
