@@ -17,9 +17,10 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
   Gatekeeper `Notarized Developer ID` for the DMG and the app inside (read-only mount), signature, staple, version,
   build ID, `ImagePrepare`, Applications link, no FDK; from a fresh unzip: MKVToolNix 104.0, `--setup-tools`, a
   two-clip join (fast start) and an en-ZA chapter edit on generated MKV and MP4. Full suite on `2dda274`: 1720 tests
-  OK, 3 skipped. App never launched. Installed in the main checkout's `build/release/` (D-137). **Publishing as a
-  pre-release (D-134) is the lead's step and was not done when this was written: check
-  `gh release view v0.22.0-build70`.**
+  OK, 3 skipped. App never launched. Installed in the main checkout's `build/release/` (D-137). **Published** as
+  [v0.22.0-build70](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.22.0-build70) (DMG downloaded back,
+  hash matches). An Opus review of the player layout and install move at `dc49ce1` found no serious problem; smaller
+  items are in #305. Merging this branch into `main` waits on the owner.
 - **Previous build:** v0.21.0 build 69 (source `6ad52a3`), published as
   [v0.21.0-build69](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build69). Before replacing it,
   the downloaded DMG matched SHA-256 `b4c852491f3819865bac52eeb965c650475ff235035d1f1a741455c76096d722` and its app
@@ -27,7 +28,8 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
   cleared on reboot). The `previous-*` folders stay until the owner agrees to delete them.
 - **Auto-updater (#304), build 71:** planned in [plans/auto-updater.md](plans/auto-updater.md), not built. Owner
   answers: their own website as the update source, test builds published without asking; decision files still to be
-  written. Waits on the owner for the website address, the upload method and the signing key.
+  written. Update address: `https://DL.MeedyaSuite.com/MeedyaMuxer/` (did not resolve on 4 Dec 2026). Waits on the
+  owner to make it live, say how files are uploaded, and create the signing key.
 - **Reviewed and not:** Opus reviewed the chapter editor, chapter pictures and picture work and the fixes were made; the
   SVG cleaner re-check found no serious problem. Not re-checked: the picture-rule fixes, the second chapter-picture
   re-check fixes, web-optimised edits (D-122) and the shape work (gaps in #215).
