@@ -16,9 +16,7 @@ struct SheetSizeCheck {
     static func main() {
         let big = CGSize(width: 2560, height: 1415), laptop = CGSize(width: 1440, height: 875), tiny = CGSize(width: 900, height: 600)
         let minimum = CGSize(width: 1000, height: 760)
-        let suite = "sheet-size-check-\(getpid())"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = MemorySettings()
 
         // About 80% of the screen, up to the largest size, never below the old size.
         let wide = SheetSizing.share(0.8, of: big, largest: CGSize(width: 2000, height: 1300), floor: CGSize(width: 1100, height: 760))

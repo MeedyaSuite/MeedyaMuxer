@@ -11,8 +11,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import preference_guard
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'src'
@@ -201,10 +205,11 @@ class SizingRules(unittest.TestCase):
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
-                 str(SRC / 'ResizableSheet.swift'), str(ROOT / 'tests' / 'sheet_size_check.swift'), '-o', str(program)],
+                 str(SRC / 'ResizableSheet.swift'), str(SRC / 'SettingsStore.swift'), str(ROOT / 'tests' / 'memory_settings.swift'),
+                 str(ROOT / 'tests' / 'sheet_size_check.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=900)
             self.assertEqual(built.returncode, 0, built.stderr[-3000:])
-            ran = subprocess.run([str(program)], capture_output=True, text=True, timeout=120)
+            ran = preference_guard.run(self, [program], timeout=120)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertIn('DONE', ran.stdout)
 

@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import loss_items
 import media_fixtures as media
+import preference_guard
 import remux_helper as worker
 
 APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
@@ -133,7 +134,8 @@ class TextFromAFilesOwnTags(unittest.TestCase):
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'LossNotice.swift'),
-                 str(ROOT / 'src' / 'CompanionPlans.swift'), str(ROOT / 'tests' / 'loss_notice_check.swift'),
+                 str(ROOT / 'src' / 'CompanionPlans.swift'), str(ROOT / 'src' / 'SettingsStore.swift'),
+                 str(ROOT / 'tests' / 'memory_settings.swift'), str(ROOT / 'tests' / 'loss_notice_check.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=600)
             self.assertEqual(built.returncode, 0, built.stderr[-3000:])
             real = 'MEEDYA_UNAGREED_LOSSES=[{"id":"video track 1: chroma location","kind":"chroma-location"}]'
@@ -143,8 +145,7 @@ class TextFromAFilesOwnTags(unittest.TestCase):
                                            ['video track 1: chroma location'])):
                 sample = folder / 'output.txt'
                 sample.write_text('\n'.join(lines), encoding='utf-8')
-                done = subprocess.run([str(program), 'firstunagreed', str(sample)], capture_output=True, text=True,
-                                      timeout=60)
+                done = preference_guard.run(self, [program, 'firstunagreed', sample], timeout=60)
                 self.assertTrue(done.stdout.rstrip().endswith('PASSED'), done.stdout)
                 self.assertEqual(json.loads(done.stdout.splitlines()[0])['firstIds'], expected, name)
 
@@ -156,13 +157,14 @@ class TextFromAFilesOwnTags(unittest.TestCase):
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'LossNotice.swift'),
-                 str(ROOT / 'src' / 'CompanionPlans.swift'), str(ROOT / 'tests' / 'loss_notice_check.swift'),
+                 str(ROOT / 'src' / 'CompanionPlans.swift'), str(ROOT / 'src' / 'SettingsStore.swift'),
+                 str(ROOT / 'tests' / 'memory_settings.swift'), str(ROOT / 'tests' / 'loss_notice_check.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=600)
             self.assertEqual(built.returncode, 0, built.stderr[-3000:])
             for keeps, line in (([], ''), (['MOV'], 'MOV keeps all of them. To use it, cancel, choose MOV and join again.')):
                 sample = folder / 'check.json'
                 sample.write_text(json.dumps({'keepsAll': keeps, 'losses': []}), encoding='utf-8')
-                done = subprocess.run([str(program), 'joinkeeps', str(sample)], capture_output=True, text=True, timeout=60)
+                done = preference_guard.run(self, [program, 'joinkeeps', sample], timeout=60)
                 self.assertTrue(done.stdout.rstrip().endswith('PASSED'), done.stdout)
                 self.assertEqual(json.loads(done.stdout.splitlines()[0])['line'], line)
 

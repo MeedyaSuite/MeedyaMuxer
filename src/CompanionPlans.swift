@@ -61,8 +61,8 @@ enum SpeakerFallback {
     }
 
     /// The stored setting. An unknown or missing value is the standard one.
-    static func setting(_ defaults: UserDefaults = .standard) -> String {
-        let stored = defaults.string(forKey: key) ?? standard
+    static func setting(_ defaults: SettingsStore = UserDefaults.standard) -> String {
+        let stored = defaults.object(forKey: key) as? String ?? standard
         return all.contains(stored) ? stored : standard
     }
 }

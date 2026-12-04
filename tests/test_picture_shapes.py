@@ -178,7 +178,7 @@ class SettingTests(unittest.TestCase):
         cls.program = Path(folder.name, 'picture-shape-check')
         root = Path(__file__).resolve().parents[1]
         subprocess.run(['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                        str(root / 'src/TrimPlayer.swift'), str(root / 'src/ResizableSheet.swift'),
+                        str(root / 'src/TrimPlayer.swift'), str(root / 'src/ResizableSheet.swift'), str(root / 'src/SettingsStore.swift'),
                         str(root / 'tests/picture_shape_check.swift'),
                         '-o', str(cls.program)], check=True, capture_output=True, timeout=300)
 
