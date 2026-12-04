@@ -2503,7 +2503,10 @@ struct ChapterEditorBody: View {
             Button("Import…") { importChapters() }.disabled(!session.loaded || session.locked || session.busy)
             Button("Export…") { exportChapters() }.disabled(!session.loaded || session.locked || session.busy)
             Button("Revert to File") { revert() }.disabled(!session.dirty || session.locked || session.busy)
-            if session.busy { ProgressView().controlSize(.small) }
+            if session.busy {
+                    ProgressView().controlSize(.small)
+                    ElapsedNote(what: "Working")
+                }
             Text(session.message).font(.caption).foregroundStyle(session.messageIsError ? Color.red : Color.secondary).lineLimit(2)
                 .accessibilityLabel(session.message)
             Spacer()
@@ -2528,7 +2531,7 @@ struct ChapterEditorBody: View {
             if session.loaded {
                 content
             } else if session.busy {
-                VStack { Spacer(); ProgressView("Reading the chapters…"); Spacer() }.frame(maxWidth: .infinity, minHeight: 300)
+                VStack { Spacer(); ProgressView("Reading the chapters…"); ElapsedNote(what: "Reading"); Spacer() }.frame(maxWidth: .infinity, minHeight: 300)
             } else {
                 VStack(spacing: 8) {
                     Spacer()

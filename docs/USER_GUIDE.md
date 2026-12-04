@@ -384,6 +384,17 @@ The preview shows HDR video without converting its colours, so it can look dull.
 
 **Current Job** shows the stage, progress, time taken and speed.
 
+### Progress and time left
+
+Every job with a progress bar, in Joining, Queue and Metadata, shows the percentage beside it, the step it is in (for example **Cutting section 2 of 3** or **Checking the joined file**), the time taken so far, and the time left with the time of day it should finish. For a queue it also shows the time left for the whole queue.
+
+- The times are updated every second. **Estimating…** means not enough has been measured yet; the app never guesses a number.
+- The time left comes from the speed of the last minute and from speeds the app has measured for the same kind of step on this Mac before. It can change when a different kind of step begins.
+- When a step cannot be measured, the app names it and keeps the elapsed time moving.
+- When nothing has advanced for more than a minute, it says so. The job is not stopped; large files can take a long time. Press **Stop** if you wish to end it.
+- Percentages only go forward and reach 100% only when the job has succeeded. VoiceOver reads the percentage and step on the bar, and announces a long pause once.
+- Work with no bar, such as reading a clip or saving chapters, shows how long it has been running.
+
 A queue run does not stop to ask questions. Where a choice would be needed it takes the safe one and records it in the Run Log. A job that stops because a detail was not on the list you agreed to does not stop the queue: the queue moves on, and the stopped job waits under **Stopped for review**, where **Review…** shows the details and offers **Run Again Without Them** (see Remuxing, under **Details a format cannot keep**).
 
 ## Properties

@@ -536,7 +536,7 @@ private struct VideoPart: View {
             if let picture = video.picture {
                 Image(nsImage: picture).resizable().scaledToFit()
             } else if video.problem.isEmpty {
-                ProgressView("Reading the file…").colorScheme(.dark)
+                VStack { ProgressView("Reading the file…"); ElapsedNote(what: "Reading") }.colorScheme(.dark)
             }
             if video.timeline == nil && !video.problem.isEmpty {
                 Text("This file cannot be previewed here (\(video.problem)). You can still type the chapter times.")
@@ -634,5 +634,23 @@ private struct SoundPart: View {
                 PlayerActionRows(setting: setting, using: using)
             }
         }
+    }
+}
+
+/// For work that has no measure at all: what it is and how long it has been running (#310).
+struct ElapsedNote: View {
+    let what: String
+    @State private var began = Date()
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let seconds = Int(max(0, context.date.timeIntervalSince(began)))
+            Text("\(what) · \(seconds / 60):\(String(format: "%02d", seconds % 60)) elapsed"
+                 + (seconds > 60 ? ". Still working; the time left cannot be estimated for this." : ""))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear { began = Date() }
     }
 }

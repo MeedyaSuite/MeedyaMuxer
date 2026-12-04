@@ -1572,6 +1572,8 @@ final class Workflow: ObservableObject {
     @Published fileprivate var alacOverrides: [URL: [String: Int]] = [:]
     // The install offer could not be put at launch because the app was busy: said in a bar until chosen or dismissed.
     @Published var pendingInstallOffer = false
+    // The time left for the work now running, from what the worker reports (D-146).
+    @Published fileprivate var estimator: ProgressEstimator?
     // The names typed for files in the list, without extensions. A file without one gets its default name.
     @Published fileprivate var customNames: [URL: String] = [:]
 
@@ -1609,6 +1611,15 @@ final class Workflow: ObservableObject {
             }
         }
     }
+    /// The sizes of the running job's source and of those waiting, for the whole queue's time left.
+    fileprivate var queueBytes: (current: Double, waiting: Double)? {
+        guard let activeJob, !pendingJobs.isEmpty, queueProgress?.includesWaitingJobs == true else { return nil }
+        func size(_ url: URL) -> Double {
+            Double((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
+        return (size(activeJob.source), pendingJobs.reduce(0) { $0 + size($1.source) })
+    }
+
     var runnable: [URL] {
         sources.filter { source in
             guard let inspection = inspections[source] else { return false }
@@ -3577,6 +3588,8 @@ final class Workflow: ObservableObject {
         worker.standardOutput = pipe
         worker.standardError = pipe
         var sawUnagreed = false
+        estimator = ProgressEstimator(now: ProcessInfo.processInfo.systemUptime, store: UserDefaults.standard)
+        defer { estimator?.save(to: UserDefaults.standard) }
         // Only a stopped-job line that carries this token is the worker's (R9); a file's own text cannot know it.
         let runToken = UUID().uuidString
         var workerOutput = ""
@@ -3631,7 +3644,13 @@ final class Workflow: ObservableObject {
             stage = "Reading worker output"
             for try await line in pipe.fileHandleForReading.bytes.lines {
                 if line.hasPrefix("MEEDYA_PROGRESS="), let fraction = Double(line.dropFirst(16)) {
+                    estimator?.progress(fraction, now: ProcessInfo.processInfo.systemUptime)
                     update(fraction)
+                } else if line.hasPrefix("MEEDYA_STEP=") {
+                    if let report = try? JSONDecoder().decode(StepReport.self,
+                                                              from: Data(line.dropFirst("MEEDYA_STEP=".count).utf8)) {
+                        estimator?.step(report, now: ProcessInfo.processInfo.systemUptime)
+                    }
                 } else if line.hasPrefix("MEEDYA_STATISTICS=") {
                     if let statistics, let value = try? JSONDecoder().decode(
                         JobStatistics.self, from: Data(line.dropFirst("MEEDYA_STATISTICS=".count).utf8)
@@ -4238,6 +4257,10 @@ private struct MetadataEditor: View {
                     .foregroundStyle(.secondary)
             }
             if !workflow.metadataStatus.isEmpty {
+                if workflow.running && workflow.tab == .metadata {
+                    JobProgressView(title: "Metadata progress", fraction: workflow.estimator?.fraction ?? 0,
+                                    estimator: workflow.estimator)
+                }
                 Text(workflow.metadataStatus).font(.caption)
             }
             if workflow.metadataStatus.hasPrefix("Could not") {
@@ -4899,6 +4922,11 @@ struct MacRemuxHelperApp: App {
                         .monospacedDigit()
                 }
             }
+            if let job = workflow.activeJob {
+                JobProgressView(title: "Progress of \(job.name)", fraction: workflow.jobFraction,
+                                estimator: workflow.estimator, phase: workflow.jobStatistics?.phase,
+                                queue: workflow.queueBytes)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
@@ -5195,7 +5223,6 @@ struct MacRemuxHelperApp: App {
                 .pickerStyle(.segmented)
                 .fixedSize()
                 .disabled(workflow.joining)
-                if workflow.joining || workflow.joinedFile != nil { ProgressView(value: workflow.progressValue) }
                 Spacer()
                 if workflow.joining { stopButton }
                 primaryWorkflowButton(Button("Join Clips", action: workflow.joinClips))
@@ -5217,6 +5244,14 @@ struct MacRemuxHelperApp: App {
                 }
             }
             .disabled(workflow.joining)
+            if workflow.joining {
+                JobProgressView(title: "Join progress", fraction: workflow.progressValue, estimator: workflow.estimator)
+            } else if workflow.joinedFile != nil {
+                HStack {
+                    ProgressView(value: workflow.progressValue).accessibilityLabel("Join progress")
+                    Text(workflow.progressValue, format: .percent.precision(.fractionLength(0))).font(.callout.monospacedDigit())
+                }
+            }
             if let running = workflow.joiningName {
                 Text("Saving as \(running)").font(.caption).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
@@ -5319,6 +5354,7 @@ struct MacRemuxHelperApp: App {
             }
             if workflow.readingProperties {
                 ProgressView("Reading file with MediaInfo…")
+                ElapsedNote(what: "Reading")
             } else if !workflow.propertiesStatus.isEmpty {
                 Text(workflow.propertiesStatus).foregroundStyle(.secondary).textSelection(.enabled)
             } else if workflow.propertiesReport.isEmpty {
@@ -5378,6 +5414,10 @@ struct MacRemuxHelperApp: App {
                 }
             }
             if !workflow.metadataStatus.isEmpty {
+                if workflow.running && workflow.tab == .metadata {
+                    JobProgressView(title: "Metadata progress", fraction: workflow.estimator?.fraction ?? 0,
+                                    estimator: workflow.estimator)
+                }
                 Text(workflow.metadataStatus).font(.caption)
             }
             Divider()
@@ -5449,8 +5489,9 @@ struct MacRemuxHelperApp: App {
                         Text(job.name).fontWeight(.medium).textSelection(.enabled)
                         Text(workflow.jobStatistics?.phase ?? "Starting worker…")
                             .foregroundStyle(.secondary)
-                        ProgressView(value: workflow.jobFraction)
-                            .accessibilityLabel("Current job progress")
+                        JobProgressView(title: "Current job progress", fraction: workflow.jobFraction,
+                                        estimator: workflow.estimator, phase: workflow.jobStatistics?.phase,
+                                        queue: workflow.queueBytes)
                         let metrics = workflow.jobStatistics
                         TimelineView(.periodic(from: .now, by: 1)) { _ in
                             HStack(alignment: .top, spacing: 12) {

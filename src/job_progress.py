@@ -1,0 +1,200 @@
+# Progress of a long job: one percentage that never goes back, the step in words, and movement inside long steps.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""A job is a list of steps, each weighted by the bytes it is expected to read or write (D-146, #310).
+
+The worker prints MEEDYA_PROGRESS=<fraction of the whole job> and MEEDYA_STEP=<json> with the step in words, its
+kind ('read' or 'write'), how far it is (null where it cannot be told), the bytes left in it and the later steps,
+so that the app can estimate the time left. Movement inside a step comes from what the step itself reports (inner),
+from the packets read (read) and from the growth of the folder or file it writes (watch). The whole fraction only
+ever goes forward and stays below 1: only the job itself says 1, when it has succeeded.
+"""
+from contextlib import contextmanager
+import json
+import os
+import threading
+import time
+
+# Progress is printed at most this often, except when the step changes.
+EVERY = 0.5
+CEILING = 0.99
+# A step's own measure never claims it is finished; the next step does.
+STEP_CEILING = 0.98
+
+current = None
+
+
+def size_of(path):
+    """The bytes a file, or everything in a folder, holds now. A missing place holds none."""
+    try:
+        if os.path.isdir(path):
+            return sum(size_of(entry.path) for entry in os.scandir(path))
+        return os.lstat(path).st_size
+    except OSError:
+        return 0
+
+
+class Tracker:
+    def __init__(self, plan=(), say=None, clock=time.monotonic):
+        """plan is [(key, words, kind, bytes)] in the order expected."""
+        self.plan = [(key, words, kind, max(int(size), 1)) for key, words, kind, size in plan]
+        self.say = say or (lambda line: print(line, flush=True))
+        self.clock = clock
+        self.lock = threading.RLock()
+        self.total = sum(item[3] for item in self.plan) or 1
+        self.done = 0
+        self.fraction = 0.0
+        self.step_now = None
+        self.read_bytes = 0
+        self.written = 0
+        self.inner_value = None
+        self.watched = None
+        self.printed = 0.0
+        self.stop = threading.Event()
+        self.thread = None
+
+    def step(self, key, words=None, kind=None, size=None, watch=None):
+        """Begin a step. A planned step is named by its key; another is added, with the words and size given."""
+        with self.lock:
+            self._finish_step()
+            found = next((item for item in self.plan if item[0] == key), None)
+            if found:
+                self.plan.remove(found)
+                _, planned_words, planned_kind, planned_size = found
+                words, kind = words or planned_words, kind or planned_kind
+                expected = max(int(size or planned_size), 1)
+                self.total += expected - planned_size
+            else:
+                # A step that was not planned, such as the join made again.
+                expected = max(int(size or 1), 1)
+                self.total += expected
+            self.step_now = (words or str(key), kind or 'write', expected)
+            self.read_bytes, self.written, self.inner_value = 0, 0, None
+            # watch is a path, or a function that says how many bytes the step's files hold now.
+            measure = watch if callable(watch) else (lambda: size_of(watch)) if watch else None
+            self.watched = (measure, measure()) if measure else None
+            self._emit(True)
+        if watch:
+            self._start_watching()
+
+    def inner(self, value):
+        """How far the step is by its own account, from 0 to 1."""
+        with self.lock:
+            self.inner_value = max(self.inner_value or 0.0, min(float(value), 1.0))
+            self._emit()
+
+    def read(self, count):
+        with self.lock:
+            if self.step_now:
+                self.read_bytes += count
+                self._emit()
+
+    def sample(self):
+        """Measure what the watched place has gained."""
+        with self.lock:
+            if self.watched:
+                measure, start = self.watched
+                self.written = max(self.written, measure() - start)
+                self._emit()
+
+    def _measure(self):
+        if not self.step_now:
+            return None
+        if self.inner_value is not None:
+            return min(self.inner_value, STEP_CEILING)
+        moved = self.read_bytes + self.written
+        return min(moved / self.step_now[2], STEP_CEILING) if moved else None
+
+    def _finish_step(self):
+        if self.step_now:
+            self.done += self.step_now[2]
+            self.step_now = None
+        self.watched = None
+
+    def _emit(self, always=False):
+        measured = self._measure()
+        within = (measured or 0.0) * (self.step_now[2] if self.step_now else 0)
+        self.fraction = max(self.fraction, min((self.done + within) / max(self.total, 1), CEILING))
+        now = self.clock()
+        if not always and now - self.printed < EVERY:
+            return
+        self.printed = now
+        if self.step_now:
+            words, kind, expected = self.step_now
+            self.say('MEEDYA_STEP=' + json.dumps({
+                'step': words, 'kind': kind, 'inner': None if measured is None else round(measured, 4),
+                'bytes': expected, 'left': int(expected * (1 - (measured or 0.0))),
+                'later': [{'kind': item[2], 'bytes': item[3]} for item in self.plan]}))
+        self.say(f'MEEDYA_PROGRESS={self.fraction:.3f}')
+
+    def _start_watching(self):
+        if self.thread:
+            return
+
+        def watching():
+            while not self.stop.wait(1.0):
+                self.sample()
+
+        self.thread = threading.Thread(target=watching, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        if self.thread:
+            self.thread.join(timeout=5)
+
+
+# The tracker of the running job. Every call below does nothing when there is none.
+def begin(plan=()):
+    global current
+    end()
+    current = Tracker(plan)
+    return current
+
+
+def end():
+    global current
+    if current:
+        current.close()
+        current = None
+
+
+def step(*args, **named):
+    if current:
+        current.step(*args, **named)
+
+
+def inner(value):
+    """True when a tracker took it."""
+    if current:
+        current.inner(value)
+    return bool(current)
+
+
+def read(count):
+    if current:
+        current.read(count)
+
+
+def staged(folder, prefix):
+    """The bytes in the staging folders of a kind beside an output, without walking anything else there."""
+    def measure():
+        try:
+            return sum(size_of(entry.path) for entry in os.scandir(folder) if entry.name.startswith(prefix))
+        except OSError:
+            return 0
+    return measure
+
+
+@contextmanager
+def writing(words, source, folder, prefix, share=2):
+    """One job that mostly writes about the size of source into a staging folder and then checks it. share is how many
+    times that size the whole job reads and writes."""
+    size = max(size_of(source), 1)
+    tracker = begin([('write', words, 'write', size)] + ([('check', 'Checking the result', 'read', size * (share - 1))]
+                                                         if share > 1 else []))
+    try:
+        tracker.step('write', watch=staged(folder, prefix))
+        yield tracker
+    finally:
+        end()
