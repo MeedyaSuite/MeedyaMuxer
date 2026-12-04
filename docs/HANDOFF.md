@@ -3,11 +3,17 @@
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
 read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 December 2026.
 
-- **Branch:** `feature/player-and-suite-folder`, now merged into `main`, which holds everything through build 70.
-- **Release DMG (D-135):** published files are the DMG and its `.sha256` only; the ZIP and notarisation record stay local.
-- **On this branch (plan [plans/player-and-suite-folder.md](plans/player-and-suite-folder.md)):** a much bigger player
-  in the chapter editor and trim player (D-139, #297); the app offers to move itself into `Applications/MeedyaSuite`
-  (D-140, #298, standing rule); test programs no longer write preference files (#299). Smaller review items: #305.
+- **Branch:** `fix/join-space-and-output-names` (from `main` at build 70), pushed, **not yet reviewed**, no PR. `main`
+  holds everything through build 70.
+- **On this branch:** join space estimated stage by stage, said before the join and re-checked, and staging released
+  early (#308, #188, D-141, D-142; plan [join-space-and-output-names.md](plans/join-space-and-output-names.md));
+  output names shown and editable, joins `_joined`, same-format remuxes `_remux` (#306, D-143); exact starts keep the
+  source's pixel shape, predicted and asked, failures said (#309, D-144); DMG window instruction by pinned dmgbuild and
+  one-step install (#301, D-145; plan [dmg-one-step-install.md](plans/dmg-one-step-install.md)); percentage, step and
+  time left for long jobs (#310, D-146). Type-checked, tested on generated files and made-up folders; the app was not
+  launched and nothing was clicked, played or built as a release.
+- **Next:** Opus review of this branch; a release build after it (D-134), looking at the DMG window first; click-throughs
+  (#303 H1 to H10, #312); #311 (working-space drive), #313, #314.
 - **Newest build:** v0.22.0 build 70 (build ID `20261204-093348`, source commit `2dda274`), notarised and stapled on
   4 Dec 2026: app submission `a7196c64-9fe7-4064-93cc-5e5381eae7d8`, DMG submission
   `ef8e5b55-067d-4da2-a78f-7f3ed329a525`, both Accepted. `MeedyaMuxer-0.22.0-build70-macOS-arm64.dmg` SHA-256
@@ -19,7 +25,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
   OK, 3 skipped. App never launched. Installed in the main checkout's `build/release/` (D-137). **Published** as
   [v0.22.0-build70](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.22.0-build70) (DMG downloaded back,
   hash matches). An Opus review of the player layout and install move at `dc49ce1` found no serious problem; smaller
-  items are in #305. Merged into `main` with the owner's approval (4 Dec 2026). Next: join free-space fix and output file names.
+  items are in #305. Merged into `main` with the owner's approval (4 Dec 2026).
 - **Previous build:** v0.21.0 build 69 (source `6ad52a3`), published as
   [v0.21.0-build69](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build69). Before replacing it,
   the downloaded DMG matched SHA-256 `b4c852491f3819865bac52eeb965c650475ff235035d1f1a741455c76096d722` and its app
@@ -35,7 +41,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
 - **Tests:** full run at `2dda274`: 1720 tests OK, 3 skipped (`/usr/bin/python3` 3.9.6, scratch HOME and TMPDIR); no
   new file appeared in the real preferences folder. Swift: type check with the BuildApp list, window-less checks, and
   the real editor and trim player measured in windows never shown. No app launch, no playback, generated files only.
-- **Settled, not open:** D-001 to D-140 in [decisions/README.md](decisions/README.md); search it before asking the owner.
+- **Settled, not open:** D-001 to D-146 in [decisions/README.md](decisions/README.md); search it before asking the owner.
   Documentation was brought up to date after build 68 (README, guide, project plan, run plan, resume guide, this file).
 - **Open tracker issues, by theme (numbers only; the tracker has the text):**
   - Joins and exact starts: #91 to #123, #138 to #143, #146 to #181, #185 to #194, #195, #197,

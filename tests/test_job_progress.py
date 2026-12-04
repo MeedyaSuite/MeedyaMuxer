@@ -161,6 +161,7 @@ class Estimates(unittest.TestCase):
                        'Whole queue', 'Estimating…'):
             self.assertIn(needed, views)
         build = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
+        self.assertIn('struct ElapsedNote', (SRC / 'ResizableSheet.swift').read_text(encoding='utf-8'))
         for name in ('job_progress.py', 'ProgressEstimate.swift', 'ProgressViews.swift'):
             self.assertIn(name, build)
 

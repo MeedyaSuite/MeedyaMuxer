@@ -636,21 +636,3 @@ private struct SoundPart: View {
         }
     }
 }
-
-/// For work that has no measure at all: what it is and how long it has been running (#310).
-struct ElapsedNote: View {
-    let what: String
-    @State private var began = Date()
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let seconds = Int(max(0, context.date.timeIntervalSince(began)))
-            Text("\(what) · \(seconds / 60):\(String(format: "%02d", seconds % 60)) elapsed"
-                 + (seconds > 60 ? ". Still working; the time left cannot be estimated for this." : ""))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .onAppear { began = Date() }
-    }
-}

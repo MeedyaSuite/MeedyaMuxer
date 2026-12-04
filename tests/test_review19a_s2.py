@@ -69,8 +69,8 @@ class FirstPictureOf256To511Bytes(unittest.TestCase):
         for codec, clip in self.clips.items():
             with self.subTest(codec=codec):
                 video = next(stream for stream in worker.probe(clip)['streams'] if stream['codec_type'] == 'video')
-                self.assertEqual(lossless._own_pixel_shape(media.FFMPEG, FFPROBE, clip, video, Fraction(0)),
-                                 Fraction(64, 45))
+                # The statement is read from the headers themselves, field by field (D-144).
+                self.assertEqual(set(lossless.aspect_signals(media.FFMPEG, clip, video['index'])), {(255, 64, 45)})
 
 
 if __name__ == '__main__':
