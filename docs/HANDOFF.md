@@ -15,14 +15,21 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
   (submission `cdeabaa8-d643-4e70-99f2-3975773ab410`, Accepted), stapled, Gatekeeper `Notarized Developer ID`, app inside
   verified from a read-only mount. DMG SHA-256 `41874f5f9aed709c0b89e1168e61d0e88a5e122d376274dc64567b0645999a12`.
   Not yet done: a full `--release` build through the new step, and uploading the DMG to the release (owner approval).
-- **Build 69 attempt (4 Dec 2026):** v0.21.0 build 69 built at `6ad52a3` (build ID `20261204-015846`) but NOT NOTARISED, no DMG: the notarytool profile `MWBMPartners-Notary` was not found on every try for about an hour. Full suite 1699 OK (3 skipped) and fresh-unzip checks passed. Unnotarised ZIP only in this worktree's `build/release/`; build 68 in the main checkout was not replaced. Needs the owner to re-store the profile, then rebuild.
-- **Newest build:** v0.21.0 build 68 (build ID `20261203-180306`, source commit `a195d77`), notarised (submission
-  `24e7dc37-8cd9-4063-8619-ce760a1f4104`, Accepted), stapled, and **published as the GitHub pre-release
-  [v0.21.0-build68](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build68)** (D-134, #291). ZIP SHA-256
-  `9ab3cbb7fa2244444f49a9a1e49df159c0b2ca178bcd6b5e730f78a72b594061` (the local file in the main checkout's
-  `build/release/` gives the same value). Fresh-unpack checks passed (signature, notarisation, MKVToolNix 104.0 under
-  `env -i`, setup, a two-clip join). `build/release/` holds only the newest build, replacing an older one only if it is published or agreed discardable (D-137, D-138); the existing `previous-*` folders stay until the owner agrees to delete them. Later work needs a new build
-  (run plan section 7; every notarised build that passes its checks is published as a pre-release, D-134).
+- **Newest build:** v0.21.0 build 69 (build ID `20261204-015846`, source commit `6ad52a3`), notarised and stapled on
+  4 Dec 2026 without a rebuild: app submission `185adbf5-b8f2-43b4-b46c-279ca7cfffed`, DMG submission
+  `cdd098af-4d9c-48b1-832b-e245c99ea886`, both Accepted. `MeedyaMuxer-0.21.0-build69-macOS-arm64.dmg` SHA-256
+  `b4c852491f3819865bac52eeb965c650475ff235035d1f1a741455c76096d722`; local ZIP (from the stapled app)
+  `b7c61b373e19454b5793e3ef99d926df0cef76e18b743a5ca04c85626b48b646`. Checked: checksum file, Gatekeeper
+  `Notarized Developer ID` for DMG and the app inside (read-only mount), signature, staple, version, build ID,
+  `ImagePrepare`, Applications link. Installed in the main checkout's `build/release/` (D-137). **Not published.**
+  Full suite (1699 OK, 3 skipped) and fresh-unzip checks ran before notarisation, not repeated. App never launched.
+  The notary profile was missing for about an hour earlier and has been intermittent.
+- **Previous build:** v0.21.0 build 68, published as
+  [v0.21.0-build68](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build68) (D-134, #291). Before
+  replacing it, the downloaded DMG matched SHA-256
+  `41874f5f9aed709c0b89e1168e61d0e88a5e122d376274dc64567b0645999a12` and its app matched the local app and ZIP (D-138).
+  Its local files were moved, not deleted, to a session scratch folder (may be cleared on reboot). The existing
+  `previous-*` folders stay until the owner agrees to delete them. Later work needs a new build (run plan section 7).
 - **Reviewed and not:** Opus reviewed the chapter editor, chapter pictures and picture work and the fixes were made; the
   SVG cleaner re-check found no serious problem. Not re-checked: the picture-rule fixes, the second chapter-picture
   re-check fixes, web-optimised edits (D-122) and the shape work (gaps in #215).
