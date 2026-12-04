@@ -60,6 +60,7 @@ import library_metadata as library
 import matroska_details
 import matroska_keep
 import mp4_edits
+import output_names
 import picture_shapes
 import plain_copy
 import web_optimised
@@ -8534,7 +8535,8 @@ def library_ui(source, log_path, *, metadata_only=False):
                           'default button "Skip" cancel button "Cancel")')
         if previews is None:
             return
-    destination = dialog('return POSIX path of (choose folder with prompt "Choose where to save the library package")')
+    destination = dialog('return POSIX path of (choose folder with prompt (item 1 of argv))',
+                         f'Choose where to save the library package. It is a new folder named "{source.stem} - library package".')
     if destination is None:
         return
     output = Path(destination) / (source.stem + ' - library package')
@@ -8884,7 +8886,7 @@ def main(source_path=None):
                     return
                 cea_companions = False
         destination = source if replacing else dialog('return POSIX path of (choose file name with prompt "Save a new copy" '
-                             'default name (item 1 of argv))', f'{source.stem} - remux{extension}')
+                             'default name (item 1 of argv))', f'{source.stem}_remux{extension}')
         if destination is None:
             return
         if Path(destination).suffix.lower() != extension:
@@ -10177,6 +10179,15 @@ def run_native_job(job, batch=False):
         if overwrite:
             destination = source
             progress('Replacing the source after verification. Selected track and sidecar options still apply.')
+        elif not os.path.lexists(destination):
+            # The app checked the name when the job was queued; it is checked again here (D-143). A name that is
+            # taken in the plain sense is refused, as before, where the file is made.
+            derived = ()
+            if job.get('package') and extension not in audio_export.AUDIO_OUTPUTS:
+                derived = ('package',)
+            elif job.get('subtitles') and extension in QUICKTIME_EXTENSIONS:
+                derived = ('subtitles',)
+            output_names.check_output(destination, derived)
         detail_approval.update(accepted=set(job.get('accept_metadata_loss') or ()), confirm=None, predicted=None,
                                shown='accept_metadata_loss' in job, named=False, movie=movie,
                                container=extension[1:].upper(), join=False, last_line=None)
@@ -10400,7 +10411,7 @@ def run_native_job(job, batch=False):
             package = job.get('package', False)
             work = stage / 'remux'
             work.mkdir()
-            target = (work / f'{destination.stem} - remux{extension}' if overwrite
+            target = (work / f'{destination.stem}_remux{extension}' if overwrite
                       else work / destination.name if package else destination)
             stage_name = 'Remuxing and verifying tracks'
             statistics(stage_name)
@@ -15563,6 +15574,8 @@ def run_join_job(job, nested=False):
         extension = destination.suffix.lower()
         if extension not in MEDIA_MUXERS or os.path.lexists(destination):
             raise ValueError('Choose an unused MKV, MP4 or MOV output path.')
+        if not nested:
+            output_names.check_output(destination)
         job_control.watch(destination)
         check_clip_order(sources)
         originals = sources

@@ -187,6 +187,20 @@ Originals are kept unless you choose otherwise:
 
 Some jobs always keep the original, and say so.
 
+### Output names
+
+Every new file shows its name before the job starts, and you can change it.
+
+- A join is named after the first clip with `_joined` added, such as `Holiday_joined.mkv`.
+- A remux or copy that keeps the format is named after the source with `_remux` added. A change of format, or an audio export in another format, keeps the source's name with the new extension.
+- Type your own name in **File name**, in the Joining tab, on a file's row in Remuxing, or under **Edit Options…**. The extension follows the output format and what you typed is kept. **Back to Default** returns to the default.
+- Nothing is ever replaced. A default name that is already taken, by a file or by a job already queued, gets a number, such as `Holiday_joined 2.mkv`. A name you typed is never changed for you: the app says it is taken and offers the next free one.
+- A name cannot contain a slash or a colon, and can be at most 255 bytes, counting the files saved beside it. On a FAT or exFAT drive some other characters, a dot or space at the end, and names such as CON or NUL are refused too. A name that starts with a dot is hidden in Finder, and the app warns you.
+- A job keeps the name it was queued with. **Settings**, under **Output Names**, changes the default pattern for jobs added afterwards.
+- Files saved beside the new one follow its name: the data file of a television recording, the other channels, subtitle folders and the files of a library package.
+- **Replace Same-Format Sources** keeps the original's own name.
+- A library package saved from the Metadata tab goes into a new folder named after the source with ` - library package` added. The properties report and a chapter export show their names in the save window.
+
 ### Library files
 
 **Save Tagged Media and Sidecars** writes tags into the new file and library files beside it. Under it you can turn on catalog lookup, artwork download and Jellyfin seek previews.
@@ -198,7 +212,8 @@ Some jobs always keep the original, and say so.
 3. To use only part of a clip, type a start, an end or both, or use the trim player.
 4. Choose **MKV**, **MP4** or **MOV** under **Output**.
 5. Check **Save to**. **Choose Folder…** picks another folder or drive.
-6. Click **Join Clips…** and give the new file a name that is not in use.
+6. Check **File name**. The line under it shows the whole name the file will be saved as. See **Output names**.
+7. Click **Join Clips**.
 
 The Run Log shows what was joined and the result of the checks. **Add Output to Remuxing** passes the new file on for further work. **Show in Finder** reveals it.
 
@@ -255,7 +270,7 @@ An **MKV** cannot hide pictures this way. Instead, for **HEVC** video, the app c
 - The re-compressed pictures take far more room than the originals and may exceed what some televisions and streaming boxes can play. These were not tested. If a file must play on a television, choose **Always start at a keyframe** in **Settings** under **Joining**. MP4 and MOV re-compress HEVC starts first too, and that was not tested on televisions either.
 - The encoding takes a short while: longer for large pictures and for keyframes that are far apart. **Stop** ends it and nothing is saved.
 
-**Where you see what will happen.** The trim player says it under the picture, and offers the next keyframe where your start cannot be exact. When you click **Join Clips…**, a note under each clip with a start says what the join expects to do. The join reads more of the file than these previews and has the last word: the Run Log says how each section starts.
+**Where you see what will happen.** The trim player says it under the picture, and offers the next keyframe where your start cannot be exact. When you click **Join Clips**, a note under each clip with a start says what the join expects to do. The join reads more of the file than these previews and has the last word: the Run Log says how each section starts.
 
 **Checks.** For hidden pictures, the app checks the pictures where each exact start falls, with FFmpeg and with Apple's own video reader. For a re-compressed start in MP4 or MOV, it also checks, with FFmpeg and with Apple's video reader, that the new pictures and the first copied ones after them are the same as the source's own, and that every keyframe carries its setup data. For a re-compressed start, it checks that every new picture decodes the same as the original, that the copied pictures up to the keyframe after the next one do too, and that sound and text keep their packets and times. A section that cannot be made or fails these checks gives way to the next method, and the app says so: in MP4 and MOV a failed re-compression goes to a hidden lead-in where one can be used, and then to the keyframe; in MKV it goes to the keyframe. If the join as a whole then fails with an exact start in it, the app makes it again with those sections starting at their keyframes. These checks look at a short stretch and cannot rule out every fault in a player. The Apple check needs the helper inside the app, and is skipped, with a note, when it is missing.
 

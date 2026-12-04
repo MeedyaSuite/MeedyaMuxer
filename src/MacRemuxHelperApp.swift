@@ -702,6 +702,16 @@ private struct JoinCheck: Decodable {
         let message: String
     }
 
+    /// The free space the join needs where it will be saved, and the sentence that says so (D-142). Sizes in bytes.
+    struct Space: Decodable {
+        let needed: Int64
+        let free: Int64
+        let finished: Int64
+        let enough: Bool
+        let message: String
+    }
+
+    let space: Space?
     let notices: [String]?
     /// Every detail the joined file would not keep, as items (D-113). Absent from an older worker, which sends only
     /// `notices`.
@@ -1106,6 +1116,15 @@ private enum WorkerDiagnostics {
     }
 }
 
+/// Where and under what name a job would be saved, and what stands in its way.
+private struct PlannedOutput {
+    let folder: URL
+    let fileExtension: String
+    let defaultStem: String
+    let plan: OutputNamePlan
+    let replaces: Bool
+}
+
 /// Keeps an immutable snapshot of a job’s arguments and destination reservation.
 private struct QueuedRemux: Identifiable {
     let id = UUID()
@@ -1123,6 +1142,9 @@ private struct QueuedRemux: Identifiable {
     var inspection: QueueInspection? = nil
     var override: QueueOptions? = nil
     var alacOverride: [String: Int]? = nil
+    /// The name the job was queued with, and the one typed for it, if any.
+    var outputName = ""
+    var typedName: String? = nil
     var name: String { source.lastPathComponent }
 }
 
@@ -1408,7 +1430,10 @@ final class Workflow: ObservableObject {
     // What the last comparison said about where each clip's chosen start falls.
     @Published fileprivate var joinStartNotes: [UUID: String] = [:]
     @Published fileprivate var joinList: [JoinClip] = [] {
-        didSet { joinStartNotes = [:] }
+        didSet {
+            joinStartNotes = [:]
+            if joinList.isEmpty { joinTypedName = nil }
+        }
     }
     fileprivate var joinSources: [URL] { joinList.map(\.url) }
     @Published fileprivate var joinSelection: UUID?
@@ -1435,6 +1460,10 @@ final class Workflow: ObservableObject {
     @Published fileprivate var auroExamining: URL?
     private var auroWorker: Process?
     @Published fileprivate var joinedFile: URL?
+    // The name typed for the joined file, or nil for the default; and the name of the join now running.
+    @Published fileprivate var joinTypedName: String? = nil
+    @Published fileprivate var joiningName: String? = nil
+    private var joinReservation: String?
     // Something to know about the current join that needs no approval.
     @Published fileprivate var joinInformation: [String] = []
     // Where joined files are saved. Nil means beside the first clip.
@@ -1525,6 +1554,8 @@ final class Workflow: ObservableObject {
     @Published fileprivate var options = QueueOptions()
     @Published fileprivate var overrides: [URL: QueueOptions] = [:]
     @Published fileprivate var alacOverrides: [URL: [String: Int]] = [:]
+    // The names typed for files in the list, without extensions. A file without one gets its default name.
+    @Published fileprivate var customNames: [URL: String] = [:]
 
     @Published fileprivate var editor: QueueEditorSelection?
     @Published fileprivate var draft = QueueOptions()
@@ -1966,6 +1997,7 @@ final class Workflow: ObservableObject {
             inspections.removeValue(forKey: source)
             overrides.removeValue(forKey: source)
             alacOverrides.removeValue(forKey: source)
+            customNames.removeValue(forKey: source)
         }
         releaseAuroChecks(removed)
     }
@@ -2297,6 +2329,7 @@ final class Workflow: ObservableObject {
         } else {
             let picker = NSOpenPanel()
             picker.title = "Choose where to save the tagged copy"
+            picker.message = "The package is saved in a new folder named “\(source.deletingPathExtension().lastPathComponent) - library package”."
             picker.canChooseFiles = false
             picker.canChooseDirectories = true
             picker.canCreateDirectories = true
@@ -2380,6 +2413,7 @@ final class Workflow: ObservableObject {
         inspections[job.source] = inspection
         overrides[job.source] = job.override
         alacOverrides[job.source] = job.alacOverride
+        customNames[job.source] = job.typedName
         if hasLosslessAudio(job.source) { detectAuro([job.source]) }
     }
 
@@ -2584,6 +2618,73 @@ final class Workflow: ObservableObject {
         return kept == available || kept.isEmpty ? nil : kept.sorted()
     }
 
+    /// The folder, name and problems of what a file in the list would be saved as with these options and this typed
+    /// name, given the names already spoken for.
+    fileprivate func plannedOutput(_ source: URL, options chosen: QueueOptions, typed: String?, reserved: Set<String>,
+                                   listing: Bool = false) -> PlannedOutput? {
+        guard let info = inspections[source] else { return nil }
+        let plain = chosen.isAudio || info.copiesWhole(chosen.format)
+        let replaces = !plain && chosen.overwrite && info.container == chosen.format
+        let sourceFolder = source.deletingLastPathComponent()
+        let folder = useSourceFolder || replaces ? sourceFolder : outputFolder ?? sourceFolder
+        let ext = chosen.format.lowercased()
+        if replaces {
+            var plan = OutputNamePlan(name: source.lastPathComponent)
+            if reserved.contains(OutputNamer.reservationKey(folder: folder, name: plan.name)) {
+                plan.errors = ["Already queued for replacement."]
+            }
+            return PlannedOutput(folder: folder, fileExtension: ext,
+                                 defaultStem: source.deletingPathExtension().lastPathComponent, plan: plan,
+                                 replaces: true)
+        }
+        var derived: [String] = []
+        if !plain && chosen.package {
+            derived.append("package")
+        } else if !plain && chosen.includeSubtitles && ["MP4", "MOV"].contains(chosen.format) {
+            derived.append("subtitles")
+        }
+        if RemuxSettings.keepsDataSidecar && MediaTypes.television.contains(source.pathExtension.lowercased()) {
+            derived.append("data")
+        }
+        let workflow: OutputWorkflow = source.pathExtension.lowercased() == ext ? .remux
+            : chosen.isAudio ? .audio : .convert
+        let taken = OutputNamer.taken(in: folder, reserved: reserved, listing: listing)
+        let fat = OutputNameRules.isFAT(folder.path)
+        let standard = OutputNamer.defaultPlan(
+            pattern: workflow.pattern(in: UserDefaults.standard),
+            source: source.deletingPathExtension().lastPathComponent, extension: ext, folder: folder.path,
+            derived: derived, fat: fat, taken: taken)
+        let plan = typed.map {
+            OutputNamer.typedPlan($0, extension: ext, folder: folder.path, derived: derived, fat: fat, taken: taken)
+        } ?? standard
+        return PlannedOutput(folder: folder, fileExtension: ext, defaultStem: OutputNameRules.split(standard.name).stem,
+                             plan: plan, replaces: false)
+    }
+
+    /// The names the files in the list would get if they were all queued now, each keeping clear of the others.
+    /// Typed names are placed first, so that a default never takes a name the person asked for.
+    fileprivate func plannedOutputs(_ files: [URL], listing: Bool = false) -> [URL: PlannedOutput] {
+        var reserved = reservedDestinations
+        if let joinReservation { reserved.insert(joinReservation) }
+        var planned: [URL: PlannedOutput] = [:]
+        for source in files.filter({ customNames[$0] != nil }) + files.filter({ customNames[$0] == nil }) {
+            guard let output = plannedOutput(source, options: overrides[source] ?? options, typed: customNames[source],
+                                             reserved: reserved, listing: listing) else { continue }
+            if output.plan.canUse {
+                reserved.insert(OutputNamer.reservationKey(folder: output.folder, name: output.plan.name))
+            }
+            planned[source] = output
+        }
+        return planned
+    }
+
+    /// For the options sheet, which shows the name for options not yet saved.
+    fileprivate func previewOutput(_ source: URL, options chosen: QueueOptions, typed: String?) -> PlannedOutput? {
+        var reserved = reservedDestinations
+        if let joinReservation { reserved.insert(joinReservation) }
+        return plannedOutput(source, options: chosen, typed: typed, reserved: reserved)
+    }
+
     /// Resolve file overrides, reserve unique destinations and snapshot the verified worker inputs.
     private func prepareJobs(_ ready: [URL]) -> [QueuedRemux] {
         guard !ready.isEmpty, !inspecting else { return [] }
@@ -2594,6 +2695,8 @@ final class Workflow: ObservableObject {
         }
         guard approveDetailLoss(ready) else { return [] }
         guard let shapeChoices = askPictureShapes(ready) else { return [] }
+        // The names the list shows, read again from the drive.
+        let names = plannedOutputs(runnable, listing: true)
         let jobs: [QueuedRemux] = ready.compactMap { source in
             guard let info = inspections[source] else { return nil }
             var selected = overrides[source] ?? options
@@ -2610,9 +2713,14 @@ final class Workflow: ObservableObject {
                 selected.renameSubtitles = false
                 selected.trashSourceAfterExport = false
             }
-            let sourceFolder = source.deletingLastPathComponent()
+            guard let output = names[source], output.plan.canUse else {
+                let why = names[source]?.plan.errors.joined(separator: " ") ?? "Its output name could not be worked out."
+                status = "\(source.lastPathComponent) was not queued. \(why)"
+                transcript.append("Could not add \(source.lastPathComponent): \(why)\n")
+                return nil
+            }
             // Use one publication path for an original so replacement and post-export Trash are mutually exclusive.
-            let replacesOriginal = selected.overwrite && info.container == selected.format
+            let replacesOriginal = output.replaces
             let trashesSource = selected.trashSourceAfterExport && !replacesOriginal
             let sourceKey = source.standardizedFileURL
             let overlaps = pendingJobs + (activeJob.map { [$0] } ?? [])
@@ -2621,8 +2729,7 @@ final class Workflow: ObservableObject {
                 transcript.append("Could not add \(source.lastPathComponent): another job still needs this source.\n")
                 return nil
             }
-            let folder = useSourceFolder || replacesOriginal ? sourceFolder : outputFolder ?? sourceFolder
-            let folderKey = folder.resolvingSymlinksInPath().standardizedFileURL.path
+            let folder = output.folder
             let types = info.capabilities
             let titles = [(selected.renameVideo, "video"), (selected.renameAudio, "audio"),
                           (selected.renameSubtitles, "subtitle")]
@@ -2634,24 +2741,8 @@ final class Workflow: ObservableObject {
             // Exactly the details the person was shown and agreed to (or the setting agreed to for them).
             let shown = LossNotice.agreeable(lossItems(for: source))
             let agreed = agreedBySetting.contains(source) ? LossNotice.markedAsAgreedBySetting(shown) : shown
-            let stem = source.deletingPathExtension().lastPathComponent
-            let ext = selected.format.lowercased()
-            var sequence = 1
-            let base = source.pathExtension.lowercased() == ext ? "\(stem) - remux" : stem
-            var filename = "\(base).\(ext)"
-            if replacesOriginal {
-                let sourceKey = folderKey + "/" + source.lastPathComponent.lowercased()
-                guard !reservedDestinations.contains(sourceKey) else {
-                    transcript.append("Already queued for replacement: \(source.lastPathComponent)\n")
-                    return nil
-                }
-            } else {
-                while reservedDestinations.contains(folderKey + "/" + filename.lowercased())
-                    || FileManager.default.fileExists(atPath: folder.appendingPathComponent(filename).path) {
-                    sequence += 1
-                    filename = "\(base) \(sequence).\(ext)"
-                }
-            }
+            // The name is fixed now: a later change of the list or of Settings does not rename this job.
+            let filename = output.plan.name
             let job = RemuxJob(source: source.path, destination: folder.appendingPathComponent(filename).path,
                                subtitles: selected.includeSubtitles, cea_formats: cea,
                                aac: selected.aac && types.contains("audio"),
@@ -2686,8 +2777,7 @@ final class Workflow: ObservableObject {
                 transcript.append(status + " Remove some chapters or use fewer, shorter names, then queue it again.\n")
                 return nil
             }
-            let name = replacesOriginal ? source.lastPathComponent : filename
-            let destinationKey = folderKey + "/" + name.lowercased()
+            let destinationKey = OutputNamer.reservationKey(folder: folder, name: filename)
             reservedDestinations.insert(destinationKey)
             return QueuedRemux(source: source, folder: folder,
                                destinationKey: destinationKey, trashesSourceAfterExport: trashesSource,
@@ -2696,7 +2786,8 @@ final class Workflow: ObservableObject {
                                    .compactMap { $0 }.joined(separator: " · "),
                                arguments: ["--job", json], agreedCount: LossNotice.ids(agreed).count,
                                replacesOriginal: replacesOriginal, inspection: info, override: overrides[source],
-                               alacOverride: alacOverrides[source])
+                               alacOverride: alacOverrides[source], outputName: filename,
+                               typedName: customNames[source])
         }
         removeSources(Set(jobs.map(\.source)))
         return jobs
@@ -3038,25 +3129,41 @@ final class Workflow: ObservableObject {
         joinFolder = folder
     }
 
-    /// Choose a destination and run the verified joining worker.
+    /// The name the join will be saved under, and what stands in its way. `listing` reads the whole folder, as the
+    /// start of a join does, so that a drive that tells capitals apart is covered too.
+    fileprivate func plannedJoin(listing: Bool = false) -> PlannedOutput? {
+        guard let first = joinSources.first, let folder = joinSaveFolder else { return nil }
+        let ext = joinFormat
+        let taken = OutputNamer.taken(in: folder, reserved: reservedDestinations, listing: listing)
+        let fat = OutputNameRules.isFAT(folder.path)
+        let standard = OutputNamer.defaultPlan(
+            pattern: OutputWorkflow.join.pattern(in: UserDefaults.standard),
+            source: first.deletingPathExtension().lastPathComponent, extension: ext, folder: folder.path, fat: fat,
+            taken: taken)
+        let plan = joinTypedName.map {
+            OutputNamer.typedPlan($0, extension: ext, folder: folder.path, fat: fat, taken: taken)
+        } ?? standard
+        return PlannedOutput(folder: folder, fileExtension: ext, defaultStem: OutputNameRules.split(standard.name).stem,
+                             plan: plan, replaces: false)
+    }
+
+    /// Whether the name shown for the join can be used.
+    var joinNameUsable: Bool { plannedJoin()?.plan.canUse ?? false }
+
+    /// Run the verified joining worker, saving under the name shown beside Save to.
     func joinClips() {
-        guard !running, !inspecting, !joinList.isEmpty, joinOrderProblem == nil,
-              let script = jobEngine() else { return }
-        let panel = NSSavePanel()
-        let format = joinFormat
-        panel.title = "Save Joined \(format.uppercased())"
-        panel.allowedContentTypes = [UTType(filenameExtension: format) ?? .data]
-        panel.nameFieldStringValue = "Joined Clips.\(format)"
-        panel.directoryURL = joinSaveFolder
-        // Open the full dialog, where other folders and drives can be chosen.
-        UserDefaults.standard.set(true, forKey: "NSNavPanelExpandedStateForSaveMode")
-        UserDefaults.standard.set(true, forKey: "NSNavPanelExpandedStateForSaveMode2")
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let output = panel.url else { return }
-        // Remember a folder chosen in the dialog too.
-        if output.deletingLastPathComponent().standardizedFileURL != joinSaveFolder?.standardizedFileURL {
-            joinFolder = output.deletingLastPathComponent()
+        guard !running, !inspecting, !joinList.isEmpty, joinOrderProblem == nil, let planned = plannedJoin(listing: true)
+        else { return }
+        guard planned.plan.canUse else {
+            status = "Choose another file name. " + planned.plan.errors.joined(separator: " ")
+            return
         }
+        guard let script = jobEngine() else { return }
+        let format = joinFormat
+        let output = planned.folder.appendingPathComponent(planned.plan.name)
+        // No queued job can take the name while the join runs.
+        joinReservation = OutputNamer.reservationKey(folder: planned.folder, name: planned.plan.name)
+        joiningName = planned.plan.name
         let clips = joinList
         let sources = clips.map(\.url)
         let trims = clips.map { clip -> [String: String] in
@@ -3095,6 +3202,8 @@ final class Workflow: ObservableObject {
             guard var check = await compareClips(script, options, name: output.lastPathComponent) else {
                 return stopJoin(failed)
             }
+            // Said before any question is asked: pairing or converting only needs more.
+            if let space = check.space, !space.enough { return stopJoinForSpace(space.message) }
             if let pairing = check.pairing {
                 guard let layout = choosePairing(pairing) else { return stopJoin(cancelled) }
                 options["layout"] = layout
@@ -3113,7 +3222,9 @@ final class Workflow: ObservableObject {
                 check = next
             }
             rememberAuro(check, in: &options)
-            joinInformation = check.information ?? []
+            // How much room the join needs, on which drive and when, is said before it starts.
+            if let space = check.space, !space.enough { return stopJoinForSpace(space.message) }
+            joinInformation = (check.information ?? []) + [check.space?.message].compactMap { $0 }
             for line in joinInformation { transcript.append(line + "\n") }
             for start in check.starts ?? [] where clips.indices.contains(start.clip) && !start.message.isEmpty {
                 joinStartNotes[clips[start.clip].id] = start.message
@@ -3159,15 +3270,25 @@ final class Workflow: ObservableObject {
             if success { joinedFile = output } else if lastRunStopped { progressValue = 0 }
             if !lastRunStopped { announce(success ? "Join finished" : "Join failed", output.lastPathComponent) }
             clearStop()
+            joinReservation = nil
+            joiningName = nil
             joining = false
             running = false
         }
+    }
+
+    private func stopJoinForSpace(_ message: String) {
+        joinInformation = [message]
+        transcript.append(message + "\n")
+        stopJoin("Not enough free space to join. Nothing was written.")
     }
 
     /// Stop a join before anything is written and say why.
     private func stopJoin(_ message: String) {
         // Nothing has been written at this point, so a requested stop is simply honoured.
         status = stopRequested ? "Joining stopped. Nothing was saved." : message
+        joinReservation = nil
+        joiningName = nil
         clearStop()
         joining = false
         running = false
@@ -4041,6 +4162,11 @@ private struct QueueFileEditor: View {
     let inspection: QueueInspection
     @Binding var options: QueueOptions
     let apply: (QueueOptions?) -> Void
+    /// The name typed for this file so far, what a name and options not yet saved would give, and where to keep it.
+    let initialName: String?
+    let preview: (QueueOptions, String?) -> PlannedOutput?
+    let saveName: (String?) -> Void
+    @State private var typedName: String? = nil
     @Environment(\.dismiss) private var dismiss
 
     /// Lossless companions: the speaker choice for this file and what each track gets, as the worker planned it.
@@ -4094,6 +4220,15 @@ private struct QueueFileEditor: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let output = preview(options, typedName) {
+                        if output.replaces {
+                            Text("Replaces the original: \(output.plan.name)").font(.callout)
+                        } else {
+                            OutputNameField(subject: source.lastPathComponent, typed: $typedName,
+                                            defaultStem: output.defaultStem, plan: output.plan,
+                                            fileExtension: output.fileExtension)
+                        }
+                    }
                     DisclosureGroup("Detected Tracks") {
                         Text(inspection.tracks.joined(separator: "\n")).font(.callout)
                     }
@@ -4175,10 +4310,12 @@ private struct QueueFileEditor: View {
                 Button("Use Batch Defaults") { apply(nil); dismiss() }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save for This File") { apply(options); dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Save for This File") { apply(options); saveName(typedName); dismiss() }
+                    .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
+        .onAppear { typedName = initialName }
         .resizableSheet(minWidth: 560, minHeight: 680, autosaveName: "queueFileOptions")
     }
 }
@@ -4290,7 +4427,7 @@ private struct AppCommands: Commands {
             Button("Run Queue") { workflow.runQueue() }
                 .keyboardShortcut("r")
                 .disabled(editing || workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
-            Button("Join Clips…") { workflow.tab = .joining; workflow.joinClips() }
+            Button("Join Clips") { workflow.tab = .joining; workflow.joinClips() }
                 .keyboardShortcut("j")
                 .disabled(editing || workflow.running || workflow.inspecting || workflow.joinSources.isEmpty || workflow.joinOrderProblem != nil)
             Divider()
@@ -4453,6 +4590,7 @@ struct MacRemuxHelperApp: App {
             }
             if !workflow.sources.isEmpty {
                 Text("Input Files · \(workflow.sources.count)").font(.headline)
+                let names = workflow.plannedOutputs(workflow.runnable)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(workflow.sources, id: \.self) { source in
@@ -4482,6 +4620,9 @@ struct MacRemuxHelperApp: App {
                                             .lineLimit(1)
                                             .truncationMode(.tail)
                                             .help(workflow.queueSummary(for: source))
+                                        if let output = names[source] {
+                                            outputName(of: source, output)
+                                        }
                                         if let note = workflow.remuxAuroNote(source, protects: protectUnchecked) {
                                             Text(note)
                                                 .font(.caption)
@@ -4662,6 +4803,24 @@ struct MacRemuxHelperApp: App {
         .padding(.vertical, 7)
     }
 
+    /// The name a file in the list will be saved under, editable unless it replaces its original.
+    @ViewBuilder private func outputName(of source: URL, _ output: PlannedOutput) -> some View {
+        if output.replaces {
+            Text("Replaces the original: \(output.plan.name)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            ForEach(output.plan.errors, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").font(.caption) }
+        } else {
+            OutputNameField(subject: source.lastPathComponent,
+                            typed: Binding(get: { workflow.customNames[source] },
+                                           set: { workflow.customNames[source] = $0 }),
+                            defaultStem: output.defaultStem, plan: output.plan, fileExtension: output.fileExtension)
+                .disabled(workflow.inspecting)
+        }
+    }
+
     /// Show waiting jobs with each job’s saved settings and removal action.
     private func pendingQueue(expanded: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -4675,10 +4834,11 @@ struct MacRemuxHelperApp: App {
                     ForEach(workflow.pendingJobs) { job in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(job.name).lineLimit(1).truncationMode(.middle)
+                                Text("\(job.name) → \(job.outputName)").lineLimit(1).truncationMode(.middle)
+                                    .accessibilityLabel("\(job.name), saved as \(job.outputName)")
                                 Text(job.settingsSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
-                            .help(job.source.path + "\n" + job.settingsSummary)
+                            .help(job.source.path + "\nSaved as " + job.outputName + "\n" + job.settingsSummary)
                             Spacer()
                             Button {
                                 workflow.removePendingJob(job.id)
@@ -4909,8 +5069,9 @@ struct MacRemuxHelperApp: App {
                 if workflow.joining || workflow.joinedFile != nil { ProgressView(value: workflow.progressValue) }
                 Spacer()
                 if workflow.joining { stopButton }
-                primaryWorkflowButton(Button("Join Clips…", action: workflow.joinClips))
-                    .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty || workflow.joinOrderProblem != nil)
+                primaryWorkflowButton(Button("Join Clips", action: workflow.joinClips))
+                    .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty
+                              || workflow.joinOrderProblem != nil || !workflow.joinNameUsable)
             }
             HStack {
                 Text("Save to").font(.caption).foregroundStyle(.secondary)
@@ -4927,6 +5088,13 @@ struct MacRemuxHelperApp: App {
                 }
             }
             .disabled(workflow.joining)
+            if let running = workflow.joiningName {
+                Text("Saving as \(running)").font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            } else if let output = workflow.plannedJoin() {
+                OutputNameField(subject: "the joined file", typed: $workflow.joinTypedName,
+                                defaultStem: output.defaultStem, plan: output.plan, fileExtension: output.fileExtension)
+            }
             if let problem = workflow.joinOrderProblem {
                 Text(problem).font(.caption).foregroundStyle(.red)
             }
@@ -5292,9 +5460,11 @@ struct MacRemuxHelperApp: App {
             .sheet(item: $workflow.editor) { selection in
                 if let inspection = workflow.inspections[selection.source] {
                     QueueFileEditor(source: selection.source, inspection: inspection,
-                                    options: $workflow.draft) {
-                        workflow.overrides[selection.source] = $0
-                    }
+                                    options: $workflow.draft,
+                                    apply: { workflow.overrides[selection.source] = $0 },
+                                    initialName: workflow.customNames[selection.source],
+                                    preview: { workflow.previewOutput(selection.source, options: $0, typed: $1) },
+                                    saveName: { workflow.customNames[selection.source] = $0 })
                 }
             }
         }
@@ -5309,6 +5479,7 @@ struct MacRemuxHelperApp: App {
             TabView {
                 GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
                 RemuxSettings().tabItem { Label("Remuxing", systemImage: "arrow.triangle.swap") }
+                OutputNameSettings().tabItem { Label("Output Names", systemImage: "character.cursor.ibeam") }
                 JoiningSettings().tabItem { Label("Joining", systemImage: "rectangle.stack") }
                 TrackTitleSettings().tabItem { Label("Track Titles", systemImage: "tag") }
                 ChapterSettings().tabItem { Label("Chapters", systemImage: "list.bullet.indent") }

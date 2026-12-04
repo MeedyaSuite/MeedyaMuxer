@@ -1,0 +1,575 @@
+{
+ "names": [
+  {
+   "label": "plain",
+   "name": "Clip_joined.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "empty",
+   "name": "",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "only an extension",
+   "name": " .mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "dot",
+   "name": ".",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "dots",
+   "name": "..",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "slash",
+   "name": "a/b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "colon",
+   "name": "a:b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "null",
+   "name": "a\u0000b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "line break",
+   "name": "a\nb.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "tab",
+   "name": "a\tb.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "leading dot warns",
+   "name": ".hidden.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": true
+  },
+  {
+   "label": "255 bytes of ascii",
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "256 bytes of ascii",
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "255 bytes of two byte letters",
+   "name": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9a.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "256 bytes of two byte letters",
+   "name": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9aa.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "255 bytes of four byte pictures",
+   "name": "\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfacabc.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "256 bytes of four byte pictures",
+   "name": "\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfac\ud83c\udfacabcd.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "decomposed letters count as stored",
+   "name": "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "composed letters of the same look fit",
+   "name": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "subtitle folder fits",
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mp4",
+   "folder": "/Volumes/Media",
+   "derived": [
+    "subtitles"
+   ],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "subtitle folder does not fit",
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mp4",
+   "folder": "/Volumes/Media",
+   "derived": [
+    "subtitles"
+   ],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "data file fits",
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [
+    "data"
+   ],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "data file does not fit",
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [
+    "data"
+   ],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "package files fit",
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [
+    "package"
+   ],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "package files do not fit",
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [
+    "package"
+   ],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "path of 1024 bytes",
+   "name": "a.mkv",
+   "folder": "/ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "path of 1025 bytes",
+   "name": "a.mkv",
+   "folder": "/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "derived": [],
+   "fat": false,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "apfs keeps \\",
+   "name": "a\\b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "fat refuses \\",
+   "name": "a\\b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "apfs keeps *",
+   "name": "a*b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "fat refuses *",
+   "name": "a*b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "apfs keeps ?",
+   "name": "a?b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "fat refuses ?",
+   "name": "a?b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "apfs keeps \"",
+   "name": "a\"b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "fat refuses \"",
+   "name": "a\"b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "apfs keeps <",
+   "name": "a<b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "fat refuses <",
+   "name": "a<b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "apfs keeps >",
+   "name": "a>b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "fat refuses >",
+   "name": "a>b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "apfs keeps |",
+   "name": "a|b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "fat refuses |",
+   "name": "a|b.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "apfs keeps a trailing space",
+   "name": "a .mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "fat refuses a trailing space before the extension",
+   "name": "a .mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "fat refuses a trailing dot before the extension",
+   "name": "a..mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "fat reserves CON",
+   "name": "CON.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "fat reserves prn",
+   "name": "prn.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "fat reserves Aux",
+   "name": "Aux.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "fat reserves NUL",
+   "name": "NUL.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "fat reserves COM1",
+   "name": "COM1.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "fat reserves com9",
+   "name": "com9.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "fat reserves LPT1",
+   "name": "LPT1.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "fat reserves lpt9",
+   "name": "lpt9.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "fat reserves before the first dot",
+   "name": "con.part.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": true,
+   "warning": false
+  },
+  {
+   "label": "fat allows CONCERT",
+   "name": "CONCERT.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "fat allows COM10",
+   "name": "COM10.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "fat allows COM0",
+   "name": "COM0.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "fat allows LPT",
+   "name": "LPT.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": true,
+   "errors": false,
+   "warning": false
+  },
+  {
+   "label": "apfs allows CON",
+   "name": "CON.mkv",
+   "folder": "/Volumes/Media",
+   "derived": [],
+   "fat": false,
+   "errors": false,
+   "warning": false
+  }
+ ],
+ "keys": [
+  [
+   "Film.mkv",
+   "film.MKV",
+   true
+  ],
+  [
+   "Caf\u00e9.mkv",
+   "cafe\u0301.mkv",
+   true
+  ],
+  [
+   "\u00c5.mkv",
+   "a\u030a.mkv",
+   true
+  ],
+  [
+   "Stra\u00dfe.mkv",
+   "STRASSE.mkv",
+   true
+  ],
+  [
+   "Film.mkv",
+   "Film 2.mkv",
+   false
+  ],
+  [
+   "cafe.mkv",
+   "caf\u00e9.mkv",
+   false
+  ],
+  [
+   "Film.mkv",
+   "Film.mp4",
+   false
+  ]
+ ]
+}
