@@ -8,3 +8,4 @@
 **Rules out:** a fixed width or height on a sheet; a sheet that remembers nothing; an opening size larger than the screen; a new sheet that is neither resizable nor on the exceptions list.
 **Where:** `src/ResizableSheet.swift`; `src/ChapterEditor.swift`, `src/ChapterPictures.swift`, `src/TrimPlayer.swift`, `src/MacRemuxHelperApp.swift`; `tests/test_resizable_sheets.py`, `tests/sheet_size_check.swift`; `docs/plans/run-plan.md` (click-through); `docs/USER_GUIDE.md`.
 **Supersedes:** nothing.
+**Superseded in part by:** D-139 (the chapter editor's opening-size cap only)

@@ -347,6 +347,8 @@ Open it with the scissors beside a clip, or select a clip and press **Command-T*
 
 Under the picture the player says which frames will be kept, for the output chosen on the Joining tab, and how the section will start: see **Starting a section on any frame** under Joining. Where your start cannot be exact, it offers to start at the next keyframe instead. The arrows at the top move between clips.
 
+The player opens at about 70% of your screen (never smaller than 900 by 720 points) and remembers the size you leave it at; the picture takes all the room the controls leave. The preview pictures are made 960, 1920 or 2560 pixels wide to suit the size of the picture, never wider than the file itself, and are made again a moment after you stop resizing.
+
 The preview shows HDR video without converting its colours, so it can look dull. This does not affect the saved file.
 
 ## Queue
@@ -511,9 +513,19 @@ The chapter editor changes the chapters of a file without remuxing it, or choose
 
 On **Metadata**, with a file open, click **Chapters…** to edit that file's own chapters. It works for MKV, WebM, MP4, M4A, M4V, MOV, MP3, FLAC and Ogg files. On **Remuxing**, right-click a file and choose **Chapters…**, or click **Chapters…** on its row, to choose the chapters of the new file; the row then says "Edited chapters will be written", and **Use the File's Own Chapters Again** undoes that. Joins keep their automatic chapter plan: join first, then edit the joined file from Metadata.
 
-The window shows the chapter sets and chapters as a tree with their start, end and flags, the details of the selected row on the right, the player and the list of checks below. Undo and Redo work back to the chapters the file had when you opened it.
+The window shows the chapter sets and chapters as a tree with their start, end and flags on the left, with the details of the selected row under it, and the player on the right with the list of checks under it. Undo and Redo work back to the chapters the file had when you opened it.
 
-The chapter editor, the Remove Black Bars sheet, the trim player and a file's options sheet can be resized by dragging an edge or corner. They open at a sensible size (the chapter editor at about 80% of the screen, never bigger than the screen) and remember the size you leave them at; the chapter editor's lines between its panes can be dragged too. They stop at a smallest size. This has not yet been clicked through by a person.
+The chapter editor, the Remove Black Bars sheet, the trim player and a file's options sheet can be resized by dragging an edge or corner. They open at a sensible size (the chapter editor at about 80% of the screen, never bigger than the screen) and remember the size you leave them at. They stop at a smallest size. This has not yet been clicked through by a person.
+
+### The window's layout
+
+The player is the main part of the window: when the window grows, the player grows. Drag a line between two parts to resize them; the chapter list, the details and the checks keep the size you give them, the next time too. Double-click a line to put it back, or choose **Reset Layout** on the **Chapters** menu to put all of them back.
+
+**Hide Checks**, on the checks heading, leaves only a line saying how many errors and warnings there are, and gives the player the room. The choice is remembered, and the checks come back by themselves when an error appears, because an error stops Save.
+
+**Hide Chapter List** (the button above the list, the **Chapters** menu, or **Control-Command-S**) gives the player the whole width. The editor always opens with the list shown.
+
+With VoiceOver, each line between two parts is announced with its name and size and can be moved with VoiceOver's increase and decrease actions.
 
 ### Adding and moving chapters
 
@@ -616,6 +628,7 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 - **Command-J**: join clips
 - **Command-T**: preview and trim the selected clip
 - **Command-.**: stop the running job
+- **Control-Command-S**: in the chapter editor, hide or show the chapter list
 - **Option-Command-N**, **I**, **O**, **G**, **S**: in the chapter editor, add a chapter at the player position, set the start, set the end, go to the chapter's start, and save; **P** plays or pauses, and **Option-Command** with the arrow keys steps (Shift for ten). In the player the single keys **I**, **O**, **N** and **G** do the first four, and **P** uses the shown picture as the chapter picture, and **Space**, the arrow keys, **Shift**, **Option** step and play when the player has the keyboard
 - **Command-F**: find in the Properties report
 - **Command-S**: save the Properties report
