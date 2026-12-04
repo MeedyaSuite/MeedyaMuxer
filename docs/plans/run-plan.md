@@ -26,6 +26,7 @@ Starting point: branch `feature/audio-formats`, HEAD `59a46f2`, 233 tests. Packa
 6. **Never touch** the owner's media, Trash, Keychain or preferences. Use generated fixtures only. Do not launch the app or play sound. Run Python from a copy, or with `-B`, so that `src/__pycache__` is not rewritten mid-package.
 7. **Stop rules.** A review is clean when no serious problem remains: data loss, security, wrong behaviour a user would meet, or a broken build. Fix those and re-check only the fixes. Smaller findings become issues. If a third round still finds serious problems, stop, say why it is not converging, and shrink the package.
 8. **Version numbers** change once, in the release package (P41), not in each package.
+9. **The macOS app's home is `/Applications/MeedyaSuite`** (standing rule, D-140): follow it in any change to installing, building or releasing, and never let a test touch the real `/Applications`.
 
 ---
 
@@ -851,7 +852,7 @@ The findings and their triage go in the run's scan report, and anything left bec
    - **before replacing anything (D-138):** check the older build is published (`gh release view <tag>`, SHA-256 of the DMG and ZIP equal the local files) or is a NOT NOTARISED build the owner agreed to discard; if not, keep it in `build/release/` under its own file names and only add the new build;
    - leave the existing `previous-*` folders alone; deleting them needs the owner's agreement;
    - record the SHA-256 values in HANDOFF.
-6. **Publish as a pre-release (D-134, owner answer of 3 December 2026).** Only when the build is notarised and the checks above passed (a NOT NOTARISED build is never published). Write a plain-English notes file (what is new, checks run, not tested, source commit), then:
+6. **Publish as a pre-release (D-134, owner answer of 3 December 2026).** Only when the build is notarised and the checks above passed (a NOT NOTARISED build is never published). Write a plain-English notes file (what is new, checks run, not tested, source commit, and the D-140 sentence from the README's publishing paragraph), then:
    `gh release create v<version>-build<N> -R MeedyaSuite/MacRemuxHelper --target <full sha> --prerelease --title "MeedyaMuxer <version> (build <N>) - pre-release" --notes-file <notes> <dmg> <dmg>.sha256`
    where `<full sha>` is the commit the build was made from (a working-branch commit, not `main`). The ZIP and the notarisation record are not published (D-135). Then download the DMG asset into a new folder and compare its SHA-256 with the `.sha256` file and the handoff. First done for v0.21.0-build68 (source `a195d77`).
 7. **Still no final release, tag on a protected branch, public repository, deletion, pull request or merge** without the owner. HANDOFF names the published build, its checks and what waits on the owner.
@@ -921,3 +922,7 @@ Branch `feature/resizable-windows`, built by Sonnet, not yet reviewed. `src/Resi
 ## Added 4 December 2026: a bigger player (D-139, #297)
 
 Plan: [player-and-suite-folder.md](player-and-suite-folder.md), Part A. Branch `feature/player-and-suite-folder`, built by Sonnet, not yet reviewed. WP-A1 (`7d52203`), WP-A2 to WP-A4 in one commit (they share files: `bef36f7`), WP-A5 documents. WP-A6, the Opus review, is not done. Test programs no longer write preference files (#299, `b705169`); existing leftover files were not touched and wait on the owner. Human click-through: #302.
+
+## Added 4 December 2026: the Applications/MeedyaSuite folder (D-140, #298)
+
+Plan: [player-and-suite-folder.md](player-and-suite-folder.md), Part B. Same branch, built by Sonnet, not yet reviewed. WP-B1 and WP-B3 (`4718028`), WP-B2 (`2b4a04a`), WP-B4 documents. WP-B5, the Opus review, is not done; the "Never" list in the plan's B.3 is its checklist. The owner confirmed the approach in chat on 4 December 2026. Not built: a move with an administrator password (#300), copying straight from the disk image (#301). Human click-through: #303.

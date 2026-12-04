@@ -14,6 +14,14 @@ The window has five tabs:
 
 Drop files on the window, press **Command-O**, use **Open With** in Finder, or drop files on the Dock icon.
 
+### Installing
+
+Open the downloaded disk image (DMG) and drag MeedyaMuxer to **Applications**. When you open it from there, it offers to move into the **MeedyaSuite** folder inside Applications, where MeedyaDL and the other MeedyaSuite apps go. It works the same either way. **Move** moves it and opens it again from the new place; **Keep Here** leaves it. Tick **Don't ask again** to stop the question; you can still move it later with **Settings**, **General**, **Move into Applications/MeedyaSuite…**.
+
+Nothing is written over without your choice. If an older copy is already in the folder, you can replace it (the older copy goes to the Trash, where you can put it back), open it instead, or cancel. A newer copy there is never replaced. If something else is at that place, or your account may not change Applications, nothing is changed and the app says why; an administrator can move it in the Finder. Other copies of MeedyaMuxer directly in Applications, such as one under an earlier name, are asked about one at a time, and go to the Trash only if you say so.
+
+The question is only asked when MeedyaMuxer is opened from directly inside Applications, before any file has been added: not from the disk image, from your own Applications folder or from anywhere else. This has not yet been clicked through by a person.
+
 ### First run
 
 MeedyaMuxer includes MKVToolNix, the free tools it uses for Matroska files. If you have installed a newer MKVToolNix yourself, the app uses yours instead, and never changes it. The Run Log and **Set Up Tools…** say which copy is in use. The app does not include every tool. Click **Set Up Tools…** to check what is installed and to install what is missing. A job that needs a missing tool says which one.

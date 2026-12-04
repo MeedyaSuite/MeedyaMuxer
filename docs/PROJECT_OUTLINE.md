@@ -38,7 +38,7 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 
 ## Product and package identities
 
-The macOS app is MeedyaMuxer. The table lists its bundle ID and the previously reserved package IDs for other platforms.
+The macOS app is MeedyaMuxer. Its home is `/Applications/MeedyaSuite/MeedyaMuxer.app`, to which it offers to move itself (D-140). The table lists its bundle ID and the previously reserved package IDs for other platforms.
 
 | Platform | Package ID | Status |
 | --- | --- | --- |
