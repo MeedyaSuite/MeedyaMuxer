@@ -19,9 +19,11 @@ struct SheetSizeCheck {
         let defaults = MemorySettings()
 
         // About 80% of the screen, up to the largest size, never below the old size.
-        let wide = SheetSizing.share(0.8, of: big, largest: CGSize(width: 2000, height: 1300), floor: CGSize(width: 1100, height: 760))
-        expect(wide == CGSize(width: 2000, height: 1132), "share on a large display is \(wide)")
-        let small = SheetSizing.share(0.8, of: laptop, largest: CGSize(width: 2000, height: 1300), floor: CGSize(width: 1100, height: 760))
+        let wide = SheetSizing.share(0.8, of: big, largest: CGSize(width: 2800, height: 1700), floor: CGSize(width: 1100, height: 760))
+        expect(wide == CGSize(width: 2048, height: 1132), "share on a large display is \(wide)")
+        let huge4k = SheetSizing.share(0.8, of: CGSize(width: 3840, height: 2160), largest: CGSize(width: 2800, height: 1700), floor: CGSize(width: 1100, height: 760))
+        expect(huge4k == CGSize(width: 2800, height: 1700), "share on a 4K display is \(huge4k)")
+        let small = SheetSizing.share(0.8, of: laptop, largest: CGSize(width: 2800, height: 1700), floor: CGSize(width: 1100, height: 760))
         expect(small == CGSize(width: 1152, height: 760), "share on a laptop is \(small)")
 
         // The opening size never leaves the screen, and the minimum gives way on a screen that cannot hold it.
@@ -48,7 +50,7 @@ struct SheetSizeCheck {
         expect(SheetSizing.remembered("e", defaults: defaults) == nil, "a negative size is not saved")
 
         // The opening size: remembered first (and cut to this screen), then the share, then the ideal, else the content decides.
-        let cap = CGSize(width: 2000, height: 1300)
+        let cap = CGSize(width: 2800, height: 1700)
         let saved = SheetSizing.start(name: "a", minimum: minimum, ideal: nil, share: 0.8, largest: cap, on: big, defaults: defaults)
         expect(saved == CGSize(width: 1300, height: 900), "remembered size wins, got \(String(describing: saved))")
         let onLaptop = SheetSizing.start(name: "a", minimum: minimum, ideal: nil, share: nil, largest: cap, on: CGSize(width: 1200, height: 800), defaults: defaults)
