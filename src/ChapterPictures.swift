@@ -316,7 +316,8 @@ struct ChapterPictureSection: View {
                 Image(systemName: "photo").font(.largeTitle).foregroundStyle(.secondary)
             }
         }
-        .frame(width: 160, height: 100)
+        .frame(minWidth: 160, idealWidth: 160, maxWidth: 300)
+        .aspectRatio(1.6, contentMode: .fit)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(picture?.spoken ?? "No chapter picture")
         .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
@@ -397,10 +398,12 @@ struct BlackBarsSheet: View {
         VStack(spacing: 6) {
             Text(title).font(.headline)
             if let image = ChapterThumbnails.image(folder: session.pictureFolder, picture: picture) {
-                Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 340, maxHeight: 240)
-                    .border(Color.secondary.opacity(0.4))
+                // The picture is drawn inside a clear box of flexible size, so its own size never decides the size of the sheet.
+                Color.clear
+                    .frame(minWidth: 1, idealWidth: 1, maxWidth: .infinity, minHeight: 150, idealHeight: 150, maxHeight: .infinity)
+                    .overlay(Image(nsImage: image).resizable().scaledToFit().border(Color.secondary.opacity(0.4)))
             } else {
-                Text("This picture cannot be shown.").foregroundStyle(.secondary).frame(width: 340, height: 240)
+                Text("This picture cannot be shown.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Text("\(picture.width) × \(picture.height) pixels").font(.callout).foregroundStyle(.secondary)
         }
@@ -414,6 +417,7 @@ struct BlackBarsSheet: View {
                 panel("Before", preview.offer.before)
                 panel("After", preview.offer.after)
             }
+            .frame(maxHeight: .infinity)
             Text("Dark pictures can look like bars, so nothing is cropped unless you choose Remove Bars.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
@@ -423,6 +427,7 @@ struct BlackBarsSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 780)
+        // Resizable (D-136): the two pictures take the spare room. The minimum is the old fixed width; the height is what the content needs.
+        .resizableSheet(minWidth: 780, minHeight: 560, autosaveName: "blackBars")
     }
 }

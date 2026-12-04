@@ -4013,7 +4013,7 @@ private struct QueueFileEditor: View {
             }
         }
         .padding(20)
-        .frame(width: 560, height: 680)
+        .resizableSheet(minWidth: 560, minHeight: 680, autosaveName: "queueFileOptions")
     }
 }
 

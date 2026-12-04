@@ -43,7 +43,7 @@ class TrimPlayerProcessTests(unittest.TestCase):
         cls.folder = Path(folder.name).resolve()
         cls.program = cls.folder / 'trim-player-check'
         subprocess.run(['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                        str(ROOT / 'src/TrimPlayer.swift'), str(ROOT / 'tests/trim_player_check.swift'),
+                        str(ROOT / 'src/TrimPlayer.swift'), str(ROOT / 'src/ResizableSheet.swift'), str(ROOT / 'tests/trim_player_check.swift'),
                         '-o', str(cls.program)], check=True, capture_output=True, timeout=300)
         one, two, endless = (cls.folder / name for name in ('one.mp4', 'two.mp4', 'endless.mp4'))
         # Long and large enough that FFmpeg fills its pipe long before the clip ends.
@@ -95,7 +95,7 @@ class TrimPlayerStartTests(unittest.TestCase):
         cls.folder = Path(folder.name).resolve()
         cls.program = cls.folder / 'start-method-check'
         subprocess.run(['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                        str(ROOT / 'src/TrimPlayer.swift'), str(ROOT / 'tests/start_method_check.swift'),
+                        str(ROOT / 'src/TrimPlayer.swift'), str(ROOT / 'src/ResizableSheet.swift'), str(ROOT / 'tests/start_method_check.swift'),
                         '-o', str(cls.program)], check=True, capture_output=True, timeout=300)
 
     def player(self, mode, cases):

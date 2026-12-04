@@ -513,6 +513,8 @@ On **Metadata**, with a file open, click **Chapters…** to edit that file's own
 
 The window shows the chapter sets and chapters as a tree with their start, end and flags, the details of the selected row on the right, the player and the list of checks below. Undo and Redo work back to the chapters the file had when you opened it.
 
+The chapter editor, the Remove Black Bars sheet, the trim player and a file's options sheet can be resized by dragging an edge or corner. They open at a sensible size (the chapter editor at about 80% of the screen, never bigger than the screen) and remember the size you leave them at; the chapter editor's lines between its panes can be dragged too. They stop at a smallest size. This has not yet been clicked through by a person.
+
 ### Adding and moving chapters
 
 Right-click the tree, or use the **Edit** menu above it, for these actions: Add New Edition Before or After; Add New Chapter Before or After; Add New Sub-chapter Inside; Generate Sub-chapters, at a regular step or as equal parts; Duplicate Selected Edition or Chapter; Copy to Another File; Remove Selected Edition or Chapter; Renumber Sub-chapters (only when the chapter has some); Additional Modifications, which shift all times, stretch them, set one language on all names, rename by a pattern such as Chapter {n}, or sort; and Expand All and Collapse All. Chapters of one list always stay in time order. A set can be moved up or down in the details; moving a single chapter is not built, because its time decides its place.

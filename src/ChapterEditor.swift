@@ -2115,7 +2115,7 @@ private struct ChapterBulkSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 440)
+        .resizableSheet(minWidth: 440, minHeight: 320, autosaveName: "chapterBulk")
     }
 }
 
@@ -2318,42 +2318,58 @@ private struct ChapterEditorBody: View {
         }
     }
 
+    /// The row of buttons above the chapters. When the window is too narrow for the full row, the compact one is used:
+    /// the same buttons with only their icons or shorter names, so that none disappears (D-136).
     private var toolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            toolbarRow(compact: false).labelStyle(.titleAndIcon)
+            toolbarRow(compact: true).labelStyle(.iconOnly)
+        }
+    }
+
+    private func toolbarRow(compact: Bool) -> some View {
         HStack(spacing: 8) {
             Button { undoManager.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
                 .disabled(!undoManager.canUndo || session.locked).help("Undo (Command-Z) in this file")
             Button { undoManager.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
                 .disabled(!undoManager.canRedo || session.locked).help("Redo (Shift-Command-Z) in this file")
             Divider().frame(height: 16)
-            Button("Add Chapter at Player Position") { menuActions().addAtPlayer() }
-                .disabled(!session.loaded || session.locked || session.busy).help("Option-Command-N, or N in the player")
+            Button(compact ? "Add Chapter" : "Add Chapter at Player Position") { menuActions().addAtPlayer() }
+                .disabled(!session.loaded || session.locked || session.busy).help("Add Chapter at Player Position: Option-Command-N, or N in the player")
             Menu("Edit") { ChapterMenuContent(session: session, model: model, path: session.selection) }
                 .menuStyle(.borderlessButton).fixedSize().disabled(!session.loaded || session.locked || session.busy)
                 .accessibilityLabel("Edit the chapter list: add, duplicate, remove and more")
-            Spacer()
+            Spacer(minLength: 0)
             Button("Expand All") { session.expandAll() }.controlSize(.small)
             Button("Collapse All") { session.collapseAll() }.controlSize(.small)
         }
-        .labelStyle(.titleAndIcon)
     }
 
+    /// The tree and the details above, the player and the checks below. Both rows and the line between them can be dragged,
+    /// and every part grows with the window (D-136). The minimum sizes are the fixed sizes the editor had before.
     private var content: some View {
         VStack(spacing: 10) {
             toolbar
-            HStack(alignment: .top, spacing: 10) {
-                ChapterTreeView(session: session, model: model).frame(minWidth: 480)
-                    .disabled(session.locked || session.busy)
-                ChapterDetailView(session: session, model: model, video: player.video).frame(width: 360)
-                    .disabled(session.locked || session.busy)
+            VSplitView {
+                HSplitView {
+                    ChapterTreeView(session: session, model: model)
+                        .frame(minWidth: 480, idealWidth: 700, maxWidth: .infinity, maxHeight: .infinity)
+                        .disabled(session.locked || session.busy)
+                    ChapterDetailView(session: session, model: model, video: player.video)
+                        .frame(minWidth: 360, idealWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                        .disabled(session.locked || session.busy)
+                }
+                .frame(minHeight: 220, idealHeight: 330, maxHeight: .infinity)
+                HSplitView {
+                    ChapterPlayerView(player: player, video: player.video, sound: player.sound, marks: model.marks(for: session),
+                                      actions: model.actions(for: session))
+                        .frame(minWidth: 480, idealWidth: 700, maxWidth: .infinity, maxHeight: .infinity)
+                    ChapterChecksView(session: session, model: model)
+                        .frame(minWidth: 360, idealWidth: 420, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+                .frame(minHeight: 280, idealHeight: 340, maxHeight: .infinity)
             }
-            .frame(minHeight: 220)
-            HStack(alignment: .top, spacing: 10) {
-                ChapterPlayerView(player: player, video: player.video, sound: player.sound, marks: model.marks(for: session),
-                                  actions: model.actions(for: session))
-                    .frame(minWidth: 480, maxWidth: .infinity)
-                ChapterChecksView(session: session, model: model).frame(width: 360)
-            }
-            .frame(height: 280)
+            .frame(maxHeight: .infinity)
         }
     }
 
@@ -2404,7 +2420,9 @@ private struct ChapterEditorBody: View {
             footer
         }
         .padding(16)
-        .frame(minWidth: 1000, idealWidth: 1100, minHeight: 760)
+        // Resizable (D-136): at least today's 1000 × 760, opening at about 80% of the screen (up to 2000 × 1300) or at the remembered size.
+        .resizableSheet(minWidth: 1000, minHeight: 760, idealWidth: 1100, idealHeight: 760, autosaveName: "chapterEditor",
+                        screenShare: 0.8, largestDefault: CGSize(width: 2000, height: 1300))
         .focusedSceneValue(\.chapterActions, menuActions())
         .onChange(of: session.selection) { new in
             // Clicking a chapter moves the player to its start (plan section 6.3).
