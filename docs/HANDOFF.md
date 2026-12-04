@@ -3,8 +3,7 @@
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
 read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 December 2026.
 
-- **Branch:** `feature/player-and-suite-folder`, from `main` (which holds everything through build 69). Pushed; no pull
-  request.
+- **Branch:** `feature/player-and-suite-folder`, now merged into `main`, which holds everything through build 70.
 - **Release DMG (D-135):** published files are the DMG and its `.sha256` only; the ZIP and notarisation record stay local.
 - **On this branch (plan [plans/player-and-suite-folder.md](plans/player-and-suite-folder.md)):** a much bigger player
   in the chapter editor and trim player (D-139, #297); the app offers to move itself into `Applications/MeedyaSuite`
@@ -20,7 +19,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
   OK, 3 skipped. App never launched. Installed in the main checkout's `build/release/` (D-137). **Published** as
   [v0.22.0-build70](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.22.0-build70) (DMG downloaded back,
   hash matches). An Opus review of the player layout and install move at `dc49ce1` found no serious problem; smaller
-  items are in #305. Merging this branch into `main` waits on the owner.
+  items are in #305. Merged into `main` with the owner's approval (4 Dec 2026). Next: join free-space fix and output file names.
 - **Previous build:** v0.21.0 build 69 (source `6ad52a3`), published as
   [v0.21.0-build69](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build69). Before replacing it,
   the downloaded DMG matched SHA-256 `b4c852491f3819865bac52eeb965c650475ff235035d1f1a741455c76096d722` and its app
