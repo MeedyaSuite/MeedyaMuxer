@@ -278,7 +278,7 @@ PLIST
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/AppIdentity.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
+    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/AppIdentity.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
