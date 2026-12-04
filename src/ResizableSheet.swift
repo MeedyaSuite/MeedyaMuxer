@@ -42,6 +42,25 @@ enum SheetSizing {
                height: max(min(screen.height * fraction, cap.height), floor.height))
     }
 
+    /// A window frame brought wholly inside the visible area of its screen. The size is cut to the area (less the margin), and
+    /// the top-left corner is kept where it is when it can be, because the title area is what the person needs to reach; when
+    /// the window would run off the right or the bottom it is moved up and left just enough.
+    static func place(_ frame: CGRect, in visible: CGRect) -> CGRect {
+        let room = largest(on: visible.size)
+        let width = min(frame.width, room.width), height = min(frame.height, room.height)
+        var left = frame.minX, top = frame.maxY
+        left = min(max(left, visible.minX), visible.maxX - width)
+        top = max(min(top, visible.maxY), visible.minY + height)
+        return CGRect(x: left, y: top - height, width: width, height: height)
+    }
+
+    /// The area a window may use: the visible area of the screen it is on, else its parent's screen, else the main screen.
+    static func visibleArea(of window: NSWindow) -> CGRect {
+        let screen = window.screen ?? window.sheetParent?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let area = screen?.visibleFrame ?? CGRect(origin: .zero, size: fallbackScreen)
+        return area.width > 0 && area.height > 0 ? area : CGRect(origin: .zero, size: fallbackScreen)
+    }
+
     // MARK: Remembered sizes
 
     static func key(_ name: String) -> String { "sheetSize.\(name)" }
@@ -73,40 +92,73 @@ enum SheetSizing {
 private struct SheetWindowConfigurator: NSViewRepresentable {
     let name: String
     let minimum: CGSize
-    let start: CGSize?
+    let start: CGSize
+    /// Called with the visible size of the screen the sheet is on when that changes, so the sizes are worked out again.
+    let screenChanged: (CGSize) -> Void
 
     final class Reader: NSView {
         var name = ""
         var minimum = CGSize.zero
-        var start: CGSize?
-        private var observer: NSObjectProtocol?
+        var start = CGSize.zero
+        var screenChanged: (CGSize) -> Void = { _ in }
+        private var observers: [NSObjectProtocol] = []
+        private var opened = false
+        private var settling = false
+        private var lastScreen = CGSize.zero
 
-        deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+        deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let observer { NotificationCenter.default.removeObserver(observer) }
-            observer = nil
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+            observers = []
+            opened = false
             guard let window else { return }
             // A sheet's window has no .resizable flag unless it is asked for; this adds it. It is harmless when SwiftUI has already set it.
             window.styleMask.insert(.resizable)
-            window.contentMinSize = minimum
-            observer = NotificationCenter.default.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window,
-                                                              queue: .main) { [weak self] note in
+            apply(to: window)
+            let center = NotificationCenter.default
+            observers.append(center.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main) { [weak self] note in
                 guard let self, let window = note.object as? NSWindow else { return }
                 SheetSizing.remember(window.contentRect(forFrameRect: window.frame).size, as: self.name)
+            })
+            // The sheet is made to fit again when its size, its screen or the screens change.
+            for (name, object) in [(NSWindow.didResizeNotification, window as AnyObject?), (NSWindow.didChangeScreenNotification, window),
+                                   (NSApplication.didChangeScreenParametersNotification, nil)] {
+                observers.append(center.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in self?.settle() })
             }
             // The window has its first size by the next turn of the run loop; correct it then if it is off the screen or not the start size.
             DispatchQueue.main.async { [weak self] in self?.settle() }
         }
 
-        private func settle() {
-            guard let window else { return }
-            let screen = window.screen?.visibleFrame.size ?? SheetSizing.screenSize()
+        /// The window may be neither smaller than the minimum nor larger than the screen, whatever the content asks for.
+        private func apply(to window: NSWindow) {
+            let area = SheetSizing.visibleArea(of: window)
+            window.contentMinSize = SheetSizing.minimum(minimum, on: area.size)
+            window.contentMaxSize = SheetSizing.largest(on: area.size)
+        }
+
+        func settle() {
+            guard let window, !settling else { return }
+            settling = true
+            defer { settling = false }
+            let area = SheetSizing.visibleArea(of: window)
+            apply(to: window)
+            if area.size != lastScreen { lastScreen = area.size; screenChanged(area.size) }
             let current = window.contentRect(forFrameRect: window.frame).size
-            let wanted = SheetSizing.fit(start ?? current, minimum: minimum, on: screen)
+            // The first time the sheet opens at its start size; after that it keeps the size it has, cut to the screen.
+            let wanted = SheetSizing.fit(opened ? current : start, minimum: minimum, on: area.size)
+            opened = true
+            var frame = window.frame
             if abs(wanted.width - current.width) > 1 || abs(wanted.height - current.height) > 1 {
-                window.setContentSize(wanted)
+                frame.size = window.frameRect(forContentRect: CGRect(origin: .zero, size: wanted)).size
+                // AppKit keeps the bottom-left corner when the size changes; the top-left corner is kept instead.
+                frame.origin.y = window.frame.maxY - frame.height
+            }
+            let placed = SheetSizing.place(frame, in: area)
+            if abs(placed.minX - window.frame.minX) > 1 || abs(placed.minY - window.frame.minY) > 1
+                || abs(placed.width - window.frame.width) > 1 || abs(placed.height - window.frame.height) > 1 {
+                window.setFrame(placed, display: true)
             }
         }
     }
@@ -123,6 +175,31 @@ private struct SheetWindowConfigurator: NSViewRepresentable {
         view.name = name
         view.minimum = minimum
         view.start = start
+        view.screenChanged = screenChanged
+    }
+}
+
+/// The sizes of one sheet, worked out from the screen and the saved size. Kept for the life of the sheet so that a redraw of
+/// the parent view does not ask the screen or read the saved size again; it is worked out again only when the screen changes.
+final class SheetPlan: ObservableObject {
+    struct Sizes { let minimum: CGSize; let start: CGSize }
+    private var screen: CGSize?
+    private var sizes: Sizes?
+
+    func sizes(_ make: (CGSize) -> Sizes) -> Sizes {
+        if let sizes { return sizes }
+        let screen = screen ?? SheetSizing.screenSize()
+        let made = make(screen)
+        self.screen = screen
+        sizes = made
+        return made
+    }
+
+    func screenChanged(to size: CGSize) {
+        guard size != screen else { return }
+        screen = size
+        sizes = nil
+        objectWillChange.send()
     }
 }
 
@@ -131,31 +208,50 @@ private struct SheetWindowConfigurator: NSViewRepresentable {
 ///
 /// Give it the sheet's old fixed size as the minimum, so that nothing is cramped at the small end. `idealWidth` and
 /// `idealHeight` are the size it opens at when none is remembered; `screenShare` instead opens it at that share of the
-/// screen, up to `largestDefault`, and never below the ideal size or the minimum.
+/// screen, up to `largestDefault`, and never below the ideal size or the minimum. With none of them the sheet opens at its
+/// minimum: the content never decides the opening size, so a large picture or a long list cannot make the sheet bigger
+/// than the screen. When the screen is smaller than the minimum asked for, the content keeps that minimum and scrolls.
 struct ResizableSheet: ViewModifier {
     let name: String
-    let minimum: CGSize
-    let screen: CGSize
-    @State private var start: CGSize?
+    let wanted: CGSize
+    let ideal: CGSize?
+    let share: CGFloat?
+    let largest: CGSize
+    @StateObject private var plan = SheetPlan()
 
     init(minWidth: CGFloat, minHeight: CGFloat, idealWidth: CGFloat? = nil, idealHeight: CGFloat? = nil, autosaveName: String,
          screenShare: CGFloat? = nil, largestDefault: CGSize = CGSize(width: 2400, height: 1600)) {
-        let screen = SheetSizing.screenSize()
-        let wanted = CGSize(width: minWidth, height: minHeight)
-        let ideal = (idealWidth != nil || idealHeight != nil)
-            ? CGSize(width: idealWidth ?? minWidth, height: idealHeight ?? minHeight) : nil
         name = autosaveName
-        self.screen = screen
-        minimum = SheetSizing.minimum(wanted, on: screen)
-        _start = State(initialValue: SheetSizing.start(name: autosaveName, minimum: wanted, ideal: ideal, share: screenShare,
-                                                      largest: largestDefault, on: screen))
+        wanted = CGSize(width: minWidth, height: minHeight)
+        ideal = (idealWidth != nil || idealHeight != nil)
+            ? CGSize(width: idealWidth ?? minWidth, height: idealHeight ?? minHeight) : nil
+        share = screenShare
+        largest = largestDefault
     }
 
     func body(content: Content) -> some View {
-        content
-            .frame(minWidth: minimum.width, idealWidth: start?.width, maxWidth: .infinity,
-                   minHeight: minimum.height, idealHeight: start?.height, maxHeight: .infinity)
-            .background(SheetWindowConfigurator(name: name, minimum: minimum, start: start))
+        let sizes = plan.sizes { screen in
+            let minimum = SheetSizing.minimum(wanted, on: screen)
+            let start = SheetSizing.start(name: name, minimum: wanted, ideal: ideal, share: share, largest: largest, on: screen) ?? minimum
+            return SheetPlan.Sizes(minimum: minimum, start: start)
+        }
+        let squeezed = sizes.minimum.width < wanted.width || sizes.minimum.height < wanted.height
+        return Group {
+            if squeezed {
+                // A screen smaller than the sheet's own minimum: the content keeps the minimum it was laid out for and scrolls.
+                GeometryReader { box in
+                    ScrollView([.horizontal, .vertical]) {
+                        content.frame(width: max(box.size.width, wanted.width), height: max(box.size.height, wanted.height))
+                    }
+                }
+            } else {
+                content
+            }
+        }
+        .frame(minWidth: sizes.minimum.width, idealWidth: sizes.start.width, maxWidth: .infinity,
+               minHeight: sizes.minimum.height, idealHeight: sizes.start.height, maxHeight: .infinity)
+        .background(SheetWindowConfigurator(name: name, minimum: sizes.minimum, start: sizes.start,
+                                            screenChanged: { plan.screenChanged(to: $0) }))
     }
 }
 

@@ -72,15 +72,43 @@ def struct_text(name):
     raise AssertionError(f'struct {name} not found')
 
 
+def find_sheet_views(text, where='source'):
+    """The name of the view each `.sheet(` call shows. Any layout of the call is read: split over lines, a binding with
+    brackets, the `content:` label, no space after `isPresented:`, a trailing closure with or without `x in`."""
+    views = []
+    for found in re.finditer(r'\.sheet\(', text):
+        # Skip to the closing bracket of the call, counting brackets, so a binding such as $a[0] does not end it early.
+        depth, index = 1, found.end()
+        while index < len(text) and depth:
+            depth += {'(': 1, ')': -1}.get(text[index], 0)
+            index += 1
+        rest = text[index:]
+        content_label = re.match(r'\s*\{', rest) is None
+        if content_label:
+            # `.sheet(isPresented: $x, content: { ... })`: the closure is inside the brackets.
+            block_start = text.find('{', found.end(), index)
+            if block_start < 0:
+                raise AssertionError(f'{where}: a sheet has no content closure')
+            block = balanced(text, block_start)
+        else:
+            block = balanced(text, index + rest.index('{'))
+        shown = re.search(r'\b([A-Z][A-Za-z]+(?:View|Sheet|Editor))\(', block)
+        if shown is None:
+            raise AssertionError(f'{where}: a sheet shows a view this test cannot name')
+        views.append(shown.group(1))
+    return views
+
+
 class Inventory(unittest.TestCase):
     def sheet_views(self):
         views = {}
+        matched = 0
+        total = sum(text.count('.sheet(') for text in all_sources().values())
         for file, text in all_sources().items():
-            for found in re.finditer(r'\.sheet\((?:item|isPresented): [^)]*\)\s*(?:\{[^}\n]*\bin\b)?\s*\{', text):
-                block = balanced(text, found.end() - 1)
-                shown = re.search(r'\b([A-Z][A-Za-z]+(?:View|Sheet|Editor))\(', block)
-                self.assertIsNotNone(shown, f'{file}: a sheet shows a view this test cannot name')
-                views[shown.group(1)] = file
+            for view in find_sheet_views(text, file):
+                matched += 1
+                views[view] = file
+        self.assertEqual(matched, total, 'a .sheet( call was not matched by this test: it is written in a way the matcher misses')
         return views
 
     def test_every_sheet_is_in_the_inventory_and_uses_the_shared_modifier(self):
@@ -91,6 +119,35 @@ class Inventory(unittest.TestCase):
             body = struct_text(CARRIED_BY.get(view, view))
             self.assertIn('.resizableSheet(', body, f'{view} does not use .resizableSheet(')
             self.assertIn(f'autosaveName: "{autosave}"', body, f'{view} must remember its size as "{autosave}"')
+
+    def test_the_sheet_matcher_reads_every_way_of_writing_a_sheet(self):
+        cases = {
+            'split over lines': '.sheet(\n    item: $a.b\n) { target in\n    AlphaView(x: 1)\n}',
+            'brackets in the binding': '.sheet(item: $things[0].open) { t in BetaSheet(t: t) }',
+            'content label': '.sheet(isPresented: $on, content: { GammaEditor(x: 1) })',
+            'no space after the label': '.sheet(isPresented:$on) { DeltaView() }',
+            'trailing closure, no parameter': '.sheet(isPresented: $on) {\n    EpsilonView()\n}',
+        }
+        for label, text in cases.items():
+            self.assertEqual(len(find_sheet_views(text)), 1, label)
+            self.assertEqual(text.count('.sheet('), 1)
+        self.assertEqual(find_sheet_views(cases['content label']), ['GammaEditor'])
+        self.assertEqual(find_sheet_views(cases['brackets in the binding']), ['BetaSheet'])
+        self.assertEqual(find_sheet_views(cases['split over lines']), ['AlphaView'])
+        self.assertEqual(find_sheet_views(cases['no space after the label']), ['DeltaView'])
+        two = cases['content label'] + '\n' + cases['split over lines']
+        self.assertEqual(len(find_sheet_views(two)), two.count('.sheet('))
+
+    def test_the_content_never_decides_the_opening_size(self):
+        text = source('ResizableSheet.swift')
+        self.assertNotIn('start?.width', text)
+        self.assertIn('idealWidth: sizes.start.width', text)
+        self.assertIn('contentMaxSize', text)
+        self.assertIn('didChangeScreenNotification', text)
+        self.assertIn('SheetSizing.place(', text)
+        pictures = source('ChapterPictures.swift')
+        self.assertIn('Color.clear', pictures)
+        self.assertIn('.overlay(Image(nsImage: image).resizable().scaledToFit()', pictures)
 
     def test_autosave_names_are_all_different(self):
         self.assertEqual(len(set(SHEETS.values())), len(SHEETS))
@@ -120,7 +177,7 @@ class Inventory(unittest.TestCase):
         self.assertIn('"$sources/ResizableSheet.swift"', line)
         text = source('ResizableSheet.swift')
         for needed in ('styleMask.insert(.resizable)', 'didEndLiveResizeNotification', 'maxWidth: .infinity', 'maxHeight: .infinity',
-                       'visibleFrame', 'contentMinSize'):
+                       'visibleFrame', 'contentMinSize', 'StateObject'):
             self.assertIn(needed, text)
 
     def test_the_chapter_editor_layout_is_split_and_keeps_its_old_minimum_sizes(self):

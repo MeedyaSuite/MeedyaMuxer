@@ -62,6 +62,34 @@ struct SheetSizeCheck {
         let none = SheetSizing.start(name: "new", minimum: CGSize(width: 440, height: 320), ideal: nil, share: nil, largest: cap, on: big, defaults: defaults)
         expect(none == nil, "no size asked for leaves it to the content")
 
+        // The three sheets that ask for no opening size (black bars, file options, bulk changes) open at their minimum, which on
+        // every screen the reviewer measured is within the screen's limit, so the content never decides the opening size.
+        let screens = [CGSize(width: 1280, height: 632), CGSize(width: 1280, height: 695), CGSize(width: 1440, height: 800),
+                       CGSize(width: 1440, height: 875), CGSize(width: 1024, height: 743)]
+        let plain = [("blackBars", CGSize(width: 780, height: 560)), ("fileOptions", CGSize(width: 560, height: 680)),
+                     ("bulk", CGSize(width: 440, height: 320))]
+        for screen in screens {
+            let room = SheetSizing.largest(on: screen)
+            for (label, wanted) in plain {
+                let opens = SheetSizing.start(name: "none-\(label)", minimum: wanted, ideal: nil, share: nil, largest: cap, on: screen, defaults: defaults)
+                    ?? SheetSizing.minimum(wanted, on: screen)
+                expect(opens.width <= room.width && opens.height <= room.height, "\(label) opens at \(opens) on \(screen), more than \(room)")
+            }
+        }
+
+        // Placing a window: inside the visible area, top-left kept when possible, never taller or wider than the area.
+        let area = CGRect(x: 0, y: 25, width: 1440, height: 800)
+        let fine = CGRect(x: 100, y: 100, width: 900, height: 700)
+        expect(SheetSizing.place(fine, in: area) == fine, "a window already inside stays where it is")
+        let lifted = SheetSizing.place(CGRect(x: 100, y: -200, width: 900, height: 700), in: area)
+        expect(lifted == CGRect(x: 100, y: 25, width: 900, height: 700), "a window below the screen bottom is lifted, got \(lifted)")
+        let right = SheetSizing.place(CGRect(x: 1300, y: 100, width: 900, height: 700), in: area)
+        expect(right == CGRect(x: 540, y: 100, width: 900, height: 700), "a window past the right edge is moved left, got \(right)")
+        let above = SheetSizing.place(CGRect(x: 100, y: 500, width: 900, height: 700), in: area)
+        expect(above.maxY == area.maxY, "a window above the top is lowered, got \(above)")
+        let huge = SheetSizing.place(CGRect(x: 100, y: 0, width: 4000, height: 3000), in: area)
+        expect(huge.width == 1416 && huge.height == 776 && huge.minX >= 0 && huge.minY >= 25 && huge.maxY <= 825, "a huge window is cut and placed, got \(huge)")
+
         print(failed ? "FAILED" : "DONE")
         exit(failed ? 1 : 0)
     }

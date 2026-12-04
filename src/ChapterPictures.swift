@@ -398,9 +398,10 @@ struct BlackBarsSheet: View {
         VStack(spacing: 6) {
             Text(title).font(.headline)
             if let image = ChapterThumbnails.image(folder: session.pictureFolder, picture: picture) {
-                Image(nsImage: image).resizable().scaledToFit()
-                    .border(Color.secondary.opacity(0.4))
-                    .frame(maxWidth: .infinity, minHeight: 150, maxHeight: .infinity)
+                // The picture is drawn inside a clear box of flexible size, so its own size never decides the size of the sheet.
+                Color.clear
+                    .frame(minWidth: 1, idealWidth: 1, maxWidth: .infinity, minHeight: 150, idealHeight: 150, maxHeight: .infinity)
+                    .overlay(Image(nsImage: image).resizable().scaledToFit().border(Color.secondary.opacity(0.4)))
             } else {
                 Text("This picture cannot be shown.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
