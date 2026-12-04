@@ -1545,8 +1545,8 @@ class FallbackTests(unittest.TestCase):
 
     def notice(self, reason, clip='h264-1.mp4'):
         return (f'Clip 2 ({clip}): this section starts 6 frame(s) early, at keyframe 31. The join with exact starts '
-                f'could not be made or checked ({reason}), so every such section starts at its keyframe. The cause '
-                'may lie elsewhere in the join.')
+                f'was checked and FAILED ({reason}), so every such section starts at its keyframe.'
+                + worker.early_frames_note(1, 6) + ' The cause may lie elsewhere in the join.')
 
     def check_second_attempt(self, text, attempts, reason, clip='h264-1.mp4'):
         self.assertEqual([(name, methods) for name, methods, _ in attempts],
@@ -1626,9 +1626,9 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual(folders, [('cut-1', 'recompress'), ('cut-1-keyframe', 'keyframe')])
         self.assertEqual([name for name, _, _ in attempts], ['attempt-1'])
         # Here the clip's own cut failed, so the notice is about that clip.
-        self.assertEqual(text.count('Clip 2 (h264-1.mp4): the exact start could not be checked (injected cut failure), '
-                                    'so it starts 6 frame(s) early, at keyframe 31. The rest of the join was checked '
-                                    'as usual.'), 2)
+        self.assertEqual(text.count('Clip 2 (h264-1.mp4): the exact start was checked and FAILED (injected cut failure), '
+                                    'so it starts 6 frame(s) early, at keyframe 31.' + worker.early_frames_note(1, 6)
+                                    + ' The rest of the join was checked as usual.'), 2)
 
     def test_a_second_failure_publishes_nothing(self):
         text, attempts = self.join(
@@ -2092,8 +2092,9 @@ class LeadInTests(unittest.TestCase):
     def check_keyframe_start_instead(self, text, reason, clips=('retry-1.mp4', 'retry-2.mp4')):
         for number, clip in enumerate(clips, 2):
             notice = (f'Clip {number} ({clip}): this section starts 11 frame(s) early, at keyframe 25. The join '
-                      f'with exact starts could not be made or checked ({reason}), so every such section starts at '
-                      'its keyframe. The cause may lie elsewhere in the join.')
+                      f'with exact starts was checked and FAILED ({reason}), so every such section starts at '
+                      'its keyframe.' + worker.early_frames_note(number - 1, 11) + ' The cause may lie elsewhere in the '
+                      'join.')
             self.assertEqual(text.count(notice), 2, text[-4000:])
         self.assertIn('Joining again with those sections starting at their keyframes', text)
         self.assertNotIn('by hiding', text.split('Joining again')[1])
@@ -2172,7 +2173,7 @@ class LeadInTests(unittest.TestCase):
         _, _, text = self.join(clips, 'retry-cut.mp4', trims,
                                patches=[self.once(worker, 'plan_exact_start', ValueError('injected cut'))])
         self.assertEqual(text.count('retry-2.mp4: starting exactly at frame 36'), 1)
-        self.assertEqual(text.count('Clip 2 (retry-1.mp4): the exact start could not be checked (injected cut)'), 2)
+        self.assertEqual(text.count('Clip 2 (retry-1.mp4): the exact start was checked and FAILED (injected cut)'), 2)
         self.assertNotIn('Joining again', text)
 
     def test_a_second_failure_publishes_nothing(self):

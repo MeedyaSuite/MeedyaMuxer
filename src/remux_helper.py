@@ -14969,7 +14969,7 @@ def forecast_start(source, movie, start, end, extension, reordered, obstacle=Non
     message = choice['message']
     if message.startswith('Frame '):
         message = 'About f' + message[1:]
-    return {'choice': choice, 'frame': first_frame + choice['wanted'] + 1, 'method': choice['method'], 'frames': choice['frames'],
+    return {**({'ask': True} if choice.get('ask') else {}), 'choice': choice, 'frame': first_frame + choice['wanted'] + 1, 'method': choice['method'], 'frames': choice['frames'],
             'extraBytes': (recompression_bytes(movie, choice['frames'])
                            if choice['method'] == exact_starts.RECOMPRESS else 0), 'message': message}
 
@@ -14984,16 +14984,25 @@ def recompression_forecast(source, video, packets, choice, first_frame):
              zip(shown[choice['first_key']:], shown[choice['first_key'] + 1:choice['next_key'] + 1])]
     step = min((value for value in steps if value > 0), default=Fraction(1, 25))
     found = lossless.uncopied_data(tool('ffprobe'), source, video['index'], times, key_time, first_key, step)
-    if not found:
+    # What the encoder could not reproduce is read from the headers now, rather than found after a long encode.
+    file_start = Fraction(probe(source)['format'].get('start_time') or 0)
+    unwritable = lossless.unwritable_setup(tool('ffmpeg'), source, video['index'], first_key, file_start, step,
+                                           video.get('pix_fmt'))
+    if not found | unwritable:
         return choice
     if choice.get('alternative'):
         # MP4 and MOV: a hidden lead-in takes the place of a run that cannot be re-compressed.
         return choice['alternative']
     early = choice['wanted'] - choice['first_key']
-    return dict(choice, method=exact_starts.KEYFRAME, frames=early, message=(
-        f'Frame {first_frame + choice["wanted"] + 1} is not a keyframe, and the pictures to re-compress carry data '
-        f'that cannot be copied ({", ".join(sorted(found))}), so this section starts {early} frame(s) early, at '
-        f'keyframe {first_frame + choice["first_key"] + 1}.'))
+    reasons = []
+    if found:
+        reasons.append(f'the pictures to re-compress carry data that cannot be copied ({", ".join(sorted(found))})')
+    if unwritable:
+        reasons.append(f'the pictures to re-compress carry {", ".join(sorted(unwritable))}')
+    # An exact start was expected here, so the app asks before it joins from the keyframe (D-144).
+    return dict(choice, method=exact_starts.KEYFRAME, frames=early, ask=True, message=(
+        f'Frame {first_frame + choice["wanted"] + 1} is not a keyframe, and {" and ".join(reasons)}, so this section '
+        f'starts {early} frame(s) early, at keyframe {first_frame + choice["first_key"] + 1}.'))
 
 
 # The join check's entry for each clip that has a start. choices, one place for each clip, receives how each start
@@ -15179,30 +15188,53 @@ def join_start_choices(sources, movies, trims, extension, reordered, layout=None
     return choices
 
 
-# Notice E: an exact start that could not be made or checked. method is what the section does now: a hidden lead-in
-# where a re-compressed start gave way to one, otherwise the keyframe start.
+# What a section that fell back to its keyframe puts into the joined file.
+def early_frames_note(number, frames):
+    if not number:
+        return f' Those {frames} frame(s) from before your chosen start are at the start of the joined file.'
+    return (f' Those {frames} frame(s) from before your chosen start are in the joined file at this join, and play '
+            'twice where the section before runs up to that start.')
+
+
+# Notice E: an exact start that was tried and failed its checks. method is what the section does now: a hidden
+# lead-in where a re-compressed start gave way to one, otherwise the keyframe start.
 def exact_start_notice(number, source, choice, error, method=exact_starts.KEYFRAME):
     reason = str(error).rstrip('.')
+    frames = choice["wanted"] - choice["first_key"]
     if method == exact_starts.LEAD_IN:
-        return (f'Clip {number + 1} ({source.name}): the re-compressed start could not be made or checked ({reason}), '
-                f'so a hidden lead-in of {choice["wanted"] - choice["first_key"]} frame(s) starts the section on the '
+        return (f'Clip {number + 1} ({source.name}): the re-compressed start was checked and FAILED ({reason}), '
+                f'so a hidden lead-in of {frames} frame(s) starts the section on the '
                 'chosen frame instead. The rest of the join was checked as usual.')
-    return (f'Clip {number + 1} ({source.name}): the exact start could not be checked ({reason}), so it starts '
-            f'{choice["wanted"] - choice["first_key"]} frame(s) early, at keyframe {choice["first_key"] + 1}. The '
-            'rest of the join was checked as usual.')
+    return (f'Clip {number + 1} ({source.name}): the exact start was checked and FAILED ({reason}), so it starts '
+            f'{frames} frame(s) early, at keyframe {choice["first_key"] + 1}.' + early_frames_note(number, frames)
+            + ' The rest of the join was checked as usual.')
 
 
 # The same, where the whole join failed: the cause may be another clip, or nothing to do with exact starts.
 def joined_again_notice(number, source, choice, error, method=exact_starts.KEYFRAME):
     reason = str(error).rstrip('.')
+    frames = choice["wanted"] - choice["first_key"]
     if method == exact_starts.LEAD_IN:
-        return (f'Clip {number + 1} ({source.name}): the join with a re-compressed start could not be made or checked '
-                f'({reason}), so a hidden lead-in of {choice["wanted"] - choice["first_key"]} frame(s) starts this '
+        return (f'Clip {number + 1} ({source.name}): the join with a re-compressed start was checked and FAILED '
+                f'({reason}), so a hidden lead-in of {frames} frame(s) starts this '
                 'section on the chosen frame instead. The cause may lie elsewhere in the join.')
-    return (f'Clip {number + 1} ({source.name}): this section starts {choice["wanted"] - choice["first_key"]} '
-            f'frame(s) early, at keyframe {choice["first_key"] + 1}. The join with exact starts could not be made or '
-            f'checked ({reason}), so every such section starts at its keyframe. The cause may lie elsewhere in the '
-            'join.')
+    return (f'Clip {number + 1} ({source.name}): this section starts {frames} '
+            f'frame(s) early, at keyframe {choice["first_key"] + 1}. The join with exact starts was checked and '
+            f'FAILED ({reason}), so every such section starts at its keyframe.' + early_frames_note(number, frames)
+            + ' The cause may lie elsewhere in the join.')
+
+
+# The line that ends a join in which an exact start failed, or None. asked are the methods the join began with.
+def failed_starts_summary(asked, methods, choices):
+    failed = [(number + 1, choices[number]['wanted'] - choices[number]['first_key'])
+              for number, (before, now) in enumerate(zip(asked, methods))
+              if before in EXACT_METHODS and now == exact_starts.KEYFRAME]
+    if not failed:
+        return None
+    return ('WARNING: an exact start FAILED its checks, so the joined file does not start every section where you '
+            'chose: ' + '; '.join(f'clip {number} starts {frames} frame(s) early' + (
+                f' and they can repeat at the join before it' if number > 1 else '') for number, frames in failed)
+            + '. See the lines above for the reason.')
 
 
 # One step down the chain of exact starts for a section (D-050): a re-compressed start gives way to the hidden
@@ -15689,6 +15721,7 @@ def run_join_job(job, nested=False):
                     'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at}
             early = []
             joined_parts = []
+            asked = list(methods)
 
             # Make the whole join once, in a new folder, up to the file that is ready to publish.
             def attempt(number):
@@ -15833,6 +15866,9 @@ def run_join_job(job, nested=False):
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
         for line in early:
             progress(line)
+        if summary := failed_starts_summary(asked, methods, plan['choices']):
+            progress(summary)
+            print(f'MEEDYA_JOIN_WARNING={summary}', flush=True)
         if hidden:
             progress(hidden_join_notice(hidden))
     except Exception as error:

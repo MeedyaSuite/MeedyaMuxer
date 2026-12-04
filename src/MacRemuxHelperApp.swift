@@ -700,6 +700,8 @@ private struct JoinCheck: Decodable {
         let frames: Int?
         let extraBytes: Int64?
         let message: String
+        /// An exact start was expected and cannot be made, so the app asks before joining from the keyframe (D-144).
+        let ask: Bool?
     }
 
     /// The free space the join needs where it will be saved, and the sentence that says so (D-142). Sizes in bytes.
@@ -1464,6 +1466,8 @@ final class Workflow: ObservableObject {
     @Published fileprivate var joinTypedName: String? = nil
     @Published fileprivate var joiningName: String? = nil
     private var joinReservation: String?
+    // The join said that an exact start failed.
+    private var joinWarned = false
     // Something to know about the current join that needs no approval.
     @Published fileprivate var joinInformation: [String] = []
     // Where joined files are saved. Nil means beside the first clip.
@@ -3185,6 +3189,7 @@ final class Workflow: ObservableObject {
         joining = true
         joinedFile = nil
         joinInformation = []
+        joinWarned = false
         progressValue = 0
         status = "Joining clips…"
         transcript = ""
@@ -3253,6 +3258,12 @@ final class Workflow: ObservableObject {
                 options["allowPlainChapters"] = true
                 options["acceptDetailLoss"] = true
             }
+            let moved = (check.starts ?? []).filter { $0.ask == true && clips.indices.contains($0.clip) }
+            if !moved.isEmpty {
+                guard approveKeyframeStarts(moved.map { "\(clips[$0.clip].url.lastPathComponent): \($0.message)" }) else {
+                    return stopJoin(cancelled)
+                }
+            }
             if !check.ready {
                 guard let reference = chooseAudioConversion(check.options) else { return stopJoin(cancelled) }
                 options["convertAudioTo"] = reference
@@ -3265,7 +3276,8 @@ final class Workflow: ObservableObject {
                                     stoppable: true) { fraction in
                 if fraction.isFinite { self.progressValue = min(1, max(self.progressValue, fraction)) }
             }
-            status = success ? "Joined \(format.uppercased()) is ready."
+            status = success ? (joinWarned ? "Joined \(format.uppercased()) is ready, but a start is not exact. See the Run Log."
+                                            : "Joined \(format.uppercased()) is ready.")
                 : lastRunStopped ? "Joining stopped. Nothing was saved." : "Joining failed. See the Run Log."
             if success { joinedFile = output } else if lastRunStopped { progressValue = 0 }
             if !lastRunStopped { announce(success ? "Join finished" : "Join failed", output.lastPathComponent) }
@@ -3401,6 +3413,16 @@ final class Workflow: ObservableObject {
         alert.informativeText += "\n\nTo change the output format instead, cancel, choose another format and join again."
         alert.addButton(withTitle: "Continue").keyEquivalent = ""
         alert.addButton(withTitle: "Cancel and Change Format").keyEquivalent = "\u{1b}"
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// A start the person expected to be exact cannot be: ask before a long join, not after it.
+    private func approveKeyframeStarts(_ lines: [String]) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = lines.count == 1 ? "One start cannot be exact" : "Some starts cannot be exact"
+        alert.informativeText = lines.joined(separator: "\n\n")
+        alert.addButton(withTitle: "Start at the Keyframe").keyEquivalent = ""
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         return alert.runModal() == .alertFirstButtonReturn
     }
 
@@ -3617,6 +3639,8 @@ final class Workflow: ObservableObject {
                     } else {
                         transcript.append("A detail was not on the agreed list, but the worker's list could not be read.\n")
                     }
+                } else if line.hasPrefix("MEEDYA_JOIN_WARNING=") {
+                    joinWarned = true
                 } else if line.hasPrefix("MEEDYA_JOIN_CHECK=") {
                     if let joinCheck {
                         joinCheck(try JSONDecoder().decode(
