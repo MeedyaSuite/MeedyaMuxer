@@ -256,8 +256,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>MeedyaMuxer</string>
     <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>69</string>
-    <key>CFBundleShortVersionString</key><string>0.21.0</string>
+    <key>CFBundleVersion</key><string>70</string>
+    <key>CFBundleShortVersionString</key><string>0.22.0</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>CFBundleDocumentTypes</key>
     <array>
@@ -278,7 +278,7 @@ PLIST
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/AppIdentity.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
+    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/AppIdentity.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \

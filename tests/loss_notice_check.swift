@@ -100,13 +100,12 @@ struct LossNoticeCheck {
                && !LossNotice.mayRemember([cosmetic], movesOriginal: true), "checkbox rule")
         // An unknown severity from a newer worker is never cosmetic.
         expect(LossSeverity(worker: "something-new") == .playback, "unknown severity is asked about")
-        let defaults = UserDefaults(suiteName: "loss-notice-check-\(getpid())")!
+        let defaults = MemorySettings()
         expect(LossNotice.cosmeticChoice(defaults) == "ask", "default is ask")
         defaults.set("continue", forKey: LossNotice.choiceKey)
         expect(LossNotice.cosmeticChoice(defaults) == "continue", "stored continue")
         defaults.set("garbage", forKey: LossNotice.choiceKey)
         expect(LossNotice.cosmeticChoice(defaults) == "ask", "unknown value is ask")
-        defaults.removePersistentDomain(forName: "loss-notice-check-\(getpid())")
         let marked = LossNotice.markedAsAgreedBySetting([cosmetic])[0]
         expect(marked.text.hasSuffix("(agreed by your setting)") && marked.itemID == cosmetic.itemID, "marked text")
 
@@ -170,13 +169,12 @@ struct LossNoticeCheck {
         review22Rules(playback: playback, cosmetic: cosmetic)
 
         // Companions: the setting and its words.
-        let suite = UserDefaults(suiteName: "companion-check-\(getpid())")!
+        let suite = MemorySettings()
         expect(SpeakerFallback.setting(suite) == "flac-and-alac-wide", "default setting")
         suite.set("skip", forKey: SpeakerFallback.key)
         expect(SpeakerFallback.setting(suite) == "skip", "stored setting")
         suite.set("nonsense", forKey: SpeakerFallback.key)
         expect(SpeakerFallback.setting(suite) == "flac-and-alac-wide", "unknown setting is the default")
-        suite.removePersistentDomain(forName: "companion-check-\(getpid())")
         expect(SpeakerFallback.title("flac-and-alac-wide") == "FLAC with the same speakers, and ALAC 7.1 wide (Recommended)",
                "setting wording")
         expect(CompanionRows.layoutWords("7.1(wide)") == "7.1 wide" && CompanionRows.layoutWords("5.1") == "5.1", "layout words")

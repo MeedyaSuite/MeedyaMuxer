@@ -66,20 +66,20 @@ enum SheetSizing {
     static func key(_ name: String) -> String { "sheetSize.\(name)" }
 
     /// The size remembered for this sheet, or nil when none was saved or what was saved is not a usable size.
-    static func remembered(_ name: String, defaults: UserDefaults = .standard) -> CGSize? {
-        guard let list = defaults.array(forKey: key(name)) as? [Double], list.count == 2,
+    static func remembered(_ name: String, defaults: SettingsStore = UserDefaults.standard) -> CGSize? {
+        guard let list = defaults.object(forKey: key(name)) as? [Double], list.count == 2,
               list.allSatisfy({ $0.isFinite && $0 >= 1 && $0 <= 20_000 }) else { return nil }
         return CGSize(width: list[0], height: list[1])
     }
 
-    static func remember(_ size: CGSize, as name: String, defaults: UserDefaults = .standard) {
+    static func remember(_ size: CGSize, as name: String, defaults: SettingsStore = UserDefaults.standard) {
         guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1 else { return }
         defaults.set([Double(size.width.rounded()), Double(size.height.rounded())], forKey: key(name))
     }
 
     /// The size the sheet opens at: the remembered size, else a share of the screen, else the ideal size; nil leaves it to the content.
     static func start(name: String, minimum wanted: CGSize, ideal: CGSize?, share fraction: CGFloat?, largest cap: CGSize,
-                      on screen: CGSize, defaults: UserDefaults = .standard) -> CGSize? {
+                      on screen: CGSize, defaults: SettingsStore = UserDefaults.standard) -> CGSize? {
         if let saved = remembered(name, defaults: defaults) { return fit(saved, minimum: wanted, on: screen) }
         let floor = CGSize(width: max(wanted.width, ideal?.width ?? 0), height: max(wanted.height, ideal?.height ?? 0))
         if let fraction { return fit(share(fraction, of: screen, largest: cap, floor: floor), minimum: wanted, on: screen) }

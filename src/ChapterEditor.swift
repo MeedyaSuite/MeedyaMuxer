@@ -1277,6 +1277,10 @@ struct ChapterActions {
     var canRedo = false
     var undo: () -> Void = {}
     var redo: () -> Void = {}
+    /// The layout of the window (D-139): whether the chapter list is hidden, and the two ways to change the layout.
+    var listHidden = false
+    var toggleList: () -> Void = {}
+    var resetLayout: () -> Void = {}
 }
 
 private struct ChapterActionsKey: FocusedValueKey { typealias Value = ChapterActions }
@@ -1350,6 +1354,10 @@ struct ChapterCommands: Commands {
             Divider()
             Button("Expand All") { actions?.expandAll() }.disabled(actions?.canUse != true)
             Button("Collapse All") { actions?.collapseAll() }.disabled(actions?.canUse != true)
+            Divider()
+            Button(actions?.listHidden == true ? "Show Chapter List" : "Hide Chapter List") { actions?.toggleList() }
+                .keyboardShortcut("s", modifiers: [.control, .command]).disabled(actions == nil)
+            Button("Reset Layout") { actions?.resetLayout() }.disabled(actions == nil)
             Divider()
             Button("Import Chapters…") { actions?.importChapters() }.disabled(actions?.canUse != true)
             Button("Export Chapters…") { actions?.exportChapters() }.disabled(actions?.canUse != true)
@@ -1491,6 +1499,8 @@ private struct ChapterTreeView: View {
                 Color.clear.frame(width: 22)
             }
             .font(.caption.bold()).foregroundStyle(.secondary)
+            // The empty cell above the warning marks would otherwise take half the height from the list.
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 10).padding(.vertical, 4)
             .accessibilityHidden(true)
             Divider()
@@ -1908,6 +1918,9 @@ private struct ChapterDetailView: View {
 private struct ChapterChecksView: View {
     @ObservedObject var session: ChapterSession
     let model: ChapterEditorModel
+    /// Hidden, only the heading and the summary stay, so that an error is never out of sight (D-139).
+    let hidden: Bool
+    let toggle: () -> Void
 
     private var summary: String {
         let errors = session.problems.filter(\.isError).count
@@ -1917,9 +1930,34 @@ private struct ChapterChecksView: View {
                 warnings > 0 ? "\(warnings) warning\(warnings == 1 ? "" : "s")" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 
+    private var toggleButton: some View {
+        Button(hidden ? "Show Checks" : "Hide Checks", action: toggle)
+            .controlSize(.small)
+            .help(hidden ? "Show the list of problems" : "Give the player the room. The summary stays.")
+    }
+
     var body: some View {
+        if hidden {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Checks").font(.headline)
+                Text(summary).font(.caption).foregroundStyle(session.hasErrors ? Color.red : Color.secondary)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                toggleButton
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            list
+        }
+    }
+
+    private var list: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Checks").font(.headline)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Checks").font(.headline)
+                Spacer(minLength: 4)
+                toggleButton
+            }
             Text(summary).font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
@@ -1959,6 +1997,40 @@ private struct ChapterChecksView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+// MARK: - The four panes
+
+/// The chapter list above the details on the left; the player above the checks on the right (D-139). The left column,
+/// the details and the checks keep the size the person gave them; the player takes every other point.
+struct ChapterEditorPanes<Chapters: View, Details: View, Player: View, Checks: View>: View {
+    let listHidden: Bool
+    let checksHidden: Bool
+    /// Changed when the remembered sizes were reset, so that they are read again.
+    var generation = 0
+    @ViewBuilder let chapters: () -> Chapters
+    @ViewBuilder let details: () -> Details
+    @ViewBuilder let player: () -> Player
+    @ViewBuilder let checks: () -> Checks
+
+    var body: some View {
+        PaneSplit(.sideBySide, rule: PaneLayout.listColumn, sideFirst: true, state: listHidden ? .hidden : .shown,
+                  label: "Divider between the chapter list and the player", generation: generation) {
+            PaneSplit(.stacked, rule: PaneLayout.checks, sideFirst: false, state: checksHidden ? .collapsed : .shown,
+                      label: "Divider between the player and the checks", generation: generation) {
+                player()
+            } side: {
+                checks()
+            }
+        } side: {
+            PaneSplit(.stacked, rule: PaneLayout.details, sideFirst: false,
+                      label: "Divider between the chapter list and the details", generation: generation) {
+                chapters()
+            } side: {
+                details()
             }
         }
     }
@@ -2138,10 +2210,55 @@ struct ChapterEditorView: View {
     }
 }
 
-private struct ChapterEditorBody: View {
+/// How big the editor opens, kept here so that the layout test uses the same numbers (D-136, D-139): at least the size
+/// the sheet had before it could be resized, about 80% of the visible screen, and at most 2800 × 1700 points.
+enum ChapterEditorOpening {
+    static let minimum = CGSize(width: 1000, height: 760)
+    static let ideal = CGSize(width: 1100, height: 760)
+    static let screenShare: CGFloat = 0.8
+    static let largest = CGSize(width: 2800, height: 1700)
+}
+
+struct ChapterEditorBody: View {
     @ObservedObject var model: ChapterEditorModel
     @ObservedObject var session: ChapterSession
     let finish: (ChapterOutcome) -> Void
+
+    @Environment(\.paneStore) private var store
+    /// Not remembered: the editor always opens with the list, because that is where most editing is done.
+    @State private var listHidden = false
+    /// What this window shows; nil until it is changed here, so that the remembered choice is used.
+    @State private var checksChoice: Bool?
+    @State private var layoutGeneration = 0
+
+    private var checksHidden: Bool { checksChoice ?? PaneLayout.checksHidden(in: store) }
+
+    init(model: ChapterEditorModel, session: ChapterSession, finish: @escaping (ChapterOutcome) -> Void, listHidden: Bool = false) {
+        self.model = model
+        self.session = session
+        self.finish = finish
+        _listHidden = State(initialValue: listHidden)
+    }
+
+    private func toggleChecks() {
+        let hidden = !checksHidden
+        checksChoice = hidden
+        store.set(hidden, forKey: PaneLayout.checksHiddenKey)
+    }
+
+    /// Hide or show the chapter list and details. A field being typed in is left first, so that it keeps what was typed:
+    /// the list takes effect on the next turn, after the field has had its say.
+    private func toggleList() {
+        if NSApp.keyWindow?.firstResponder is NSTextView { NSApp.keyWindow?.makeFirstResponder(nil) }
+        DispatchQueue.main.async { listHidden.toggle() }
+    }
+
+    private func resetLayout() {
+        PaneLayout.resetAll(in: store)
+        checksChoice = nil
+        listHidden = false
+        layoutGeneration += 1
+    }
 
     private var undoManager: UndoManager { session.undoManager }
 
@@ -2281,6 +2398,9 @@ private struct ChapterEditorBody: View {
         actions.choosePicture = { if let picturePath { session.chooseImage(for: picturePath) } }
         actions.usePicture = { chosen.usePicture() }
         actions.removePicture = { if let picturePath { session.removePicture(at: picturePath) } }
+        actions.listHidden = listHidden
+        actions.toggleList = { toggleList() }
+        actions.resetLayout = { resetLayout() }
         return actions
     }
 
@@ -2340,36 +2460,38 @@ private struct ChapterEditorBody: View {
                 .menuStyle(.borderlessButton).fixedSize().disabled(!session.loaded || session.locked || session.busy)
                 .accessibilityLabel("Edit the chapter list: add, duplicate, remove and more")
             Spacer(minLength: 0)
+            Button { toggleList() } label: {
+                Label(listHidden ? "Show Chapter List" : "Hide Chapter List", systemImage: "sidebar.left")
+            }
+            .controlSize(.small).help("Show or hide the chapter list and details (Control-Command-S)")
+            .accessibilityLabel(listHidden ? "Show Chapter List" : "Hide Chapter List")
             Button("Expand All") { session.expandAll() }.controlSize(.small)
             Button("Collapse All") { session.collapseAll() }.controlSize(.small)
         }
     }
 
-    /// The tree and the details above, the player and the checks below. Both rows and the line between them can be dragged,
-    /// and every part grows with the window (D-136). The minimum sizes are the fixed sizes the editor had before.
+    /// The chapter list and details on the left, the player and checks on the right, with dividers that can be dragged;
+    /// the player takes the room the others do not keep (D-139).
     private var content: some View {
         VStack(spacing: 10) {
             toolbar
-            VSplitView {
-                HSplitView {
-                    ChapterTreeView(session: session, model: model)
-                        .frame(minWidth: 480, idealWidth: 700, maxWidth: .infinity, maxHeight: .infinity)
-                        .disabled(session.locked || session.busy)
-                    ChapterDetailView(session: session, model: model, video: player.video)
-                        .frame(minWidth: 360, idealWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-                        .disabled(session.locked || session.busy)
-                }
-                .frame(minHeight: 220, idealHeight: 330, maxHeight: .infinity)
-                HSplitView {
-                    ChapterPlayerView(player: player, video: player.video, sound: player.sound, marks: model.marks(for: session),
-                                      actions: model.actions(for: session))
-                        .frame(minWidth: 480, idealWidth: 700, maxWidth: .infinity, maxHeight: .infinity)
-                    ChapterChecksView(session: session, model: model)
-                        .frame(minWidth: 360, idealWidth: 420, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
-                .frame(minHeight: 280, idealHeight: 340, maxHeight: .infinity)
+            ChapterEditorPanes(listHidden: listHidden, checksHidden: checksHidden, generation: layoutGeneration) {
+                ChapterTreeView(session: session, model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .disabled(session.locked || session.busy)
+            } details: {
+                ChapterDetailView(session: session, model: model, video: player.video)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .disabled(session.locked || session.busy)
+            } player: {
+                ChapterPlayerView(player: player, video: player.video, sound: player.sound, marks: model.marks(for: session),
+                                  actions: model.actions(for: session))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } checks: {
+                ChapterChecksView(session: session, model: model, hidden: checksHidden, toggle: toggleChecks)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -2420,9 +2542,15 @@ private struct ChapterEditorBody: View {
             footer
         }
         .padding(16)
-        // Resizable (D-136): at least today's 1000 × 760, opening at about 80% of the screen (up to 2000 × 1300) or at the remembered size.
-        .resizableSheet(minWidth: 1000, minHeight: 760, idealWidth: 1100, idealHeight: 760, autosaveName: "chapterEditor",
-                        screenShare: 0.8, largestDefault: CGSize(width: 2000, height: 1300))
+        // Resizable (D-136, D-139): at least today's 1000 × 760, opening at about 80% of the screen (up to 2800 × 1700) or at the remembered size.
+        .resizableSheet(minWidth: ChapterEditorOpening.minimum.width, minHeight: ChapterEditorOpening.minimum.height,
+                        idealWidth: ChapterEditorOpening.ideal.width, idealHeight: ChapterEditorOpening.ideal.height,
+                        autosaveName: "chapterEditor", screenShare: ChapterEditorOpening.screenShare,
+                        largestDefault: ChapterEditorOpening.largest)
+        .onChange(of: session.hasErrors) { [had = session.hasErrors] now in
+            // Shown again for this window, without changing what is remembered.
+            if PaneLayout.revealsChecks(hadErrors: had, hasErrors: now) { checksChoice = false }
+        }
         .focusedSceneValue(\.chapterActions, menuActions())
         .onChange(of: session.selection) { new in
             // Clicking a chapter moves the player to its start (plan section 6.3).

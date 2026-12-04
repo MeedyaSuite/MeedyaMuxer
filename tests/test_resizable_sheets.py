@@ -11,8 +11,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import preference_guard
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'src'
@@ -182,11 +186,24 @@ class Inventory(unittest.TestCase):
 
     def test_the_chapter_editor_layout_is_split_and_keeps_its_old_minimum_sizes(self):
         text = source('ChapterEditor.swift')
-        for needed in ('VSplitView', 'HSplitView', 'minWidth: 480', 'minWidth: 360', 'minHeight: 220', 'minHeight: 280',
-                       'minWidth: 1000, minHeight: 760', 'screenShare: 0.8', 'ViewThatFits'):
+        for needed in ('ChapterEditorPanes(', 'PaneSplit(.sideBySide', 'PaneSplit(.stacked', 'minimum = CGSize(width: 1000, height: 760)',
+                       'screenShare: CGFloat = 0.8', 'largest = CGSize(width: 2800, height: 1700)', 'ViewThatFits'):
             self.assertIn(needed, text)
+        # SwiftUI's own split views divide the window evenly and cannot be saved (D-139).
+        self.assertNotRegex(text, r'\b[HV]SplitView\b')
+        for rule in ('sideMinimum: 480, mainMinimum: 480', 'sideMinimum: 200, mainMinimum: 160', 'sideMinimum: 120, mainMinimum: 280'):
+            self.assertIn(rule, source('PaneSplit.swift'))
         self.assertNotIn('.frame(width: 360)', text)
         self.assertNotIn('.frame(height: 280)', text)
+
+    def test_the_layout_can_be_changed_from_the_menu_and_the_checks_can_be_hidden(self):
+        text = source('ChapterEditor.swift')
+        for needed in ('"Hide Chapter List"', '"Show Chapter List"', 'modifiers: [.control, .command]', '"Reset Layout"',
+                       '"Hide Checks"', '"Show Checks"', 'PaneLayout.revealsChecks(', 'PaneLayout.resetAll('):
+            self.assertIn(needed, text)
+        for label in ('Divider between the chapter list and the player', 'Divider between the player and the checks',
+                      'Divider between the chapter list and the details'):
+            self.assertIn(label, text)
 
     def test_the_guide_describes_resizing(self):
         guide = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
@@ -201,10 +218,11 @@ class SizingRules(unittest.TestCase):
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
-                 str(SRC / 'ResizableSheet.swift'), str(ROOT / 'tests' / 'sheet_size_check.swift'), '-o', str(program)],
+                 str(SRC / 'ResizableSheet.swift'), str(SRC / 'SettingsStore.swift'), str(ROOT / 'tests' / 'memory_settings.swift'),
+                 str(ROOT / 'tests' / 'sheet_size_check.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=900)
             self.assertEqual(built.returncode, 0, built.stderr[-3000:])
-            ran = subprocess.run([str(program)], capture_output=True, text=True, timeout=120)
+            ran = preference_guard.run(self, [program], timeout=120)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertIn('DONE', ran.stdout)
 

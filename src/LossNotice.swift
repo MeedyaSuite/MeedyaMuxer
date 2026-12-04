@@ -158,8 +158,8 @@ enum LossNotice {
     static let askEveryTime = "ask"
     static let continueAndList = "continue"
 
-    static func cosmeticChoice(_ defaults: UserDefaults = .standard) -> String {
-        defaults.string(forKey: choiceKey) == continueAndList ? continueAndList : askEveryTime
+    static func cosmeticChoice(_ defaults: SettingsStore = UserDefaults.standard) -> String {
+        defaults.object(forKey: choiceKey) as? String == continueAndList ? continueAndList : askEveryTime
     }
 
     // MARK: Reading the worker's fields

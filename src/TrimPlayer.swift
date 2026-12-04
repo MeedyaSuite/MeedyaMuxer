@@ -488,8 +488,14 @@ struct TrimError: LocalizedError {
 /// Runs FFmpeg to produce preview pictures as a stream of JPEG images.
 enum PictureDecoder {
     static let countedFrames = 200
+    /// The widths preview pictures are decoded at, in pixels. A picture is never made wider than the file's own.
+    static let widths = [960, 1920, 2560]
 
-    static func arguments(_ source: URL, timeline: ClipTimeline, from frame: Int, count: Int?) -> [String] {
+    /// The width for a picture area this many pixels wide: the first step that fills it, else the widest.
+    static func width(forPane pixels: Int) -> Int { widths.first { $0 >= pixels } ?? widths[widths.count - 1] }
+
+    static func arguments(_ source: URL, timeline: ClipTimeline, from frame: Int, count: Int?,
+                          width: Int = PictureDecoder.widths[0]) -> [String] {
         // Seek to just before the wanted picture. FFmpeg then decodes from the keyframe and starts there.
         let picture = timeline.pictures[frame]
         let seek = picture.time - timeline.fileStart - picture.duration / 2
@@ -503,7 +509,7 @@ enum PictureDecoder {
         // Counted among the pictures the decoder gives out: some files hide pictures the packet table lists.
         let skip = counted ? timeline.pictures[..<frame].filter { !$0.hidden }.count : 0
         let select = skip > 0 ? "select='gte(n,\(skip))'," : ""
-        arguments += ["-vf", select + "scale='trunc(iw*max(sar,1))':ih,scale='min(960,iw)':-2", "-c:v", "mjpeg", "-q:v", "4",
+        arguments += ["-vf", select + "scale='trunc(iw*max(sar,1))':ih,scale='min(\(width),iw)':-2", "-c:v", "mjpeg", "-q:v", "4",
                       "-f", "image2pipe", "pipe:1"]
         return arguments
     }
@@ -519,12 +525,12 @@ enum PictureDecoder {
         return found
     }
 
-    static func decode(_ source: URL, timeline: ClipTimeline, from frame: Int, count: Int,
+    static func decode(_ source: URL, timeline: ClipTimeline, from frame: Int, count: Int, width: Int,
                        in helpers: HelperGroup) -> [Data] {
         guard let ffmpeg = MediaTools.find("ffmpeg") else { return [] }
         let process = Process(), pipe = Pipe()
         process.executableURL = ffmpeg
-        process.arguments = arguments(source, timeline: timeline, from: frame, count: count)
+        process.arguments = arguments(source, timeline: timeline, from: frame, count: count, width: width)
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         guard (try? helpers.start(process)) != nil else { return [] }
@@ -532,6 +538,26 @@ enum PictureDecoder {
         var data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         return images(from: &data)
+    }
+}
+
+/// The still pictures kept ready, limited by their size in memory: a wide picture is several times a narrow one, so a
+/// number of pictures would not say how much they hold.
+enum PictureCache {
+    static let budget = 160 * 1024 * 1024
+    /// Pictures this near the one shown are kept whatever the budget, or stepping would decode them again and again.
+    static let always = 8
+
+    /// The cache brought inside the budget, dropping the pictures furthest from the one shown first.
+    static func trimmed(_ cache: [Int: Data], around shown: Int, budget: Int = PictureCache.budget) -> [Int: Data] {
+        var total = cache.values.reduce(0) { $0 + $1.count }
+        guard total > budget else { return cache }
+        var kept = cache
+        for number in cache.keys.sorted(by: { (abs($0 - shown), $0) > (abs($1 - shown), $1) }) {
+            if total <= budget || abs(number - shown) <= always { break }
+            total -= kept.removeValue(forKey: number)?.count ?? 0
+        }
+        return kept
     }
 }
 
@@ -567,8 +593,8 @@ private final class Playback: @unchecked Sendable {
 
     private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
 
-    func start(_ source: URL, timeline: ClipTimeline, from frame: Int, muted: Bool) {
-        if let video = launch(PictureDecoder.arguments(source, timeline: timeline, from: frame, count: nil)) {
+    func start(_ source: URL, timeline: ClipTimeline, from frame: Int, muted: Bool, width: Int) {
+        if let video = launch(PictureDecoder.arguments(source, timeline: timeline, from: frame, count: nil, width: width)) {
             Thread.detachNewThread { [weak self] in
                 var buffer = Data()
                 while let self, !self.isStopped {
@@ -657,6 +683,9 @@ final class TrimModel: ObservableObject {
     /// The tools reading the loaded clip and decoding its still pictures.
     private var helpers = HelperGroup()
     private var cache: [Int: Data] = [:]
+    /// The width pictures are decoded at now, one of `PictureDecoder.widths`, to suit the picture area.
+    private(set) var decodeWidth = PictureDecoder.widths[0]
+    private var widthWait: Task<Void, Never>?
     private var wanted = 0
     private var decoding = false
     private var playback: Playback?
@@ -716,25 +745,51 @@ final class TrimModel: ObservableObject {
         show(timeline.keyframe(from: frame, forward: forward))
     }
 
+    /// The picture area is this many pixels wide. When that calls for another width, the pictures are decoded again
+    /// once the size has stopped changing and no mouse button is held: never in the middle of a drag or a resize.
+    func picturePane(pixelWidth: Int) {
+        guard pixelWidth > 0 else { return }
+        let step = PictureDecoder.width(forPane: pixelWidth)
+        widthWait?.cancel()
+        widthWait = nil
+        guard step != decodeWidth else { return }
+        if cache.isEmpty && !decoding { decodeWidth = step; return }
+        widthWait = Task { [weak self] in
+            repeat {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                if Task.isCancelled { return }
+            } while NSEvent.pressedMouseButtons != 0
+            self?.use(width: step)
+        }
+    }
+
+    private func use(width: Int) {
+        guard width != decodeWidth else { return }
+        decodeWidth = width
+        // The picture on screen stays until the new one is ready.
+        cache = [:]
+        if !playing { decodeAround() }
+    }
+
     private func decodeAround() {
         guard !decoding, let timeline, let source else { return }
         decoding = true
-        let target = wanted, current = generation, decoder = helpers
+        let target = wanted, current = generation, decoder = helpers, width = decodeWidth
         // Pictures the file hides cannot be decoded, so start at the first that can.
         let first = timeline.visible(from: max(target - 24, 0)) ?? max(target - 24, 0)
         let number = min(timeline.count - first, 56)
         Task {
             let images = await Task.detached(priority: .userInitiated) {
-                PictureDecoder.decode(source, timeline: timeline, from: first, count: number, in: decoder)
+                PictureDecoder.decode(source, timeline: timeline, from: first, count: number, width: width, in: decoder)
             }.value
-            guard current == generation else {
+            guard current == generation, width == decodeWidth else {
                 decoding = false
-                // A newer clip may have been waiting for this older work to finish.
+                // A newer clip, or another picture width, may have been waiting for this older work to finish.
                 if cache[wanted] == nil { decodeAround() }
                 return
             }
-            if cache.count > 240 { cache = cache.filter { abs($0.key - target) < 80 } }
             for (offset, data) in images.enumerated() { cache[first + offset] = data }
+            cache = PictureCache.trimmed(cache, around: wanted)
             decoding = false
             if let data = cache[wanted] { picture = NSImage(data: data) }
             if timeline.pictures[wanted].hidden {
@@ -764,7 +819,7 @@ final class TrimModel: ObservableObject {
         playStart = frame
         shown = 0
         playTime = nil
-        player.start(source, timeline: timeline, from: frame, muted: muted)
+        player.start(source, timeline: timeline, from: frame, muted: muted, width: decodeWidth)
         clock = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
@@ -802,11 +857,73 @@ final class TrimModel: ObservableObject {
 
     func close() {
         stop()
+        widthWait?.cancel()
         helpers.end()
         generation += 1
         source = nil
         timeline = nil
         cache = [:]
+    }
+}
+
+/// The size of the black area a player draws its picture in, in points.
+struct PicturePaneKey: PreferenceKey {
+    static let defaultValue = CGSize.zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
+extension View {
+    /// Tells the views above how big this picture area is.
+    func reportsPicturePane() -> some View {
+        background(GeometryReader { box in Color.clear.preference(key: PicturePaneKey.self, value: box.size) })
+    }
+}
+
+/// Passes the width of the picture area, in screen pixels, to the player that decodes the pictures.
+private struct PictureWidthFeed: ViewModifier {
+    let model: TrimModel
+    @Environment(\.displayScale) private var scale
+    @State private var points: CGFloat = 0
+
+    private func send(_ width: CGFloat, _ scale: CGFloat) {
+        let pixels = Int((width * scale).rounded())
+        Task { @MainActor in model.picturePane(pixelWidth: pixels) }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(PicturePaneKey.self) { size in
+                let width = size.width
+                Task { @MainActor in
+                    points = width
+                    send(width, scale)
+                }
+            }
+            .onChange(of: scale) { send(points, $0) }
+    }
+}
+
+extension View {
+    /// Keeps `model` told how wide the picture area inside this view is.
+    func feedsPictureWidth(to model: TrimModel) -> some View { modifier(PictureWidthFeed(model: model)) }
+}
+
+/// A line of changing text that keeps the width of its widest form, so that the row it is in does not rearrange itself
+/// while the person steps through a file.
+struct SteadyText: View {
+    let shown: String
+    let widest: String
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Text(widest).hidden().accessibilityHidden(true)
+            Text(shown)
+        }
+        .monospacedDigit()
+        .fixedSize()
     }
 }
 
@@ -828,6 +945,15 @@ private struct WindowReader: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {}
+}
+
+/// How big the trim player opens (D-139): about 70% of the visible screen, at most 2400 × 1500 points, never below the
+/// 900 × 720 it opened at before.
+enum TrimPlayerOpening {
+    static let minimum = CGSize(width: 720, height: 600)
+    static let ideal = CGSize(width: 900, height: 720)
+    static let screenShare: CGFloat = 0.7
+    static let largest = CGSize(width: 2400, height: 1500)
 }
 
 /// The window sheet in which one clip is played and trimmed.
@@ -947,13 +1073,18 @@ struct TrimPlayerView: View {
                 if !model.problem.isEmpty { Text(model.problem).foregroundStyle(.white).padding() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .reportsPicturePane()
             .accessibilityLabel("Clip picture")
             if let timeline = model.timeline {
                 controls(timeline)
             }
         }
         .padding(16)
-        .resizableSheet(minWidth: 720, minHeight: 600, idealWidth: 900, idealHeight: 720, autosaveName: "trimPlayer")
+        .feedsPictureWidth(to: model)
+        .resizableSheet(minWidth: TrimPlayerOpening.minimum.width, minHeight: TrimPlayerOpening.minimum.height,
+                        idealWidth: TrimPlayerOpening.ideal.width, idealHeight: TrimPlayerOpening.ideal.height,
+                        autosaveName: "trimPlayer", screenShare: TrimPlayerOpening.screenShare,
+                        largestDefault: TrimPlayerOpening.largest)
         .background(WindowReader(host: host))
         .onAppear {
             model.load(clip)
@@ -1049,23 +1180,19 @@ struct TrimPlayerView: View {
         }
     }
 
-    @ViewBuilder
-    private func controls(_ timeline: ClipTimeline) -> some View {
-        let chosen = values(selected)
-        let start = seconds(chosen.start, end: false, timeline)
-        let end = seconds(chosen.end, end: true, timeline)
-        Slider(value: Binding(get: { Double(model.frame) }, set: { model.show(Int($0.rounded())) }),
-               in: 0...Double(max(timeline.count - 1, 1)))
-            .accessibilityLabel("Position in clip")
-        HStack {
-            Text("Frame \(model.frame + 1) of \(timeline.count) · \(ClipTimeline.label(timeline.time(of: model.frame)))"
-                 + (timeline.pictures[model.frame].key ? " · keyframe" : ""))
-                .monospacedDigit()
-            Spacer()
-            Toggle("Mute", isOn: $model.muted).toggleStyle(.checkbox)
-                .help("Takes effect the next time you press Play")
-        }
-        HStack(spacing: 8) {
+    private func position(_ timeline: ClipTimeline) -> some View {
+        SteadyText(shown: "Frame \(model.frame + 1) of \(timeline.count) · \(ClipTimeline.label(timeline.time(of: model.frame)))"
+                   + (timeline.pictures[model.frame].key ? " · keyframe" : ""),
+                   widest: "Frame \(timeline.count) of \(timeline.count) · \(ClipTimeline.label(timeline.length)) · keyframe")
+    }
+
+    private var muteSwitch: some View {
+        Toggle("Mute", isOn: $model.muted).toggleStyle(.checkbox).fixedSize()
+            .help("Takes effect the next time you press Play")
+    }
+
+    private var transport: some View {
+        Group {
             Button { model.keyframe(forward: false) } label: { Image(systemName: "backward.end.alt") }
                 .help("Previous keyframe (down arrow)")
             Button { model.step(-10) } label: { Image(systemName: "gobackward.10") }
@@ -1080,9 +1207,37 @@ struct TrimPlayerView: View {
                 .help("Forward 10 frames (Shift-right arrow)")
             Button { model.keyframe(forward: true) } label: { Image(systemName: "forward.end.alt") }
                 .help("Next keyframe (up arrow)")
-            Spacer()
-            Button("Set Start (I)", action: setStart)
-            Button("Set End (O)", action: setEnd)
+        }
+    }
+
+    private var markButtons: some View {
+        Group {
+            Button("Set Start (I)", action: setStart).fixedSize()
+            Button("Set End (O)", action: setEnd).fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private func controls(_ timeline: ClipTimeline) -> some View {
+        let chosen = values(selected)
+        let start = seconds(chosen.start, end: false, timeline)
+        let end = seconds(chosen.end, end: true, timeline)
+        Slider(value: Binding(get: { Double(model.frame) }, set: { model.show(Int($0.rounded())) }),
+               in: 0...Double(max(timeline.count - 1, 1)))
+            .accessibilityLabel("Position in clip")
+        // One line when the window is wide enough, so that the picture gets the height; else two (D-139).
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                transport
+                position(timeline)
+                muteSwitch
+                Spacer()
+                markButtons
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack { position(timeline); Spacer(); muteSwitch }
+                HStack(spacing: 8) { transport; Spacer(); markButtons }
+            }
         }
         VStack(alignment: .leading, spacing: 4) {
             HStack {

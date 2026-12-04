@@ -356,17 +356,19 @@ struct ChapterPlayerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if player.hasVideo {
-                VideoPart(player: player, video: video, marks: marks, focus: $focused)
+                VideoPart(player: player, video: video, marks: marks, focus: $focused, setting: AnyView(settingButtons),
+                          using: AnyView(usingButtons))
             } else {
-                SoundPart(player: player, sound: sound, marks: marks, focus: $focused)
+                SoundPart(player: player, sound: sound, marks: marks, focus: $focused, setting: AnyView(settingButtons),
+                          using: AnyView(usingButtons))
             }
-            actionRow
             Text(player.hasVideo
                  ? "Keys: Space play · \u{2190} \u{2192} one picture · Shift ten · Option one second · I start · O end · N add · G go to start · P picture"
                  : "Keys: Space play · \u{2190} \u{2192} 1 ms · Shift 10 ms · Option 100 ms · both one second · I start · O end · N add · G go to start")
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .feedsPictureWidth(to: video)
         .focusable()
         .focused($focused)
         .background(PlayerWindowReader(host: host))
@@ -381,8 +383,9 @@ struct ChapterPlayerView: View {
         }
     }
 
-    private var actionRow: some View {
-        HStack {
+    /// The buttons that set times from the shown position.
+    private var settingButtons: some View {
+        Group {
             Button("Set Start Here (I)", action: actions.setStart)
                 .disabled(!player.isReady || !actions.canSet)
                 .accessibilityLabel("Set the selected chapter's start to the shown position")
@@ -392,6 +395,12 @@ struct ChapterPlayerView: View {
             Button("Add Chapter Here (N)", action: actions.addHere)
                 .disabled(!player.isReady || !actions.canAdd)
                 .accessibilityLabel("Add a chapter that starts at the shown position")
+        }
+    }
+
+    /// The buttons that go to a chapter and take its picture.
+    private var usingButtons: some View {
+        Group {
             Button("Go to Start (G)", action: actions.goToStart)
                 .disabled(!player.isReady || !actions.canGo)
                 .accessibilityLabel("Go to the start of the selected chapter")
@@ -401,7 +410,6 @@ struct ChapterPlayerView: View {
                                       : "Sound files have no pictures to take a frame from.")
                 .accessibilityLabel("Use the shown picture as the chapter picture")
         }
-        .controlSize(.small)
     }
 
     /// Handles a key. True means it was used. Arrow keys and Space act only while the player has the keyboard, so
@@ -440,6 +448,53 @@ struct ChapterPlayerView: View {
     }
 }
 
+/// The player's buttons on one line when the pane is wide enough, else on two, else with the position on a line of its
+/// own, so that nothing is cut off in a narrow pane and no height is wasted in a wide one (D-139).
+private struct PlayerControls<Position: View, Transport: View>: View {
+    let setting: AnyView
+    let using: AnyView
+    let position: Position
+    let transport: Transport
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                position.fixedSize()
+                transport
+                Divider().frame(height: 16)
+                setting
+                using
+                Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) { position.fixedSize(); Spacer(minLength: 8); transport }
+                HStack { setting; using }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                position
+                HStack(spacing: 8) { transport }
+                HStack { setting }
+                HStack { using }
+            }
+        }
+        .controlSize(.small)
+    }
+}
+
+/// The buttons alone, while there is no position to step through.
+private struct PlayerActionRows: View {
+    let setting: AnyView
+    let using: AnyView
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack { setting; using }
+            VStack(alignment: .leading, spacing: 6) { HStack { setting }; HStack { using } }
+        }
+        .controlSize(.small)
+    }
+}
+
 /// A slider with a small tick at every chapter start, so the person sees where the chapters are.
 private struct MarkedSlider: View {
     @Binding var value: Double
@@ -472,6 +527,8 @@ private struct VideoPart: View {
     @ObservedObject var video: TrimModel
     let marks: [Int64]
     var focus: FocusState<Bool>.Binding
+    let setting: AnyView
+    let using: AnyView
 
     var body: some View {
         ZStack {
@@ -489,6 +546,7 @@ private struct VideoPart: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
+        .reportsPicturePane()
         .contentShape(Rectangle())
         .onTapGesture { focus.wrappedValue = true }
         .accessibilityLabel("Picture from the file")
@@ -498,24 +556,25 @@ private struct VideoPart: View {
                          fractions: marks.map { player.fraction(ofNanoseconds: $0) },
                          label: "Position in the file",
                          valueText: "Picture \(video.frame + 1) of \(timeline.count), \(ClipTimeline.label(timeline.time(of: video.frame)))")
-            HStack(spacing: 8) {
-                Text("Picture \(video.frame + 1) of \(timeline.count) · \(ClipTimeline.label(timeline.time(of: video.frame)))")
-                    .monospacedDigit()
-                Spacer()
-                Button { video.step(-10) } label: { Image(systemName: "gobackward.10") }
-                    .help("Back 10 pictures (Shift-left arrow)").accessibilityLabel("Back ten pictures")
-                Button { video.step(-1) } label: { Image(systemName: "backward.frame") }
-                    .help("Back 1 picture (left arrow)").accessibilityLabel("Back one picture")
-                Button { video.togglePlay() } label: { Image(systemName: video.playing ? "pause.fill" : "play.fill").frame(width: 24) }
-                    .help("Play or pause (Space)").accessibilityLabel(video.playing ? "Pause" : "Play")
-                Button { video.step(1) } label: { Image(systemName: "forward.frame") }
-                    .help("Forward 1 picture (right arrow)").accessibilityLabel("Forward one picture")
-                Button { video.step(10) } label: { Image(systemName: "goforward.10") }
-                    .help("Forward 10 pictures (Shift-right arrow)").accessibilityLabel("Forward ten pictures")
-                Toggle("Mute", isOn: $video.muted).toggleStyle(.checkbox)
-                    .help("Takes effect the next time you press Play")
-            }
-            .controlSize(.small)
+            PlayerControls(setting: setting, using: using,
+                           position: SteadyText(shown: "Picture \(video.frame + 1) of \(timeline.count) · \(ClipTimeline.label(timeline.time(of: video.frame)))",
+                                                widest: "Picture \(timeline.count) of \(timeline.count) · \(ClipTimeline.label(timeline.length))"),
+                           transport: Group {
+                               Button { video.step(-10) } label: { Image(systemName: "gobackward.10") }
+                                   .help("Back 10 pictures (Shift-left arrow)").accessibilityLabel("Back ten pictures")
+                               Button { video.step(-1) } label: { Image(systemName: "backward.frame") }
+                                   .help("Back 1 picture (left arrow)").accessibilityLabel("Back one picture")
+                               Button { video.togglePlay() } label: { Image(systemName: video.playing ? "pause.fill" : "play.fill").frame(width: 24) }
+                                   .help("Play or pause (Space)").accessibilityLabel(video.playing ? "Pause" : "Play")
+                               Button { video.step(1) } label: { Image(systemName: "forward.frame") }
+                                   .help("Forward 1 picture (right arrow)").accessibilityLabel("Forward one picture")
+                               Button { video.step(10) } label: { Image(systemName: "goforward.10") }
+                                   .help("Forward 10 pictures (Shift-right arrow)").accessibilityLabel("Forward ten pictures")
+                               Toggle("Mute", isOn: $video.muted).toggleStyle(.checkbox).fixedSize()
+                                   .help("Takes effect the next time you press Play")
+                           })
+        } else {
+            PlayerActionRows(setting: setting, using: using)
         }
     }
 }
@@ -525,6 +584,8 @@ private struct SoundPart: View {
     @ObservedObject var sound: SoundModel
     let marks: [Int64]
     var focus: FocusState<Bool>.Binding
+    let setting: AnyView
+    let using: AnyView
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -553,23 +614,24 @@ private struct SoundPart: View {
                              fractions: marks.map { player.fraction(ofNanoseconds: $0) },
                              label: "Position in the file",
                              valueText: SoundTimeline.label(sound.positionMs))
-                HStack(spacing: 8) {
-                    Text("\(SoundTimeline.label(sound.positionMs)) of \(SoundTimeline.label(timeline.lengthMs))").monospacedDigit()
-                    Spacer()
-                    Button { sound.step(-1000) } label: { Image(systemName: "gobackward") }
-                        .help("Back 1 second (Option-Shift-left arrow)").accessibilityLabel("Back one second")
-                    Button { sound.step(-1) } label: { Image(systemName: "backward.frame") }
-                        .help("Back 1 millisecond (left arrow)").accessibilityLabel("Back one millisecond")
-                    Button { sound.togglePlay() } label: { Image(systemName: sound.playing ? "pause.fill" : "play.fill").frame(width: 24) }
-                        .help("Play or pause (Space)").accessibilityLabel(sound.playing ? "Pause" : "Play")
-                    Button { sound.step(1) } label: { Image(systemName: "forward.frame") }
-                        .help("Forward 1 millisecond (right arrow)").accessibilityLabel("Forward one millisecond")
-                    Button { sound.step(1000) } label: { Image(systemName: "goforward") }
-                        .help("Forward 1 second (Option-Shift-right arrow)").accessibilityLabel("Forward one second")
-                    Toggle("Mute", isOn: $sound.muted).toggleStyle(.checkbox)
-                        .help("Takes effect the next time you press Play")
-                }
-                .controlSize(.small)
+                PlayerControls(setting: setting, using: using,
+                               position: Text("\(SoundTimeline.label(sound.positionMs)) of \(SoundTimeline.label(timeline.lengthMs))").monospacedDigit(),
+                               transport: Group {
+                                   Button { sound.step(-1000) } label: { Image(systemName: "gobackward") }
+                                       .help("Back 1 second (Option-Shift-left arrow)").accessibilityLabel("Back one second")
+                                   Button { sound.step(-1) } label: { Image(systemName: "backward.frame") }
+                                       .help("Back 1 millisecond (left arrow)").accessibilityLabel("Back one millisecond")
+                                   Button { sound.togglePlay() } label: { Image(systemName: sound.playing ? "pause.fill" : "play.fill").frame(width: 24) }
+                                       .help("Play or pause (Space)").accessibilityLabel(sound.playing ? "Pause" : "Play")
+                                   Button { sound.step(1) } label: { Image(systemName: "forward.frame") }
+                                       .help("Forward 1 millisecond (right arrow)").accessibilityLabel("Forward one millisecond")
+                                   Button { sound.step(1000) } label: { Image(systemName: "goforward") }
+                                       .help("Forward 1 second (Option-Shift-right arrow)").accessibilityLabel("Forward one second")
+                                   Toggle("Mute", isOn: $sound.muted).toggleStyle(.checkbox).fixedSize()
+                                       .help("Takes effect the next time you press Play")
+                               })
+            } else {
+                PlayerActionRows(setting: setting, using: using)
             }
         }
     }

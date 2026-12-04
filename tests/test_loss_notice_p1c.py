@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import loss_items
 import media_fixtures as media
+import preference_guard
 import remux_helper as worker
 import test_audio_companions_219 as companion_tests
 import test_loss_items as loss_tests
@@ -33,7 +34,7 @@ CHROMA, READY, encode_hevc = loss_tests.CHROMA, loss_tests.READY, loss_tests.enc
 SWIFTC = shutil.which('swiftc')
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
-NEW_FILES = ('LossNotice.swift', 'CompanionPlans.swift')
+NEW_FILES = ('LossNotice.swift', 'CompanionPlans.swift', 'SettingsStore.swift')
 
 
 def app_sources():
@@ -69,7 +70,7 @@ class FromTheWorker(unittest.TestCase):
         built = subprocess.run(
             ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
              '-module-cache-path', str(cls.folder / 'cache'), *[str(ROOT / 'src' / name) for name in NEW_FILES],
-             str(ROOT / 'tests' / 'loss_notice_check.swift'), '-o', str(cls.program)],
+             str(ROOT / 'tests' / 'loss_notice_check.swift'), str(ROOT / 'tests' / 'memory_settings.swift'), '-o', str(cls.program)],
             capture_output=True, text=True, timeout=600)
         if built.returncode:
             raise RuntimeError(built.stderr[-3000:])
@@ -87,7 +88,7 @@ class FromTheWorker(unittest.TestCase):
         make_clip(cls.seven, wav, 'pcm_s24le')
 
     def check(self, *arguments):
-        done = subprocess.run([str(self.program), *map(str, arguments)], capture_output=True, text=True, timeout=120)
+        done = preference_guard.run(self, [self.program, *arguments], timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertTrue(done.stdout.rstrip().endswith('PASSED'), done.stdout)
         return json.loads(done.stdout.splitlines()[0]) if done.stdout.startswith(('{', '[')) else done.stdout
