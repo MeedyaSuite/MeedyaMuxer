@@ -73,6 +73,21 @@ class Source(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 refuse_unless_scratch(Path(scratch, 'link'), scratch)
 
+    def test_the_app_offers_at_launch_and_from_settings_and_never_while_busy(self):
+        app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        launch = app[app.index('func applicationDidFinishLaunching'):]
+        self.assertIn('InstallAlerts.offerMove(asked: false)', launch[:400])
+        for needed in ('installMoveBlocker', 'ChapterEditorModel.unsavedWork.dirty', 'func mayMoveNow() -> Bool',
+                       'createsNewApplicationInstance = true', '"Don\'t ask again"', '"Keep Here"', '"Move to Trash"', '"Keep It"',
+                       '"Replace the Older Copy"', '"Open That Copy"', '"Open the Newer Copy"', '"Show in Finder"',
+                       'Button("Move into Applications/MeedyaSuite…")', 'InstallAlerts.offerMove(asked: true)'):
+            self.assertIn(needed, app)
+        self.assertEqual(app.count('InstallPlace.move('), 0, 'the move is made only through InstallFlow')
+
+    def test_the_dmg_is_unchanged_by_this(self):
+        dmg = (ROOT / 'tools' / 'make_dmg.zsh').read_text(encoding='utf-8')
+        self.assertNotIn('MeedyaSuite', dmg.replace('MeedyaSuite.MeedyaMuxer', ''))
+
     def test_the_mover_is_built_into_the_app(self):
         line = next(line for line in BUILD.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
         self.assertIn('"$sources/InstallPlace.swift"', line)

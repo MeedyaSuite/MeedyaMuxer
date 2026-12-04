@@ -24,6 +24,7 @@ struct InstallCopy: Equatable {
 /// What stands in the way of a move, or how it ended badly. Nothing was changed unless the message says what was.
 enum InstallProblem: Equatable {
     case notOffered
+    case busy
     case folderIsNotAFolder(String)
     case somethingElseThere(String)
     case running(String)
@@ -39,6 +40,8 @@ enum InstallProblem: Equatable {
         switch self {
         case .notOffered:
             return "MeedyaMuxer can only move itself when it is opened from directly inside the Applications folder. Nothing was changed."
+        case .busy:
+            return "MeedyaMuxer has started other work meanwhile, so it was not moved. Nothing was changed."
         case .folderIsNotAFolder(let path):
             return "\(path) is not an ordinary folder (it is a file or a link, or on another disk). Nothing was changed."
         case .somethingElseThere(let path):
@@ -274,7 +277,10 @@ enum InstallPlace {
 }
 
 /// The questions the move asks. The app shows them as alerts; a test answers them from a list.
+@MainActor
 protocol InstallQuestions {
+    /// Asked again just before anything is moved: false when the app has taken on work since the question was put.
+    func mayMoveNow() -> Bool
     /// "Move" or "Keep Here", and whether "Don't ask again" was ticked.
     func offerMove(to target: URL, mayStopAsking: Bool) -> (move: Bool, stopAsking: Bool)
     func olderCopyThere(_ there: InstallCopy, running: InstallCopy) -> InstallFlow.OlderChoice
@@ -289,16 +295,23 @@ protocol InstallQuestions {
 enum InstallFlow {
     enum OlderChoice { case replace, open, cancel }
 
-    /// Ask, move as agreed, then ask about other copies. Returns the copy to open before quitting this one, or nil to
-    /// carry on as before. `asked` is true when the person asked for the move (Settings), so "Don't ask again" does not
-    /// stop it.
+    struct Outcome: Equatable {
+        /// The copy to open before quitting this one, or nil to carry on as before.
+        var open: URL?
+        /// True when this copy of the app is no longer where it was started from.
+        var moved = false
+    }
+
+    /// Ask, move as agreed, then ask about other copies. `asked` is true when the person asked for the move (Settings),
+    /// so "Don't ask again" does not stop it.
+    @MainActor
     static func run(bundle: URL, applications: URL, asked: Bool, store: SettingsStore, system: InstallSystem,
-                    questions: InstallQuestions) -> URL? {
+                    questions: InstallQuestions) -> Outcome {
         let declined = store.object(forKey: InstallPlace.declinedKey) as? Bool ?? false
         guard InstallPlace.offer(bundle: bundle, applications: applications, declined: declined && !asked),
               let running = InstallPlace.read(bundle) else {
             if asked { questions.report(.notOffered, bundle: bundle) }
-            return nil
+            return Outcome()
         }
         let target = InstallPlace.target(in: applications)
         let answer = questions.offerMove(to: target, mayStopAsking: !asked)
@@ -324,6 +337,10 @@ enum InstallFlow {
                 go = false
                 questions.report(reason, bundle: bundle)
             }
+            if go && !questions.mayMoveNow() {
+                go = false
+                questions.report(.busy, bundle: bundle)
+            }
             if go {
                 switch InstallPlace.move(bundle: bundle, applications: applications, replacing: replacing, system: system) {
                 case .moved:
@@ -348,6 +365,6 @@ enum InstallFlow {
                 questions.report(reason, bundle: copy.url)
             }
         }
-        return open
+        return Outcome(open: open, moved: moved)
     }
 }

@@ -112,6 +112,41 @@ private struct AudioSettings: View {
     }
 }
 
+/// Where the app is kept: the move into the MeedyaSuite folder in Applications, for someone who first kept it where it
+/// was (D-140). The button is shown only where the move can be made; "Don't ask again" does not hide it.
+private struct GeneralSettings: View {
+    @State private var offered = false
+
+    var body: some View {
+        Form {
+            if offered {
+                Button("Move into Applications/MeedyaSuite…") {
+                    InstallAlerts.offerMove(asked: true)
+                    check()
+                }
+                Text("Moves MeedyaMuxer into the MeedyaSuite folder in Applications, where the other MeedyaSuite apps go, "
+                     + "and opens it again from there. It works the same either way.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("MeedyaMuxer can move itself into the MeedyaSuite folder in Applications when it is opened from "
+                     + "directly inside Applications. There is nothing to move from where this copy is.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+        .onAppear(perform: check)
+    }
+
+    private func check() {
+        offered = InstallPlace.canOffer(bundle: Bundle.main.bundleURL, applications: InstallPlace.applications)
+    }
+}
+
 /// Stores opt-in defaults for source handling after a verified export.
 private struct RemuxSettings: View {
     static let trashSourceKey = "trashSourceAfterExportByDefault"
@@ -1432,6 +1467,25 @@ final class Workflow: ObservableObject {
     }
     // Files opened from Finder while earlier files were still being inspected.
     private var openedWhileBusy: [URL] = []
+    /// Why the app cannot move itself now (D-140), in words that follow "and", or nil. Moving means quitting and opening
+    /// again, so nothing may be running, waiting or listed that would be lost.
+    fileprivate var installMoveBlocker: String? {
+        if running || joining { return "a job is running" }
+        if inspecting || loadingDrop || readingProperties || !openedWhileBusy.isEmpty
+            || analysisProcess?.isRunning == true || auroWorker?.isRunning == true {
+            return "files are still being read"
+        }
+        if !sources.isEmpty || !joinList.isEmpty || !pendingJobs.isEmpty || activeJob != nil || !stoppedReviews.isEmpty {
+            return "files are listed or queued"
+        }
+        if chapterTarget != nil || !editedChapters.isEmpty || ChapterEditorModel.unsavedWork.dirty
+            || ChapterEditorModel.unsavedWork.saving != nil {
+            return "the chapter editor is open or has chapters waiting"
+        }
+        if trimming != nil || editor != nil { return "a window for a file is open" }
+        if metadataDraft.editing || metadataDraft.hasEdits { return "metadata changes are not saved" }
+        return nil
+    }
     // Files already shown on Properties, newest first, for switching between them.
     @Published private(set) fileprivate var propertiesHistory: [URL] = []
     @Published var dropTargeted = false
@@ -3497,9 +3551,121 @@ final class Workflow: ObservableObject {
     }
 }
 
+/// The questions of the move into the MeedyaSuite folder in Applications, as alerts (D-140), and what follows them.
+@MainActor
+final class InstallAlerts: InstallQuestions {
+    /// Run the offer for this running app: at launch (`asked` false) or from Settings. Nothing is moved while the app
+    /// holds any work; when the move is made, the moved copy is opened and this one quits.
+    static func offerMove(asked: Bool) {
+        let bundle = Bundle.main.bundleURL, applications = InstallPlace.applications
+        if let busy = Workflow.shared.installMoveBlocker {
+            guard asked else { return }
+            let alert = NSAlert()
+            alert.messageText = "MeedyaMuxer cannot move itself just now"
+            alert.informativeText = "Moving means quitting and opening again, and \(busy). Finish or clear that, or quit and "
+                + "open MeedyaMuxer again, then try from Settings. Nothing was changed."
+            alert.runModal()
+            return
+        }
+        let outcome = InstallFlow.run(bundle: bundle, applications: applications, asked: asked, store: UserDefaults.standard,
+                                      system: .live, questions: InstallAlerts())
+        if let copy = outcome.open { openAndQuit(copy, moved: outcome.moved) }
+    }
+
+    private static func openAndQuit(_ copy: URL, moved: Bool) {
+        let configuration = NSWorkspace.OpenConfiguration()
+        // The same app is running (this one), so a new instance is asked for.
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: copy, configuration: configuration) { _, error in
+            let reason = error?.localizedDescription
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let reason else { NSApp.terminate(nil); return }
+                    let alert = NSAlert()
+                    alert.messageText = moved ? "MeedyaMuxer has moved, but could not be opened again" : "The other copy could not be opened"
+                    alert.informativeText = moved
+                        ? "It is complete at \(copy.path). This window will quit; open MeedyaMuxer from there in the Finder. (\(reason))"
+                        : "Open it in the Finder: \(copy.path). (\(reason))"
+                    alert.addButton(withTitle: moved ? "Quit" : "OK")
+                    alert.runModal()
+                    // A moved app can no longer find its own files where it was started from.
+                    if moved { NSApp.terminate(nil) }
+                }
+            }
+        }
+    }
+
+    private func ask(_ title: String, _ text: String, _ buttons: [String]) -> Int {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        buttons.forEach { alert.addButton(withTitle: $0) }
+        return alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+    }
+
+    func mayMoveNow() -> Bool { Workflow.shared.installMoveBlocker == nil }
+
+    func offerMove(to target: URL, mayStopAsking: Bool) -> (move: Bool, stopAsking: Bool) {
+        let alert = NSAlert()
+        alert.messageText = "Keep MeedyaMuxer with your other MeedyaSuite apps?"
+        alert.informativeText = "MeedyaMuxer can move itself into the MeedyaSuite folder in Applications, where MeedyaDL and the "
+            + "other MeedyaSuite apps go. It works the same either way.\n\nNew place: \(target.path)"
+        alert.addButton(withTitle: "Move")
+        alert.addButton(withTitle: "Keep Here").keyEquivalent = "\u{1b}"
+        alert.showsSuppressionButton = mayStopAsking
+        alert.suppressionButton?.title = "Don't ask again"
+        let move = alert.runModal() == .alertFirstButtonReturn
+        return (move, mayStopAsking && alert.suppressionButton?.state == .on)
+    }
+
+    func olderCopyThere(_ there: InstallCopy, running: InstallCopy) -> InstallFlow.OlderChoice {
+        let answer = ask("A copy is already in the MeedyaSuite folder",
+                         "A copy of MeedyaMuxer \(there.versionWords) is already in the MeedyaSuite folder. This copy is "
+                         + "\(running.versionWords). If you replace it, the copy there goes to the Trash.",
+                         ["Replace the Older Copy", "Open That Copy", "Cancel"])
+        return answer == 0 ? .replace : (answer == 1 ? .open : .cancel)
+    }
+
+    func newerCopyThere(_ there: InstallCopy) -> Bool {
+        ask("A newer copy is already in the MeedyaSuite folder",
+            "MeedyaMuxer \(there.versionWords) is already there, and is left as it is. This copy is left where it is too.",
+            ["Open the Newer Copy", "Cancel"]) == 0
+    }
+
+    func trashOtherCopy(_ copy: InstallCopy) -> Bool {
+        ask("Another copy, \"\(copy.name)\", is also in Applications",
+            "It is MeedyaMuxer \(copy.versionWords), possibly under an earlier name. Move it to the Trash? You can put it "
+            + "back from there.", ["Keep It", "Move to Trash"]) == 1
+    }
+
+    func report(_ problem: InstallProblem, bundle: URL) {
+        if problem == .noPermission {
+            if ask("MeedyaMuxer was not moved", problem.message, ["OK", "Show in Finder"]) == 1 {
+                let suite = InstallPlace.folder(in: InstallPlace.applications)
+                let place = FileManager.default.fileExists(atPath: suite.path) ? suite : InstallPlace.applications
+                NSWorkspace.shared.activateFileViewerSelecting([bundle, place])
+            }
+            return
+        }
+        _ = ask("MeedyaMuxer", problem.message, ["OK"])
+    }
+
+    func reportOldCopyLeft(at url: URL) {
+        _ = ask("The older copy was not put in the Trash",
+                "MeedyaMuxer was moved. The copy it replaced is still at \(url.path); you can drag it to the Trash in the Finder.",
+                ["OK"])
+    }
+}
+
 /// Handles app termination while work is running.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Offer, once the app is up and before anything is added, to move into the MeedyaSuite folder in Applications
+    /// (D-140). It is only offered when the app was opened from directly inside Applications.
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        DispatchQueue.main.async { MainActor.assumeIsolated { InstallAlerts.offerMove(asked: false) } }
+    }
+
     /// Receive files from Open With and the Dock icon.
     func application(_ application: NSApplication, open urls: [URL]) {
         Workflow.shared.openFiles(urls)
@@ -5141,6 +5307,7 @@ struct MacRemuxHelperApp: App {
             .defaultSize(width: 820, height: 600)
         Settings {
             TabView {
+                GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
                 RemuxSettings().tabItem { Label("Remuxing", systemImage: "arrow.triangle.swap") }
                 JoiningSettings().tabItem { Label("Joining", systemImage: "rectangle.stack") }
                 TrackTitleSettings().tabItem { Label("Track Titles", systemImage: "tag") }

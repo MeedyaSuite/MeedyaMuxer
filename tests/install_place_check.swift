@@ -360,9 +360,12 @@ struct InstallPlaceCheck {
 
     // MARK: The questions, in order
 
+    @MainActor
     final class Script: InstallQuestions {
         var move = true, stopAsking = false, older = InstallFlow.OlderChoice.cancel, openNewer = false, trashOthers = false
         var asked: [String] = []
+        var idle = true
+        func mayMoveNow() -> Bool { idle }
         var problems: [InstallProblem] = []
         func offerMove(to target: URL, mayStopAsking: Bool) -> (move: Bool, stopAsking: Bool) {
             asked.append("offer\(mayStopAsking ? "" : " without tick")"); return (move, stopAsking && mayStopAsking)
@@ -374,6 +377,7 @@ struct InstallPlaceCheck {
         func reportOldCopyLeft(at url: URL) { asked.append("left") }
     }
 
+    @MainActor
     static func flow() {
         func go(_ setUp: (World, Fake) -> Void = { _, _ in }, asked: Bool = false, declined: Bool = false,
                 answers: (Script) -> Void = { _ in }, _ check: (World, Script, MemorySettings, URL?, URL) -> Void) {
@@ -382,9 +386,10 @@ struct InstallPlaceCheck {
             if declined { store.set(true, forKey: InstallPlace.declinedKey) }
             setUp(w, fake)
             answers(script)
-            let open = InstallFlow.run(bundle: here, applications: w.applications, asked: asked, store: store, system: fake.system,
-                                       questions: script)
-            check(w, script, store, open, here)
+            let outcome = InstallFlow.run(bundle: here, applications: w.applications, asked: asked, store: store, system: fake.system,
+                                          questions: script)
+            expect(outcome.moved == (mark(w.target) == "new"), "moved is said only when this copy moved: \(outcome)")
+            check(w, script, store, outcome.open, here)
         }
         go(declined: true) { _, s, _, open, here in expect(s.asked.isEmpty && open == nil && exists(here), "declined: \(s.asked)") }
         go(asked: true, declined: true) { w, s, _, open, _ in
@@ -429,16 +434,20 @@ struct InstallPlaceCheck {
                 }
             }
         }
+        go(answers: { $0.idle = false }) { w, s, _, open, here in
+            expect(open == nil && exists(here) && !exists(w.suite) && s.problems == [.busy], "never moved while work runs: \(s.problems)")
+        }
         go(declined: true, answers: { $0.trashOthers = true }) { _, s, _, _, _ in expect(s.asked.isEmpty, "no offer, no old-copy question") }
         do {
             let w = world(), script = Script()
             let away = app(w.root.appendingPathComponent("Downloads/MeedyaMuxer.app"))
-            let open = InstallFlow.run(bundle: away, applications: w.applications, asked: false, store: MemorySettings(),
-                                       system: Fake(w).system, questions: script)
-            expect(open == nil && script.asked.isEmpty && script.problems.isEmpty, "elsewhere nothing is asked at launch")
+            let outcome = InstallFlow.run(bundle: away, applications: w.applications, asked: false, store: MemorySettings(),
+                                          system: Fake(w).system, questions: script)
+            expect(outcome == InstallFlow.Outcome() && script.asked.isEmpty && script.problems.isEmpty, "elsewhere nothing is asked at launch")
         }
     }
 
+    @MainActor
     static func main() {
         let arguments = CommandLine.arguments
         // The guard: a scratch folder, resolved, that is not and is not inside the Applications folder.
