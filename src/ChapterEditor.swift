@@ -2246,6 +2246,13 @@ struct ChapterEditorBody: View {
         store.set(hidden, forKey: PaneLayout.checksHiddenKey)
     }
 
+    /// Hide or show the chapter list and details. A field being typed in is left first, so that it keeps what was typed:
+    /// the list takes effect on the next turn, after the field has had its say.
+    private func toggleList() {
+        if NSApp.keyWindow?.firstResponder is NSTextView { NSApp.keyWindow?.makeFirstResponder(nil) }
+        DispatchQueue.main.async { listHidden.toggle() }
+    }
+
     private func resetLayout() {
         PaneLayout.resetAll(in: store)
         checksChoice = nil
@@ -2392,7 +2399,7 @@ struct ChapterEditorBody: View {
         actions.usePicture = { chosen.usePicture() }
         actions.removePicture = { if let picturePath { session.removePicture(at: picturePath) } }
         actions.listHidden = listHidden
-        actions.toggleList = { listHidden.toggle() }
+        actions.toggleList = { toggleList() }
         actions.resetLayout = { resetLayout() }
         return actions
     }
@@ -2453,7 +2460,7 @@ struct ChapterEditorBody: View {
                 .menuStyle(.borderlessButton).fixedSize().disabled(!session.loaded || session.locked || session.busy)
                 .accessibilityLabel("Edit the chapter list: add, duplicate, remove and more")
             Spacer(minLength: 0)
-            Button { listHidden.toggle() } label: {
+            Button { toggleList() } label: {
                 Label(listHidden ? "Show Chapter List" : "Hide Chapter List", systemImage: "sidebar.left")
             }
             .controlSize(.small).help("Show or hide the chapter list and details (Control-Command-S)")
