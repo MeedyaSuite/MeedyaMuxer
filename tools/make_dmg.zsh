@@ -101,13 +101,24 @@ trap cleanup EXIT
 
 note() { print -r -- "$*" >> "$record"; }
 
-# 1. The disk image: the stapled app and a link to Applications.
-stage="$work/stage"
-mkdir -p "$stage" "$mountpoint"
-/usr/bin/ditto "$app" "$stage/MeedyaMuxer.app"
-/bin/ln -s /Applications "$stage/Applications"
+# 1. The disk image: the stapled app, a link to Applications, and the window's picture and icon places (D-135, D-145).
+# They are written by the vendored dmgbuild (third_party/dmgbuild), without the Finder or administrator rights. Only the
+# exact vendored files, as SHA256SUMS lists them, are run.
+repo=${0:A:h:h}
+vendor="$repo/third_party/dmgbuild"
+listed=$(/usr/bin/awk '$2 !~ /^licences\// { print $2 }' "$vendor/SHA256SUMS" | /usr/bin/sort)
+present=$(cd "$vendor" && /usr/bin/find dmgbuild ds_store mac_alias ! -type d | /usr/bin/sort)
+if [[ -z "$listed" || "$listed" != "$present" ]] || ! (cd "$vendor" && /usr/bin/shasum -a 256 -c SHA256SUMS >/dev/null 2>&1); then
+    print -u2 "The files in third_party/dmgbuild do not match SHA256SUMS. No DMG was made."
+    exit 1
+fi
+art="$work/art"
+mkdir -p "$art" "$mountpoint" "$work/tmp"
 print -r -- "Building $dmg_name ..."
-/usr/bin/hdiutil create -quiet -volname "MeedyaMuxer $version" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$work/image.dmg"
+/usr/bin/xcrun swift -module-cache-path "$work/modules" "$repo/tools/dmg_background.swift" "$art"
+# No silent fallback to a plain DMG: if this fails, no DMG is made. PATH holds only macOS's own tools.
+/usr/bin/env PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$work/tmp" /usr/bin/python3 -I -B "$repo/tools/run_dmgbuild.py" \
+    -s "$repo/tools/dmg_settings.py" -D "app=$app" -D "background=$art/background.png" "MeedyaMuxer $version" "$work/image.dmg"
 /bin/mv -- "$work/image.dmg" "$dmg"
 
 dmg_status="NOT NOTARISED"
@@ -179,6 +190,18 @@ inside_build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$inside/Conte
 inside_id=$(/usr/libexec/PlistBuddy -c 'Print MacRemuxBuildID' "$inside/Contents/Info.plist" 2>/dev/null || true)
 [[ "$inside_version" == "$version" && "$inside_build" == "$build" && "$inside_id" == "$build_id" ]] \
     || fail "version or build ID differs from the app (inside: $inside_version build $inside_build $inside_id)"
+# The window the person sees: the picture, the two icon places and nothing else showing (D-145).
+[[ -f "$mountpoint/.DS_Store" && -f "$mountpoint/.background.tiff" ]] || fail "the window settings or background picture are missing"
+[[ "$(/usr/bin/readlink "$mountpoint/Applications")" == /Applications ]] || fail "the Applications link is wrong"
+extra=$(/bin/ls "$mountpoint" | /usr/bin/grep -vx -e MeedyaMuxer.app -e Applications || true)
+[[ -z "$extra" ]] || fail "unexpected items show in the window: $extra"
+/usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[2])
+from ds_store import DSStore
+with DSStore.open(sys.argv[1], "r") as found:
+    assert tuple(found["MeedyaMuxer.app"]["Iloc"]) == (170, 200)
+    assert tuple(found["Applications"]["Iloc"]) == (490, 200)
+    assert found["."]["icvp"]["backgroundType"] == 2' "$mountpoint/.DS_Store" "$vendor" \
+    || fail "the icon places or background are not as planned"
 if [[ -e "$app/Contents/MacOS/ImagePrepare" ]]; then
     [[ -x "$inside/Contents/MacOS/ImagePrepare" ]] || fail "ImagePrepare is missing"
 fi
