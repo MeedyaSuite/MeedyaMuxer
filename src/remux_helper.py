@@ -48,6 +48,7 @@ import chapters
 import embedded_captions
 import flac_removal
 import inventory
+import join_space
 import exact_sections
 import exact_starts
 import lead_in_checks
@@ -11330,7 +11331,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         mkvmerge = mkv_tool_path('mkvmerge')
         if not mkvmerge:
             raise ValueError('MKVToolNix is not installed')
-        made = exact_sections.assemble_section(host, mkvmerge, source, movie, packets, planned, folder)
+        made = exact_sections.assemble_section(host, mkvmerge, source, movie, packets, planned, folder, chapters)
     else:
         mapping, text_options = [], []
         text_inputs = []
@@ -11368,6 +11369,13 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
                        *(('-seek_timestamp', '1', '-ss', f'{float(window[0]):.6f}',
                           '-t', f'{float(window[1] - window[0]):.6f}') if fast else ()),
                        '-i', str(source), *text_inputs]
+            # Chapters are written in the same pass, unless Opus pre-roll rewrites the section afterwards; then
+            # they are added after that, in a second copy.
+            listed, from_input = (), '-1'
+            if chapters and not opus_skips:
+                metadata = folder / 'section-chapters.ffmeta'
+                write_chapter_metadata(metadata, [(chapter, Fraction(0)) for chapter in chapters])
+                listed, from_input = ('-f', 'ffmetadata', '-i', str(metadata)), str(1 + len(wanted_text))
             filters = []
             for number, track in enumerate(tracks):
                 if track.get('codec_name') == 'mov_text':
@@ -11377,17 +11385,15 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
                         else packet_drop_expression(kept[track['index']]))
                 filters.extend((f'-bsf:{number}', f'noise=drop={drop},'
                                 f'setts=pts=PTS-({float(zero)})/TB:dts=DTS-({float(zero)})/TB'))
-            run(*command, *mapping, '-c', 'copy', *text_options, '-map_chapters', '-1',
+            run(*command, *listed, *mapping, '-c', 'copy', *text_options, '-map_chapters', from_input,
                 '-avoid_negative_ts', 'disabled', *filters, *stale_statistic_options(tracks), str(output))
             if opus_skips:
                 prepare_opus_section(output, source, tracks, positions, opus_skips, video_index, packets, kept)
-            if chapters:
+            if chapters and opus_skips:
                 # Times count from the first picture, which is at 0. Sound kept from before the cut is before it,
                 # so the rewrite must not move the timeline to start at that sound.
                 restore_join_chapters(output, [(chapter, Fraction(0)) for chapter in chapters], keep_times=True)
     if recompress:
-        if chapters:
-            restore_join_chapters(output, [(chapter, Fraction(0)) for chapter in chapters], keep_times=True)
         # Every picture, packet and time of the finished section is compared with the source's (4.3.7).
         written = exact_sections.verify_section(host, source, movie, packets, planned, made)
         shutil.rmtree(made['parts'])
@@ -13312,7 +13318,7 @@ def add_inband_setup(before, folder, video_index):
 # Prepare the parts that MKVToolNix would not append faithfully as they are. An MP4 or MOV clip whose sound
 # declares start-up samples is first copied to MKV by FFmpeg, which keeps that mark. HEVC keyframes without
 # their own setup data are given it, or MKVToolNix would write one clip's setup data into another's.
-def stage_for_append(sources, staged, movies, scratch):
+def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
     parts, described = list(staged), list(movies)
     for number, (source, part, movie) in enumerate(zip(sources, staged, movies)):
         tracks = movie['streams']
@@ -13392,6 +13398,10 @@ def stage_for_append(sources, staged, movies, scratch):
         result['setup_added'] = added_setup
         result['own_sei'] = own_sei
         parts[number], described[number] = output, result
+        # The copy has just been checked against its part. A cut section is then needed again only by FFmpeg's own
+        # append, so it goes where that append cannot be reached. A source is never released.
+        if release_cuts:
+            join_space.release_staged(part, scratch, sources)
         if needs_setup:
             progress(f'Clip {number + 1}: its keyframes now carry their setup data inside the video, as many '
                      'files already do. Picture data is unchanged and checked.')
@@ -13535,6 +13545,9 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
     run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-f', 'concat', '-safe', '1',
         '-auto_convert', '0', '-i', str(concat_list), '-map', '0', '-c', 'copy',
         *dispositions, *stale_tags, *dating, str(output))
+    # FFmpeg's own clip copies only feed the append. The joined file is checked against the parts they came from.
+    for filename in filenames:
+        join_space.release_staged(output.parent / filename, output.parent, sources)
 
 
 # The codec delay (nanoseconds) of each Opus track of a clip, by MKVToolNix's number for the track.
@@ -15059,6 +15072,19 @@ def no_recompressed_hevc_start_across_shapes(sources, movies, methods, choices):
 EXACT_METHODS = (exact_starts.LEAD_IN, exact_starts.RECOMPRESS)
 
 
+# Whether FFmpeg's own append can still be asked to join these sections: it cannot take a re-compressed start (4.3.6)
+# or cut Opus pre-roll.
+def ffmpeg_join_reachable(methods, movies):
+    return exact_starts.RECOMPRESS not in methods and not any(movie.get('opus_pre_roll') for movie in movies)
+
+
+# Release the copies stage_for_append made for MKVToolNix (D-141).
+def release_append_copies(attempt_folder, keep):
+    for folder in [*attempt_folder.glob('stage-*'), *attempt_folder.glob('setup-*')]:
+        for path in folder.iterdir():
+            join_space.release_staged(path, attempt_folder, keep)
+
+
 # Cut, arrange, convert, stage, append and check one attempt at the joined MKV, all in a new folder (4.4).
 # movies are this attempt's own copies. methods says how each section starts and is changed where a clip falls
 # back, with the notice added to early.
@@ -15172,7 +15198,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     with falling_back(methods), explained_by_leading(leaving, methods):
         if mkvmerge and not reordered:
             try:
-                parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder)
+                parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder,
+                                                      release_cuts=not ffmpeg_join_reachable(methods, movies))
                 for i, part in enumerate(parts):
                     video = next(track for track in part_movies[i]['streams'] if is_motion_video(track))
                     check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
@@ -15208,7 +15235,11 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                         output.unlink(missing_ok=True)
                         facts.clear()
                         passthrough = True
-                # Later checks compare the output with the parts it was made from.
+                # Later checks compare the output with the parts it was made from. A section that was replaced by a
+                # copy is not read again: a join made again starts from the sources.
+                for earlier in staged:
+                    if earlier not in parts:
+                        join_space.release_staged(earlier, attempt_folder, [*sources, *parts])
                 staged, movies = parts, part_movies
                 if extension == '.mkv':
                     report_played_priming(primed, movies, ended)
@@ -15241,6 +15272,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             except ExactJoinFailed as refused:
                 # What went wrong with MKVToolNix, where it was tried, is the reason worth giving.
                 raise refused from failure
+            # FFmpeg appends the sections as they were before MKVToolNix's copies, which can now go.
+            release_append_copies(attempt_folder, [*sources, *staged])
             progress('Appending with FFmpeg stream copy…')
             append_join_clips(staged, output, None, movies, recorded)
             verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
@@ -15573,6 +15606,8 @@ def run_join_job(job, nested=False):
                         progress('The intermediate MKV passed Joining verification. Choose MKV as the output '
                                  'to keep that timeline and its tracks.')
                         raise
+                    # The export has been checked against the joined MKV, which nothing reads again.
+                    join_space.release_staged(output, folder, sources)
                     output = exported
                 if recording_details.applies(sources[0]) and extension in recording_details.EXACT_OUTPUTS:
                     at('Keeping recording details')
@@ -15581,9 +15616,13 @@ def run_join_job(job, nested=False):
                     at('Lining up the sound at each join point')
                     progress('Lining up the sound at each join point and checking it…')
                     sections = [facts[number] for number in range(len(sources))]
+                    unlaid = output
                     output = (lay_out_join(output, sections, sources, staged, [movie.get('run') for movie in movies])
                               if sound_led
                               else line_up_single_section(output, sections, sources))
+                    if output != unlaid:
+                        # The laid-out file has been checked against the plain export.
+                        join_space.release_staged(unlaid, folder, sources)
                 if SHAPE_JOIN:
                     at('Keeping each clip\'s picture shape')
                     progress('Giving each clip its own picture shape in the joined file and checking it…')
