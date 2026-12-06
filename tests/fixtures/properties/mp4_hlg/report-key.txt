@@ -1,0 +1,71 @@
+MeedyaMuxer file properties
+
+File          : mp4_hlg.bin
+Report made   : 2026-12-06 12:00
+App           : 0.24.0 (build test)
+Level         : Key facts
+Our checks    : not run
+MediaInfo     : done
+FFprobe       : done
+Our scan      : not run
+
+MPEG-4, 0:00:06, 1.59 MB - HEVC 1280x720 23.976 fps - 1 video, 2 audio, 1 subtitle - 2 chapters
+Badges: HLG, 10-bit
+
+Notices
+  Information: Subtitle 1 - Timed text has no language set.
+
+File
+====
+Overview
+  Container        : MPEG-4
+  Size             : 1.59 MB
+  Duration         : 0:00:06.006
+  Overall bit rate : 2.12 Mb/s
+  Title            : Sample MP4
+
+Video 1 - HEVC - 1280x720
+=========================
+Overview
+  Format     : HEVC
+  Profile    : Main 10
+  Level      : 3.1
+  Resolution : 1280 x 720
+  Frame rate : 23.976 fps (24000/1001)
+  Scan type  : progressive
+  HDR        : HLG
+  Language   : Not set (und)
+  Flags      : default
+
+Audio 1 - English - AAC - 1 channel
+===================================
+Overview
+  Format         : AAC
+  Channels       : 1
+  Channel layout : mono (FFprobe); M (MediaInfo)
+  Sample rate    : 48 kHz
+  Language       : English (en)
+  Flags          : default
+
+Audio 2 - German - E-AC-3 - 6 channels
+======================================
+Overview
+  Format         : E-AC-3 (Dolby Digital Plus)
+  Channels       : 6
+  Channel layout : 5.1(side) (FFprobe); L R C LFE Ls Rs (MediaInfo)
+  Sample rate    : 48 kHz
+  Language       : German (de)
+
+Subtitle 1 - Timed text
+=======================
+Overview
+  Format   : Timed text (3GPP) (Timed Text)
+  Made of  : Text
+  Language : Not set (und)
+  Flags    : default
+
+Chapters
+========
+Overview
+  Chapter lists              : 3
+  Chapters in the first list : 2
