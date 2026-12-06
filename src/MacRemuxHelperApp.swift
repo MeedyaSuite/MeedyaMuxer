@@ -276,47 +276,6 @@ private struct RemuxSettings: View {
 }
 
 /// How sections that start between keyframes are started, for joins (docs/plans/exact-starts.md 4.11, D-050).
-/// The trim player for one file of the Remux list: the same player and the same start methods as Joining, with one
-/// clip, so that a section can be chosen and the output's own format decides which exact starts are possible.
-private struct RemuxTrimSheet: View {
-    @ObservedObject var workflow: Workflow
-    let target: RemuxTrimTarget
-
-    var body: some View {
-        let source = target.clip.url
-        let format = (workflow.overrides[source] ?? workflow.options).format.lowercased()
-        VStack(spacing: 0) {
-            HStack {
-                Picker("Start and end by", selection: $workflow.joinUnit) {
-                    Text("Time").tag("time")
-                    Text("Frame").tag("frames")
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 260)
-                .onChange(of: workflow.joinUnit) { _ in workflow.remuxRanges[source] = nil }
-                Spacer()
-                Text("The new file is always a separate one. Sound is copied exactly, never re-encoded.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(8)
-            TrimPlayerView(
-                clips: [target.clip], selected: target.id, unit: workflow.joinUnit, destinationExtension: format,
-                values: { _ in
-                    let range = workflow.remuxRanges[source] ?? ClipRange()
-                    return (range.start, range.end)
-                },
-                apply: { _, start, end in
-                    if let start { workflow.remuxRanges[source, default: ClipRange()].start = start }
-                    if let end { workflow.remuxRanges[source, default: ClipRange()].end = end }
-                },
-                method: { _ in workflow.remuxRanges[source]?.method ?? "" },
-                chooseMethod: { _, method in workflow.remuxRanges[source, default: ClipRange()].method = method },
-                done: { workflow.trimmingRemux = nil })
-        }
-        .overlay(alignment: .topTrailing) { GuideButton(topic: "Trim player").padding(6) }
-    }
-}
-
 private struct JoiningSettings: View {
     @AppStorage(StartChoice.mp4Key) private var mp4 = "automatic"
     @AppStorage(StartChoice.mkvKey) private var mkv = "automatic"
@@ -5288,7 +5247,20 @@ struct MacRemuxHelperApp: App {
                     }
             }
             if !workflow.sources.isEmpty {
-                Text("Input Files · \(workflow.sources.count)").font(.headline)
+                HStack {
+                    Text("Input Files · \(workflow.sources.count)").font(.headline)
+                    Spacer()
+                    // Shared with Joining. Changing it clears the typed sections, which mean something else in the other unit.
+                    Picker("Trim by", selection: Binding(get: { workflow.joinUnit },
+                                                         set: { if $0 != workflow.joinUnit { workflow.remuxRanges = [:]; workflow.joinRanges = [:] }
+                                                                workflow.joinUnit = $0 })) {
+                        Text("Time").tag("time")
+                        Text("Frame").tag("frames")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 200)
+                    .help("Whether a trim's Start and End are times or picture numbers.")
+                }
                 let names = workflow.plannedOutputs(workflow.runnable)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
@@ -5423,7 +5395,24 @@ struct MacRemuxHelperApp: App {
                 .accessibilityLabel("Files to add")
                 .frame(height: fileListHeight)
                 .sheet(item: $workflow.trimmingRemux) { target in
-                    RemuxTrimSheet(workflow: workflow, target: target)
+                    // The same player and start methods as Joining, with one clip; the output's own format decides
+                    // which exact starts are possible (D-154).
+                    let source = target.clip.url
+                    TrimPlayerView(
+                        clips: [target.clip], selected: target.id, unit: workflow.joinUnit,
+                        destinationExtension: (workflow.overrides[source] ?? workflow.options).format.lowercased(),
+                        values: { _ in
+                            let range = workflow.remuxRanges[source] ?? ClipRange()
+                            return (range.start, range.end)
+                        },
+                        apply: { _, start, end in
+                            if let start { workflow.remuxRanges[source, default: ClipRange()].start = start }
+                            if let end { workflow.remuxRanges[source, default: ClipRange()].end = end }
+                        },
+                        method: { _ in workflow.remuxRanges[source]?.method ?? "" },
+                        chooseMethod: { _, method in workflow.remuxRanges[source, default: ClipRange()].method = method },
+                        done: { workflow.trimmingRemux = nil })
+                    .overlay(alignment: .topTrailing) { GuideButton(topic: "Trim player").padding(6) }
                 }
 
                 GroupBox {
