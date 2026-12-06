@@ -1,0 +1,501 @@
+General
+Count                                    : 361
+Count of stream of this kind             : 1
+Kind of stream                           : General
+Kind of stream                           : General
+Stream identifier                        : 0
+Unique ID                                : 132934491641098833971768295376229050291
+Unique ID                                : 132934491641098833971768295376229050291 (0x6402407693D5787D282CFB558FA127B3)
+Count of video streams                   : 1
+Count of audio streams                   : 3
+Count of text streams                    : 2
+Count of image streams                   : 1
+Count of menu streams                    : 1
+Video_Format_List                        : HEVC
+Video_Format_WithHint_List               : HEVC
+Codecs Video                             : HEVC
+Audio_Format_List                        : E-AC-3 / AAC LC / FLAC
+Audio_Format_WithHint_List               : E-AC-3 / AAC LC / FLAC
+Audio codecs                             : E-AC-3 / AAC LC / FLAC
+Audio_Language_List                      : English / French / English
+Audio_Channels_Total                     : 8
+Text_Format_List                         : UTF-8 / ASS
+Text_Format_WithHint_List                : UTF-8 / ASS
+Text codecs                              : UTF-8 / ASS
+Text_Language_List                       : English / French
+Image_Format_List                        : PNG
+Image_Format_WithHint_List               : PNG
+Codecs Image                             : PNG
+Complete name                            : sample.mkv
+File name extension                      : sample.mkv
+File name                                : sample
+File extension                           : mkv
+Format                                   : Matroska
+Format                                   : Matroska
+Format/Url                               : https://matroska.org/downloads/windows.html
+Format/Extensions usually used           : mkv mk3d mka mks
+Commercial name                          : Matroska
+Format version                           : Version 4
+File size                                : 1848123
+File size                                : 1.76 MiB
+File size                                : 2 MiB
+File size                                : 1.8 MiB
+File size                                : 1.76 MiB
+File size                                : 1.763 MiB
+Duration                                 : 6021
+Duration                                 : 6 s 21 ms
+Duration                                 : 6 s 21 ms
+Duration                                 : 6 s 21 ms
+Duration                                 : 00:00:06.021
+Duration                                 : 00:00:06:00
+Duration                                 : 00:00:06.021 (00:00:06:00)
+Overall bit rate mode                    : VBR
+Overall bit rate mode                    : Variable
+Overall bit rate                         : 2455570
+Overall bit rate                         : 2 456 kb/s
+Frame rate                               : 23.976
+Frame rate                               : 23.976 FPS
+Frame count                              : 144
+IsStreamable                             : Yes
+Title                                    : Sample Film
+Movie name                               : Sample Film
+File last modification date              : 2026-12-06 21:31:20 UTC
+File last modification date (local)      : 2026-12-06 21:31:20
+Writing application                      : Lavf63.16.100
+Writing application                      : Lavf63.16.100
+Writing library                          : Lavf63.16.100
+Writing library                          : Lavf63.16.100
+Cover                                    : Yes
+Cover description                        : cover.png
+Cover type                               : Cover
+Cover MIME                               : image/png
+ErrorDetectionType                       : Per level 1
+Attachments                              : cover.png
+
+Video
+Count                                    : 398
+Count of stream of this kind             : 1
+Kind of stream                           : Video
+Kind of stream                           : Video
+Stream identifier                        : 0
+StreamOrder                              : 0
+ID                                       : 1
+ID                                       : 1
+Unique ID                                : 99391509202553098
+Format                                   : HEVC
+Format                                   : HEVC
+Format/Info                              : High Efficiency Video Coding
+Format/Url                               : http://www.itu.int
+Commercial name                          : HEVC
+Format profile                           : Main 10@L3.1@Main
+HDR format                               : SMPTE ST 2086
+HDR format                               : SMPTE ST 2086, HDR10 compatible
+HDR_Format_Commercial                    : HDR10
+HDR_Format_Compatibility                 : HDR10
+Internet media type                      : video/H265
+Codec ID                                 : V_MPEGH/ISO/HEVC
+Duration                                 : 6006.000000
+Duration                                 : 6 s 6 ms
+Duration                                 : 6 s 6 ms
+Duration                                 : 6 s 6 ms
+Duration                                 : 00:00:06.006
+Duration                                 : 00:00:06:00
+Duration                                 : 00:00:06.006 (00:00:06:00)
+Width                                    : 1280
+Width                                    : 1 280 pixels
+Height                                   : 720
+Height                                   : 720 pixels
+Sampled_Width                            : 1280
+Sampled_Height                           : 720
+Pixel aspect ratio                       : 1.000
+Display aspect ratio                     : 1.778
+Display aspect ratio                     : 16:9
+Frame rate mode                          : CFR
+Frame rate mode                          : Constant
+Frame rate                               : 23.976
+Frame rate                               : 23.976 (24000/1001) FPS
+FrameRate_Num                            : 24000
+FrameRate_Den                            : 1001
+Frame count                              : 144
+Color space                              : YUV
+Chroma subsampling                       : 4:2:0
+Chroma subsampling                       : 4:2:0
+Bit depth                                : 10
+Bit depth                                : 10 bits
+Scan type                                : Progressive
+Scan type                                : Progressive
+Delay                                    : 0
+Delay                                    : 00:00:00.000
+Delay                                    : 00:00:00:00
+Delay                                    : 00:00:00.000 (00:00:00:00)
+Delay, origin                            : Container
+Delay, origin                            : Container
+Writing library                          : x265 - 4.3+1-e9b8812:[Mac OS X][clang 21.0.0][64 bit] 10bit
+Writing library                          : x265 4.3+1-e9b8812:[Mac OS X][clang 21.0.0][64 bit] 10bit
+Encoded_Library_Name                     : x265
+Encoded_Library_Version                  : 4.3+1-e9b8812:[Mac OS X][clang 21.0.0][64 bit] 10bit
+Encoding settings                        : cpuid=98 / frame-threads=4 / wpp / no-pmode / no-pme / no-psnr / no-ssim / log-level=0 / input-csp=1 / input-res=1280x720 / interlace=0 / total-frames=0 / level-idc=0 / high-tier=1 / uhd-bd=0 / ref=1 / no-allow-non-conformance / repeat-headers / annexb / no-aud / no-eob / no-eos / no-hrd / info / hash=0 / temporal-layers=0 / open-gop / min-keyint=23 / keyint=250 / gop-lookahead=0 / bframes=3 / b-adapt=0 / b-pyramid / bframe-bias=0 / rc-lookahead=5 / lookahead-slices=4 / scenecut=0 / no-hist-scenecut / radl=0 / no-splice / no-intra-refresh / ctu=32 / min-cu-size=16 / no-rect / no-amp / max-tu-size=32 / tu-inter-depth=1 / tu-intra-depth=1 / limit-tu=0 / rdoq-level=0 / dynamic-rd=0.00 / no-ssim-rd / no-signhide / no-tskip / nr-intra=0 / nr-inter=0 / no-constrained-intra / strong-intra-smoothing / max-merge=2 / limit-refs=0 / no-limit-modes / me=0 / subme=0 / merange=57 / temporal-mvp / no-frame-dup / no-hme / no-weightp / no-weightb / no-analyze-src-pics / deblock=0:0 / no-sao / no-sao-non-deblock / rd=2 / selective-sao=0 / early-skip / rskip / fast-intra / no-tskip-fast / no-cu-lossless / no-b-intra / no-splitrd-skip / rdpenalty=0 / psy-rd=2.00 / psy-rdoq=0.00 / no-rd-refine / no-lossless / cbqpoffs=0 / crqpoffs=0 / rc=crf / crf=28.0 / qcomp=0.60 / qpstep=4 / stats-write=0 / stats-read=0 / ipratio=1.40 / pbratio=1.30 / aq-mode=1 / aq-strength=0.00 / cutree / zone-count=0 / no-strict-cbr / qg-size=32 / no-rc-grain / qpmax=69 / qpmin=0 / no-const-vbv / sar=1 / overscan=0 / videoformat=5 / range=0 / colorprim=9 / transfer=16 / colormatrix=9 / chromaloc=0 / display-window=0 / master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1) / cll=1000,400 / min-luma=0 / max-luma=1023 / log2-max-poc-lsb=8 / vui-timing-info / vui-hrd-info / slices=1 / no-opt-qp-pps / no-opt-ref-list-length-pps / no-multi-pass-opt-rps / scenecut-bias=0.05 / no-opt-cu-delta-qp / no-aq-motion / hdr10 / no-hdr10-opt / no-dhdr10-opt / no-idr-recovery-sei / analysis-reuse-level=0 / analysis-save-reuse-level=0 / analysis-load-reuse-level=0 / scale-factor=0 / refine-intra=0 / refine-inter=0 / refine-mv=1 / refine-ctu-distortion=0 / no-limit-sao / ctu-info=0 / no-lowpass-dct / refine-analysis-type=0 / copy-pic=1 / max-ausize-factor=1.0 / no-dynamic-refine / no-single-sei / no-hevc-aq / no-svt / no-field / qp-adaptation-range=1.00 / scenecut-aware-qp=0conformance-window-offsets / right=0 / bottom=0 / decoder-max-rate=0 / no-vbv-live-multi-pass / no-mcstf / no-sbrc / no-frame-rc
+Default                                  : No
+Default                                  : No
+Forced                                   : No
+Forced                                   : No
+colour_description_present               : Yes
+colour_description_present_Source        : Container / Stream
+Color range                              : Limited
+colour_range_Source                      : Container / Stream
+Color primaries                          : BT.2020
+colour_primaries_Source                  : Stream
+Transfer characteristics                 : PQ
+transfer_characteristics_Source          : Stream
+Matrix coefficients                      : BT.2020 non-constant
+matrix_coefficients_Source               : Stream
+Mastering display color primaries        : Display P3
+MasteringDisplay_ColorPrimaries_Source   : Stream
+Mastering display luminance              : min: 0.0001 cd/m2, max: 1000 cd/m2
+MasteringDisplay_Luminance_Source        : Stream
+MasteringDisplay_Luminance_Min           : 0.0001
+MasteringDisplay_Luminance_Max           : 1000
+Maximum Content Light Level              : 1000
+Maximum Content Light Level              : 1 000 cd/m2
+MaxCLL_Source                            : Stream
+Maximum Frame-Average Light Level        : 400
+Maximum Frame-Average Light Level        : 400 cd/m2
+MaxFALL_Source                           : Stream
+
+Audio #1
+Count                                    : 297
+Count of stream of this kind             : 3
+Kind of stream                           : Audio
+Kind of stream                           : Audio
+Stream identifier                        : 0
+Stream identifier                        : 1
+StreamOrder                              : 1
+ID                                       : 2
+ID                                       : 2
+Unique ID                                : 11065939163455678474
+Format                                   : E-AC-3
+Format                                   : E-AC-3
+Format/Info                              : Enhanced AC-3
+Format/Url                               : https://en.wikipedia.org/wiki/Dolby_Digital_Plus
+Commercial name                          : Dolby Digital Plus
+Commercial name                          : Dolby Digital Plus
+Format settings, Endianness              : Big
+Internet media type                      : audio/eac3
+Codec ID                                 : A_EAC3
+Duration                                 : 6005.000000
+Duration                                 : 6 s 5 ms
+Duration                                 : 6 s 5 ms
+Duration                                 : 6 s 5 ms
+Duration                                 : 00:00:06.005
+Duration                                 : 00:00:06.005
+Bit rate mode                            : CBR
+Bit rate mode                            : Constant
+Bit rate                                 : 640000
+Bit rate                                 : 640 kb/s
+Channel(s)                               : 6
+Channel(s)                               : 6 channels
+Channel positions                        : Front: L C R, Side: L R, LFE
+Channel positions                        : 3/2/0.1
+Channel layout                           : L R C LFE Ls Rs
+Samples per frame                        : 1536
+Sampling rate                            : 48000
+Sampling rate                            : 48.0 kHz
+Samples count                            : 288240
+Frame rate                               : 31.250
+Frame rate                               : 31.250 FPS (1536 SPF)
+Bit depth                                : 32
+Bit depth                                : 32 bits
+Compression mode                         : Lossy
+Compression mode                         : Lossy
+Delay                                    : 0
+Delay                                    : 00:00:00.000
+Delay                                    : 00:00:00.000
+Delay, origin                            : Container
+Delay, origin                            : Container
+Delay relative to video                  : 0
+Delay relative to video                  : 00:00:00.000
+Delay relative to video                  : 00:00:00.000
+Stream size                              : 480400
+Stream size                              : 469 KiB (26%)
+Stream size                              : 469 KiB
+Stream size                              : 469 KiB
+Stream size                              : 469 KiB
+Stream size                              : 469.1 KiB
+Stream size                              : 469 KiB (26%)
+Proportion of this stream                : 0.25994
+Title                                    : Main 5.1
+Writing library                          : Lavc63.24.100 eac3
+Writing library                          : Lavc63.24.100 eac3
+Language                                 : en
+Language                                 : English
+Language                                 : English
+Language                                 : en
+Language                                 : eng
+Language                                 : en
+Service kind                             : CM
+Service kind                             : Complete Main
+Default                                  : No
+Default                                  : No
+Forced                                   : No
+Forced                                   : No
+bsid                                     : 16
+Dialog Normalization                     : -31
+Dialog Normalization                     : -31 dB
+acmod                                    : 7
+lfeon                                    : 1
+dialnorm_Average                         : -31
+dialnorm_Average                         : -31 dB
+dialnorm_Minimum                         : -31
+dialnorm_Minimum                         : -31 dB
+dialnorm_Maximum                         : -31
+dialnorm_Maximum                         : -31 dB
+dialnorm_Count                           : 188
+
+Audio #2
+Count                                    : 285
+Count of stream of this kind             : 3
+Kind of stream                           : Audio
+Kind of stream                           : Audio
+Stream identifier                        : 1
+Stream identifier                        : 2
+StreamOrder                              : 2
+ID                                       : 3
+ID                                       : 3
+Unique ID                                : 10261942096825243793
+Format                                   : AAC
+Format                                   : AAC LC
+Format/Info                              : Advanced Audio Codec Low Complexity
+Commercial name                          : AAC
+Format settings, SBR                     : No (Explicit)
+Format settings, SBR                     : No (Explicit)
+Format_AdditionalFeatures                : LC
+Codec ID                                 : A_AAC-2
+Duration                                 : 6021.000000
+Duration                                 : 6 s 21 ms
+Duration                                 : 6 s 21 ms
+Duration                                 : 6 s 21 ms
+Duration                                 : 00:00:06.021
+Duration                                 : 00:00:06.021
+Channel(s)                               : 1
+Channel(s)                               : 1 channel
+Channel positions                        : Front: C
+Channel positions                        : 1/0/0
+Channel layout                           : M
+Samples per frame                        : 1024
+Sampling rate                            : 48000
+Sampling rate                            : 48.0 kHz
+Samples count                            : 289008
+Frame rate                               : 46.875
+Frame rate                               : 46.875 FPS (1024 SPF)
+Compression mode                         : Lossy
+Compression mode                         : Lossy
+Delay                                    : 0
+Delay                                    : 00:00:00.000
+Delay                                    : 00:00:00.000
+Delay, origin                            : Container
+Delay, origin                            : Container
+Delay relative to video                  : 0
+Delay relative to video                  : 00:00:00.000
+Delay relative to video                  : 00:00:00.000
+Title                                    : Commentary
+Writing library                          : Lavc63.24.100 aac
+Writing library                          : Lavc63.24.100 aac
+Language                                 : fr
+Language                                 : French
+Language                                 : French
+Language                                 : fr
+Language                                 : fre
+Language                                 : fr
+Service kind                             : C
+Service kind                             : Commentary
+Default                                  : No
+Default                                  : No
+Forced                                   : No
+Forced                                   : No
+
+Audio #3
+Count                                    : 286
+Count of stream of this kind             : 3
+Kind of stream                           : Audio
+Kind of stream                           : Audio
+Stream identifier                        : 2
+Stream identifier                        : 3
+StreamOrder                              : 3
+ID                                       : 4
+ID                                       : 4
+Unique ID                                : 1713998440287847089
+Format                                   : FLAC
+Format                                   : FLAC
+Format/Info                              : Free Lossless Audio Codec
+Format/Url                               : https://xiph.org/flac/
+Commercial name                          : FLAC
+Internet media type                      : audio/x-flac
+Codec ID                                 : A_FLAC
+Codec ID/Url                             : https://xiph.org/flac
+Duration                                 : 6000.000000
+Duration                                 : 6 s 0 ms
+Duration                                 : 6 s 0 ms
+Duration                                 : 6 s 0 ms
+Duration                                 : 00:00:06.000
+Duration                                 : 00:00:06.000
+Bit rate mode                            : VBR
+Bit rate mode                            : Variable
+Channel(s)                               : 1
+Channel(s)                               : 1 channel
+Channel positions                        : Front: C
+Channel positions                        : 1/0/0
+Channel layout                           : M
+Sampling rate                            : 48000
+Sampling rate                            : 48.0 kHz
+Samples count                            : 288000
+Bit depth                                : 16
+Bit depth                                : 16 bits
+Compression mode                         : Lossless
+Compression mode                         : Lossless
+Delay                                    : 0
+Delay                                    : 00:00:00.000
+Delay                                    : 00:00:00.000
+Delay, origin                            : Container
+Delay, origin                            : Container
+Delay relative to video                  : 0
+Delay relative to video                  : 00:00:00.000
+Delay relative to video                  : 00:00:00.000
+Writing library                          : Lavc63.24.100 flac
+Writing library                          : Lavc63.24.100 flac
+Language                                 : en
+Language                                 : English
+Language                                 : English
+Language                                 : en
+Language                                 : eng
+Language                                 : en
+Default                                  : No
+Default                                  : No
+Forced                                   : No
+Forced                                   : No
+MD5 of the unencoded content             : 7AE0C404581E7158684D8B52F3AEBF04
+
+Text #1
+Count                                    : 305
+Count of stream of this kind             : 2
+Kind of stream                           : Text
+Kind of stream                           : Text
+Stream identifier                        : 0
+Stream identifier                        : 1
+StreamOrder                              : 4
+ID                                       : 5
+ID                                       : 5
+Unique ID                                : 626844156610887224
+Format                                   : UTF-8
+Format                                   : UTF-8
+Commercial name                          : UTF-8
+Codec ID                                 : S_TEXT/UTF8
+Codec ID/Info                            : UTF-8 Plain Text
+Duration                                 : 3000.000000
+Duration                                 : 3 s 0 ms
+Duration                                 : 3 s 0 ms
+Duration                                 : 3 s 0 ms
+Duration                                 : 00:00:03.000
+Duration                                 : 00:00:03.000
+Writing library                          : Lavc63.24.100 srt
+Writing library                          : Lavc63.24.100 srt
+Language                                 : en
+Language                                 : English
+Language                                 : English
+Language                                 : en
+Language                                 : eng
+Language                                 : en
+Default                                  : No
+Default                                  : No
+Forced                                   : Yes
+Forced                                   : Yes
+
+Text #2
+Count                                    : 305
+Count of stream of this kind             : 2
+Kind of stream                           : Text
+Kind of stream                           : Text
+Stream identifier                        : 1
+Stream identifier                        : 2
+StreamOrder                              : 5
+ID                                       : 6
+ID                                       : 6
+Unique ID                                : 8705664530235452565
+Format                                   : ASS
+Format                                   : ASS
+Format/Url                               : http://ffdshow.sourceforge.net/tikiwiki/tiki-index.php?page=Getting+ffdshow
+Commercial name                          : ASS
+Codec ID                                 : S_TEXT/ASS
+Codec ID/Info                            : Advanced Sub Station Alpha
+Duration                                 : 3000.000000
+Duration                                 : 3 s 0 ms
+Duration                                 : 3 s 0 ms
+Duration                                 : 3 s 0 ms
+Duration                                 : 00:00:03.000
+Duration                                 : 00:00:03.000
+Compression mode                         : Lossless
+Compression mode                         : Lossless
+Writing library                          : Lavc63.24.100 ass
+Writing library                          : Lavc63.24.100 ass
+Language                                 : fr
+Language                                 : French
+Language                                 : French
+Language                                 : fr
+Language                                 : fre
+Language                                 : fr
+Default                                  : No
+Default                                  : No
+Forced                                   : No
+Forced                                   : No
+
+Image
+Count                                    : 177
+Count of stream of this kind             : 1
+Kind of stream                           : Image
+Kind of stream                           : Image
+Stream identifier                        : 0
+Type                                     : Cover
+Type                                     : Cover
+Title                                    : cover.png
+Format                                   : PNG
+Format                                   : PNG
+Format/Info                              : Portable Network Graphic
+Format/Url                               : http://www.w3.org/TR/png/
+Commercial name                          : PNG
+Compression                              : Deflate
+Format settings                          : Linear
+Format_Settings_Packing                  : Linear
+Muxing mode                              : Attachment
+Internet media type                      : image/png
+Width                                    : 200
+Width                                    : 200 pixels
+Height                                   : 200
+Height                                   : 200 pixels
+Pixel aspect ratio                       : 1.000
+Display aspect ratio                     : 1.000
+Display aspect ratio                     : 1.000
+Color space                              : RGB
+Bit depth                                : 8
+Bit depth                                : 8 bits
+Compression mode                         : Lossless
+Compression mode                         : Lossless
+Stream size                              : 7415
+Stream size                              : 7.24 KiB (0%)
+Stream size                              : 7 KiB
+Stream size                              : 7.2 KiB
+Stream size                              : 7.24 KiB
+Stream size                              : 7.241 KiB
+Stream size                              : 7.24 KiB (0%)
+Proportion of this stream                : 0.00401
+
+Menu
+Count                                    : 103
+Count of stream of this kind             : 1
+Kind of stream                           : Menu
+Kind of stream                           : Menu
+Stream identifier                        : 0
+Chapters_Pos_Begin                       : 101
+Chapters_Pos_End                         : 103
+00:00:00.000                             : Opening
+00:00:04.000                             : Middle
+
+
