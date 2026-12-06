@@ -27,6 +27,7 @@ import media_fixtures as media
 import remux_helper as worker
 import audio_flags
 import flac_streaminfo
+import pgs_sets
 import trim_attachments
 import auro_fixtures as auro
 import mp4_audio_boxes
@@ -552,6 +553,86 @@ class AttachedFilesTests(unittest.TestCase):
             printed, failed = run_job(remux_job(self.clip, destination, trim={'start': '1', 'end': '3'}))
         self.assertTrue(failed)
         self.assertIn('not exactly the original', printed)
+        self.assertFalse(destination.exists())
+
+
+def sup_segment(pts, kind, body):
+    return b'PG' + int(pts * 90000).to_bytes(4, 'big') + bytes(4) + bytes([kind]) + len(body).to_bytes(2, 'big') + body
+
+
+def sup_set(pts, state, draw, number):
+    """One display set of a .sup stream that draws a tiny picture (draw) or clears the screen. SYNTHETIC."""
+    objects = struct.pack('>HBBHH', 0, 0, 0, 8, 8) if draw else b''
+    out = sup_segment(pts, 0x16, struct.pack('>HHBHBBBB', 64, 32, 0x10, number, state, 0, 0, 1 if draw else 0) + objects)
+    out += sup_segment(pts, 0x17, bytes([1, 0]) + struct.pack('>HHHH', 8, 8, 4, 2))
+    if draw:
+        out += sup_segment(pts, 0x14, bytes([0, 0, 0, 16, 128, 128, 0, 1, 235, 128, 128, 255]))
+        rle = bytes([0, 0x84, 1, 0, 0]) * 2
+        out += sup_segment(pts, 0x15, struct.pack('>HBB', 0, 0, 0xC0) + (len(rle) + 4).to_bytes(3, 'big')
+                           + struct.pack('>HH', 4, 2) + rle)
+    return out + sup_segment(pts, 0x80, b'')
+
+
+# (time, state, draws): epoch start 0x80, normal case 0x00. SYNTHETIC picture subtitles, never from a real disc.
+PGS_SETS = [(0.3, 0x80, True), (0.8, 0x00, False), (1.5, 0x00, False), (2.5, 0x80, True), (3.2, 0x00, True), (3.8, 0x00, False),
+            (4.5, 0x00, True), (5.3, 0x00, False)]
+
+
+@unittest.skipUnless(READY, 'FFmpeg with x264 and MKVToolNix are needed')
+class PictureSubtitleTests(unittest.TestCase):
+    """Package T6: PGS pictures are cut by their display sets, from one MKV into an MKV."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        sup = cls.folder / 'subs.sup'
+        sup.write_bytes(b''.join(sup_set(at, state, draw, n) for n, (at, state, draw) in enumerate(PGS_SETS)))
+        base = media.make_clip(cls.folder / 'base.mkv', media.H264, 0, seconds=6)
+        cls.clip = cls.folder / 'pgs.mkv'
+        media.run(worker.mkv_tool_path('mkvmerge'), '-o', cls.clip, base, sup)
+
+    def cut(self, start, end, extension='mkv'):
+        destination = self.folder / f'cut-{start}-{end}.{extension}'
+        printed, failed = run_job(remux_job(self.clip, destination, trim={'start': start, 'end': end}))
+        return destination, printed, failed
+
+    def sets_of(self, path):
+        movie = worker.probe(path)
+        index = next(s['index'] for s in movie['streams'] if s['codec_type'] == 'subtitle')
+        return pgs_sets.display_sets(media.FFMPEG, path, index)
+
+    def test_the_fixture_is_read_as_the_display_sets_that_were_written(self):
+        sets = self.sets_of(self.clip)
+        self.assertEqual([(float(s['pts']), s['state'], bool(s['objects'])) for s in sets],
+                         [(a, b, c) for a, b, c in PGS_SETS])
+
+    def test_a_cut_keeps_the_sets_from_one_a_decoder_can_start_from_and_clears_before_it_are_dropped(self):
+        destination, printed, failed = self.cut('1', '4')
+        self.assertFalse(failed, printed[-2500:])
+        sets = self.sets_of(destination)
+        # The clearing set at 1.5 is dropped; the epoch start at 2.5 begins the track, one second and a half in.
+        self.assertEqual([(round(float(s['pts']), 1), s['state'], bool(s['objects'])) for s in sets],
+                         [(1.5, 0x80, True), (2.2, 0x00, True), (2.8, 0x00, False)])
+
+    def test_a_picture_on_screen_at_the_start_or_the_end_refuses_the_cut_and_writes_nothing(self):
+        for start, end in (('3', '5'), ('1', '3.5')):
+            with self.subTest(start=start, end=end):
+                destination, printed, failed = self.cut(start, end)
+                self.assertTrue(failed)
+                self.assertIn('A subtitle is on screen across the cut', printed)
+                self.assertFalse(destination.exists())
+
+    def test_a_start_that_would_begin_on_a_set_that_depends_on_the_one_before_is_refused(self):
+        destination, printed, failed = self.cut('4', '5.5')
+        self.assertTrue(failed)
+        self.assertIn('depends on the one before it', printed)
+        self.assertFalse(destination.exists())
+
+    def test_other_picture_subtitles_and_mp4_output_are_still_refused_with_the_reason(self):
+        destination, printed, failed = self.cut('1', '4', 'mp4')
+        self.assertTrue(failed)
         self.assertFalse(destination.exists())
 
 

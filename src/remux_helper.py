@@ -56,6 +56,7 @@ import exact_starts
 import lead_in_checks
 import loss_items
 import flac_streaminfo
+import pgs_sets
 import trim_attachments
 import mp4_audio_boxes
 import audio_flags
@@ -11116,7 +11117,7 @@ def plan_clip_trim(packets, video_index, start, end, subtitles=(), primed=(), aa
             continue
         starts = None if begin is None else from_time
         ends = until if stop < len(video) else None
-        kept[index] = (subtitles_between(track, starts, ends, origin, text_gaps(subtitles, index)) if index in subtitles
+        kept[index] = (section_subtitles(track, index, starts, ends, origin, subtitles) if index in subtitles
                        else section_sound(track, index, starts, ends, primed, aac, quicktime, first_section, synced))
     return kept, from_time - origin, until - origin
 
@@ -11133,6 +11134,17 @@ def sound_between(track, starts, ends):
 # a dict of track number to codec name; a plain set of numbers (older callers) says nothing about the kind.
 def text_gaps(subtitles, index):
     return isinstance(subtitles, dict) and subtitles.get(index) == 'mov_text'
+
+
+# The display sets of the PGS tracks of the clip now being cut, by track number (D-154).
+_pgs_sets = {}
+
+
+# The packets of one subtitle track that a section keeps: a PGS track by the rules of its display sets, any other by time.
+def section_subtitles(track, index, starts, ends, origin, subtitles):
+    if index in _pgs_sets:
+        return pgs_sets.between(track, _pgs_sets[index], starts, ends, origin, clip_time_label)
+    return subtitles_between(track, starts, ends, origin, text_gaps(subtitles, index))
 
 
 def subtitles_between(track, starts, ends, origin, gap_samples=False):
@@ -11194,7 +11206,7 @@ def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed
         if index == video_index:
             continue
         if index in subtitles:
-            kept[index] = subtitles_between(track, chosen, ends, origin, text_gaps(subtitles, index))
+            kept[index] = section_subtitles(track, index, chosen, ends, origin, subtitles)
         else:
             # Sound begins at the chosen picture, even where hidden pictures are kept before it (4.12).
             kept[index] = section_sound(track, index, chosen, ends, primed, aac, quicktime, first_section, synced)
@@ -11513,8 +11525,15 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
     tracks = movie['streams']
     if sum(map(is_motion_video, tracks)) != 1:
         raise ValueError(f'{source.name} has more than one video track, so a section cannot be cut from it.')
-    if any(track.get('codec_name') in {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'} for track in tracks):
-        raise ValueError(f'{source.name} has picture subtitles. Cutting a section from it is not supported yet.')
+    pictures = [track for track in tracks if track.get('codec_name') in {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}]
+    # PGS is cut alone, into an MKV (D-154); other picture subtitles, a join of several clips and MP4 or MOV output are
+    # refused as they always were.
+    if pictures and (joined or quicktime or any(track.get('codec_name') != 'hdmv_pgs_subtitle' for track in pictures)):
+        raise ValueError(f'{source.name} has picture subtitles. Cutting a section from it is not supported yet.'
+                         + (' Only PGS pictures can be cut, from one MKV into an MKV.' if pictures else ''))
+    _pgs_sets.clear()
+    for track in pictures:
+        _pgs_sets[track['index']] = pgs_sets.display_sets(tool('ffmpeg'), source, track['index'])
     # A file used for several sections is read once.
     packets = dict(read_clip_packets(source, hashed=False) if packets is None else packets)
     video_index = next(track['index'] for track in tracks if is_motion_video(track))
