@@ -88,7 +88,7 @@ class Source(unittest.TestCase):
         self.assertIn('Picker("When finished", selection: $workflow.finishOverride)', APP)
 
     def test_a_shutdown_restart_or_logout_stops_the_job_and_cleans_up(self):
-        for needed in ('NSWorkspace.willPowerOffNotification', 'powerOffRequested = true', 'removeObserver(powerObserver)',
+        for needed in ('NSWorkspace.willPowerOffNotification', 'powerOffAsked = Date()', 'removeObserver(powerObserver)',
                        'Workflow.shared.canStop && Workflow.shared.powerOffRequested'):
             self.assertIn(needed, APP)
         terminate = APP[APP.index('Workflow.shared.canStop && Workflow.shared.powerOffRequested'):]
@@ -114,6 +114,36 @@ class Source(unittest.TestCase):
         self.assertIn('permission: AutomationModel.checker()', APP)
         # A denied choice is never swapped for another.
         self.assertNotIn('choice = .nothing', APP[APP.index('fileprivate func finishQueue'):APP.index('/// What macOS allows')])
+
+    def test_the_countdown_cannot_answer_another_question_and_no_unattended_path_trashes(self):
+        for path in sorted(SRC.glob('*.swift')):
+            text = path.read_text(encoding='utf-8')
+            self.assertNotIn('performClick', text, path.name)
+            self.assertNotIn('stopModal', text, path.name)
+        alerts = APP[APP.index('enum CompletionAlerts'):APP.index('/// A working folder an interrupted job left')]
+        for needed in ('guard gate.begin("countdown") else { return false }', 'beginSheetModal(for: window)',
+                       'window.endSheet(alert.window, returnCode:', 'CountdownEnding.ending(response: response, goResponses: [doNow, due]) == .go',
+                       'else {\n            return false\n        }'):
+            self.assertIn(needed, alerts)
+        self.assertNotIn('runModal', alerts)
+        offer = APP[APP.index('private func offerLeftoversSoon'):APP.index('func findLeftovers')]
+        for needed in ('guard !presentingLeftovers else { return }', 'CompletionAlerts.gate.begin("leftover")',
+                       'let moves = alert.runModal() == .alertSecondButtonReturn', 'guard moves, let script = engine'):
+            self.assertIn(needed, offer)
+        self.assertEqual(APP.count('"--leftover-trash"'), 1)
+
+    def test_the_queue_counts_are_kept_apart(self):
+        self.assertIn('QueueOutcome(processed: count, failures: failures, reviews: reviews', APP)
+        self.assertNotIn('completed:', (SRC / 'CompletionAction.swift').read_text(encoding='utf-8'))
+
+    def test_a_request_to_power_off_that_someone_cancels_does_not_last(self):
+        self.assertIn('Date().timeIntervalSince($0) < 30', APP)
+        self.assertNotIn('powerOffRequested = true', APP)
+
+    def test_the_launch_question_checks_dont_ask_again_before_the_signature_and_off_the_main_thread(self):
+        launch = APP[APP.index('static func atLaunch()'):APP.index('/// Eject the disk image')]
+        self.assertLess(launch.index('InstallPlace.declinedKey'), launch.index('InstallPlace.place('))
+        self.assertIn('Task.detached', launch)
 
     def test_the_permission_the_action_needs_is_declared_and_signed_in(self):
         self.assertIn('<key>NSAppleEventsUsageDescription</key>', BUILD)

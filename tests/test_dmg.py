@@ -33,8 +33,8 @@ WHEELS = ('e19ab8c5e8238e6455d9ccb9175817be7fd62b9cdd1eef20f63dd88e0ec469ab',
 class VendoredTests(unittest.TestCase):
     def test_the_vendored_files_are_exactly_those_listed(self):
         listed = dict(reversed(line.split()) for line in (VENDOR / 'SHA256SUMS').read_text().splitlines())
-        present = {path.relative_to(VENDOR).as_posix() for folder in ('dmgbuild', 'ds_store', 'mac_alias', 'licences')
-                   for path in (VENDOR / folder).rglob('*') if not path.is_dir()}
+        present = {path.relative_to(VENDOR).as_posix() for path in VENDOR.rglob('*')
+                   if not path.is_dir() and path.name != 'SHA256SUMS'}
         self.assertEqual(present, set(listed))
         for name, digest in listed.items():
             self.assertEqual(hashlib.sha256((VENDOR / name).read_bytes()).hexdigest(), digest, name)
@@ -50,7 +50,36 @@ class VendoredTests(unittest.TestCase):
 
     def test_a_changed_or_added_file_stops_the_build(self):
         self.assertIn('do not match SHA256SUMS', SOURCE)
-        self.assertLess(SOURCE.index('shasum -a 256 -c SHA256SUMS'), SOURCE.index('tools/run_dmgbuild.py'))
+        self.assertLess(SOURCE.index('tools/check_vendored.py'), SOURCE.index('tools/run_dmgbuild.py'))
+        self.assertIn('-I -S -B "$repo/tools/run_dmgbuild.py"', SOURCE)
+        runner = (ROOT / 'tools' / 'run_dmgbuild.py').read_text(encoding='utf-8')
+        self.assertIn('sys.path.append(', runner)
+        self.assertNotIn('sys.path.insert(', runner)
+
+    def test_the_check_refuses_anything_that_is_not_pinned(self):
+        checker = str(ROOT / 'tools' / 'check_vendored.py')
+
+        def run(folder):
+            return subprocess.run(['/usr/bin/python3', '-I', '-S', '-B', checker, str(folder)], capture_output=True, text=True)
+
+        with tempfile.TemporaryDirectory() as held:
+            copy = Path(held, 'dmgbuild')
+            shutil.copytree(VENDOR, copy)
+            self.assertEqual(run(copy).returncode, 0)
+            (copy / 'plistlib.py').write_text('print("this would run first")\n')
+            stray = run(copy)
+            self.assertEqual(stray.returncode, 1)
+            self.assertIn('plistlib.py is not in the pinned list', stray.stderr)
+            (copy / 'plistlib.py').unlink()
+            (copy / 'NOTICE.txt').write_text('changed')
+            self.assertIn('NOTICE.txt has changed', run(copy).stderr)
+            shutil.copy(VENDOR / 'NOTICE.txt', copy / 'NOTICE.txt')
+            (copy / 'dmgbuild' / '__pycache__').mkdir()
+            (copy / 'dmgbuild' / '__pycache__' / 'core.cpython-39.pyc').write_bytes(b'x')
+            self.assertEqual(run(copy).returncode, 1)
+            shutil.rmtree(copy / 'dmgbuild' / '__pycache__')
+            (copy / 'dmgbuild' / 'linked.py').symlink_to(copy / 'dmgbuild' / 'core.py')
+            self.assertIn('is a link', run(copy).stderr)
 
 
 class StandInDmgTests(unittest.TestCase):

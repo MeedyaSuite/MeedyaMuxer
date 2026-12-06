@@ -158,11 +158,13 @@ enum OutputNamer {
     }
 
     /// `stem`, or `stem 2`, `stem 3` and so on: the first that is not taken.
-    static func nextFree(_ stem: String, extension ext: String, taken: (String) -> Bool) -> String {
+    static let attempts = 10_000
+
+    /// Nil when every number up to the limit is taken: a taken name is never given back as if it were free.
+    static func nextFree(_ stem: String, extension ext: String, taken: (String) -> Bool) -> String? {
         if !taken("\(stem).\(ext)") { return stem }
-        var number = 2
-        while taken("\(stem) \(number).\(ext)"), number < 10_000 { number += 1 }
-        return "\(stem) \(number)"
+        for number in 2...attempts where !taken("\(stem) \(number).\(ext)") { return "\(stem) \(number)" }
+        return nil
     }
 
     /// A default name made from a pattern. A source name too long for it is shortened, and a taken name is numbered.
@@ -181,7 +183,9 @@ enum OutputNamer {
             note = "The source's name is too long for this pattern, so it is shortened."
         }
         let wanted = stem(part)
-        let free = nextFree(wanted, extension: ext, taken: taken)
+        guard let free = nextFree(wanted, extension: ext, taken: taken) else {
+            return OutputNamePlan(name: "\(wanted).\(ext)", errors: ["Every numbered name from \(wanted) 2 to \(wanted) \(OutputNamer.attempts) is already taken. Choose another name."])
+        }
         if free != wanted { note = "\(wanted).\(ext) is already taken, so \(free).\(ext) will be used." }
         let name = "\(free).\(ext)"
         let found = OutputNameRules.problems(name, folder: folder, derived: derived, fat: fat)
@@ -196,9 +200,8 @@ enum OutputNamer {
         let found = OutputNameRules.problems(stem.isEmpty ? "" : name, folder: folder, derived: derived, fat: fat)
         var plan = OutputNamePlan(name: name, errors: found.errors, warnings: found.warnings)
         if plan.errors.isEmpty, taken(name) {
-            let free = nextFree(stem, extension: ext, taken: taken)
             plan.errors = ["\(name) is already taken. Nothing is ever replaced."]
-            plan.suggestion = free
+            plan.suggestion = nextFree(stem, extension: ext, taken: taken)
         }
         return plan
     }

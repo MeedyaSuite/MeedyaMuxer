@@ -10,3 +10,5 @@
 **Supersedes:** D-095, in part: its "no entitlements" statement. The app now carries one entitlement, `com.apple.security.automation.apple-events`, because Apple documents that a hardened-runtime app may send Apple events only with it. That is a documented requirement and not a measured need; it has not been tried in a notarised build, and a person must confirm that the build still notarises and that the permission prompt appears.
 
 **Issue:** [#318](https://github.com/MeedyaSuite/MacRemuxHelper/issues/318)
+
+**Superseded in part by:** D-152

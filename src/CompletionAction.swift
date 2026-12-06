@@ -38,13 +38,31 @@ enum CompletionChoice: String, CaseIterable, Identifiable {
     static func alsoIfFailed(in store: SettingsStore) -> Bool { store.object(forKey: alsoIfFailedKey) as? Bool ?? false }
 }
 
-/// How a run of the queue ended.
+/// How a run of the queue ended, in separate counts, so that no one count can be read as another (D-152).
 struct QueueOutcome: Equatable {
-    var completed = 0
+    /// Jobs that finished and saved their file.
+    var succeeded = 0
+    /// Jobs that failed.
     var failures = 0
-    /// Jobs that stopped for details to review (nothing was saved by them).
+    /// Jobs that stopped for details the person has to look at; they saved nothing.
     var reviews = 0
+    /// The queue was stopped by the person.
     var stopped = false
+
+    /// From the totals the queue keeps: `processed` is every job that ran to its end, successful or not.
+    init(processed: Int, failures: Int, reviews: Int, stopped: Bool) {
+        self.succeeded = max(0, processed - failures - reviews)
+        self.failures = failures
+        self.reviews = reviews
+        self.stopped = stopped
+    }
+
+    init(succeeded: Int = 0, failures: Int = 0, reviews: Int = 0, stopped: Bool = false) {
+        self.succeeded = succeeded
+        self.failures = failures
+        self.reviews = reviews
+        self.stopped = stopped
+    }
 }
 
 /// Whether macOS lets MeedyaMuxer control System Events, which the Mac's sleep, restart and shut down go through. Read
@@ -97,9 +115,12 @@ enum CompletionRules {
         }
         if outcome.stopped { return .skip("The queue was stopped, so the Mac was left as it is.") }
         if let blocker { return .skip("The Mac was left as it is, because \(blocker).") }
-        if outcome.completed == 0 { return .skip("Nothing was finished, so the Mac was left as it is.") }
-        if (outcome.failures > 0 || outcome.reviews > 0) && !alsoIfFailed {
-            return .skip("Some jobs did not finish, so the Mac was left as it is. (Settings can allow it.)")
+        // The rule (D-152): at least one job succeeded; a job that needs review always holds it back; a failed job holds
+        // it back unless "Also if some jobs failed" is ticked.
+        if outcome.succeeded == 0 { return .skip("No job succeeded, so the Mac was left as it is.") }
+        if outcome.reviews > 0 { return .skip("A job needs your review, so the Mac was left as it is.") }
+        if outcome.failures > 0 && !alsoIfFailed {
+            return .skip("Some jobs failed, so the Mac was left as it is. (Settings can allow it.)")
         }
         return .countdown(choice)
     }
@@ -169,5 +190,41 @@ enum CompletionWords {
         case .failed(let reason):
             return "The Mac did not \(choice.verb.replacingOccurrences(of: "go to ", with: "")): \(reason). Nothing else was changed."
         }
+    }
+}
+
+/// How a countdown ended. Only an explicit "go" is go: a closed window, a stop, an abort or any other answer is a
+/// cancel, so that nothing but the countdown's own button or its own time running out can act (D-152).
+enum CountdownEnding: Equatable {
+    case go, cancelled
+
+    static func ending(response: Int, goResponses: Set<Int>) -> CountdownEnding { goResponses.contains(response) ? .go : .cancelled }
+}
+
+/// One thing at a time may ask the person a question. The countdown holds the gate while it is showing, and a question
+/// that arrives meanwhile waits, so no question can be answered by the countdown or the other way round.
+final class PromptGate {
+    private(set) var active: String?
+
+    /// True when the caller may now ask; false when something else is being asked.
+    func begin(_ name: String) -> Bool {
+        guard active == nil else { return false }
+        active = name
+        return true
+    }
+
+    func end(_ name: String) {
+        if active == name { active = nil }
+    }
+}
+
+/// What a question that deletes anything may be answered by: only a person, through the offer's own answer.
+struct LeftoverOffer {
+    /// The person's answer. Nothing but an explicit "Move to Trash" returns true.
+    let ask: () -> Bool
+    let trash: () -> Void
+
+    func run() {
+        if ask() { trash() }
     }
 }

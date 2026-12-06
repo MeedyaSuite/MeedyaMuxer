@@ -79,6 +79,14 @@ struct OutputNameCheck {
                "long typed name refused")
         expect(!OutputNameRules.isFAT(folder.path), "the scratch drive is not FAT")
 
+        // When every number is taken, the name is an error, never a taken name given back as free.
+        let everything: (String) -> Bool = { _ in true }
+        expect(OutputNamer.nextFree("x", extension: "mkv", taken: everything) == nil, "nothing free")
+        expect(!OutputNamer.defaultPlan(pattern: "{name}", source: "x", extension: "mkv", folder: folder.path, taken: everything).canUse, "default is an error")
+        let exhausted = OutputNamer.typedPlan("x", extension: "mkv", folder: folder.path, taken: everything)
+        expect(!exhausted.canUse && exhausted.suggestion == nil, "typed is an error with no suggestion")
+        expect(OutputNamer.nextFree("x", extension: "mkv", taken: { $0 != "x 10000.mkv" }) == "x 10000", "the last number is still tried")
+
         print("DONE")
         if failed { exit(1) }
     }

@@ -106,9 +106,8 @@ note() { print -r -- "$*" >> "$record"; }
 # exact vendored files, as SHA256SUMS lists them, are run.
 repo=${0:A:h:h}
 vendor="$repo/third_party/dmgbuild"
-listed=$(/usr/bin/awk '$2 !~ /^licences\// { print $2 }' "$vendor/SHA256SUMS" | /usr/bin/sort)
-present=$(cd "$vendor" && /usr/bin/find dmgbuild ds_store mac_alias ! -type d | /usr/bin/sort)
-if [[ -z "$listed" || "$listed" != "$present" ]] || ! (cd "$vendor" && /usr/bin/shasum -a 256 -c SHA256SUMS >/dev/null 2>&1); then
+# Every file in the folder, at any depth, must be pinned, and nothing else may be there (a stray module would be imported).
+if ! /usr/bin/python3 -I -S -B "$repo/tools/check_vendored.py" "$vendor"; then
     print -u2 "The files in third_party/dmgbuild do not match SHA256SUMS. No DMG was made."
     exit 1
 fi
@@ -117,7 +116,7 @@ mkdir -p "$art" "$mountpoint" "$work/tmp"
 print -r -- "Building $dmg_name ..."
 /usr/bin/xcrun swift -module-cache-path "$work/modules" "$repo/tools/dmg_background.swift" "$art"
 # No silent fallback to a plain DMG: if this fails, no DMG is made. PATH holds only macOS's own tools.
-/usr/bin/env PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$work/tmp" /usr/bin/python3 -I -B "$repo/tools/run_dmgbuild.py" \
+/usr/bin/env PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$work/tmp" /usr/bin/python3 -I -S -B "$repo/tools/run_dmgbuild.py" \
     -s "$repo/tools/dmg_settings.py" -D "app=$app" -D "background=$art/background.png" "MeedyaMuxer $version" "$work/image.dmg"
 /bin/mv -- "$work/image.dmg" "$dmg"
 

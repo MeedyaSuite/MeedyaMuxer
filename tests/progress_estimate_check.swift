@@ -83,6 +83,12 @@ struct ProgressEstimateCheck {
         expect(ProgressEstimator.words(.remaining(3725), step: nil, now: Date(), clock: clock) == "1:02:05 left, finishing about 14:32", "left")
         expect(ProgressEstimator.words(.stalled(90), step: "Checking", now: Date(), clock: clock).hasPrefix("No progress seen for 1:30 in: Checking"), "stalled words")
 
+        // A time that cannot be shown as a clock never crashes it.
+        for odd in [Double.infinity, -Double.infinity, Double.nan, 1e300, -5] {
+            expect(!ProgressEstimator.duration(odd).isEmpty, "duration of \(odd)")
+        }
+        expect(ProgressEstimator.duration(Double.nan) == "0:00" && ProgressEstimator.duration(1e300) == "2376:00:00", "clamped: \(ProgressEstimator.duration(1e300))")
+
         print("DONE")
         if failed { exit(1) }
     }

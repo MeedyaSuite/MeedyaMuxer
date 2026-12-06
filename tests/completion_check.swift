@@ -6,6 +6,9 @@
 
 import Foundation
 
+/// What a stopped or aborted modal session answers with (NSApplication.ModalResponse.abort).
+let NSApplicationAbort = -1001
+
 @main
 struct CompletionCheck {
     static var failed = false
@@ -25,20 +28,20 @@ struct CompletionCheck {
             expect(CompletionChoice.setting(in: store) == choice, "setting \(choice)")
         }
 
-        let good = QueueOutcome(completed: 3)
+        let good = QueueOutcome(succeeded: 3)
         func decide(_ choice: CompletionChoice, also: Bool = false, _ outcome: QueueOutcome = good, blocker: String? = nil) -> CompletionDecision {
             CompletionRules.decide(choice: choice, alsoIfFailed: also, outcome: outcome, blocker: blocker)
         }
         expect(decide(.nothing) == .skip(""), "nothing chosen")
         for choice in [CompletionChoice.sleep, .restart, .shutDown] {
             expect(decide(choice) == .countdown(choice), "all succeeded: \(choice)")
-            expect(decide(choice, QueueOutcome(completed: 2, failures: 1)) != .countdown(choice), "a failure stops it: \(choice)")
-            expect(decide(choice, QueueOutcome(completed: 2, reviews: 1)) != .countdown(choice), "a review stops it: \(choice)")
-            expect(decide(choice, also: true, QueueOutcome(completed: 2, failures: 1)) == .countdown(choice), "failures allowed: \(choice)")
-            expect(decide(choice, also: true, QueueOutcome(completed: 2, failures: 1, stopped: true)) != .countdown(choice), "a stopped queue never: \(choice)")
-            expect(decide(choice, also: true, QueueOutcome(completed: 0, failures: 2)) != .countdown(choice), "nothing finished: \(choice)")
+            expect(decide(choice, QueueOutcome(succeeded: 2, failures: 1)) != .countdown(choice), "a failure stops it: \(choice)")
+            expect(decide(choice, QueueOutcome(succeeded: 2, reviews: 1)) != .countdown(choice), "a review stops it: \(choice)")
+            expect(decide(choice, also: true, QueueOutcome(succeeded: 2, failures: 1)) == .countdown(choice), "failures allowed: \(choice)")
+            expect(decide(choice, also: true, QueueOutcome(succeeded: 2, failures: 1, stopped: true)) != .countdown(choice), "a stopped queue never: \(choice)")
+            expect(decide(choice, also: true, QueueOutcome(succeeded: 0, failures: 2)) != .countdown(choice), "nothing finished: \(choice)")
             expect(decide(choice, blocker: "unsaved chapters are open") != .countdown(choice), "held work: \(choice)")
-            expect(decide(choice, QueueOutcome(completed: 1, stopped: true)) != .countdown(choice), "stopped: \(choice)")
+            expect(decide(choice, QueueOutcome(succeeded: 1, stopped: true)) != .countdown(choice), "stopped: \(choice)")
         }
 
         // The countdown: sixty seconds, in whole seconds, cancellable, and not fooled by the clock.
@@ -68,6 +71,48 @@ struct CompletionCheck {
         var jump = Countdown(choice: .restart, now: 0)
         jump.tick(now: 8 * 3600)
         expect(jump.state == .due, "a long sleep of the Mac ends the wait, never shortens it below sixty ticks of real time")
+
+        // Every combination of 0, 1 and 2 successes, failures and reviews, with and without a stop and "also if failed".
+        // The rule: act only if the queue was not stopped, at least one job succeeded, no job needs review, and (no job
+        // failed, or the person allowed it).
+        var tried = 0
+        for succeeded in 0...2 { for failures in 0...2 { for reviews in 0...2 { for stopped in [false, true] { for also in [false, true] {
+            let outcome = QueueOutcome(succeeded: succeeded, failures: failures, reviews: reviews, stopped: stopped)
+            let acts = !stopped && succeeded > 0 && reviews == 0 && (failures == 0 || also)
+            let got = CompletionRules.decide(choice: .shutDown, alsoIfFailed: also, outcome: outcome, blocker: nil)
+            expect((got == .countdown(.shutDown)) == acts, "ok \(succeeded) failed \(failures) review \(reviews) stopped \(stopped) also \(also): \(got)")
+            tried += 1
+        } } } } }
+        expect(tried == 108, "the whole table was tried: \(tried)")
+        // The totals the queue keeps count every job that ran to its end, failures and reviews included.
+        expect(QueueOutcome(processed: 2, failures: 2, reviews: 0, stopped: false).succeeded == 0, "2 failures of 2 is no success")
+        expect(QueueOutcome(processed: 1, failures: 0, reviews: 1, stopped: false).succeeded == 0, "1 review of 1 is no success")
+        expect(QueueOutcome(processed: 3, failures: 1, reviews: 1, stopped: false).succeeded == 1, "3 jobs, one failed, one in review")
+        expect(QueueOutcome(processed: 0, failures: 1, reviews: 0, stopped: false).succeeded == 0, "never negative")
+        expect(CompletionRules.decide(choice: .shutDown, alsoIfFailed: true, outcome: QueueOutcome(processed: 2, failures: 2, reviews: 0, stopped: false), blocker: nil) != .countdown(.shutDown),
+               "all failed never acts, even when failures are allowed")
+        expect(CompletionRules.decide(choice: .sleep, alsoIfFailed: true, outcome: QueueOutcome(processed: 1, failures: 0, reviews: 1, stopped: false), blocker: nil) != .countdown(.sleep),
+               "all in review never acts")
+
+        // The countdown cannot be answered by anything but its own go, and no question can overlap it.
+        for response in [-1001, -1000, 0, 1, 1000, 1001, 2001, 2002, 9999] {
+            let ending = CountdownEnding.ending(response: response, goResponses: [1001, 2001])
+            expect((ending == .go) == (response == 1001 || response == 2001), "response \(response) is \(ending)")
+        }
+        expect(CountdownEnding.ending(response: NSApplicationAbort, goResponses: [1001, 2001]) == .cancelled, "abort is a cancel")
+        let gate = PromptGate()
+        expect(gate.begin("countdown"), "the countdown may show")
+        expect(!gate.begin("leftover"), "a leftover question waits while the countdown shows")
+        gate.end("leftover")
+        expect(gate.active == "countdown", "another question cannot end the countdown's turn")
+        gate.end("countdown")
+        expect(gate.begin("leftover") && !gate.begin("countdown"), "and the countdown does not start over a question")
+        // A leftover question deletes only when it is answered "yes" by its own ask; unattended, nothing is trashed.
+        var trashed = 0
+        LeftoverOffer(ask: { false }, trash: { trashed += 1 }).run()
+        expect(trashed == 0, "Keep trashes nothing")
+        LeftoverOffer(ask: { true }, trash: { trashed += 1 }).run()
+        expect(trashed == 1, "Move to Trash trashes")
 
         // What macOS allows, as an injected checker would report it, changing while the window is open.
         var answers: [AutomationStatus] = [.notDetermined, .granted, .denied, .denied, .granted, .notDetermined]

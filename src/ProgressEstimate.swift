@@ -180,7 +180,8 @@ struct ProgressEstimator {
     }
 
     static func duration(_ seconds: Double) -> String {
-        let total = Int(seconds.rounded())
+        // A number that is not finite, or absurdly large, is shown as a day, never allowed to crash.
+        let total = Int(min(max(seconds.isFinite ? seconds : 0, 0), 86_400 * 99).rounded())
         if total >= 3600 { return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60) }
         return String(format: "%d:%02d", total / 60, total % 60)
     }

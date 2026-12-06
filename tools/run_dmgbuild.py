@@ -5,7 +5,8 @@
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'third_party' / 'dmgbuild'))
+# Appended, so that the standard library is always found first.
+sys.path.append(str(Path(__file__).resolve().parents[1] / 'third_party' / 'dmgbuild'))
 from dmgbuild.__main__ import main  # noqa: E402
 
 main()

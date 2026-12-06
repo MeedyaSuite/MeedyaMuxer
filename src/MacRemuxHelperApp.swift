@@ -1225,8 +1225,21 @@ final class AutomationModel: ObservableObject {
 /// The countdown window and the call to macOS for what the Mac does when the queue is finished (D-149).
 @MainActor
 enum CompletionAlerts {
-    /// True to go ahead. The window counts down in whole seconds and is read out to VoiceOver at the start and near the end.
+    /// The one place a question is asked, so that the countdown and the leftover-folder question never overlap.
+    static let gate = PromptGate()
+    /// What a sheet ends with when its own button or its own time ends it: only these mean go.
+    static let doNow = NSApplication.ModalResponse.alertSecondButtonReturn.rawValue
+    static let due = 2001
+
+    /// True to go ahead. The countdown is a sheet on the main window, with a timer that ends only that sheet, so no other
+    /// question can answer it and it can answer none. Only its own "now" button, or its own time running out, is go;
+    /// Cancel, a closed window, a stop or any other answer is a cancel, and so is having no window to show it in.
     static func countdown(_ choice: CompletionChoice, announce: (String) -> Void) async -> Bool {
+        guard gate.begin("countdown") else { return false }
+        defer { gate.end("countdown") }
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain && $0.attachedSheet == nil }) else {
+            return false
+        }
         InstallAlerts.bringToFront()
         var counter = Countdown(choice: choice, now: ProcessInfo.processInfo.systemUptime)
         let alert = NSAlert()
@@ -1237,27 +1250,33 @@ enum CompletionAlerts {
         announce(CompletionWords.countdown(choice, left: CompletionRules.seconds))
         speak(CompletionWords.countdown(choice, left: CompletionRules.seconds))
         var spoken = Set<Int>()
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak alert] timer in
-            MainActor.assumeIsolated {
-                counter.tick(now: ProcessInfo.processInfo.systemUptime)
-                guard let alert else { timer.invalidate(); return }
-                switch counter.state {
-                case .counting(let left):
-                    let words = CompletionWords.countdown(choice, left: left)
-                    alert.informativeText = words
-                    if [30, 10].contains(left), spoken.insert(left).inserted { speak(words) }
-                case .due, .cancelled:
-                    timer.invalidate()
-                    alert.buttons[1].performClick(nil)
+        var timer: Timer?
+        defer { timer?.invalidate() }
+        let response: Int = await withCheckedContinuation { continuation in
+            let ticking = Timer(timeInterval: 1, repeats: true) { [weak window, weak alert] timer in
+                MainActor.assumeIsolated {
+                    counter.tick(now: ProcessInfo.processInfo.systemUptime)
+                    guard let window, let alert else { timer.invalidate(); return }
+                    switch counter.state {
+                    case .counting(let left):
+                        let words = CompletionWords.countdown(choice, left: left)
+                        alert.informativeText = words
+                        if [30, 10].contains(left), spoken.insert(left).inserted { speak(words) }
+                    case .due:
+                        timer.invalidate()
+                        // Ends this alert's own sheet, and nothing else.
+                        window.endSheet(alert.window, returnCode: NSApplication.ModalResponse(rawValue: due))
+                    case .cancelled:
+                        timer.invalidate()
+                    }
                 }
             }
+            timer = ticking
+            RunLoop.main.add(ticking, forMode: .common)
+            alert.beginSheetModal(for: window) { continuation.resume(returning: $0.rawValue) }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        RunLoop.main.add(timer, forMode: .modalPanel)
-        let response = alert.runModal()
-        timer.invalidate()
-        if response == .alertFirstButtonReturn { counter.cancel() }
-        return counter.state != .cancelled
+        timer?.invalidate()
+        return CountdownEnding.ending(response: response, goResponses: [doNow, due]) == .go
     }
 
     private static func speak(_ text: String) {
@@ -1675,7 +1694,10 @@ final class Workflow: ObservableObject {
     // Held while any work runs, so that the Mac does not sleep in the middle of it (D-148); let go as the work ends.
     private var awakeHold: AwakeKeeper.Hold?
     // A logout, restart or shut down has been asked for by the person (D-148).
-    fileprivate var powerOffRequested = false
+    // When it was asked, and for how long that still counts: a logout or restart that another app cancelled must not leave the
+    // flag set for ever.
+    private var powerOffAsked: Date?
+    fileprivate var powerOffRequested: Bool { powerOffAsked.map { Date().timeIntervalSince($0) < 30 } ?? false }
     private var powerObserver: NSObjectProtocol?
     // What to do when this run of the queue finishes, instead of the setting; nil follows the setting.
     @Published fileprivate var finishOverride: CompletionChoice?
@@ -1763,6 +1785,7 @@ final class Workflow: ObservableObject {
     @Published fileprivate var estimator: ProgressEstimator?
     // Working folders of interrupted jobs that the worker found and did not clear, waiting to be offered.
     fileprivate var leftovers: [Leftover] = []
+    private var presentingLeftovers = false
     // The names typed for files in the list, without extensions. A file without one gets its default name.
     @Published fileprivate var customNames: [URL: String] = [:]
 
@@ -1816,11 +1839,15 @@ final class Workflow: ObservableObject {
         offerLeftoversSoon()
     }
 
-    /// Ask about them once nothing is running, one at a time. Keeping is the default.
+    /// Ask about them once nothing is running and nothing else is being asked, one at a time, through one presenter, so that
+    /// the questions cannot stack. Keeping is the default, and only the person's own click on "Move to Trash" trashes.
     private func offerLeftoversSoon() {
+        guard !presentingLeftovers else { return }
+        presentingLeftovers = true
         Task { @MainActor in
-            while running { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            defer { presentingLeftovers = false }
             while !leftovers.isEmpty {
+                while running || !CompletionAlerts.gate.begin("leftover") { try? await Task.sleep(nanoseconds: 1_000_000_000) }
                 let item = leftovers.removeFirst()
                 let alert = NSAlert()
                 alert.messageText = "A working folder was left by an interrupted job"
@@ -1828,7 +1855,9 @@ final class Workflow: ObservableObject {
                     + "also look at it in the Finder (it is hidden: press Command-Shift-Period)."
                 alert.addButton(withTitle: "Keep")
                 alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
-                guard alert.runModal() == .alertSecondButtonReturn, let script = engine else { continue }
+                let moves = alert.runModal() == .alertSecondButtonReturn
+                CompletionAlerts.gate.end("leftover")
+                guard moves, let script = engine else { continue }
                 let said = await Self.quietWorker(script, ["--leftover-trash", item.path])
                 transcript.append(said)
             }
@@ -2723,7 +2752,7 @@ final class Workflow: ObservableObject {
         guard powerObserver == nil else { return }
         powerObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.powerOffRequested = true }
+            MainActor.assumeIsolated { self?.powerOffAsked = Date() }
         }
     }
 
@@ -3598,6 +3627,14 @@ final class Workflow: ObservableObject {
                 guard approveKeyframeStarts(moved.map { "\(clips[$0.clip].url.lastPathComponent): \($0.message)" }) else {
                     return stopJoin(cancelled)
                 }
+                // What was approved is what the join does: those sections start at the keyframe, with no other way tried
+                // first, and the space it needs is worked out for that plan.
+                var chosen = options["trims"] as? [[String: String]] ?? []
+                for start in moved where chosen.indices.contains(start.clip) {
+                    chosen[start.clip]["method"] = "keyframe"
+                    chosen[start.clip]["approvedKeyframe"] = "1"
+                }
+                options["trims"] = chosen
             }
             if !check.ready {
                 guard let reference = chooseAudioConversion(check.options) else { return stopJoin(cancelled) }
@@ -3865,7 +3902,7 @@ final class Workflow: ObservableObject {
             if stopped { progressValue = 0 }
             // The user is at the app when they press Stop.
             if !stopped { announce(includesWaiting ? "Queue finished" : "MeedyaMuxer", status) }
-            let finished = QueueOutcome(completed: count, failures: failures, reviews: reviews, stopped: stopped || stopRequested)
+            let finished = QueueOutcome(processed: count, failures: failures, reviews: reviews, stopped: stopped || stopRequested)
             clearStop()
             queueProgress = nil
             reservedDestinations = Set(pendingJobs.map(\.destinationKey))
@@ -4077,9 +4114,9 @@ final class Workflow: ObservableObject {
 final class InstallAlerts: InstallQuestions {
     /// Run the offer for this running app: at launch (`asked` false) or from Settings. Nothing is moved while the app
     /// holds any work; when the move is made, the moved copy is opened and this one quits.
-    static func offerMove(asked: Bool) {
+    static func offerMove(asked: Bool, place known: InstallPlace.Where? = nil) {
         let bundle = Bundle.main.bundleURL, applications = InstallPlace.applications
-        let place = InstallPlace.place(of: bundle, applications: applications, system: .live)
+        let place = known ?? InstallPlace.place(of: bundle, applications: applications, system: .live)
         if let busy = Workflow.shared.installMoveBlocker {
             guard asked else {
                 // Said in the window instead of passing silently, and asked again when the person chooses.
@@ -4110,7 +4147,13 @@ final class InstallAlerts: InstallQuestions {
     static func atLaunch() {
         switch InstallPlace.arrival(bundle: Bundle.main.bundleURL, environment: ProcessInfo.processInfo.environment) {
         case .none:
-            offerMove(asked: false)
+            // "Don't ask again" is checked first, and the place (which checks the signature of the whole app) is worked
+            // out away from the window.
+            guard !UserDefaults.standard.bool(forKey: InstallPlace.declinedKey) else { return }
+            Task.detached(priority: .utility) {
+                let place = InstallPlace.place(of: Bundle.main.bundleURL, applications: InstallPlace.applications, system: .live)
+                await MainActor.run { offerMove(asked: false, place: place) }
+            }
         case .installed(let eject):
             InstallFlow.askAboutOtherCopies(here: Bundle.main.bundleURL, applications: InstallPlace.applications,
                                             ignoringKept: false, store: UserDefaults.standard, system: .live,
@@ -4263,9 +4306,11 @@ final class InstallAlerts: InstallQuestions {
     }
 
     func reportOldCopyLeft(at url: URL) {
-        _ = ask("The older copy was not put in the Trash",
-                "MeedyaMuxer was moved. The copy it replaced is still at \(url.path); you can drag it to the Trash in the Finder.",
-                ["OK"])
+        if ask("The older copy was not put in the Trash",
+               "MeedyaMuxer was installed. The copy it replaced could not be put in the Trash and is still at \(url.path), in a "
+               + "temporary folder of macOS; drag it to the Trash in the Finder.", ["OK", "Show in Finder"]) == 1 {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
     }
 }
 
