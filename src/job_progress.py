@@ -12,6 +12,7 @@ ever goes forward and stays below 1: only the job itself says 1, when it has suc
 from contextlib import contextmanager
 import json
 import os
+import stat
 import threading
 import time
 
@@ -27,9 +28,11 @@ current = None
 def size_of(path):
     """The bytes a file, or everything in a folder, holds now. A missing place holds none."""
     try:
-        if os.path.isdir(path):
+        info = os.lstat(path)
+        # A link is counted as the link, never followed.
+        if stat.S_ISDIR(info.st_mode):
             return sum(size_of(entry.path) for entry in os.scandir(path))
-        return os.lstat(path).st_size
+        return info.st_size
     except OSError:
         return 0
 
@@ -75,6 +78,12 @@ class Tracker:
             self.watched = (measure, measure()) if measure else None
             self._emit(True)
         self._start_watching()
+
+    def overall(self, value):
+        """A part reports the whole job's fraction (its own scale): it only ever raises the whole."""
+        with self.lock:
+            self.fraction = max(self.fraction, min(float(value), CEILING))
+            self._emit(True)
 
     def inner(self, value):
         """How far the step is by its own account, from 0 to 1."""
@@ -181,11 +190,29 @@ def read(count):
         current.read(count)
 
 
+def report(value):
+    """The job's own fraction of the whole, from a part that counts it itself. One line goes out: through the tracker when
+    there is one, so that the two never compete, and directly when there is not."""
+    if current:
+        current.overall(value)
+    else:
+        print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)
+
+
 def staged(folder, prefix):
-    """The bytes in the staging folders of a kind beside an output, without walking anything else there."""
+    """The bytes in this job's own working folders of a kind beside an output: those carrying this process's marker.
+    Another job's folder, and anything else there, is never counted or walked."""
+    import job_control
+
     def measure():
         try:
-            return sum(size_of(entry.path) for entry in os.scandir(folder) if entry.name.startswith(prefix))
+            total = 0
+            for entry in os.scandir(folder):
+                if entry.name.startswith(prefix) and entry.is_dir(follow_symlinks=False):
+                    marker = job_control.read_marker(entry.path)
+                    if marker and marker.get('pid') == os.getpid():
+                        total += size_of(entry.path)
+            return total
         except OSError:
             return 0
     return measure

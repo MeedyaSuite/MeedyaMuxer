@@ -9004,23 +9004,33 @@ def trash_original(source, revision):
 def trash_original_and_publish(staged, source, revision):
     # From here until the new file is in place, a working folder may hold the only copy outside the Trash. Left
     # marked so if anything goes wrong.
-    with job_control.precious(job_control.ORIGINAL):
+    # A request to stop waits until the new file is in place, whoever calls this (a metadata save, a chapter save, a
+    # remux that replaces its source), and the save is then counted as done. If it fails with the original only in the
+    # Trash, the working folder with the checked copy is kept, not removed.
+    with job_control.unstoppable(), job_control.precious(job_control.ORIGINAL):
         _trash_original_and_publish(staged, source, revision)
+        job_control.commit()
 
 
 def _trash_original_and_publish(staged, source, revision):
     trashed = trash_original(source, revision)
     try:
         library.publish_file(staged, source)
-    except OSError:
+    except BaseException as error:
+        # Whatever went wrong, even a request to stop that slipped through, the original is put back if nothing is at
+        # its place, and the checked copy is not deleted while the original is only in the Trash.
         if not os.path.lexists(source):
             try:
                 library.publish_file(trashed, source)
             except OSError:
                 pass
             else:
-                raise RuntimeError('Could not publish the replacement. The original was put back and is unchanged.')
-        raise RuntimeError(f'Could not publish the replacement. The original is in Trash at {trashed}.')
+                if isinstance(error, OSError):
+                    raise RuntimeError('Could not publish the replacement. The original was put back and is unchanged.') from error
+                raise
+        if isinstance(error, OSError):
+            raise RuntimeError(f'Could not publish the replacement. The original is in Trash at {trashed}.') from error
+        raise
 
 
 # Treat a trickplay failure as optional and remove its incomplete staged assets.
@@ -10227,7 +10237,7 @@ def run_native_job(job, batch=False):
                 progress('Keeping the original. Audio outputs never move it to the Trash.')
             with job_progress.writing('Copying the audio', source, destination.parent, '.meedya-'):
                 progress(export_audio(source, destination, progress,
-                                      lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)))
+                                      job_progress.report))
             print('MEEDYA_PROGRESS=1.000', flush=True)
             return
         if extension != '.webm' and plain_copy.needs_full_workflow(movie):
@@ -10273,7 +10283,7 @@ def run_native_job(job, batch=False):
             if overwrite:
                 raise RuntimeError('This recording cannot be replaced in place. Save a new copy.')
             progress(copy_spatial_movie(source, destination, progress,
-                                        lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)))
+                                        job_progress.report))
             print('MEEDYA_PROGRESS=1.000', flush=True)
             return
         if extension == '.webm' or source.suffix.lower() not in VIDEO_INPUTS:
@@ -10285,7 +10295,7 @@ def run_native_job(job, batch=False):
                 raise RuntimeError('A plain copy cannot replace its source. Save a new file.')
             with job_progress.writing('Copying the tracks', source, destination.parent, '.meedya-'):
                 progress(copy_plain(source, destination, progress,
-                                    lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True),
+                                    job_progress.report,
                                     programmes=job.get('programmes'), picture_shape=job.get('pictureShape'),
                                     data_sidecar=job.get('dataSidecar', True)))
             print('MEEDYA_PROGRESS=1.000', flush=True)
@@ -14624,7 +14634,46 @@ def section_bytes(source, movie, trim, widening=0):
     rate = picture_rate(movie)
     start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in trim)
     kept = (length if end is None else min(end, length)) - (start or 0)
+    # The real size of the stretch, from the packets in it (a busy stretch is larger than the clip's average), with the
+    # margin kept. Only where the packets cannot be read is the clip's average bit rate used (D-142).
+    begin = max(Fraction(0), (start or 0) - SECTION_LEAD - widening)
+    last = min(length, (length if end is None else end) + SECTION_TAIL)
+    video = next((t['index'] for t in movie['streams'] if is_motion_video(t)), 0)
+    real = window_bytes(str(source), float(begin), float(last), size, source.stat().st_mtime_ns, video,
+                        float(start or 0))
+    if real:
+        return min(size, int(real * join_space.TRIMMED_MARGIN * join_space.CONTAINER_OVERHEAD))
     return join_space.trimmed_size(size, length, kept, widening)
+
+
+# Seconds before a start where its keyframe is looked for, and after an end where the cut may run on.
+SECTION_LEAD, SECTION_TAIL = 15, 2
+
+
+@lru_cache(maxsize=256)
+def window_bytes(path, begin, end, size, modified, video, start):
+    """The bytes of every packet of every track from the video keyframe at or before `start` to `end` seconds, read from
+    the packets' own sizes without decoding anything; None where they cannot be read. size and modified make a changed
+    file a new question."""
+    try:
+        text = run(tool('ffprobe'), '-v', 'error', '-read_intervals', f'{begin:.3f}%{end:.3f}', '-show_entries',
+                   'packet=stream_index,size,pts_time,flags', '-of', 'compact=p=0', path)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        LOG.warning('The sizes of a section could not be read.', exc_info=True)
+        return None
+    packets = []
+    for line in text.splitlines():
+        fields = packet_fields(line)
+        try:
+            when = fields.get('pts_time')
+            if when not in (None, 'N/A') and begin - 1 <= float(when) <= end + 1:
+                packets.append((float(when), int(fields.get('size', 0)), int(fields.get('stream_index', -1)),
+                                'K' in fields.get('flags', '')))
+        except ValueError:
+            continue
+    keys = [when for when, _, stream, key in packets if stream == video and key and when <= start + 0.001]
+    first = max(keys) if keys else begin
+    return sum(size for when, size, _, _ in packets if when >= first - 0.001) or None
 
 
 def picture_rate(movie):
@@ -15768,9 +15817,16 @@ def run_join_job(job, nested=False):
             if free < needed:
                 raise RuntimeError(said)
             progress(said)
+            approved = {number for number, value in enumerate(job.get('trims') or []) if value.get('approvedKeyframe')}
             for number, (source, choice) in enumerate(zip(sources, choices), 1):
                 if choice and choice['method'] == exact_starts.KEYFRAME:
-                    progress(f'Clip {number} ({source.name}): {choice["message"]}')
+                    if number - 1 in approved and choice.get('wanted') is not None:
+                        # The person was asked before the join and chose this: it is not tried the other way first, and
+                        # it is not reported as a failure.
+                        progress(f'Clip {number} ({source.name}): started at the keyframe, '
+                                 f'{choice["wanted"] - choice["first_key"]} frame(s) early, as you approved.')
+                    else:
+                        progress(f'Clip {number} ({source.name}): {choice["message"]}')
             if not nested:
                 job_progress.begin(join_steps(sources, original_movies, trims, extension))
             plan = {'extension': extension, 'layout': layout, 'reference': reference, 'speakers': speakers,
@@ -15921,7 +15977,9 @@ def run_join_job(job, nested=False):
                 require_room(scratch, file_bytes(output), 'arranging the file for web use')
                 job_progress.step('web', size=file_bytes(output), watch=scratch)
             optimise_layout(output, progress, job_progress.inner if extension in QUICKTIME_EXTENSIONS else None)
-            library.publish_file(output, destination)
+            # A request to stop waits while the file is put under its name.
+            with job_control.unstoppable():
+                library.publish_file(output, destination)
         print('MEEDYA_PROGRESS=1.000', flush=True)
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
         for line in early:

@@ -122,7 +122,12 @@ def staging(prefix, folder):
         yield holder.name
     finally:
         _release(holder.name)
-        if remove_folder(holder.name):
+        marker = read_marker(holder.name)
+        if marker and marker.get('holds') == ORIGINAL:
+            # The original is only in the Trash and this folder holds the checked copy: it is kept, and said so.
+            _say(f'The folder {holder.name} was kept: it holds the only copy of the saved file until the original is put '
+                 'back. The app offers to move it to the Trash when it next starts.')
+        elif remove_folder(holder.name):
             forget(holder.name)
         holder._finalizer.detach()
 
@@ -207,7 +212,8 @@ def in_use(path, marker):
 @contextmanager
 def precious(why, containing=None):
     """While this runs, the working folders (or the one containing a file) hold more than copies, so an interrupted
-    job's folder is kept. Left marked when the block fails."""
+    job's folder is kept. When the block fails with the original only in the Trash, the mark stays and the folder is
+    not removed; for any other kind, a failure puts the mark back, as the checked file was not yet in use."""
     changed = []
     for path in list(_active):
         if containing is None or str(Path(containing)).startswith(path + os.sep):
@@ -218,14 +224,21 @@ def precious(why, containing=None):
                     changed.append(path)
                 except OSError:
                     pass
-    yield
-    for path in changed:
-        marker = read_marker(path)
-        if marker:
-            try:
-                _write_marker(path, dict(marker, holds=COPIES))
-            except OSError:
-                pass
+    failed = False
+    try:
+        yield
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        if not (failed and why == ORIGINAL):
+            for path in changed:
+                marker = read_marker(path)
+                if marker:
+                    try:
+                        _write_marker(path, dict(marker, holds=COPIES))
+                    except OSError:
+                        pass
 
 
 def _registry():
@@ -328,11 +341,15 @@ def sweep_staging(prefix, folder, age=86400):
     removed = 0
     for entry in entries:
         try:
-            marker = read_marker(entry.path) if entry.name.startswith(prefix) else None
-            if marker and (marker.get('holds') != COPIES or in_use(entry.path, marker)):
+            if not (entry.name.startswith(prefix) and entry.is_dir(follow_symlinks=False)):
                 continue
-            if entry.name.startswith(prefix) and entry.is_dir(follow_symlinks=False) \
-                    and time.time() - entry.stat(follow_symlinks=False).st_mtime > age and remove_folder(entry.path):
+            # Never by age alone (D-147): only a folder with the app's own marker that holds only copies and that no
+            # running job uses. Any other is offered by leftovers.tidy.
+            marker = read_marker(entry.path)
+            if not marker or marker.get('holds') != COPIES or in_use(entry.path, marker):
+                continue
+            if time.time() - entry.stat(follow_symlinks=False).st_mtime > age and remove_folder(entry.path):
+                forget(entry.path)
                 removed += 1
         except OSError:
             continue

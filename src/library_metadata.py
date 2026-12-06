@@ -2595,9 +2595,11 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
         if subtitle_sidecars and Path(subtitle_sidecars).is_dir():
             shutil.copytree(subtitle_sidecars, staging / Path(subtitle_sidecars).name)
         # Reserve the output directory without ever replacing existing files.
-        output.mkdir()
-        for item in staging.iterdir():
-            item.rename(output / item.name)
+        # A request to stop waits while the finished folder is put in place.
+        with job_control.unstoppable():
+            output.mkdir()
+            for item in staging.iterdir():
+                item.rename(output / item.name)
     return resolution
 
 

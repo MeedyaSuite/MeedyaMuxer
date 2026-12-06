@@ -424,7 +424,7 @@ def source_aspect(ffmpeg, source, index, first_key, start, frame):
     """The one statement at the source's keyframe at first_key. start is the file's own first time."""
     found = set(aspect_signals(ffmpeg, source, index, max(first_key - start + frame / 4, Fraction(0)), 1))
     if len(found) > 1:
-        raise ValueError('The video has more than one pixel shape statement at the keyframe.')
+        raise ValueError('The video states more than one pixel shape in the stretch to be re-compressed, so it cannot be written again exactly. The section starts at the keyframe instead, which keeps them as they are.')
     if not found:
         raise ValueError('The pixel shape statement at the keyframe could not be read.')
     return found.pop()

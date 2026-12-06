@@ -277,6 +277,22 @@ class Measured(unittest.TestCase):
                 '-b:v', '16M', '-x265-params', 'log-level=none:keyint=50:min-keyint=50:scenecut=0:bframes=3:open-gop=1:'
                 'vbv-maxrate=20000:vbv-bufsize=20000', '-c:a', 'ac3', path)
             clips.append(path)
+        # A clip whose first half is nearly still and whose second half is busy, so that its average bit rate is far
+        # below what a section cut from the busy half needs (review A of 4 December 2026).
+        busy = cls.folder / 'busy.mkv'
+        run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=gray:s=640x360:r=25:d=20',
+            '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=20', '-f', 'lavfi', '-i', 'anoisesrc=r=48000:a=0.3:seed=9:d=40',
+            '-filter_complex', '[1:v]noise=alls=60:allf=t[n];[0:v][n]concat=n=2:v=1:a=0[v]', '-map', '[v]', '-map', '2:a',
+            '-vf', 'format=yuv420p', '-c:v', 'libx265', '-tag:v', 'hvc1', '-preset', 'ultrafast', '-b:v', '16M',
+            '-x265-params', 'log-level=none:keyint=50:min-keyint=50:scenecut=0:bframes=3:open-gop=1:vbv-maxrate=20000:vbv-bufsize=20000',
+            '-c:a', 'ac3', busy) if False else None
+        run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=gray:s=640x360:r=25:d=20',
+            '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=20', '-f', 'lavfi', '-i', 'anoisesrc=r=48000:a=0.3:seed=9:d=40',
+            '-filter_complex', '[1:v]noise=alls=60:allf=t,format=yuv420p[n];[0:v]format=yuv420p[g];[g][n]concat=n=2:v=1:a=0[v]',
+            '-map', '[v]', '-map', '2:a', '-c:v', 'libx265', '-tag:v', 'hvc1', '-preset', 'ultrafast', '-b:v', '16M',
+            '-x265-params', 'log-level=none:keyint=50:min-keyint=50:scenecut=0:bframes=3:open-gop=1:vbv-maxrate=20000:vbv-bufsize=20000',
+            '-c:a', 'ac3', busy)
+        cls.busy = busy
         cls.mkv = clips
         cls.mp4 = [copy(path, path.with_suffix('.mp4'), '-tag:v', 'hvc1') for path in clips]
 
@@ -379,6 +395,17 @@ class Measured(unittest.TestCase):
     def test_mp4_cuts(self):
         peak, _, _, needed, _ = self.join('mp4-cuts', self.clips_for(self.mp4), self.BETWEEN, '.mp4')
         self.bounded(peak, needed)
+
+    BUSY = ((501, 900), (601, 950), (551, None))
+
+    def test_sections_from_a_busy_stretch_are_not_under_estimated(self):
+        """Review A: the average bit rate of this clip is far below that of its second half, which the sections come from."""
+        for extension, clips in (('.mkv', [self.busy, self.mkv[0], self.busy]),):
+            for name, trims in (('keyframes', ((501, 900), (51, 450), (751, None))), ('exact', ((513, 900), (73, 450), (762, None)))):
+                with self.subTest(extension=extension, trims=name):
+                    peak, attempts, args, needed, _ = self.join(f'busy-{name}', clips, trims, extension)
+                    self.bounded(peak, join_space.estimate(attempts[:1], *args)[0])
+                    self.assertLessEqual(peak, needed)
 
     def test_a_join_that_fits_is_not_refused(self):
         """Free space of four times the clips, all told, is plenty for this job; the old check asked far more."""

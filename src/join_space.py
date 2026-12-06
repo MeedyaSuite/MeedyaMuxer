@@ -41,6 +41,8 @@ def release_staged(path, root, keep=()):
 
 # A section cut from a clip is sized from the clip's average bit rate, so some room is added for a busy stretch.
 TRIMMED_MARGIN = 1.1
+# What a container adds around its packets (indexes, headers).
+CONTAINER_OVERHEAD = 1.03
 # A copy of a section, and the joined file, can be a little larger than what they are made from (setup data in the
 # packets, another index).
 COPY_MARGIN = 1.02
