@@ -197,8 +197,8 @@ extra=$(/bin/ls "$mountpoint" | /usr/bin/grep -vx -e MeedyaMuxer.app -e Applicat
 /usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[2])
 from ds_store import DSStore
 with DSStore.open(sys.argv[1], "r") as found:
-    assert tuple(found["MeedyaMuxer.app"]["Iloc"]) == (170, 200)
-    assert tuple(found["Applications"]["Iloc"]) == (490, 200)
+    assert tuple(found["MeedyaMuxer.app"]["Iloc"]) == (170, 150)
+    assert tuple(found["Applications"]["Iloc"]) == (490, 150)
     assert found["."]["icvp"]["backgroundType"] == 2' "$mountpoint/.DS_Store" "$vendor" \
     || fail "the icon places or background are not as planned"
 if [[ -e "$app/Contents/MacOS/ImagePrepare" ]]; then
