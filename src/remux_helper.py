@@ -11494,6 +11494,10 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         # Joins into FFmpeg's own append cannot carry this pre-roll cleanly (see build_join).
         result['opus_pre_roll'] = {index: float(length) for index, length in opus_rolled.items()}
     result['trim_window'] = (zero, until - from_time)
+    # Where the section really begins and ends on the source's own timeline (seconds), for a job that cuts one section
+    # and then goes on to remux it (D-154): the first picture a viewer sees, and the end.
+    result['cut_seen'] = seen
+    result['cut_until'] = origin + until
     # Re-compressed pictures come before the copied ones.
     shown = sorted([*(planned['recompress'] if recompress else ()),
                     *(packets[video_index][i]['pts'] for i in kept[video_index])])
@@ -12059,7 +12063,8 @@ def mark_slots(movie):
 
 
 # What is known about a clip and must follow it through each staged copy.
-CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_in', 'run', 'opus_pre_roll')
+CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_in', 'run', 'opus_pre_roll', 'cut_seen',
+                      'cut_until')
 
 
 # Write one clip with its tracks in the output order, adding silence and empty subtitle tracks.
@@ -15680,7 +15685,12 @@ def hidden_join_notice(count):
             'you may want to join again.')
 
 
-def run_join_job(job, nested=False):
+def run_join_job(job, nested=False, staged=False):
+    """Join the clips named in the job. Returns what a caller that goes on to use the file needs (D-154): the real
+    start and end of each cut section on its source's own timeline, the start methods used, and the notes made.
+
+    staged is for a file that is only a step in a larger job: it is not made fast start, because the stage after it
+    writes the final layout (D-116)."""
     # A join made inside another job (the parts of a spliced recording) writes to that job's log, and leaves that
     # job's approvals and crash logging as they were (#178).
     outer = dict(detail_approval, accepted=set(detail_approval['accepted'])) if nested else None
@@ -15976,11 +15986,16 @@ def run_join_job(job, nested=False):
             if extension in QUICKTIME_EXTENSIONS:
                 require_room(scratch, file_bytes(output), 'arranging the file for web use')
                 job_progress.step('web', size=file_bytes(output), watch=scratch)
-            optimise_layout(output, progress, job_progress.inner if extension in QUICKTIME_EXTENSIONS else None)
+            if not staged:
+                optimise_layout(output, progress, job_progress.inner if extension in QUICKTIME_EXTENSIONS else None)
+            # What a caller needs from the cut: where each section really began and ended.
+            cut_facts = {'sections': [{'seen': joined_parts[1].get('cut_seen'), 'until': joined_parts[1].get('cut_until')}],
+                         'methods': list(methods), 'notes': list(early), 'destination': destination}
             # A request to stop waits while the file is put under its name.
             with job_control.unstoppable():
                 library.publish_file(output, destination)
-        print('MEEDYA_PROGRESS=1.000', flush=True)
+        if not staged:
+            print('MEEDYA_PROGRESS=1.000', flush=True)
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
         for line in early:
             progress(line)
@@ -15989,6 +16004,7 @@ def run_join_job(job, nested=False):
             print(f'MEEDYA_JOIN_WARNING={summary}', flush=True)
         if hidden:
             progress(hidden_join_notice(hidden))
+        return cut_facts
     except Exception as error:
         report_failure(stage_name, error)
         raise SystemExit(1)
