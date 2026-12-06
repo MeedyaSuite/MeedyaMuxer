@@ -728,3 +728,41 @@ class AppContractTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@unittest.skipUnless(READY, 'FFmpeg with x264 and MKVToolNix are needed')
+class BoundedReadTests(unittest.TestCase):
+    """The sound-box reader walks the top-level boxes and reads only the movie index, whatever the file size."""
+
+    def test_a_huge_sparse_mdat_is_never_read_into_memory(self):
+        import tracemalloc
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        audio = encode_audio(Path(folder.name) / 'a.ac3', 'ac3', 'stereo')
+        small = with_picture(Path(folder.name) / 'small.mp4', '-i', audio, ['-c:a', 'copy', '-movflags', '+faststart'])
+        data = small.read_bytes()
+        moov = mp4_audio_boxes.find(data, [b'moov'])[0]
+        ftyp = mp4_audio_boxes.find(data, [b'ftyp'])[0]
+        big = Path(folder.name) / 'big.mp4'
+        with open(big, 'wb') as handle:
+            handle.write(data[ftyp[0]:ftyp[0] + ftyp[1]])
+            handle.write(struct.pack('>I4sQ', 1, b'mdat', 16 + 3 * 1024 ** 3))
+            handle.truncate(handle.tell() + 3 * 1024 ** 3)     # sparse: takes no disk space
+            handle.seek(0, 2)
+            handle.write(data[moov[0]:moov[0] + moov[1]])
+        tracemalloc.start()
+        try:
+            entries = mp4_audio_boxes.audio_entries(big)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual([e['codec'] for e in entries], ['ac-3'])
+        self.assertLess(peak, 64 * 1024 * 1024)
+
+    def test_a_movie_index_that_is_too_large_is_reported_as_unreadable(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / 'x.mp4'
+        path.write_bytes(struct.pack('>I4s', 16, b'ftyp') + b'isom\0\0\0\0' + struct.pack('>I4s', 8 + 512, b'moov') + b'\0' * 512)
+        with patch.object(mp4_audio_boxes, 'MOST_MOOV', 100):
+            self.assertIsNone(mp4_audio_boxes.audio_entries(path))

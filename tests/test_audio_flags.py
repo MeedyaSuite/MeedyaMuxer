@@ -113,5 +113,28 @@ class FlagTests(unittest.TestCase):
         self.assertIsNone(audio_flags.stream_flags(media.FFMPEG, self.folder / 'x', 0, 'flac'))
 
 
+class SyntheticAc3FrameTests(unittest.TestCase):
+    """A hand-made AC-3 header (SYNTHETIC; only the information block matters) with a stated downmix before Surround EX."""
+
+    @staticmethod
+    def frame(downmix):
+        fields = [(0x0B77, 16), (0, 16), (0, 2), (0, 6), (6, 5), (0, 3), (7, 3), (1, 2), (1, 2), (1, 1), (27, 5),
+                  (0, 1), (0, 1), (0, 1), (0, 1), (0, 1)]   # ..., compre, langcode, audprodie, copyrightb, origbs
+        if downmix:
+            fields += [(1, 1), (1, 2), (3, 3), (4, 3), (5, 3), (6, 3)]   # xbsi1e and its 14 bits
+        else:
+            fields += [(0, 1)]
+        fields += [(1, 1), (2, 2), (1, 2), (0, 1), (0, 8), (0, 1)]       # xbsi2e, dsurexmod 2, dheadphonmod 1, ...
+        text = ''.join(format(value, f'0{width}b') for value, width in fields)
+        text += '0' * (-len(text) % 8) + '0' * 64
+        return int(text, 2).to_bytes(len(text) // 8, 'big')
+
+    def test_surround_ex_is_read_after_a_stated_downmix(self):
+        for downmix in (False, True):
+            with self.subTest(downmix=downmix):
+                flags = audio_flags.ac3_flags(self.frame(downmix))
+                self.assertEqual((flags['dsurexmod'], flags['dheadphonmod']), (2, 1))
+
+
 if __name__ == '__main__':
     unittest.main()

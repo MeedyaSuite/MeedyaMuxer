@@ -56,13 +56,43 @@ def dec3_details(payload):
     return False, None
 
 
+MOST_MOOV = 256 * 1024 * 1024   # a movie index larger than this is not read (it would need that much memory)
+
+
+def read_moov(path):
+    """The bytes of the top-level `moov` box only, found by walking the top-level boxes by their sizes, so a file of
+    any size is never read whole. None when there is no readable `moov` or it is larger than MOST_MOOV."""
+    try:
+        with open(path, 'rb') as handle:
+            handle.seek(0, 2)
+            length = handle.tell()
+            at = 0
+            while at + 8 <= length:
+                handle.seek(at)
+                head = handle.read(16)
+                size, kind = struct.unpack('>I4s', head[:8])
+                if size == 1 and len(head) == 16:
+                    size = struct.unpack('>Q', head[8:16])[0]
+                elif size == 0:
+                    size = length - at
+                if size < 8 or at + size > length:
+                    return None
+                if kind == b'moov':
+                    if size > MOST_MOOV:
+                        return None
+                    handle.seek(at)
+                    return handle.read(size)
+                at += size
+    except (OSError, struct.error):
+        return None
+    return None
+
+
 def audio_entries(path):
     """One dict for each sound track, in file order: {'codec': four letters, 'dec3': (joc, complexity) or None, 'sa3d':
     the payload bytes or None}. Returns None when the file cannot be read as MP4 or MOV."""
-    try:
-        with open(path, 'rb') as handle:
-            data = handle.read()
-    except OSError:
+    data = read_moov(path)
+    if data is None:
         return None
     found = []
     for track in find(data, [b'moov', b'trak']):

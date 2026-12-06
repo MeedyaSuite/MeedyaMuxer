@@ -70,7 +70,7 @@ def ac3_flags(frame):
         bits.take(2)                      # copyrightb, origbs
         if bsid == 6:                     # the alternate bit stream syntax of Annex D
             if bits.take(1):
-                bits.take(2 + 3 + 3)
+                bits.take(2 + 3 + 3 + 3 + 3)   # dmixmod, ltrtcmixlev, ltrtsurmixlev, lorocmixlev, lorosurmixlev (14 bits)
             if bits.take(1):
                 return {'dsurmod': dsurmod, 'dsurexmod': bits.take(2), 'dheadphonmod': bits.take(2), 'acmod': acmod}
             return {'dsurmod': dsurmod, 'dsurexmod': None, 'dheadphonmod': None, 'acmod': acmod}
