@@ -1813,6 +1813,64 @@ def track_ids_of(path, sources):
     return {mp4_edits._track_number(tracks[number][2]): origin for number, origin in sources.items()}
 
 
+def last_end_padding(path, index):
+    """The end padding, in samples, that the last packet of one sound track carries (0 when it carries none)."""
+    last = [0]
+
+    def note(stream, packet):
+        if stream == index:
+            last[0] = int(packet.get('discard_padding', 0))
+
+    scan_join_packets(path, note, hashed=False)
+    return last[0]
+
+
+def restore_end_trims(source, partial, planned, report):
+    """After FFmpeg's ordinary copy into MP4 or MOV: say, and where it is safe put back, an end trim FFmpeg dropped (A7).
+
+    A sound track's last packet may be marked to play only part of itself (its end padding). FFmpeg's MP4 writer keeps
+    that mark for AAC but, measured on FFmpeg 9.0.2 and 9.1, drops it for AC-3 in a stream copy, so the new file would
+    play the padding too (1,280 samples, 27 ms, in the measured case). The source's own edit list for such a track is
+    written into the copy by mp4_edits.carry_edits and then verified (the same code that keeps hidden pictures, D-130's
+    family). A source that is not MP4 or MOV, or an edit list that cannot be carried exactly, is only reported: the file
+    is still saved, as before, with the difference said in the Run Log (#365, D-201). Raises RuntimeError, so nothing is
+    saved, only when the verification of the carried edit list fails.
+    """
+    lost = {}
+    for number, (stream, codec, _) in enumerate(planned):
+        if codec is None and stream.get('codec_type') == 'audio':
+            before, after = last_end_padding(source, stream['index']), last_end_padding(partial, number)
+            if before > after:
+                lost[number] = (stream, before - after)
+    if not lost:
+        return
+    rates = {number: int(stream.get('sample_rate') or 0) for number, (stream, _) in lost.items()}
+
+    def say(number, ending):
+        stream, samples = lost[number]
+        rate = rates[number]
+        return (f'Sound track {stream["index"] + 1} ({stream.get("codec_name")}): FFmpeg did not keep its end trim '
+                f'({samples} samples{f", about {samples * 1000 / rate:.0f} ms" if rate else ""} of padding sound at the '
+                f'very end). {ending}')
+
+    if source.suffix.lower() not in {'.mp4', '.m4v', '.mov'}:
+        for number in lost:
+            report(say(number, 'The new file plays that padding sound at its end. The sound is otherwise copied exactly.'))
+        return
+    try:
+        mapping = {number: stream['index'] for number, (stream, _) in lost.items()}
+        carry_hidden_pictures(source, partial, mapping)
+        verify_hidden_pictures(source, partial, track_ids_of(partial, mapping))
+    except NotCarried:
+        LOG.warning('The end trim could not be carried.', exc_info=True)
+        for number in lost:
+            report(say(number, 'It could not be written back, so the new file plays that padding sound at its end. '
+                               'The sound is otherwise copied exactly.'))
+        return
+    for number in lost:
+        report(say(number, 'The source\'s own edit list for that track was written back and checked.'))
+
+
 def check_uneven_output(source_tracks, output):
     """Raise unless each sound and subtitle track of uneven_edits(source) plays the same stretches in a copy that
     holds the same tracks in the same order. macOS may count the same edits in another movie clock, so times may
@@ -4228,6 +4286,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 partial.unlink()
                 at = command.index('-ignore_editlist')
                 mux(command[:at] + command[at + 2:])
+        if extension in QUICKTIME_EXTENSIONS and not carry:
+            restore_end_trims(source, partial, planned, report)
         renamed = {before['chapters'][index].get('id', 0) & (2 ** 64 - 1): title
                    for index, title in chapter_titles.items()}
         matroska_copy = extension == '.mkv' and same_container(before, '.mkv')
