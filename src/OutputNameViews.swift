@@ -76,7 +76,7 @@ struct OutputNameSettings: View {
         uniqueKeysWithValues: OutputWorkflow.allCases.map { ($0, $0.pattern(in: UserDefaults.standard)) })
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.outputNames.title) {
             ForEach(OutputWorkflow.allCases) { workflow in
                 TextField(workflow.title, text: Binding(
                     get: { patterns[workflow] ?? workflow.defaultPattern },
@@ -102,14 +102,10 @@ struct OutputNameSettings: View {
                     patterns[workflow] = workflow.defaultPattern
                 }
             }
-            Text("{name} stands for the name of the source file, or of the first clip for a join. The extension "
-                 + "follows the output format. A name that is already taken gets a number, and nothing is ever "
-                 + "replaced. Jobs already queued keep their names.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "{name} stands for the name of the source file. A name that is already taken gets a number.",
+                        detail: "{name} stands for the name of the source file, or of the first clip for a join. The extension "
+                        + "follows the output format. A name that is already taken gets a number, and nothing is ever "
+                        + "replaced. Jobs already queued keep their names.")
         }
-        .padding(20)
-        .frame(width: 520)
     }
 }

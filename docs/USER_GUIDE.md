@@ -703,7 +703,7 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 
 ## Settings
 
-Every Settings tab has a question-mark button that opens this topic, and every window of the app that has features of its own (the chapter editor, the trim player and a file's options) has one that opens its topic.
+The Settings window lists every section in a sidebar on the left, so none is hidden behind a menu. Each section's page scrolls inside the window, and the window keeps its size when you change section. Drag its edge to make it larger or smaller (it stays within your screen and never gets so small that a page is cut off); MeedyaMuxer remembers the size. Under each setting is a short line; where there is more to say, click the small **i** button beside it to read the rest. The question-mark button under the sidebar opens this topic, and every window of the app that has features of its own (the chapter editor, the trim player and a file's options) has one that opens its topic.
 
 - **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Keep the Mac awake while processing** (on by default); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
 - **Output Names**: the pattern of the default file name for a join, a remux in the same format, a change of format, an audio export and a trimmed file (`{name}_trimmed` unless you change it). They affect only jobs added afterwards (see **Output names** under Remuxing).
@@ -717,7 +717,7 @@ Every Settings tab has a question-mark button that opens this topic, and every w
 - **Catalogs**: keys for online catalogs and the IMDb data folder.
 - **Credits**: the services and programs the app uses, including MKVToolNix.
 
-The app also remembers the size of every window and sheet that can be resized, the last tab, output folder, join output format, join save folder, whether you enter times or frames, and whether the chapter editor shows times or picture numbers. The chapter editor's only settings are in **Chapters**.
+The app also remembers the size of every window and sheet that can be resized (the Settings window too), the last Settings section, output folder, join output format, join save folder, whether you enter times or frames, and whether the chapter editor shows times or picture numbers. The chapter editor's only settings are in **Chapters**.
 
 ## When something goes wrong
 
