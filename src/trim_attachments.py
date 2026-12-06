@@ -9,6 +9,7 @@ difference stops the job and nothing is published."""
 import hashlib
 import json
 import subprocess
+from itertools import zip_longest
 from pathlib import Path
 
 
@@ -78,3 +79,53 @@ def restore(tools, original, target, folder):
     if wanted != got:
         raise RuntimeError('The attached files of the new file are not exactly the original\'s, so nothing was saved.')
     return len(items)
+
+
+TIMING_TICK = 1.0   # Matroska stores times in whole milliseconds; a rewrite may move a time by one of them
+
+
+def track_numbers(ffprobe, path):
+    """The tracks that are not attached files, in file order."""
+    result = subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'stream=index,codec_type', '-of', 'csv=p=0',
+                             str(path)], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f'{Path(path).name} could not be read.')
+    return [int(line.split(',')[0]) for line in result.stdout.splitlines()
+            if line.split(',')[-1] != 'attachment' and line.split(',')[0].isdigit()]
+
+
+def packets(ffprobe, path, track):
+    process = subprocess.Popen([ffprobe, '-v', 'error', '-select_streams', str(track), '-show_entries',
+                                'packet=pts_time,dts_time,size,flags,data_hash', '-show_data_hash', 'sha256',
+                                '-of', 'csv=p=0', str(path)], stdout=subprocess.PIPE, text=True)
+    try:
+        for line in process.stdout:
+            yield line.rstrip('\n').split(',')
+    finally:
+        process.stdout.close()
+        process.wait()
+
+
+def same_time(one, other):
+    if one == other:
+        return True
+    try:
+        return abs(float(one) - float(other)) * 1000 <= TIMING_TICK + 0.001
+    except ValueError:
+        return False
+
+
+def same_packets(ffprobe, original, copy):
+    """True when the copy's tracks hold the original's packets: the same count, sizes, flags and bytes (hash), in order,
+    with every time equal or within one millisecond tick. Read packet by packet, so a long file is never held in memory."""
+    before, after = track_numbers(ffprobe, original), track_numbers(ffprobe, copy)
+    if len(before) != len(after):
+        return False
+    for first, second in zip(before, after):
+        old, new = packets(ffprobe, original, first), packets(ffprobe, copy, second)
+        for one, other in zip_longest(old, new):
+            if one is None or other is None or len(one) != len(other):
+                return False
+            if not (same_time(one[0], other[0]) and same_time(one[1], other[1]) and one[2:] == other[2:]):
+                return False
+    return True

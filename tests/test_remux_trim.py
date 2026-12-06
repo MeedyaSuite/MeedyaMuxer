@@ -572,6 +572,37 @@ class AttachedFilesTests(unittest.TestCase):
         self.assertIn('not exactly the original', printed)
         self.assertFalse(destination.exists())
 
+    def test_a_set_aside_copy_that_differs_from_the_original_stops_the_job_before_any_cut(self):
+        other = media.make_clip(self.folder / 'other.mkv', media.H264, 0.5)
+        destination = self.folder / 'proof_trimmed.mkv'
+
+        def different(mkvmerge, source, copy):
+            Path(copy).write_bytes(other.read_bytes())      # a file whose packets are not the original's
+
+        with patch.object(trim_attachments, 'strip', different):
+            printed, failed = run_job(remux_job(self.clip, destination, trim={'start': '1', 'end': '3'}))
+        self.assertTrue(failed)
+        self.assertIn('could not be proven against your original', printed)
+        self.assertFalse(destination.exists())
+        self.assertEqual(leftovers(self.folder), [])
+
+    def test_the_real_set_aside_copy_holds_the_originals_packets(self):
+        copy = self.folder / 'aside.mkv'
+        trim_attachments.strip(worker.mkv_tool_path('mkvmerge'), self.clip, copy)
+        ffprobe = media.shutil.which('ffprobe')
+        self.assertTrue(trim_attachments.same_packets(ffprobe, self.clip, copy))
+        other = media.make_clip(self.folder / 'other2.mkv', media.H264, 0.5)
+        self.assertFalse(trim_attachments.same_packets(ffprobe, self.clip, other))
+
+    def test_room_is_checked_before_the_set_aside_copy_is_made(self):
+        calls = []
+        with patch.object(trim_attachments, 'strip', lambda *a: calls.append(a)), \
+                patch.object(worker, 'require_room', side_effect=worker.NoRoom('no room here')):
+            printed, failed = run_job(remux_job(self.clip, self.folder / 'room_trimmed.mkv',
+                                                trim={'start': '1', 'end': '3'}))
+        self.assertTrue(failed)
+        self.assertEqual(calls, [])
+
 
 def sup_segment(pts, kind, body):
     return b'PG' + int(pts * 90000).to_bytes(4, 'big') + bytes(4) + bytes([kind]) + len(body).to_bytes(2, 'big') + body
