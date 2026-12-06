@@ -55,6 +55,8 @@ import exact_sections
 import exact_starts
 import lead_in_checks
 import loss_items
+import mp4_audio_boxes
+import audio_flags
 import remux_trim
 import lossless
 import hdr_metadata
@@ -10216,6 +10218,87 @@ def trim_request(job):
     return None if (start, end) == (None, None) else (start, end)
 
 
+def decoded_md5(path, index):
+    """The MD5 of one audio track after decoding, to compare two files that should sound exactly the same."""
+    result = subprocess.run([tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{index}',
+                             '-f', 'md5', '-'], capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(f'Track {index + 1} of {Path(path).name} could not be decoded to compare it.')
+    return result.stdout.strip()
+
+
+def plain_layout(layout):
+    return re.sub(r'\(.*?\)', '', str(layout or '')).strip()
+
+
+def check_trimmed_audio(job, original, movie, staged, staged_movie, final, report):
+    """After a trimmed remux, before anything is published: every sound track of the original is in the new file as it
+    was, and the matrix and extension flags of the kept packets are unchanged (D-155). Raises ValueError, naming each
+    difference, when anything is not. Compared: codec, profile, channels, layout, rate and depth with the original; the
+    Dolby and DTS flags, the ambisonic marking, the decoded sound of lossless tracks and MP4 sound boxes between the cut
+    section and the new file; Auro-3D detection on the new file. Packets themselves were proven by hash (D-093)."""
+    result = probe(final)
+    originals = [s for s in movie['streams'] if s['codec_type'] == 'audio']
+    cut_tracks = [s for s in staged_movie['streams'] if s['codec_type'] == 'audio']
+    finals = [s for s in result['streams'] if s['codec_type'] == 'audio']
+    problems, taken, pairs = [], set(), []
+    detected = {item for item in (job.get('auro_detected') or []) if type(item) is int}
+    for ordinal, old in enumerate(originals):
+        number = old['index'] + 1
+        name = old.get('codec_name')
+        candidates = [s for s in finals if s['index'] not in taken and s.get('codec_name') == name
+                      and s.get('channels') == old.get('channels') and s.get('sample_rate') == old.get('sample_rate')]
+        if not candidates:
+            problems.append(f'sound track {number} ({name}) is not in the new file as it was')
+            continue
+        new = candidates[0]
+        taken.add(new['index'])
+        cut = cut_tracks[ordinal]
+        pairs.append((ordinal, old, cut, new))
+        for field in ('profile', 'bits_per_raw_sample'):
+            if old.get(field) not in (None, 'unknown') and new.get(field) not in (None, 'unknown') \
+                    and old[field] != new[field]:
+                problems.append(f'sound track {number}: {field.replace("_", " ")} is {new[field]}, it was {old[field]}')
+        if old.get('channel_layout') not in (None, 'unknown') and new.get('channel_layout') not in (None, 'unknown') \
+                and plain_layout(old['channel_layout']) != plain_layout(new['channel_layout']):
+            problems.append(f'sound track {number}: speaker layout is {new["channel_layout"]}, it was {old["channel_layout"]}')
+        try:
+            before = audio_flags.stream_flags(tool('ffmpeg'), staged, cut['index'], name, ffprobe=tool('ffprobe'))
+            after = audio_flags.stream_flags(tool('ffmpeg'), final, new['index'], name, ffprobe=tool('ffprobe'))
+        except (OSError, subprocess.CalledProcessError, ValueError) as error:
+            problems.append(f'sound track {number}: its matrix and extension flags could not be read ({error})')
+            before = after = None
+        problems += [f'sound track {number}: {line}' for line in audio_flags.compare(before, after)]
+        if after:
+            report(f'Sound track {number} ({name}, {new.get("profile") or "no profile"}): copied exactly. Flags: '
+                   + '; '.join(audio_flags.describe(key) for key in after) + '.')
+        else:
+            report(f'Sound track {number} ({name}, {new.get("profile") or "no profile"}): copied exactly.')
+        # audio_preservation_status is not compared: measured on the same packets it gave 'unknown' in MKV and 'matrix'
+        # in MP4, so a difference would say nothing about the sound. The flags above and the packet proof decide.
+        if is_ambisonic(cut) != is_ambisonic(new):
+            problems.append(f'sound track {number}: it is {"no longer" if is_ambisonic(cut) else "now"} marked ambisonic')
+        if is_lossless_source(old) and decoded_md5(staged, cut['index']) != decoded_md5(final, new['index']):
+            problems.append(f'sound track {number}: the lossless sound of the new file does not decode to the same '
+                            'sound as the cut section')
+        if (old['index'] in detected or is_auro_audio(old)) and may_carry_auro(new):
+            state = examine_auro_tracks(final, result, [new]).get(new['index'], (None, ''))[0]
+            if state != auro_detect.DETECTED:
+                problems.append(f'sound track {number} was Auro-3D, and the new file no longer shows it')
+    if final.suffix.lower() in QUICKTIME_EXTENSIONS and original.suffix.lower() in {'.mp4', '.m4v', '.mov'}:
+        # The cut stage writes these boxes again too, so the new file is compared with the ORIGINAL's.
+        before_boxes, after_boxes = mp4_audio_boxes.audio_entries(original), mp4_audio_boxes.audio_entries(final)
+        if before_boxes is not None and after_boxes is not None:
+            by_final = {f['index']: n for n, f in enumerate(finals)}
+            matched = [(before_boxes[ordinal], after_boxes[by_final[new['index']]]) for ordinal, _, _, new in pairs
+                       if ordinal < len(before_boxes) and by_final[new['index']] < len(after_boxes)]
+            problems += mp4_audio_boxes.problems([a for a, _ in matched], [b for _, b in matched])
+    if problems:
+        raise ValueError('The sound of the new file is not exactly the original\'s, so nothing was saved: '
+                         + '; '.join(problems) + '. Choose MKV, which keeps these as they are, or leave the trim out. '
+                         'Nothing was changed.')
+
+
 def cut_for_trim(job, source, movie, destination, extension, conversion):
     """The first stage of a remux with a trim: cut the one section into a staged file of the output's own format by the
     one-clip join (D-154). Every kept sound packet is the source's own packet, proven by hash by the join (D-093).
@@ -10224,6 +10307,13 @@ def cut_for_trim(job, source, movie, destination, extension, conversion):
                                   source.suffix.lower() in VIDEO_INPUTS and needs_whole_copy(source, movie))
     if reasons:
         raise ValueError(' '.join(reasons) + remux_trim.REASON_END)
+    if source.suffix.lower() in {'.mp4', '.m4v', '.mov'}:
+        ambisonic = [number for number, entry in enumerate(mp4_audio_boxes.audio_entries(source) or [], 1)
+                     if entry['sa3d'] is not None]
+        if ambisonic:
+            raise ValueError(f'Sound track(s) {", ".join(map(str, ambisonic))} of this file are marked as ambisonic sound '
+                             '(an SA3D box), and no file this app writes can carry that marking yet, so a trim would '
+                             'leave the sound unmarked. Nothing was changed.')
     folder = conversion.enter_context(job_control.staging('.meedya-trim-', destination.parent))
     staged = Path(folder, f'{source.stem}{extension}')
     cut_job = {'sources': [str(source)], 'destination': str(staged), 'trims': [dict(job['trim'])],
@@ -10302,12 +10392,22 @@ def run_native_job(job, batch=False):
         for line in loss_items.block(agreed):
             progress(line)
         note_shown_auro(source, job.get('auro_detected'), job.get('auro_unchecked'), job.get('auro_unexamined'))
+        # Said, not silently lost (#323): FFmpeg does not copy these two boxes of an MP4 or MOV sound description.
+        if source.suffix.lower() in {'.mp4', '.m4v', '.mov'}:
+            for number, entry in enumerate(mp4_audio_boxes.audio_entries(source) or [], 1):
+                if entry['sa3d'] is not None:
+                    progress(f'Sound track {number} is marked as ambisonic sound (an SA3D box). FFmpeg does not copy that '
+                             'marking, so the new file will not carry it. The sound itself is copied exactly.')
+                if entry['dec3'] and entry['dec3'][0]:
+                    progress(f'Sound track {number} is labelled Dolby Atmos in its MP4 or MOV description (the dec3 box). '
+                             'FFmpeg writes that box again from the sound; check that the new file still shows the label.')
         # An optional trim (D-154): the one section is cut into a staged file first, and the rest of the job is the
         # ordinary remux of that file. A job with no trim, or a blank Start and End, takes none of these steps.
         cut = None
         if trim_request(job) is not None:
             stage_name = 'Cutting the chosen section'
             statistics(stage_name)
+            original_movie = movie
             staged, staged_movie, cut = cut_for_trim(job, source, movie, destination, extension, conversion)
             note_shown_auro(staged, job.get('auro_detected'), job.get('auro_unchecked'), job.get('auro_unexamined'))
             source, movie = staged, staged_movie
@@ -10640,6 +10740,9 @@ def run_native_job(job, batch=False):
                 stage_name = 'Checking what the trimmed file holds'
                 statistics(stage_name)
                 keep_recording_details(original, target, progress)
+                stage_name = 'Checking the sound of the trimmed file'
+                statistics(stage_name)
+                check_trimmed_audio(job, original, original_movie, source, staged_movie, target, progress)
                 stage_name = 'Publishing the trimmed file'
                 statistics(stage_name)
                 sidecars = target.with_name(target.name + '.subtitles')

@@ -5,6 +5,10 @@
 
 Package T1: a one-clip join, made as a step of a larger job, says where the section really began and ended.
 Package T2: a remux job with a trim cuts first and remuxes the cut section, as one job, into a new file only.
+Package T5: sound is checked before and after (flags, profile, layout, lossless decode, Auro-3D, MP4 sound boxes).
+The DTS-ES, 96/24 and DTS-HD frames, the Dolby Atmos label (dec3) and the ambisonic marking (SA3D) used here are
+SYNTHETIC: header bits or boxes set by hand in generated files. They test that the app keeps or refuses them; they say
+nothing about how real recordings look, and none was available.
 """
 import hashlib
 import json
@@ -21,7 +25,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media_fixtures as media
 import remux_helper as worker
+import audio_flags
+import auro_fixtures as auro
+import mp4_audio_boxes
 import remux_trim
+import struct
 
 READY = bool(media.FFMPEG and worker.shutil.which('mkvmerge') and media.has_encoder('libx264'))
 
@@ -212,6 +220,233 @@ class TrimmedRemuxTests(unittest.TestCase):
         found = json.loads(media.run(media.shutil.which('ffprobe'), '-v', 'error', '-show_entries', 'format_tags',
                                      '-of', 'json', destination))['format']['tags']
         self.assertTrue(found['creation_time'].startswith('2024-05-06T07:08:09'), found)
+
+
+def encode_audio(path, codec, layout, *options):
+    for attempt in range(8):
+        try:
+            media.run(media.FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'anoisesrc=r=48000:a=0.3:d=5', '-af',
+                      f'aformat=channel_layouts={layout}', '-c:a', codec, *options, '-strict', '-2', path)
+            return Path(path)
+        except media.subprocess.CalledProcessError:
+            if codec != 'dca' or attempt == 7:
+                raise
+
+
+def with_picture(path, *audio, seconds=5):
+    """A clip with pictures (a keyframe each second) and the given audio input and options."""
+    media.run(media.FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', f'testsrc2=s=320x180:r=30:d={seconds}', *audio[:-1],
+              '-map', '0:v', '-map', '1:a', '-c:v', 'libx264', '-g', '30', '-keyint_min', '30', '-sc_threshold', '0',
+              '-pix_fmt', 'yuv420p', *audio[-1], '-t', seconds, '-fflags', '+bitexact', path)
+    return Path(path)
+
+
+def final_flags(path, codec):
+    found = audio_flags.stream_flags(media.FFMPEG, path, 1, codec, ffprobe=media.shutil.which('ffprobe'))
+    return {audio_flags.describe(key) for key in found}
+
+
+@unittest.skipUnless(READY and media.has_encoder('dca'), 'FFmpeg with x264 and the DTS encoder is needed')
+class TrimmedSoundTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.count = 0
+
+    def place(self):
+        type(self).count += 1
+        folder = self.folder / f'case-{self.count}'
+        folder.mkdir()
+        return folder
+
+    def trimmed(self, clip, extension, **more):
+        destination = self.place() / f'out.{extension}'
+        printed, failed = run_job(remux_job(clip, destination, trim={'start': '1.5', 'end': '4'}, **more))
+        return destination, printed, failed
+
+    def test_dolby_and_dts_flags_survive_a_trim_in_each_container(self):
+        raw = self.folder / 'raw'
+        raw.mkdir()
+        core = encode_audio(raw / 'core.dts', 'dca', '5.1', '-b:a', '768k').read_bytes()
+        (raw / 'es.dts').write_bytes(audio_flags_es(core))
+        (raw / 'hd.dts').write_bytes(audio_flags_hd(core))
+        sources = {
+            ('ac3', 'Dolby Surround (Pro Logic)'): encode_audio(raw / 's.ac3', 'ac3', 'stereo', '-dsur_mode', '2'),
+            ('ac3', 'Dolby Surround EX'): encode_audio(raw / 'x.ac3', 'ac3', '5.1', '-dsurex_mode', '2'),
+            ('ac3', 'Dolby Headphone'): encode_audio(raw / 'h.ac3', 'ac3', 'stereo', '-dheadphone_mode', '2'),
+            ('eac3', 'Dolby Surround (Pro Logic)'): encode_audio(raw / 's.eac3', 'eac3', 'stereo', '-dsur_mode', '2'),
+            ('eac3', 'Dolby Surround EX'): encode_audio(raw / 'x.eac3', 'eac3', '5.1', '-dsurex_mode', '2'),
+            ('dts', 'DTS extension XCh (DTS-ES discrete 6.1)'): raw / 'es.dts',
+            ('dts', 'DTS-HD extension substream'): raw / 'hd.dts',
+        }
+        for (codec, expected), audio in sources.items():
+            clip = with_picture(self.folder / f'{audio.name}.mkv', '-i', audio, ['-c:a', 'copy'])
+            for extension in ('mkv', 'mp4', 'mov'):
+                with self.subTest(codec=codec, flag=expected, output=extension):
+                    destination, printed, failed = self.trimmed(clip, extension)
+                    if failed:
+                        print(f'  REFUSED {codec} {expected} -> {extension}: {printed.strip().splitlines()[-1][:160]}')
+                        # A container that cannot hold this sound says so and writes nothing; it never drops a flag.
+                        self.assertFalse(destination.exists())
+                        self.assertNotIn('Trimmed and remuxed', printed)
+                        continue
+                    self.assertEqual(final_flags(destination, codec), {expected})
+                    self.assertIn('copied exactly', printed)
+
+    def test_a_flag_that_the_new_file_lacks_stops_the_job_and_nothing_is_saved(self):
+        audio = encode_audio(self.folder / 'lost.ac3', 'ac3', 'stereo', '-dsur_mode', '2')
+        clip = with_picture(self.folder / 'lost.mkv', '-i', audio, ['-c:a', 'copy'])
+        real = audio_flags.stream_flags
+
+        def lose(ffmpeg, path, index, codec, limit=None, ffprobe='ffprobe'):
+            found = real(ffmpeg, path, index, codec, limit, ffprobe)
+            return {(('acmod', 2), ('dheadphonmod', None), ('dsurexmod', None), ('dsurmod', 1)): 1} \
+                if 'meedya-job' in str(path) else found
+
+        with patch.object(audio_flags, 'stream_flags', lose):
+            destination, printed, failed = self.trimmed(clip, 'mkv')
+        self.assertTrue(failed)
+        self.assertFalse(destination.exists())
+        self.assertIn('Dolby Surround (Pro Logic)', printed)
+        self.assertIn('Nothing was changed', printed)
+        self.assertEqual(leftovers(destination.parent), [])
+
+    def test_lossless_sound_decodes_the_same_and_auro_3d_is_still_detected(self):
+        frames = 48000 * 8
+        quiet = [auro.dithered(frames, n, 30) for n in range(5)]
+        raw = self.folder / 'auro.raw'
+        raw.write_bytes(auro.s32([auro.carrier(frames, 20, 1000), *quiet]))
+        for extension in ('mkv', 'mp4'):
+            clip = with_picture(self.folder / f'auro.{extension}', '-f', 's32le', '-ar', '48000', '-channel_layout', '5.1',
+                                '-i', raw, ['-c:a', 'flac'], seconds=8)
+            with self.subTest(extension):
+                destination, printed, failed = self.trimmed(clip, extension, auro_detected=[1])
+                self.assertFalse(failed, printed[-2500:])
+                self.assertTrue(destination.is_file())
+
+    def test_an_auro_3d_track_that_no_longer_shows_is_a_stop(self):
+        frames = 48000 * 8
+        raw = self.folder / 'auro2.raw'
+        raw.write_bytes(auro.s32([auro.carrier(frames, 20, 1000), *[auro.dithered(frames, n, 30) for n in range(5)]]))
+        clip = with_picture(self.folder / 'auro2.mkv', '-f', 's32le', '-ar', '48000', '-channel_layout', '5.1', '-i', raw,
+                            ['-c:a', 'flac'], seconds=8)
+        with patch.object(worker, 'examine_auro_tracks', lambda path, movie, tracks: {t['index']: ('not found', None)
+                                                                                      for t in tracks}):
+            destination, printed, failed = self.trimmed(clip, 'mkv', auro_detected=[1])
+        self.assertTrue(failed)
+        self.assertIn('was Auro-3D, and the new file no longer shows it', printed)
+        self.assertFalse(destination.exists())
+
+
+def audio_flags_es(core):
+    out, at = bytearray(core), 0
+    while (at := out.find(audio_flags.DTS_CORE_SYNC, at)) >= 0:
+        out[at + 10] = (out[at + 10] & 0x0F) | 0x10
+        at += 4
+    return bytes(out)
+
+
+def audio_flags_hd(core):
+    starts = [i for i in range(len(core) - 3) if core[i:i + 4] == audio_flags.DTS_CORE_SYNC]
+    return b''.join(core[a:b] + audio_flags.DTS_HD_SYNC + bytes(60) for a, b in zip(starts, starts[1:] + [len(core)]))
+
+
+def grow_sound_entry(path, extra, inside=None):
+    """Write extra bytes at the end of the first sound entry of an MP4 (inside a box of it when named), and make every box
+    around them longer. The moov box must come after the media data, as FFmpeg writes it without fast start. SYNTHETIC."""
+    data = path.read_bytes()
+    track = next(t for t in mp4_audio_boxes.find(data, [b'moov', b'trak'])
+                 if mp4_audio_boxes.find(data, [b'mdia', b'hdlr'], t[0] + 8, t[0] + t[1])
+                 and data[mp4_audio_boxes.find(data, [b'mdia', b'hdlr'], t[0] + 8, t[0] + t[1])[0][0] + 16:][:4] == b'soun')
+    parents = [(m[0], m[1]) for m in [mp4_audio_boxes.find(data, [b'moov'])[0], track]]
+    chain = [b'mdia', b'minf', b'stbl', b'stsd']
+    start, end = track[0] + 8, track[0] + track[1]
+    for kind in chain:
+        box = mp4_audio_boxes.find(data, [kind], start, end)[0]
+        parents.append(box)
+        start, end = box[0] + 8, box[0] + box[1]
+    entry_at = parents[-1][0] + 16
+    entry_size = struct.unpack('>I', data[entry_at:entry_at + 4])[0]
+    parents.append((entry_at, entry_size))
+    if inside:
+        box = next(b for b in mp4_audio_boxes.boxes(data, entry_at + 8 + 28, entry_at + entry_size) if b[2] == inside)
+        parents.append((box[0], box[1]))
+    out = bytearray(data)
+    insert = parents[-1][0] + parents[-1][1]
+    out[insert:insert] = extra
+    for at, size in parents:
+        struct.pack_into('>I', out, at, size + len(extra))
+    path.write_bytes(bytes(out))
+    return path
+
+
+@unittest.skipUnless(READY, 'FFmpeg with x264 is needed')
+class SoundBoxTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+
+    def trimmed(self, clip, extension):
+        destination = self.folder / f'{clip.stem}-out.{extension}'
+        printed, failed = run_job(remux_job(clip, destination, trim={'start': '1.5', 'end': '4'}))
+        return destination, printed, failed
+
+    def test_a_dolby_atmos_label_in_an_mp4_is_refused_for_mp4_and_mov_and_kept_for_mkv(self):
+        # SYNTHETIC: FFmpeg cannot make Dolby Atmos (JOC) sound, so two bytes are added to the dec3 box of an ordinary
+        # E-AC-3 track by hand. Measured: FFmpeg writes dec3 again from the stream and does not keep them.
+        audio = encode_audio(self.folder / 'a.eac3', 'eac3', '5.1')
+        clip = grow_sound_entry(with_picture(self.folder / 'joc.mp4', '-i', audio, ['-c:a', 'copy']), bytes([1, 16]), b'dec3')
+        self.assertEqual(mp4_audio_boxes.audio_entries(clip)[0]['dec3'], (True, 16))
+        for extension in ('mp4', 'mov'):
+            with self.subTest(extension):
+                destination, printed, failed = self.trimmed(clip, extension)
+                self.assertTrue(failed)
+                self.assertIn('labelled Dolby Atmos', printed)
+                self.assertFalse(destination.exists())
+        destination, printed, failed = self.trimmed(clip, 'mkv')
+        self.assertFalse(failed, printed[-2000:])
+        self.assertTrue(destination.is_file())
+
+    def test_ambisonic_marking_in_an_mp4_refuses_the_trim_before_anything_is_written(self):
+        # SYNTHETIC: a four-channel AAC track with an SA3D box added by hand. Measured: FFmpeg drops the box.
+        base = self.folder / 'four.mp4'
+        media.run(media.FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=4', '-f', 'lavfi', '-i',
+                  'anoisesrc=r=48000:d=4', '-af', 'pan=4c|c0=c0|c1=c0|c2=c0|c3=c0', '-c:v', 'libx264', '-g', '30', '-c:a',
+                  'aac', '-b:a', '256k', base)
+        order = struct.pack('>BBIBBI', 0, 0, 1, 0, 0, 4) + struct.pack('>4I', 0, 1, 2, 3)
+        clip = grow_sound_entry(base, struct.pack('>I4s', 8 + len(order), b'SA3D') + order)
+        self.assertIsNotNone(mp4_audio_boxes.audio_entries(clip)[0]['sa3d'])
+        for extension in ('mp4', 'mkv'):
+            with self.subTest(extension):
+                destination, printed, failed = self.trimmed(clip, extension)
+                self.assertTrue(failed)
+                self.assertIn('marked as ambisonic sound', printed)
+                self.assertFalse(destination.exists())
+                self.assertEqual(leftovers(self.folder), [])
+
+    def test_a_plain_remux_says_that_the_ambisonic_marking_is_not_copied(self):
+        base = self.folder / 'four2.mp4'
+        media.run(media.FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=3', '-f', 'lavfi', '-i',
+                  'anoisesrc=r=48000:d=3', '-af', 'pan=4c|c0=c0|c1=c0|c2=c0|c3=c0', '-c:v', 'libx264', '-g', '30', '-c:a',
+                  'aac', '-b:a', '256k', base)
+        order = struct.pack('>BBIBBI', 0, 0, 1, 0, 0, 4) + struct.pack('>4I', 0, 1, 2, 3)
+        clip = grow_sound_entry(base, struct.pack('>I4s', 8 + len(order), b'SA3D') + order)
+        destination = self.folder / 'plain-out.mp4'
+        printed, failed = run_job(remux_job(clip, destination))
+        self.assertFalse(failed, printed[-1500:])
+        self.assertIn('FFmpeg does not copy that marking', printed)
+        self.assertIsNone(mp4_audio_boxes.audio_entries(destination)[0]['sa3d'])
+
+    def test_the_box_reader_reads_plain_files_and_says_nothing_it_cannot_read(self):
+        clip = with_picture(self.folder / 'plain.mp4', '-f', 'lavfi', '-i', 'anoisesrc=r=48000:d=5', ['-c:a', 'aac'])
+        entry = mp4_audio_boxes.audio_entries(clip)[0]
+        self.assertEqual((entry['codec'], entry['dec3'], entry['sa3d']), ('mp4a', None, None))
+        self.assertIsNone(mp4_audio_boxes.audio_entries(self.folder / 'missing.mp4'))
+        self.assertEqual(mp4_audio_boxes.problems(None, [entry]), [])
 
 
 class RetimeChapterTests(unittest.TestCase):
