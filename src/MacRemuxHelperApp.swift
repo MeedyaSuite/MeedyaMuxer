@@ -1492,9 +1492,10 @@ private enum MediaInfoDetail: String, CaseIterable {
         process.arguments = (self == .full ? ["--Full"] : []) + [source.path]
         process.standardOutput = output
         process.standardError = output
+        process.environment = WorkerText.environment()
         try process.run()
         try? output.fileHandleForWriting.close()
-        let report = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let report = WorkerText.text(output.fileHandleForReading.readDataToEndOfFile())
         process.waitUntilExit()
         if process.terminationStatus != 0 || report.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let reason = report.trimmingCharacters(in: .whitespacesAndNewlines)
