@@ -12995,6 +12995,25 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             return frame - round(stored * rate)
         return None
 
+    def same_played_length(segment, slot, stored, arrived, padding, kept_padding):
+        """True when a section's last sound packet plays the same length as it did in the source (D-201). What plays is
+        the stored duration, less the end padding when the packet is stored as one whole frame: FFmpeg 9.1 and Apple's
+        encoder store the whole frame and mark the padding, while MKVToolNix may store only the part that plays with the
+        same padding mark. Both play the same samples. A packet whose played length really differs is not accepted."""
+        track = movies[segment]['streams'][slot]
+        if track.get('codec_type') != 'audio' or not (padding or kept_padding):
+            return False
+        try:
+            frame, rate = sound_frame_length(sources[segment], track), int(track['sample_rate'])
+        except (ValueError, KeyError, TypeError):
+            return False
+        whole = Fraction(frame, rate)
+
+        def played(duration, padded):
+            return duration - Fraction(padded, rate) if abs(duration - whole) <= tolerance else duration
+
+        return abs(played(stored, padding) - played(arrived, kept_padding)) <= tolerance
+
     with ExitStack() as stack:
         records = [stack.enter_context((scratch / f'packets-{i}').open('w+t')) for i in range(count)]
         for segment, (source, movie) in enumerate(zip(sources, movies)):
@@ -13059,11 +13078,14 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             if duration not in (None, 'N/A') and written not in (None, 'N/A'):
                 if abs(Fraction(duration) - Fraction(written)) > tolerance:
                     # Only the section's last packet, which the totals of the finished source scan identify.
+                    last = ordinal == totals[segment, slot]
                     added = (played_to_full_frame(segment, slot, Fraction(duration), Fraction(written))
-                             if ordinal == totals[segment, slot] else None)
-                    if added is None:
+                             if last else None)
+                    if added is None and not (last and same_played_length(segment, slot, Fraction(duration),
+                                                                           Fraction(written), padding, kept_padding)):
                         raise ValueError(f'Joining changed a packet duration in track {slot + 1}.')
-                    if ended is not None:
+                    # Stored another way but played the same (D-201): nothing was added or lost, so nothing is noted.
+                    if added is not None and ended is not None:
                         ended[segment, slot] = added
 
         scan_join_packets(output, compare)
