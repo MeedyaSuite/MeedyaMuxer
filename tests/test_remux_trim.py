@@ -735,6 +735,16 @@ class AppContractTests(unittest.TestCase):
         for key in ('acceptedLosses', 'acceptedLossItems'):
             self.assertIn(key, remux_trim.CARRIED_AGREEMENTS)
 
+    def test_a_trim_that_cannot_be_used_blocks_the_job_and_says_so_on_the_row(self):
+        # A set trim is never dropped quietly: a sound-only output or a whole-file copy has no section to cut.
+        blocker = APP.split('fileprivate func trimBlocker', 1)[1].split('\n    }\n', 1)[0]
+        self.assertIn('selected.isAudio', blocker)
+        self.assertIn('info.copiesWhole(selected.format)', blocker)
+        self.assertIn('trimBlocker(source) == nil', APP.split('var runnable', 1)[1][:400])
+        self.assertIn('if let why = trimBlocker(source)', APP.split('private func prepareJobs', 1)[1])
+        self.assertIn('Trim set but cannot be used', APP.split('fileprivate func trimLine', 1)[1].split('func queueSummary', 1)[0])
+        self.assertIn('if let why = trimBlocker(source) { return why }', APP.split('func queueSummary', 1)[1])
+
     def test_a_trim_switches_off_replace_and_trash_and_names_the_file_trimmed(self):
         self.assertIn('selected.overwrite = false\n                selected.trashSourceAfterExport = false\n'
                       '                selected.package = false', APP)

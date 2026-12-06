@@ -1930,7 +1930,7 @@ final class Workflow: ObservableObject {
     var runnable: [URL] {
         sources.filter { source in
             guard let inspection = inspections[source] else { return false }
-            return inspection.blocker(for: overrides[source] ?? options) == nil
+            return inspection.blocker(for: overrides[source] ?? options) == nil && trimBlocker(source) == nil
         }
     }
 
@@ -1956,9 +1956,25 @@ final class Workflow: ObservableObject {
         return blank(range.start) && blank(range.end) ? nil : range
     }
 
+    /// Why a trim that is set cannot be used with the file's current choices, or nil when it can. A trim is never
+    /// dropped quietly: a whole-file copy or a sound-only output has no section to cut, so the file is not queued
+    /// until the trim is cleared or the format is changed.
+    fileprivate func trimBlocker(_ source: URL) -> String? {
+        guard trimRange(source) != nil, let info = inspections[source] else { return nil }
+        let selected = overrides[source] ?? options
+        if selected.isAudio {
+            return "A trim needs a video format as the output. Choose MKV, MP4 or MOV, or clear the trim."
+        }
+        if info.copiesWhole(selected.format) {
+            return "This file is copied whole to \(selected.format) (Apple spatial audio or timed data), which cannot be trimmed here. Clear the trim or choose another format."
+        }
+        return nil
+    }
+
     /// What the row says about a trim: the section, and that the file is always a new one.
     fileprivate func trimLine(_ source: URL) -> String? {
         guard let range = trimRange(source) else { return nil }
+        if let why = trimBlocker(source) { return "Trim set but cannot be used: \(why)" }
         let frames = joinUnit == "frames"
         let start = range.start.isEmpty ? (frames ? "frame 1" : "the start") : (frames ? "frame " : "") + range.start
         let end = range.end.isEmpty ? (frames ? "the last frame" : "the end") : (frames ? "frame " : "") + range.end
@@ -1971,6 +1987,7 @@ final class Workflow: ObservableObject {
         }
         let selected = overrides[source] ?? options
         if let blocker = info.blocker(for: selected) { return blocker }
+        if let why = trimBlocker(source) { return why }
         if info.copiesWhole(selected.format) {
             var choices = [selected.format, "Tracks copied as they are"]
             if let left = info.leftOut?[selected.format], !left.isEmpty {
@@ -3115,6 +3132,11 @@ final class Workflow: ObservableObject {
         let names = plannedOutputs(runnable, listing: true)
         let jobs: [QueuedRemux] = ready.compactMap { source in
             guard let info = inspections[source] else { return nil }
+            if let why = trimBlocker(source) {
+                status = "\(source.lastPathComponent) was not queued. \(why)"
+                transcript.append("Could not add \(source.lastPathComponent): \(why)\n")
+                return nil
+            }
             var selected = overrides[source] ?? options
             if selected.isAudio || info.copiesWhole(selected.format) {
                 // Video options have no meaning for an audio file, and nothing may be replaced in place.
