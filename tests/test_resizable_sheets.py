@@ -39,6 +39,7 @@ CARRIED_BY = {'ChapterEditorView': 'ChapterEditorBody'}
 # Windows that stay fixed or are not ours to resize: (file, token) -> reason. The count of each token in the file is checked.
 EXCEPTIONS = {
     ('ChapterEditor.swift', '.popover('): ('the language tag picker is a popover; macOS popovers cannot be resized', 1),
+    ('PropertiesView.swift', '.popover('): ('the two small Properties popovers (every source of a fact, and the rest of a long value) size themselves to their text; macOS popovers cannot be resized', 2),
     ('LossNotice.swift', 'NSAlert()'): ('the detail list is the accessory of a system alert, which cannot be resized', 1),
     ('MacRemuxHelperApp.swift', 'Settings {'): ('a Settings window is a fixed size by macOS convention; every tab fits its content', 1),
 }
@@ -168,7 +169,7 @@ class Inventory(unittest.TestCase):
             self.assertTrue(reason)
             self.assertEqual(sources[file].count(token), count, f'{file} has a different number of {token}; update EXCEPTIONS')
         popovers = sum(text.count('.popover(') for text in sources.values())
-        self.assertEqual(popovers, 1, 'a new popover: add it to EXCEPTIONS with its reason')
+        self.assertEqual(popovers, 3, 'a new popover: add it to EXCEPTIONS with its reason')
         alerts = sum(len(re.findall(r'\bNSAlert\(\)', text)) for text in sources.values())
         self.assertGreater(alerts, 0)  # alerts and open panels are system windows and are never resizable by us
         for token, file in RESIZABLE_WINDOWS.items():
