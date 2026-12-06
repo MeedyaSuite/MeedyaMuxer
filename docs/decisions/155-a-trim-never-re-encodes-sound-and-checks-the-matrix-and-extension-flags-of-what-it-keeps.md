@@ -1,0 +1,12 @@
+# D-155 · A trim never re-encodes sound; what cannot be cut safely is refused with the reason; the matrix and extension flags of Dolby and DTS sound are read before and after and a difference stops the job
+
+**Date:** 2026-12-06
+**Status:** in force
+
+**Question:** what does a trim do to sound, above all spatial and matrixed sound? The owner's condition was that source audio formats are kept (6 December 2026), and the owner added that matrixed and spatial DTS formats are supported in the same way as the Dolby ones. (#322)
+**Answer:** Every kept sound packet is the source's own packet, proven by hash (D-093); nothing is decoded and written again, so Dolby Atmos, DTS:X, DTS-HD MA, Auro-3D, Pro Logic, DTS Neo, Surround EX, Headphone and ambisonic sound stay what they were. The sound kinds on the allow list are AC-3, E-AC-3, DTS (core and HD), TrueHD and MLP, AAC, ALAC, FLAC, Opus, MP3, MP2, Vorbis and PCM; Apple spatial audio (APAC, until its Apple route is built), IAMF, MPEG-H 3D Audio, AC-4 and every kind not on the list are refused before anything is written, with the reason, never converted. The flags that say Dolby Surround, Surround EX, Headphone, a DTS extension (ES discrete 6.1, 96/24) or a DTS-HD extension substream live inside the packets: `audio_flags` reads them from the packets of the source and of the result, and a flag set that the result lacks stops the job with the reason. Measured on generated files with FFmpeg 9.0.2 and MediaInfo: all of these flags are kept byte for byte in MKV, MP4 and MOV by a stream copy; neither FFmpeg nor MediaInfo reports the DTS extension flags from the header alone, so they are read here. DTS-ES Matrix 6.1, DTS Neo:6 and Neo:X, DTS Virtual:X, Headphone:X, Circle Surround and Logic 7 state no flag that could be found or measured, so the guide names them as unverified and they are protected only by the byte-for-byte packet proof. Applied from D-002, D-012, D-018, D-026, D-069, D-094 and the owner's principles.
+**Rules out:** re-encoding or converting sound because a trim was asked for; cutting a kind of sound nobody has checked; a trim that quietly loses a matrix or extension flag.
+**Where:** `src/audio_flags.py`, `src/remux_trim.py` (`audio_refusals`), the audio checks of `run_native_job`; `tests/test_audio_flags.py`, `tests/test_remux_trim.py`.
+**Supersedes:** nothing.
+
+**Issue:** [#322](https://github.com/MeedyaSuite/MacRemuxHelper/issues/322)

@@ -55,6 +55,7 @@ import exact_sections
 import exact_starts
 import lead_in_checks
 import loss_items
+import remux_trim
 import lossless
 import hdr_metadata
 import job_control
@@ -10172,6 +10173,82 @@ def agreed_items(ids, given, movie, container, file=''):
 
 
 # Execute one saved queue job, publish verified output and report progress to Swift.
+# What share of a trimmed job's percentage the cut takes; the remux of the cut section takes the rest. A fixed share,
+# because the section's size is not known before it is cut (D-146 asks only that the number never goes back).
+TRIM_CUT_SHARE = 0.45
+
+
+class ScaledProgress:
+    """Stands in for standard output while a step that prints its own MEEDYA_PROGRESS runs as a part of a larger job: its
+    fractions are moved into the part of the whole that it has, and everything else passes through unchanged."""
+
+    def __init__(self, inner, low, span):
+        self.inner, self.low, self.span, self.pending = inner, low, span, ''
+
+    def write(self, text):
+        self.pending += text
+        while '\n' in self.pending:
+            line, self.pending = self.pending.split('\n', 1)
+            if line.startswith('MEEDYA_PROGRESS='):
+                try:
+                    line = f'MEEDYA_PROGRESS={self.low + self.span * min(float(line.split("=", 1)[1]), 1.0):.3f}'
+                except ValueError:
+                    pass
+            self.inner.write(line + '\n')
+        return len(text)
+
+    def flush(self):
+        self.inner.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def trim_request(job):
+    """The (start, end) of the trim a remux job asks for, or None for no trim. A blank Start and End is no trim at all
+    (D-011), and the job then takes today's path unchanged."""
+    value = job.get('trim')
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError('The trim must give a Start and an End.')
+    start, end = join_job_trims({'trims': [value]}, 1)[0]
+    return None if (start, end) == (None, None) else (start, end)
+
+
+def cut_for_trim(job, source, movie, destination, extension, conversion):
+    """The first stage of a remux with a trim: cut the one section into a staged file of the output's own format by the
+    one-clip join (D-154). Every kept sound packet is the source's own packet, proven by hash by the join (D-093).
+    Returns (staged file, its probe, cut facts). Nothing is published, and nothing is written when a rule refuses."""
+    reasons = remux_trim.refusals(job, extension, movie, source.suffix.lower(), source.suffix.lower() in VIDEO_INPUTS,
+                                  source.suffix.lower() in VIDEO_INPUTS and needs_whole_copy(source, movie))
+    if reasons:
+        raise ValueError(' '.join(reasons) + remux_trim.REASON_END)
+    folder = conversion.enter_context(job_control.staging('.meedya-trim-', destination.parent))
+    staged = Path(folder, f'{source.stem}{extension}')
+    cut_job = {'sources': [str(source)], 'destination': str(staged), 'trims': [dict(job['trim'])],
+               'exactStarts': job.get('exactStarts'), 'auroDetected': [job.get('auro_detected')],
+               'auroUnchecked': [job.get('auro_unchecked')], 'auroUnexamined': [job.get('auro_unexamined')]}
+    cut_job.update({key: job[key] for key in remux_trim.CARRIED_AGREEMENTS if key in job})
+    for key in ('acceptDetailLoss', 'acceptedLosses', 'acceptedLossItems', 'allowPlainChapters'):
+        if key in job['trim']:
+            cut_job[key] = job['trim'][key]
+    progress(f'Trim: cutting {source.name} first, then remuxing the cut section. Sound is copied exactly, never re-encoded.')
+    real_output = sys.stdout
+    sys.stdout = ScaledProgress(real_output, 0.0, TRIM_CUT_SHARE)
+    try:
+        facts = run_join_job(cut_job, nested=True, staged=True)
+    finally:
+        sys.stdout = real_output
+    cut = probe(staged)
+    wanted = [(s['codec_type'], s.get('codec_name')) for s in movie['streams'] if not is_attached(s)]
+    got = [(s['codec_type'], s.get('codec_name')) for s in cut['streams'] if not is_attached(s)]
+    if wanted != got:
+        raise RuntimeError('The cut section does not hold the same tracks as the original, so nothing was saved. '
+                           'Nothing was changed.')
+    return staged, cut, facts
+
+
 def run_native_job(job, batch=False):
     log_path, handler = start_run_log()
     progress(f'Run log: {log_path}')
@@ -10225,6 +10302,16 @@ def run_native_job(job, batch=False):
         for line in loss_items.block(agreed):
             progress(line)
         note_shown_auro(source, job.get('auro_detected'), job.get('auro_unchecked'), job.get('auro_unexamined'))
+        # An optional trim (D-154): the one section is cut into a staged file first, and the rest of the job is the
+        # ordinary remux of that file. A job with no trim, or a blank Start and End, takes none of these steps.
+        cut = None
+        if trim_request(job) is not None:
+            stage_name = 'Cutting the chosen section'
+            statistics(stage_name)
+            staged, staged_movie, cut = cut_for_trim(job, source, movie, destination, extension, conversion)
+            note_shown_auro(staged, job.get('auro_detected'), job.get('auro_unchecked'), job.get('auro_unexamined'))
+            source, movie = staged, staged_movie
+            stage_name = 'Inspecting the input and checking compatibility'
         # Once a new output exists, or the original is replaced, stopping is too late.
         job_control.watch(None if overwrite or os.path.lexists(destination) else destination)
         if extension in audio_export.AUDIO_OUTPUTS:
@@ -10379,7 +10466,13 @@ def run_native_job(job, batch=False):
                 if target['changes']:
                     approved[(index, 'aac')] = target
         # Send one machine-readable progress fraction to the app.
+        reached = [0.0]
+
         def fraction(value):
+            if cut:
+                # A trimmed job's percentage never goes back (D-146); the plain job's own steps are left as they were.
+                value = max(TRIM_CUT_SHARE + (1 - TRIM_CUT_SHARE) * value, reached[0])
+                reached[0] = value
             print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)
         stage_name = 'Preparing tracks and staging files'
         statistics(stage_name)
@@ -10444,7 +10537,12 @@ def run_native_job(job, batch=False):
             work = stage / 'remux'
             work.mkdir()
             target = (work / f'{destination.stem}_remux{extension}' if overwrite
-                      else work / destination.name if package else destination)
+                      else work / destination.name if package or cut else destination)
+            edited_chapters = job.get('chapters')
+            if cut and edited_chapters is not None:
+                section = cut['sections'][0]
+                edited_chapters = remux_trim.retime_chapter_document(deepcopy(edited_chapters), section['seen'],
+                                                                     section['until'])
             stage_name = 'Remuxing and verifying tracks'
             statistics(stage_name)
             message = remux(source, target, progress, aac_actions=audio, approved_audio_changes=approved,
@@ -10456,7 +10554,7 @@ def run_native_job(job, batch=False):
                             sort_tracks=True, confirm_standard_placement=(
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics,
-                            speaker_fallback=speaker_fallback, edited_chapters=job.get('chapters'))
+                            speaker_fallback=speaker_fallback, edited_chapters=edited_chapters)
             fraction(0.9)
             if package:
                 stage_name = 'Preparing library metadata and artwork'
@@ -10536,6 +10634,28 @@ def run_native_job(job, batch=False):
                     if overwrite:
                         job_control.commit()
                 progress(f'Tagged media and sidecars saved beside each other: {destination}')
+            elif cut:
+                # The remux output has been checked against the cut section. The details the original states are
+                # compared with it as well, so that a loss in the cut is found and written back or named (D-046).
+                stage_name = 'Checking what the trimmed file holds'
+                statistics(stage_name)
+                keep_recording_details(original, target, progress)
+                stage_name = 'Publishing the trimmed file'
+                statistics(stage_name)
+                sidecars = target.with_name(target.name + '.subtitles')
+                final_sidecars = destination.with_name(destination.name + '.subtitles')
+                with job_control.unstoppable():
+                    if sidecars.is_dir():
+                        if os.path.lexists(final_sidecars):
+                            raise RuntimeError(f'{final_sidecars.name} already exists. Nothing was saved.')
+                        shutil.copytree(sidecars, final_sidecars)
+                    try:
+                        library.publish_file(target, destination)
+                    except BaseException:
+                        if sidecars.is_dir():
+                            shutil.rmtree(final_sidecars, ignore_errors=True)
+                        raise
+                progress(f'Trimmed and remuxed, checked and saved: {destination}')
             elif overwrite:
                 stage_name = 'Replacing the original with the verified remux'
                 statistics(stage_name)
