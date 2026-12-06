@@ -583,6 +583,8 @@ class AttachedFilesTests(unittest.TestCase):
             printed, failed = run_job(remux_job(self.clip, destination, trim={'start': '1', 'end': '3'}))
         self.assertTrue(failed)
         self.assertIn('could not be proven against your original', printed)
+        self.assertNotIn('with Joining', printed)          # Joining refuses attached files, so it is no advice
+        self.assertIn('trim the copy', printed)
         self.assertFalse(destination.exists())
         self.assertEqual(leftovers(self.folder), [])
 
@@ -602,6 +604,56 @@ class AttachedFilesTests(unittest.TestCase):
                                                 trim={'start': '1', 'end': '3'}))
         self.assertTrue(failed)
         self.assertEqual(calls, [])
+
+    def test_each_file_is_read_by_one_ffprobe_with_progress_and_the_setup_bytes_and_durations_are_compared(self):
+        copy = self.folder / 'aside2.mkv'
+        trim_attachments.strip(worker.mkv_tool_path('mkvmerge'), self.clip, copy)
+        ffprobe = media.shutil.which('ffprobe')
+        started, said = [], []
+        real = subprocess.Popen
+
+        def counting(command, *a, **k):
+            if any('packet=' in str(part) for part in command):
+                started.append(command)
+            return real(command, *a, **k)
+
+        with patch.object(trim_attachments.subprocess, 'Popen', counting), \
+                patch.object(trim_attachments, 'SAY_EVERY', 0):
+            self.assertTrue(trim_attachments.same_packets(ffprobe, self.clip, copy, say=said.append))
+        self.assertEqual(len(started), 2)                 # one for each file, not one for each track
+        self.assertTrue(said and 'packets compared' in said[0])
+        # The codec's setup bytes are part of the proof.
+        with patch.object(trim_attachments, 'track_facts', side_effect=[{0: 'SHA256:a'}, {0: 'SHA256:b'}]):
+            self.assertFalse(trim_attachments.same_packets(ffprobe, self.clip, copy))
+        # So are durations, within one millisecond tick.
+        one = ['0.000000', '0.000000', '0.040000', '100', 'K__', 'SHA256:x']
+        self.assertTrue(trim_attachments.same_packet(one, one[:2] + ['0.041000'] + one[3:]))
+        self.assertFalse(trim_attachments.same_packet(one, one[:2] + ['0.050000'] + one[3:]))
+
+    def test_a_failed_ffprobe_is_an_error_and_stop_ends_both_ffprobe_processes(self):
+        ffprobe = media.shutil.which('ffprobe')
+        with self.assertRaises(RuntimeError):
+            list(trim_attachments.packet_lines(ffprobe, self.folder / 'missing.mkv', []))
+        copy = self.folder / 'aside3.mkv'
+        trim_attachments.strip(worker.mkv_tool_path('mkvmerge'), self.clip, copy)
+        seen = []
+        real = subprocess.Popen
+
+        def recording(command, *a, **k):
+            process = real(command, *a, **k)
+            if any('packet=' in str(part) for part in command):
+                seen.append(process)
+            return process
+
+        def stop(*_):
+            raise worker.job_control.Cancelled()
+
+        with patch.object(trim_attachments.subprocess, 'Popen', recording), \
+                patch.object(trim_attachments, 'same_packet', stop):
+            with self.assertRaises(worker.job_control.Cancelled):
+                trim_attachments.same_packets(ffprobe, self.clip, copy)
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(all(process.poll() is not None for process in seen))
 
 
 def sup_segment(pts, kind, body):
@@ -735,6 +787,13 @@ class AppContractTests(unittest.TestCase):
         for key in ('acceptedLosses', 'acceptedLossItems'):
             self.assertIn(key, remux_trim.CARRIED_AGREEMENTS)
 
+    def test_a_stopped_job_put_back_in_the_list_keeps_its_trim(self):
+        # The window-less logic cannot be run here, so this reads the source: the queued job carries the section and the
+        # restore puts it back, so queueing it again cannot run the whole file (or replace the original).
+        self.assertIn('var trimRange: ClipRange? = nil', APP.split('private struct QueuedRemux', 1)[1].split('\n}\n', 1)[0])
+        self.assertIn('trimRange: self.trimRange(source)', APP)
+        self.assertIn('remuxRanges[job.source] = job.trimRange', APP.split('private func restore(', 1)[1].split('\n    }\n', 1)[0])
+
     def test_a_trim_that_cannot_be_used_blocks_the_job_and_says_so_on_the_row(self):
         # A set trim is never dropped quietly: a sound-only output or a whole-file copy has no section to cut.
         blocker = APP.split('fileprivate func trimBlocker', 1)[1].split('\n    }\n', 1)[0]
@@ -767,14 +826,11 @@ class AppContractTests(unittest.TestCase):
         self.assertAlmostEqual(duration(folder / 'app_trimmed.mp4'), 2.0, delta=0.1)
 
 
-if __name__ == '__main__':
-    unittest.main()
 
-
-@unittest.skipUnless(READY, 'FFmpeg with x264 and MKVToolNix are needed')
 class BoundedReadTests(unittest.TestCase):
     """The sound-box reader walks the top-level boxes and reads only the movie index, whatever the file size."""
 
+    @unittest.skipUnless(READY, 'FFmpeg with x264 and MKVToolNix are needed')
     def test_a_huge_sparse_mdat_is_never_read_into_memory(self):
         import tracemalloc
         folder = tempfile.TemporaryDirectory()
@@ -807,3 +863,31 @@ class BoundedReadTests(unittest.TestCase):
         path.write_bytes(struct.pack('>I4s', 16, b'ftyp') + b'isom\0\0\0\0' + struct.pack('>I4s', 8 + 512, b'moov') + b'\0' * 512)
         with patch.object(mp4_audio_boxes, 'MOST_MOOV', 100):
             self.assertIsNone(mp4_audio_boxes.audio_entries(path))
+
+
+    @staticmethod
+    def box(kind, payload, wide=False):
+        if wide:
+            return struct.pack('>I4sQ', 1, kind, 16 + len(payload)) + payload
+        return struct.pack('>I4s', 8 + len(payload), kind) + payload
+
+    def test_boxes_with_a_64_bit_size_have_their_children_found_after_a_16_byte_header(self):
+        box = self.box
+        entry = box(b'ac-3', bytes(28) + box(b'dec3', bytes([0, 0, 0, 0, 0])) + box(b'SA3D', b'\1\2'))
+        stsd = box(b'stsd', bytes(8) + entry)
+        hdlr = box(b'hdlr', bytes(8) + b'soun' + bytes(12))
+        track = box(b'trak', box(b'mdia', hdlr + box(b'minf', box(b'stbl', stsd, True), True), True), True)
+        movie = box(b'moov', track, True)
+        data = box(b'ftyp', b'isom\0\0\0\0') + movie
+        self.assertEqual(len(mp4_audio_boxes.find(data, [b'moov', b'trak'])), 1)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / 'wide.mp4'
+        path.write_bytes(data)
+        found = mp4_audio_boxes.audio_entries(path)
+        self.assertEqual([e['codec'] for e in found], ['ac-3'])
+        self.assertEqual(found[0]['sa3d'], b'\1\2')
+
+
+if __name__ == '__main__':
+    unittest.main()

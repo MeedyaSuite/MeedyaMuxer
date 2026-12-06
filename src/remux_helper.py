@@ -10333,11 +10333,12 @@ def cut_for_trim(job, source, movie, destination, extension, conversion):
         trim_attachments.strip(mkv_tool_path('mkvmerge'), source, cut_source)
         # The cut proves its sound and pictures against the file it is given, so that file must hold exactly the
         # original's packets, with the same times. If MKVToolNix changed any, the proof would be about a different file.
-        if not trim_attachments.same_packets(tool('ffprobe'), source, cut_source):
+        progress('Checking that setting the attached files aside kept every packet exactly (this reads the file twice).')
+        if not trim_attachments.same_packets(tool('ffprobe'), source, cut_source, say=progress):
             raise ValueError(f'{source.name} has attached files, and setting them aside would have changed its packets or '
                              'their times (MKVToolNix rewrote them), so the cut could not be proven against your original. '
-                             'Nothing was changed. Take the attached files off first, or join the file with Joining, '
-                             'or try another file.')
+                             'Nothing was changed. Make a copy of the MKV without its attached files (MKVToolNix can do that) '
+                             'and trim the copy, or choose another file.')
         progress(f'{len(attached)} attached file(s) are set aside for the cut and put back into the new file.')
         source_for_cut = cut_source
     else:

@@ -1371,6 +1371,8 @@ private struct QueuedRemux: Identifiable {
     var inspection: QueueInspection? = nil
     var override: QueueOptions? = nil
     var alacOverride: [String: Int]? = nil
+    /// The section chosen for this file (nil when none), so a stopped job comes back with its trim.
+    var trimRange: ClipRange? = nil
     /// The name the job was queued with, and the one typed for it, if any.
     var outputName = ""
     var typedName: String? = nil
@@ -2786,6 +2788,8 @@ final class Workflow: ObservableObject {
         overrides[job.source] = job.override
         alacOverrides[job.source] = job.alacOverride
         customNames[job.source] = job.typedName
+        // The trim comes back too: without it the file would be queued whole, and a replace option could then replace the original.
+        remuxRanges[job.source] = job.trimRange
         if hasLosslessAudio(job.source) { detectAuro([job.source]) }
     }
 
@@ -3236,7 +3240,7 @@ final class Workflow: ObservableObject {
                                    .compactMap { $0 }.joined(separator: " · "),
                                arguments: ["--job", json], agreedCount: LossNotice.ids(agreed).count,
                                replacesOriginal: replacesOriginal, inspection: info, override: overrides[source],
-                               alacOverride: alacOverrides[source], outputName: filename,
+                               alacOverride: alacOverrides[source], trimRange: self.trimRange(source), outputName: filename,
                                typedName: customNames[source])
         }
         removeSources(Set(jobs.map(\.source)))

@@ -17,6 +17,11 @@ CONTAINERS = (b'moov', b'trak', b'mdia', b'minf', b'stbl')
 PLAIN_ENTRY = 28   # the fixed fields of a version 0 sound sample entry, after its 8-byte box header
 
 
+def body(data, at):
+    """Where a box's contents begin: 8 bytes after its start, or 16 when its size is written in 64 bits."""
+    return at + (16 if struct.unpack('>I', data[at:at + 4])[0] == 1 else 8)
+
+
 def boxes(data, start, end):
     at = start
     while at + 8 <= end:
@@ -35,7 +40,7 @@ def find(data, path, start=0, end=None):
     found = []
     for at, size, kind in boxes(data, start, end):
         if kind == path[0]:
-            found += [(at, size)] if len(path) == 1 else find(data, path[1:], at + 8, at + size)
+            found += [(at, size)] if len(path) == 1 else find(data, path[1:], body(data, at), at + size)
     return found
 
 
@@ -96,10 +101,10 @@ def audio_entries(path):
         return None
     found = []
     for track in find(data, [b'moov', b'trak']):
-        handler = find(data, [b'mdia', b'hdlr'], track[0] + 8, track[0] + track[1])
+        handler = find(data, [b'mdia', b'hdlr'], body(data, track[0]), track[0] + track[1])
         if not handler or data[handler[0][0] + 16:handler[0][0] + 20] != b'soun':
             continue
-        stsd = find(data, [b'mdia', b'minf', b'stbl', b'stsd'], track[0] + 8, track[0] + track[1])
+        stsd = find(data, [b'mdia', b'minf', b'stbl', b'stsd'], body(data, track[0]), track[0] + track[1])
         entry = {'codec': None, 'dec3': None, 'sa3d': None, 'readable': False}
         if stsd:
             first = stsd[0][0] + 16
@@ -116,11 +121,11 @@ def audio_entries(path):
                         low, high = places.pop()
                         for at, length, name in boxes(data, low, high):
                             if name == b'wave':
-                                places.append((at + 8, at + length))
+                                places.append((body(data, at), at + length))
                             elif name == b'dec3':
-                                entry['dec3'] = dec3_details(data[at + 8:at + length])
+                                entry['dec3'] = dec3_details(data[body(data, at):at + length])
                             elif name == b'SA3D':
-                                entry['sa3d'] = bytes(data[at + 8:at + length])
+                                entry['sa3d'] = bytes(data[body(data, at):at + length])
         found.append(entry)
     return found
 

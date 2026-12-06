@@ -86,7 +86,8 @@ def eac3_flags(frame):
         bits.take(16)
         strmtyp, _, _ = bits.take(2), bits.take(3), bits.take(11)
         fscod = bits.take(2)
-        count = {0: 1, 1: 2, 2: 3, 3: 6}[bits.take(2)] if fscod != 3 else 6
+        second = bits.take(2)             # numblkscod, or fscod2 (the lower sample rates) when fscod is 3
+        count = {0: 1, 1: 2, 2: 3, 3: 6}[second] if fscod != 3 else 6
         acmod, lfeon, _, _ = bits.take(3), bits.take(1), bits.take(5), bits.take(5)
         if bits.take(1):
             bits.take(8)

@@ -136,5 +136,26 @@ class SyntheticAc3FrameTests(unittest.TestCase):
                 self.assertEqual((flags['dsurexmod'], flags['dheadphonmod']), (2, 1))
 
 
+class SyntheticEac3FrameTests(unittest.TestCase):
+    """A hand-made E-AC-3 header (SYNTHETIC) in the lower-sample-rate form, where fscod is 3 and a 2-bit fscod2 follows."""
+
+    @staticmethod
+    def frame(fscod, second):
+        fields = [(0x0B77, 16), (0, 2), (0, 3), (100, 11), (fscod, 2), (second, 2), (2, 3), (0, 1), (16, 5), (27, 5),
+                  (0, 1), (0, 1), (1, 1), (0, 3), (0, 1), (0, 1), (2, 2), (1, 2)]
+        # ... compre 0, strmtyp 0 so no chanmap, mixmdate 0, infomdate 1: bsmod, copyrightb, origbs, dsurmod 2, dheadphonmod 1
+        text = ''.join(format(value, f'0{width}b') for value, width in fields)
+        text += '0' * (-len(text) % 8) + '0' * 64
+        return int(text, 2).to_bytes(len(text) // 8, 'big')
+
+    def test_the_flags_are_read_after_fscod2_when_fscod_is_3(self):
+        flags = audio_flags.eac3_flags(self.frame(3, 1))
+        self.assertEqual((flags['dsurmod'], flags['dheadphonmod']), (2, 1))
+
+    def test_the_normal_form_still_reads_the_same_flags(self):
+        flags = audio_flags.eac3_flags(self.frame(0, 3))
+        self.assertEqual((flags['dsurmod'], flags['dheadphonmod']), (2, 1))
+
+
 if __name__ == '__main__':
     unittest.main()
