@@ -91,6 +91,13 @@ struct InstallPlaceCheck {
         var trashFails = false
         var running: Set<String> = []
         var renames: [UInt32] = []
+        // For installs: what the checks and the copy do.
+        var signed: (URL) -> Bool = { _ in false }
+        var readOnly = false
+        var copyFails = false
+        var afterCopy: ((URL) -> Void)?
+        var releaseFails = false
+        var stages: [URL] = []
 
         init(_ world: World) { self.world = world }
 
@@ -111,7 +118,26 @@ struct InstallPlaceCheck {
                     while exists(place) { place = place.appendingPathExtension("again") }
                     guard renamex_np(url.path, place.path, UInt32(RENAME_EXCL)) == 0 else { throw CocoaError(.fileWriteUnknown) }
                 },
-                isRunning: { self.running.contains($0.standardizedFileURL.path) })
+                isRunning: { self.running.contains($0.standardizedFileURL.path) },
+                signed: { self.signed($0) },
+                readOnly: { _ in self.readOnly },
+                copy: { from, to in
+                    demand(from.path); demand(to.path)
+                    try InstallPlace.ditto(from, to)
+                    if self.copyFails { throw CocoaError(.fileReadUnknown) }
+                    self.afterCopy?(to)
+                },
+                stageFolder: { _ in
+                    let folder = self.world.root.appendingPathComponent("Temporary/\(self.stages.count)", isDirectory: true)
+                    mkdirs(folder)
+                    self.stages.append(folder)
+                    return folder
+                },
+                releaseQuarantine: { url in
+                    demand(url.path)
+                    if self.releaseFails { throw CocoaError(.fileWriteNoPermission) }
+                    try InstallPlace.releaseFromQuarantine(url)
+                })
         }
     }
 
@@ -148,6 +174,199 @@ struct InstallPlaceCheck {
         let link = w.applications.appendingPathComponent("Linked.app")
         try! FileManager.default.createSymbolicLink(at: link, withDestinationURL: here)
         refused(link, w.applications, "for a link")
+    }
+
+    // MARK: Installing from elsewhere (D-145)
+
+    static let quarantine = "com.apple.quarantine"
+
+    static func quarantined(_ url: URL) -> Bool { getxattr(url.path, quarantine, nil, 0, 0, XATTR_NOFOLLOW) >= 0 }
+
+    static func mark(quarantine url: URL) {
+        demand(url.path)
+        let value = "0083;00000000;;"
+        _ = value.withCString { setxattr(url.path, quarantine, $0, strlen($0), 0, XATTR_NOFOLLOW) }
+    }
+
+    /// A world with the app on a stand-in disk image, quarantined as a download is.
+    static func downloaded() -> (World, Fake, URL) {
+        let w = world(), fake = Fake(w)
+        fake.readOnly = true
+        fake.signed = { _ in true }
+        let here = app(w.root.appendingPathComponent("Volumes/MeedyaMuxer 1/MeedyaMuxer.app"))
+        mark(quarantine: here)
+        mark(quarantine: here.appendingPathComponent("Contents/payload"))
+        return (w, fake, here)
+    }
+
+    static func nothingLeft(_ fake: Fake) -> Bool { fake.stages.allSatisfy { !exists($0) } }
+
+    static func installing() {
+        do {
+            let w = world(), fake = Fake(w)
+            fake.signed = { _ in true }
+            func place(_ url: URL) -> InstallPlace.Where {
+                InstallPlace.place(of: url, applications: w.applications, system: fake.system)
+            }
+            expect(place(app(w.suite.appendingPathComponent("MeedyaMuxer.app"))) == .suite, "in MeedyaSuite")
+            expect(place(app(w.applications.appendingPathComponent("MeedyaMuxer.app"))) == .applications, "in Applications")
+            for folder in ["Home/Downloads", "Home/Applications", "Applications/Utilities"] {
+                expect(place(app(w.root.appendingPathComponent("\(folder)/MeedyaMuxer.app"))) == .moveFrom, "moved from \(folder)")
+            }
+            let source = app(w.root.appendingPathComponent("Repository/build/release/MeedyaMuxer.app"))
+            mkdirs(w.root.appendingPathComponent("Repository/.git"))
+            expect(place(source) == .development, "a build in a checkout is never offered")
+            fake.readOnly = true
+            expect(place(app(w.root.appendingPathComponent("Image/MeedyaMuxer.app"))) == .copyFrom, "copied from read only")
+            fake.signed = { _ in false }
+            expect(place(app(w.root.appendingPathComponent("Image2/MeedyaMuxer.app"))) == .development, "unsigned is not offered")
+        }
+        do {
+            let (w, fake, here) = downloaded()
+            let other = sibling(w)
+            let before = snapshot(here)
+            let got = InstallPlace.install(bundle: here, applications: w.applications, replacing: nil, system: fake.system)
+            expect(got == .moved, "installed: \(got)")
+            expect(snapshot(w.target) == before && snapshot(here) == before, "a complete copy; the source stays")
+            expect(!quarantined(w.target), "the copy's folder is released")
+            expect(quarantined(w.target.appendingPathComponent("Contents/payload")), "the files inside keep their quarantine")
+            expect(quarantined(here), "the source keeps its quarantine")
+            expect(fake.renames == [UInt32(RENAME_EXCL)] && nothingLeft(fake), "one rename, nothing left: \(fake.renames)")
+            expect(snapshot(w.suite.appendingPathComponent("MeedyaDL.app")) == other, "the other suite app is untouched")
+        }
+        do {
+            let (w, fake, here) = downloaded()
+            _ = InstallPlace.install(bundle: here, applications: w.applications, replacing: nil, system: fake.system)
+            expect(mode(w.suite) == 0o775, "the new folder is 0775")
+        }
+        let broken: [(String, (Fake) -> Void)] = [
+            ("the copy fails", { $0.copyFails = true }),
+            ("the signature of the copy fails", { fake in fake.signed = { !$0.path.contains("/Temporary/") } }),
+            ("the copy is another build", { fake in fake.afterCopy = { app($0, build: "999") } }),
+            ("the release fails", { $0.releaseFails = true }),
+            ("something appeared", { $0.renameError = EEXIST }),
+            ("another disk", { $0.renameError = EXDEV }),
+            ("no permission", { $0.renameError = EACCES }),
+        ]
+        for (what, spoil) in broken {
+            let (w, fake, here) = downloaded()
+            _ = sibling(w)
+            let before = snapshot(w.applications)
+            spoil(fake)
+            let got = InstallPlace.install(bundle: here, applications: w.applications, replacing: nil, system: fake.system)
+            if case .failed(let reason) = got {
+                if case .copyIncomplete = reason { expect(reason.message.contains(InstallPlace.usualWay), "\(what): advice") }
+            } else {
+                expect(false, "\(what): \(got)")
+            }
+            expect(snapshot(w.applications) == before && nothingLeft(fake), "\(what): something changed or was left")
+        }
+        do {
+            // An older copy is replaced only by choice, and goes to the Trash.
+            let (w, fake, here) = downloaded()
+            mkdirs(w.suite)
+            app(w.target, version: "0.21.0", build: "69", mark: "old")
+            guard case .needsChoice(let there) = InstallPlace.install(bundle: here, applications: w.applications,
+                                                                      replacing: nil, system: fake.system) else {
+                expect(false, "an older copy needs a choice"); return
+            }
+            let got = InstallPlace.install(bundle: here, applications: w.applications, replacing: there, system: fake.system)
+            expect(got == .replaced(leftAt: nil) && mark(w.target) == "new", "replaced: \(got)")
+            expect(mark(w.trash.appendingPathComponent("MeedyaMuxer.app")) == "old" && nothingLeft(fake), "old in the Trash")
+        }
+        do {
+            let (w, fake, here) = downloaded()
+            mkdirs(w.suite)
+            app(w.target, version: "0.30.0", build: "99", mark: "newer")
+            let got = InstallPlace.install(bundle: here, applications: w.applications, replacing: InstallPlace.read(w.target),
+                                           system: fake.system)
+            if case .newer = got {} else { expect(false, "never replace a newer copy: \(got)") }
+            expect(mark(w.target) == "newer", "the newer copy stays")
+        }
+        do {
+            // Clean-up removes only the very copy this run made.
+            let (w, fake, here) = downloaded()
+            fake.renameError = EACCES
+            var swapped: URL?
+            fake.beforeRename = {
+                let staged = fake.stages[0].appendingPathComponent("MeedyaMuxer.app")
+                _ = renamex_np(staged.path, fake.stages[0].appendingPathComponent("aside.app").path, UInt32(RENAME_EXCL))
+                swapped = app(staged, mark: "someone else's")
+            }
+            _ = InstallPlace.install(bundle: here, applications: w.applications, replacing: nil, system: fake.system)
+            expect(swapped.map { mark($0) == "someone else's" } ?? false, "another item at the staged path is not removed")
+        }
+        do {
+            // The disk image to eject: only a disk image under Volumes holding the same build.
+            let (w, _, here) = downloaded()
+            let volumes = w.root.appendingPathComponent("Volumes", isDirectory: true)
+            let volume = volumes.appendingPathComponent("MeedyaMuxer 1", isDirectory: true)
+            func candidate(_ bundle: URL, from: String? = nil, image: Bool = true) -> String? {
+                InstallPlace.ejectCandidate(bundle: bundle, mountedFrom: from, volumes: volumes, isDiskImage: { _ in image })?.lastPathComponent
+            }
+            expect(candidate(here) == volume.lastPathComponent, "the image it runs from")
+            expect(candidate(here, image: false) == nil, "not a disk image")
+            let mirror = app(w.root.appendingPathComponent("AppTranslocation/x/d/MeedyaMuxer.app"))
+            expect(candidate(mirror, from: volume.path + "/MeedyaMuxer.app") == volume.lastPathComponent, "by the mount's hint")
+            expect(candidate(mirror) == nil, "no hint, no offer")
+            expect(candidate(app(w.root.appendingPathComponent("Home/Downloads/MeedyaMuxer.app")), from: "/dev/disk1") == nil, "not under Volumes")
+            app(mirror, build: "999")
+            expect(candidate(mirror, from: volume.path + "/x") == nil, "the image holds another build")
+        }
+        do {
+            let w = world()
+            expect(InstallPlace.arrival(bundle: w.target, environment: [:]) == .none, "not opened by an install")
+            let environment = [InstallPlace.installedToVariable: w.target.path, InstallPlace.ejectVariable: "/Volumes/x"]
+            expect(InstallPlace.arrival(bundle: w.target, environment: environment)
+                   == .installed(eject: URL(fileURLWithPath: "/Volumes/x", isDirectory: true)), "installed")
+            expect(InstallPlace.arrival(bundle: w.root.appendingPathComponent("elsewhere.app"), environment: environment)
+                   == .elsewhere(installedAt: w.target.path), "run from elsewhere")
+            expect(InstallPlace.elsewhereWords(installedAt: "X").contains("drag MeedyaMuxer onto Applications"), "the way to finish")
+        }
+    }
+
+    @MainActor
+    static func installFlow() {
+        // From a disk image: asked once, installed, the new copy told what to do.
+        for (accept, eject) in [(true, true), (true, false), (false, true)] {
+            let (w, fake, here) = downloaded()
+            let script = Script()
+            script.move = accept
+            script.eject = eject
+            let volume = here.deletingLastPathComponent()
+            let outcome = InstallFlow.run(bundle: here, applications: w.applications, asked: false, store: MemorySettings(),
+                                          system: fake.system, questions: script, eject: volume)
+            expect(script.asked == ["install"], "asked once to install: \(script.asked)")
+            expect(!outcome.moved && outcome.open == (accept ? w.target : nil), "outcome \(outcome)")
+            expect(outcome.environment[InstallPlace.installedToVariable] == (accept ? w.target.path : nil), "told where")
+            expect((outcome.environment[InstallPlace.ejectVariable] != nil) == (accept && eject), "eject only when ticked")
+        }
+        do {
+            // From Downloads on the same disk: moved, nothing left behind.
+            let w = world(), fake = Fake(w), script = Script()
+            fake.signed = { _ in true }
+            let here = app(w.root.appendingPathComponent("Home/Downloads/MeedyaMuxer.app"))
+            let outcome = InstallFlow.run(bundle: here, applications: w.applications, asked: false, store: MemorySettings(),
+                                          system: fake.system, questions: script)
+            expect(outcome.moved && mark(w.target) == "new" && !exists(here), "moved from Downloads: \(outcome)")
+        }
+        do {
+            // From inside MeedyaSuite old copies are asked about, and a kept one not again until its build changes.
+            let w = world(), fake = Fake(w), store = MemorySettings()
+            let here = app(w.suite.appendingPathComponent("MeedyaMuxer.app"))
+            let old = app(w.applications.appendingPathComponent("Meedya Remux Helper.app"), identifier: AppIdentity.legacyBundleID)
+            func run(asked: Bool) -> [String] {
+                let script = Script()
+                _ = InstallFlow.run(bundle: here, applications: w.applications, asked: asked, store: store,
+                                    system: fake.system, questions: script)
+                return script.asked
+            }
+            expect(run(asked: false) == ["trash Meedya Remux Helper"], "asked from the suite folder")
+            expect(run(asked: false).isEmpty, "a kept copy is not asked about again")
+            expect(run(asked: true) == ["trash Meedya Remux Helper"], "Look for Other Copies asks again")
+            app(old, identifier: AppIdentity.legacyBundleID, build: "71")
+            expect(run(asked: false) == ["trash Meedya Remux Helper"], "another build is asked about")
+        }
     }
 
     // MARK: The move
@@ -365,6 +584,10 @@ struct InstallPlaceCheck {
         var move = true, stopAsking = false, older = InstallFlow.OlderChoice.cancel, openNewer = false, trashOthers = false
         var asked: [String] = []
         var idle = true
+        var eject = true
+        func offerInstall(to target: URL, mayStopAsking: Bool, eject: URL?) -> (install: Bool, stopAsking: Bool, eject: Bool) {
+            asked.append("install"); return (move, stopAsking && mayStopAsking, self.eject && eject != nil)
+        }
         func mayMoveNow() -> Bool { idle }
         var problems: [InstallProblem] = []
         func offerMove(to target: URL, mayStopAsking: Bool) -> (move: Bool, stopAsking: Bool) {
@@ -462,6 +685,8 @@ struct InstallPlaceCheck {
         replacing()
         others()
         flow()
+        installing()
+        installFlow()
         print(failed ? "FAILED" : "DONE")
         exit(failed ? 1 : 0)
     }

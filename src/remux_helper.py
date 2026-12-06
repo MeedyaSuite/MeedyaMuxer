@@ -48,6 +48,9 @@ import chapters
 import embedded_captions
 import flac_removal
 import inventory
+import job_progress
+import leftovers
+import join_space
 import exact_sections
 import exact_starts
 import lead_in_checks
@@ -59,6 +62,7 @@ import library_metadata as library
 import matroska_details
 import matroska_keep
 import mp4_edits
+import output_names
 import picture_shapes
 import plain_copy
 import web_optimised
@@ -5961,7 +5965,7 @@ def edit_mp4_titles(source, before, revision, auto_titles=True):
         tags.update(handler_name=title, name=title)
     if not names:
         return f'{source.name} already has the requested titles.'
-    with tempfile.TemporaryDirectory(prefix='.remux-titles-', dir=source.parent) as folder:
+    with job_control.staging('.remux-titles-', source.parent) as folder:
         staged = Path(folder, source.name)
         run('/bin/cp', '-cp', str(source), str(staged))
         library.write_mp4_track_names(staged, names)
@@ -6030,7 +6034,7 @@ def edit_mkv_titles(source, before, revision, merge_tool, edit_tool, auto_titles
     if not edits:
         return 'The MKV already has the requested titles.'
     progress('Updating MKV track titles in a temporary copy…')
-    with tempfile.TemporaryDirectory(prefix='.remux-titles-', dir=source.parent) as folder:
+    with job_control.staging('.remux-titles-', source.parent) as folder:
         staged = Path(folder, source.name)
         run('/bin/cp', '-cp', str(source), str(staged))
         run(edit_tool, str(staged), *edits)
@@ -7060,7 +7064,9 @@ def report_old_job_folders(parent, report, now=None, age=24 * 3600):
     found = []
     for entry in entries:
         try:
+            # One with the app's marker is dealt with by leftovers.tidy (D-147).
             if (entry.name.startswith('.meedya-job-') and entry.is_dir(follow_symlinks=False)
+                    and job_control.read_marker(entry.path) is None
                     and now - entry.stat(follow_symlinks=False).st_mtime > age):
                 found.append(entry.path)
         except OSError:
@@ -7595,7 +7601,7 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
     videos = {int(stream['id'], 0) for stream in video_streams}
     if not videos:
         raise RuntimeError('The MP4 has no video track to link to the captions.')
-    with tempfile.TemporaryDirectory(prefix='.remux-captions-', dir=destination.parent) as folder:
+    with job_control.staging('.remux-captions-', destination.parent) as folder:
         stage = Path(folder)
         output = stage / f'captioned{extension}'
         run('/bin/cp', '-cp', str(source), str(output))
@@ -8533,7 +8539,8 @@ def library_ui(source, log_path, *, metadata_only=False):
                           'default button "Skip" cancel button "Cancel")')
         if previews is None:
             return
-    destination = dialog('return POSIX path of (choose folder with prompt "Choose where to save the library package")')
+    destination = dialog('return POSIX path of (choose folder with prompt (item 1 of argv))',
+                         f'Choose where to save the library package. It is a new folder named "{source.stem} - library package".')
     if destination is None:
         return
     output = Path(destination) / (source.stem + ' - library package')
@@ -8575,7 +8582,7 @@ def read_remux_preset():
 def save_remux_preset(data):
     destination = remux_preset_path()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=destination.parent) as folder:
+    with job_control.staging('.meedya-captions-', destination.parent) as folder:
         staged = Path(folder) / destination.name
         staged.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
         staged.replace(destination)
@@ -8883,7 +8890,7 @@ def main(source_path=None):
                     return
                 cea_companions = False
         destination = source if replacing else dialog('return POSIX path of (choose file name with prompt "Save a new copy" '
-                             'default name (item 1 of argv))', f'{source.stem} - remux{extension}')
+                             'default name (item 1 of argv))', f'{source.stem}_remux{extension}')
         if destination is None:
             return
         if Path(destination).suffix.lower() != extension:
@@ -8975,6 +8982,14 @@ def confirm_standard_subtitle_placement(stream):
     return choice == 'Use Standard Placement'
 
 
+# Move a path to the system Trash with the bundled helper, and say where it went.
+def trash_path(path):
+    helper = Path(__file__).resolve().parent.parent / 'MacOS' / 'TrashOriginal'
+    if not helper.is_file():
+        raise RuntimeError('The app bundle is missing its Trash helper.')
+    return Path(run(str(helper), str(path)).rstrip('\n'))
+
+
 # Recheck the source revision and call the bundled system Trash helper.
 def trash_original(source, revision):
     if not can_replace_source(source) or file_revision(source) != revision:
@@ -8987,18 +9002,35 @@ def trash_original(source, revision):
 
 # Publish the verified replacement without overwriting a file that appears at the same path.
 def trash_original_and_publish(staged, source, revision):
+    # From here until the new file is in place, a working folder may hold the only copy outside the Trash. Left
+    # marked so if anything goes wrong.
+    # A request to stop waits until the new file is in place, whoever calls this (a metadata save, a chapter save, a
+    # remux that replaces its source), and the save is then counted as done. If it fails with the original only in the
+    # Trash, the working folder with the checked copy is kept, not removed.
+    with job_control.unstoppable(), job_control.precious(job_control.ORIGINAL):
+        _trash_original_and_publish(staged, source, revision)
+        job_control.commit()
+
+
+def _trash_original_and_publish(staged, source, revision):
     trashed = trash_original(source, revision)
     try:
         library.publish_file(staged, source)
-    except OSError:
+    except BaseException as error:
+        # Whatever went wrong, even a request to stop that slipped through, the original is put back if nothing is at
+        # its place, and the checked copy is not deleted while the original is only in the Trash.
         if not os.path.lexists(source):
             try:
                 library.publish_file(trashed, source)
             except OSError:
                 pass
             else:
-                raise RuntimeError('Could not publish the replacement. The original was put back and is unchanged.')
-        raise RuntimeError(f'Could not publish the replacement. The original is in Trash at {trashed}.')
+                if isinstance(error, OSError):
+                    raise RuntimeError('Could not publish the replacement. The original was put back and is unchanged.') from error
+                raise
+        if isinstance(error, OSError):
+            raise RuntimeError(f'Could not publish the replacement. The original is in Trash at {trashed}.') from error
+        raise
 
 
 # Treat a trickplay failure as optional and remove its incomplete staged assets.
@@ -10176,6 +10208,15 @@ def run_native_job(job, batch=False):
         if overwrite:
             destination = source
             progress('Replacing the source after verification. Selected track and sidecar options still apply.')
+        elif not os.path.lexists(destination):
+            # The app checked the name when the job was queued; it is checked again here (D-143). A name that is
+            # taken in the plain sense is refused, as before, where the file is made.
+            derived = ()
+            if job.get('package') and extension not in audio_export.AUDIO_OUTPUTS:
+                derived = ('package',)
+            elif job.get('subtitles') and extension in QUICKTIME_EXTENSIONS:
+                derived = ('subtitles',)
+            output_names.check_output(destination, derived)
         detail_approval.update(accepted=set(job.get('accept_metadata_loss') or ()), confirm=None, predicted=None,
                                shown='accept_metadata_loss' in job, named=False, movie=movie,
                                container=extension[1:].upper(), join=False, last_line=None)
@@ -10194,8 +10235,9 @@ def run_native_job(job, batch=False):
             # An audio copy cannot be proved to hold every tag, picture and timing detail, so the original stays.
             if trash_after_export:
                 progress('Keeping the original. Audio outputs never move it to the Trash.')
-            progress(export_audio(source, destination, progress,
-                                  lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)))
+            with job_progress.writing('Copying the audio', source, destination.parent, '.meedya-'):
+                progress(export_audio(source, destination, progress,
+                                      job_progress.report))
             print('MEEDYA_PROGRESS=1.000', flush=True)
             return
         if extension != '.webm' and plain_copy.needs_full_workflow(movie):
@@ -10241,7 +10283,7 @@ def run_native_job(job, batch=False):
             if overwrite:
                 raise RuntimeError('This recording cannot be replaced in place. Save a new copy.')
             progress(copy_spatial_movie(source, destination, progress,
-                                        lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)))
+                                        job_progress.report))
             print('MEEDYA_PROGRESS=1.000', flush=True)
             return
         if extension == '.webm' or source.suffix.lower() not in VIDEO_INPUTS:
@@ -10251,10 +10293,11 @@ def run_native_job(job, batch=False):
                      'original is kept.')
             if overwrite:
                 raise RuntimeError('A plain copy cannot replace its source. Save a new file.')
-            progress(copy_plain(source, destination, progress,
-                                lambda value: print(f'MEEDYA_PROGRESS={value:.3f}', flush=True),
-                                programmes=job.get('programmes'), picture_shape=job.get('pictureShape'),
-                                data_sidecar=job.get('dataSidecar', True)))
+            with job_progress.writing('Copying the tracks', source, destination.parent, '.meedya-'):
+                progress(copy_plain(source, destination, progress,
+                                    job_progress.report,
+                                    programmes=job.get('programmes'), picture_shape=job.get('pictureShape'),
+                                    data_sidecar=job.get('dataSidecar', True)))
             print('MEEDYA_PROGRESS=1.000', flush=True)
             return
         subtitles = [s for s in movie['streams'] if s['codec_type'] == 'subtitle']
@@ -10341,6 +10384,7 @@ def run_native_job(job, batch=False):
         stage_name = 'Preparing tracks and staging files'
         statistics(stage_name)
         report_old_job_folders(destination.parent, progress)
+        leftovers.tidy(destination.parent, progress)
         with job_control.staging('.meedya-job-', destination.parent) as folder:
             stage = Path(folder)
             drafts, positions = {}, {}
@@ -10399,7 +10443,7 @@ def run_native_job(job, batch=False):
             package = job.get('package', False)
             work = stage / 'remux'
             work.mkdir()
-            target = (work / f'{destination.stem} - remux{extension}' if overwrite
+            target = (work / f'{destination.stem}_remux{extension}' if overwrite
                       else work / destination.name if package else destination)
             stage_name = 'Remuxing and verifying tracks'
             statistics(stage_name)
@@ -11330,7 +11374,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         mkvmerge = mkv_tool_path('mkvmerge')
         if not mkvmerge:
             raise ValueError('MKVToolNix is not installed')
-        made = exact_sections.assemble_section(host, mkvmerge, source, movie, packets, planned, folder)
+        made = exact_sections.assemble_section(host, mkvmerge, source, movie, packets, planned, folder, chapters)
     else:
         mapping, text_options = [], []
         text_inputs = []
@@ -11368,6 +11412,13 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
                        *(('-seek_timestamp', '1', '-ss', f'{float(window[0]):.6f}',
                           '-t', f'{float(window[1] - window[0]):.6f}') if fast else ()),
                        '-i', str(source), *text_inputs]
+            # Chapters are written in the same pass, unless Opus pre-roll rewrites the section afterwards; then
+            # they are added after that, in a second copy.
+            listed, from_input = (), '-1'
+            if chapters and not opus_skips:
+                metadata = folder / 'section-chapters.ffmeta'
+                write_chapter_metadata(metadata, [(chapter, Fraction(0)) for chapter in chapters])
+                listed, from_input = ('-f', 'ffmetadata', '-i', str(metadata)), str(1 + len(wanted_text))
             filters = []
             for number, track in enumerate(tracks):
                 if track.get('codec_name') == 'mov_text':
@@ -11377,17 +11428,15 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
                         else packet_drop_expression(kept[track['index']]))
                 filters.extend((f'-bsf:{number}', f'noise=drop={drop},'
                                 f'setts=pts=PTS-({float(zero)})/TB:dts=DTS-({float(zero)})/TB'))
-            run(*command, *mapping, '-c', 'copy', *text_options, '-map_chapters', '-1',
+            run(*command, *listed, *mapping, '-c', 'copy', *text_options, '-map_chapters', from_input,
                 '-avoid_negative_ts', 'disabled', *filters, *stale_statistic_options(tracks), str(output))
             if opus_skips:
                 prepare_opus_section(output, source, tracks, positions, opus_skips, video_index, packets, kept)
-            if chapters:
+            if chapters and opus_skips:
                 # Times count from the first picture, which is at 0. Sound kept from before the cut is before it,
                 # so the rewrite must not move the timeline to start at that sound.
                 restore_join_chapters(output, [(chapter, Fraction(0)) for chapter in chapters], keep_times=True)
     if recompress:
-        if chapters:
-            restore_join_chapters(output, [(chapter, Fraction(0)) for chapter in chapters], keep_times=True)
         # Every picture, packet and time of the finished section is compared with the source's (4.3.7).
         written = exact_sections.verify_section(host, source, movie, packets, planned, made)
         shutil.rmtree(made['parts'])
@@ -12626,6 +12675,8 @@ def scan_join_packets(path, consume, hashed=True, window=None):
                     if (hashed and 'data_hash' not in fields) or fields.get('pts_time') in (None, 'N/A'):
                         raise ValueError(f'{path.name} contains a packet without a hash or presentation time.')
                     consume(int(fields['stream_index']), fields)
+                    # Reading and checking are most of a join's time; the packets read move its progress (#310).
+                    job_progress.read(int(fields.get('size') or 0))
             except BaseException:
                 process.terminate()
                 raise
@@ -13312,7 +13363,7 @@ def add_inband_setup(before, folder, video_index):
 # Prepare the parts that MKVToolNix would not append faithfully as they are. An MP4 or MOV clip whose sound
 # declares start-up samples is first copied to MKV by FFmpeg, which keeps that mark. HEVC keyframes without
 # their own setup data are given it, or MKVToolNix would write one clip's setup data into another's.
-def stage_for_append(sources, staged, movies, scratch):
+def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
     parts, described = list(staged), list(movies)
     for number, (source, part, movie) in enumerate(zip(sources, staged, movies)):
         tracks = movie['streams']
@@ -13338,6 +13389,9 @@ def stage_for_append(sources, staged, movies, scratch):
         texts = [track['index'] for track in tracks if track.get('codec_name') == 'mov_text']
         if not needs_setup and not skips and not (texts and original):
             continue
+        require_room(scratch, file_bytes(part), f'preparing section {number + 1} for MKVToolNix')
+        job_progress.step(('copy', number), f'Preparing section {number + 1} of {len(sources)} for MKVToolNix', 'write',
+                          2 * file_bytes(part), watch=scratch)
         # Asked of the part's own packets, before any setup data is added to them.
         own_sei = bool(added_setup and codec == 'hevc' and sei_packet_count(part, video['index']))
         if original:
@@ -13392,6 +13446,10 @@ def stage_for_append(sources, staged, movies, scratch):
         result['setup_added'] = added_setup
         result['own_sei'] = own_sei
         parts[number], described[number] = output, result
+        # The copy has just been checked against its part. A cut section is then needed again only by FFmpeg's own
+        # append, so it goes where that append cannot be reached. A source is never released.
+        if release_cuts:
+            join_space.release_staged(part, scratch, sources)
         if needs_setup:
             progress(f'Clip {number + 1}: its keyframes now carry their setup data inside the video, as many '
                      'files already do. Picture data is unchanged and checked.')
@@ -13484,7 +13542,8 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
             for line in process.stdout:
                 line = line.strip()
                 if match := re.fullmatch(r'#GUI#progress (\d+)%', line):
-                    print(f'MEEDYA_PROGRESS={int(match[1]) * 0.006:.3f}', flush=True)
+                    if not job_progress.inner(int(match[1]) / 100):
+                        print(f'MEEDYA_PROGRESS={int(match[1]) * 0.006:.3f}', flush=True)
                 elif line:
                     progress(line)
                     if line.startswith('#GUI#warning'):
@@ -13525,7 +13584,8 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
         mapping = [option for track in movie['streams'] for option in ('-map', f'0:{track["index"]}')]
         run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-i', str(source),
             *mapping, '-c', 'copy', str(output.parent / filename))
-        print(f'MEEDYA_PROGRESS={0.5 * index / len(sources):.3f}', flush=True)
+        if not job_progress.inner(0.5 * index / len(sources)):
+            print(f'MEEDYA_PROGRESS={0.5 * index / len(sources):.3f}', flush=True)
     concat_list.write_text('ffconcat version 1.0\n' + ''.join(f'file {name}\n' for name in filenames),
                            encoding='utf-8')
     dispositions = []
@@ -13535,6 +13595,9 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
     run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-f', 'concat', '-safe', '1',
         '-auto_convert', '0', '-i', str(concat_list), '-map', '0', '-c', 'copy',
         *dispositions, *stale_tags, *dating, str(output))
+    # FFmpeg's own clip copies only feed the append. The joined file is checked against the parts they came from.
+    for filename in filenames:
+        join_space.release_staged(output.parent / filename, output.parent, sources)
 
 
 # The codec delay (nanoseconds) of each Opus track of a clip, by MKVToolNix's number for the track.
@@ -14561,17 +14624,167 @@ def has_mov_text(source):
     return 'mov_text' in found.split()
 
 
-# Roughly how large one clip's chosen section is. Cuts widen to keyframes, so allow some seconds more.
-def section_bytes(source, movie, trim):
+# Roughly how large one clip's chosen section is, from its average bit rate. widening is how many seconds its start
+# moves back to a keyframe.
+def section_bytes(source, movie, trim, widening=0):
     size = source.stat().st_size
     length = Fraction(movie['format'].get('duration') or 0)
     if trim == (None, None) or length <= 0:
         return size
-    rate = next((Fraction(t['avg_frame_rate']) for t in movie['streams']
-                 if is_motion_video(t) and t.get('avg_frame_rate') not in (None, '0/0')), Fraction(25))
+    rate = picture_rate(movie)
     start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in trim)
     kept = (length if end is None else min(end, length)) - (start or 0)
-    return int(size * min(Fraction(1), (max(kept, Fraction(0)) + 20) / length))
+    # The real size of the stretch, from the packets in it (a busy stretch is larger than the clip's average), with the
+    # margin kept. Only where the packets cannot be read is the clip's average bit rate used (D-142).
+    begin = max(Fraction(0), (start or 0) - SECTION_LEAD - widening)
+    last = min(length, (length if end is None else end) + SECTION_TAIL)
+    video = next((t['index'] for t in movie['streams'] if is_motion_video(t)), 0)
+    real = window_bytes(str(source), float(begin), float(last), size, getattr(source.stat(), 'st_mtime_ns', 0), video,
+                        float(start or 0))
+    if real:
+        return min(size, int(real * join_space.TRIMMED_MARGIN * join_space.CONTAINER_OVERHEAD))
+    return join_space.trimmed_size(size, length, kept, widening)
+
+
+# Seconds before a start where its keyframe is looked for, and after an end where the cut may run on.
+SECTION_LEAD, SECTION_TAIL = 15, 2
+
+
+@lru_cache(maxsize=256)
+def window_bytes(path, begin, end, size, modified, video, start):
+    """The bytes of every packet of every track from the video keyframe at or before `start` to `end` seconds, read from
+    the packets' own sizes without decoding anything; None where they cannot be read. size and modified make a changed
+    file a new question."""
+    try:
+        text = run(tool('ffprobe'), '-v', 'error', '-read_intervals', f'{begin:.3f}%{end:.3f}', '-show_entries',
+                   'packet=stream_index,size,pts_time,flags', '-of', 'compact=p=0', path)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        LOG.warning('The sizes of a section could not be read.', exc_info=True)
+        return None
+    packets = []
+    for line in text.splitlines():
+        fields = packet_fields(line)
+        try:
+            when = fields.get('pts_time')
+            if when not in (None, 'N/A') and begin - 1 <= float(when) <= end + 1:
+                packets.append((float(when), int(fields.get('size', 0)), int(fields.get('stream_index', -1)),
+                                'K' in fields.get('flags', '')))
+        except ValueError:
+            continue
+    keys = [when for when, _, stream, key in packets if stream == video and key and when <= start + 0.001]
+    first = max(keys) if keys else begin
+    return sum(size for when, size, _, _ in packets if when >= first - 0.001) or None
+
+
+def picture_rate(movie):
+    return next((Fraction(t['avg_frame_rate']) for t in movie['streams']
+                 if is_motion_video(t) and t.get('avg_frame_rate') not in (None, '0/0')), Fraction(25))
+
+
+# Whether some keyframe in a clip's first ten seconds carries no setup data of its own, so that the clip, or a section
+# cut from it, is copied once more before MKVToolNix appends it. Read without decoding; where it cannot be told, the
+# copy is assumed.
+def keyframes_lack_setup(source, video):
+    unit = HEVC_SETUP_UNITS[1] if video.get('codec_name') == 'hevc' else H264_SETUP_UNITS[0]
+
+    def count(filters):
+        text = run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-t', '10', '-i', str(source), '-map',
+                   f'0:{video["index"]}', '-c', 'copy', '-bsf:v', 'noise=drop=not(key)' + filters,
+                   '-f', 'framehash', '-hash', 'md5', '-')
+        return sum(1 for line in text.splitlines() if line and not line.startswith('#'))
+
+    try:
+        keyframes = count('')
+        return not keyframes or count(f',filter_units=pass_types={unit}') < keyframes
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        LOG.warning('Where the setup data of a clip is could not be read.', exc_info=True)
+        return True
+
+
+# Whether a whole MP4 or MOV clip is first copied to MKV for its sound's start-up setting or its text subtitles
+# (stage_for_append).
+def clip_needs_staging_copy(source, movie):
+    if source.suffix.lower() not in ORIGINAL_CLIP_TYPES:
+        return False
+    try:
+        return any(track.get('codec_name') == 'mov_text' or track['codec_type'] == 'audio'
+                   and declared_skip(track, first_packet(source, track)) for track in movie['streams'])
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+        LOG.warning('The first sound of a clip could not be read.', exc_info=True)
+        return True
+
+
+# The ways of starting the sections in each attempt a join can make: as chosen, then with exact starts given up one
+# step at a time, as run_join_job does.
+def join_attempts(methods, choices):
+    methods, choices = list(methods), list(choices)
+    found = [(list(methods), list(choices))]
+    while any(method in EXACT_METHODS for method in methods):
+        giving = exact_starts.RECOMPRESS if exact_starts.RECOMPRESS in methods else None
+        for number, method in enumerate(list(methods)):
+            if method == giving or giving is None and method in EXACT_METHODS:
+                give_way(methods, choices, number)
+        found.append((list(methods), list(choices)))
+    return found
+
+
+# The space a join needs on the drive it stages on, as (bytes needed, the stage that needs them, finished size,
+# bytes needed with every section on a keyframe). movies are the clips as read, before pairing or converting.
+def join_space_estimate(sources, movies, trims, methods, choices, extension, layout=None, reference=None,
+                        reordered=False):
+    quicktime = extension in QUICKTIME_EXTENSIONS
+    mkvtoolnix = bool(mkv_tool_path('mkvmerge')) and not reordered
+    facts = {}
+
+    def clip_facts(source, movie):
+        if source not in facts:
+            video = next(track for track in movie['streams'] if is_motion_video(track))
+            codec = video.get('codec_name')
+            facts[source] = (video, (codec == 'hevc' or codec == 'h264' and SHAPE_JOIN)
+                             and keyframes_lack_setup(source, video), clip_needs_staging_copy(source, movie))
+        return facts[source]
+
+    def opus_cut(movie, trim):
+        return (extension == '.mkv' and trim[0] is not None
+                and any(track.get('codec_name') == 'opus' for track in movie['streams']))
+
+    def sections(methods, choices):
+        found = []
+        for number, (source, movie, trim) in enumerate(zip(sources, movies, trims)):
+            video, lacks, restaged = clip_facts(source, movie)
+            method, choice = methods[number], choices[number]
+            rate = picture_rate(movie)
+            cut = trim != (None, None)
+            early = (Fraction(choice['wanted'] - choice['first_key']) / rate
+                     if choice and method == exact_starts.KEYFRAME and 'first_key' in choice else 0)
+            size = section_bytes(source, movie, trim, early)
+            extra = recompression_bytes(movie, choice['frames']) if method == exact_starts.RECOMPRESS else 0
+            sound = 0
+            if reference == LOSSLESS_AUDIO:
+                length = Fraction(movie['format'].get('duration') or 0) * Fraction(size, max(source.stat().st_size, 1))
+                sound = sum(pcm_bytes(dict(track, codec_name='pcm_s24le'), length)
+                            for track in movie['streams'] if track['codec_type'] == 'audio')
+            layers = (size,) if layout is not None else ()
+            if reference is not None:
+                layers += (size + sound,)
+            found.append(join_space.Section(
+                size=size, cut=cut, method=method, extra=extra, layers=layers,
+                needs_copy=lacks or restaged and not cut and not layers,
+                rewrite=opus_cut(movie, trim) and bool(movie.get('chapters'))))
+        return found
+
+    opus = any(opus_cut(movie, trim) for movie, trim in zip(movies, trims))
+    attempts = [sections(*attempt) for attempt in join_attempts(methods, choices)]
+    needed, stage, finished = join_space.estimate(attempts, quicktime, mkvtoolnix, opus)
+    keyframes = None
+    if any(method in EXACT_METHODS for method in methods):
+        plain = join_attempts(methods, choices)[-1]
+        keyframes = join_space.estimate([sections(*plain)], quicktime, mkvtoolnix, opus)[0]
+    return needed, stage, finished, keyframes
+
+
+def file_bytes(*paths):
+    return sum(Path(path).stat().st_size for path in paths)
 
 
 # Room for re-compressing pictures without loss: about half their uncompressed size, in each of three staged files.
@@ -14610,6 +14823,22 @@ def leading_pictures(path, video_index):
 
 class CannotJoin(ValueError):
     """A clip that joining cannot use, with the reason in plain words. Making the join again would not help."""
+
+
+class NoRoom(CannotJoin):
+    """The free space a join needs next is not there. Making the join again would not help."""
+
+
+# Checked again before each heavy stage, since other work can fill a drive while a long join runs. more is what the
+# stage is about to write.
+def require_room(folder, more, doing):
+    more = int(more * 1.01) + 16 * 1000 * 1000
+    free = shutil.disk_usage(folder).free
+    if free < more:
+        raise NoRoom(f'Not enough free space left on {join_space.volume_name(folder)} for {doing}: about '
+                     f'{join_space.gigabytes(more)} more is needed and {join_space.gigabytes(free, up=False)} is free. '
+                     'The join stopped, and its unfinished files were removed. Your files are unchanged. Free some '
+                     'space, or choose another drive under Save to, then join again.')
 
 
 # Refuse a clip that a join could not carry because of what its first pictures need. A first clip may begin with
@@ -14817,7 +15046,7 @@ def forecast_start(source, movie, start, end, extension, reordered, obstacle=Non
     message = choice['message']
     if message.startswith('Frame '):
         message = 'About f' + message[1:]
-    return {'frame': first_frame + choice['wanted'] + 1, 'method': choice['method'], 'frames': choice['frames'],
+    return {**({'ask': True} if choice.get('ask') else {}), 'choice': choice, 'frame': first_frame + choice['wanted'] + 1, 'method': choice['method'], 'frames': choice['frames'],
             'extraBytes': (recompression_bytes(movie, choice['frames'])
                            if choice['method'] == exact_starts.RECOMPRESS else 0), 'message': message}
 
@@ -14832,20 +15061,30 @@ def recompression_forecast(source, video, packets, choice, first_frame):
              zip(shown[choice['first_key']:], shown[choice['first_key'] + 1:choice['next_key'] + 1])]
     step = min((value for value in steps if value > 0), default=Fraction(1, 25))
     found = lossless.uncopied_data(tool('ffprobe'), source, video['index'], times, key_time, first_key, step)
-    if not found:
+    # What the encoder could not reproduce is read from the headers now, rather than found after a long encode.
+    file_start = Fraction(probe(source)['format'].get('start_time') or 0)
+    unwritable = lossless.unwritable_setup(tool('ffmpeg'), source, video['index'], first_key, file_start, step,
+                                           video.get('pix_fmt'))
+    if not found | unwritable:
         return choice
     if choice.get('alternative'):
         # MP4 and MOV: a hidden lead-in takes the place of a run that cannot be re-compressed.
         return choice['alternative']
     early = choice['wanted'] - choice['first_key']
-    return dict(choice, method=exact_starts.KEYFRAME, frames=early, message=(
-        f'Frame {first_frame + choice["wanted"] + 1} is not a keyframe, and the pictures to re-compress carry data '
-        f'that cannot be copied ({", ".join(sorted(found))}), so this section starts {early} frame(s) early, at '
-        f'keyframe {first_frame + choice["first_key"] + 1}.'))
+    reasons = []
+    if found:
+        reasons.append(f'the pictures to re-compress carry data that cannot be copied ({", ".join(sorted(found))})')
+    if unwritable:
+        reasons.append(f'the pictures to re-compress carry {", ".join(sorted(unwritable))}')
+    # An exact start was expected here, so the app asks before it joins from the keyframe (D-144).
+    return dict(choice, method=exact_starts.KEYFRAME, frames=early, ask=True, message=(
+        f'Frame {first_frame + choice["wanted"] + 1} is not a keyframe, and {" and ".join(reasons)}, so this section '
+        f'starts {early} frame(s) early, at keyframe {first_frame + choice["first_key"] + 1}.'))
 
 
-# The join check's entry for each clip that has a start.
-def forecast_starts(job, sources, movies, trims):
+# The join check's entry for each clip that has a start. choices, one place for each clip, receives how each start
+# would be made, for the space estimate.
+def forecast_starts(job, sources, movies, trims, choices=None):
     extension = Path(job.get('destination') or '').suffix.lower() or '.mkv'
     reordered = forecast_reordered(movies, sources, job.get('layout'))
     rows = pairing_rows(job.get('layout'), movies)
@@ -14862,6 +15101,9 @@ def forecast_starts(job, sources, movies, trims):
             LOG.warning('Where a start falls could not be read.', exc_info=True)
             entry = {'frame': None, 'method': None, 'frames': None, 'extraBytes': 0,
                      'message': 'Where this start falls could not be read in advance. The join reports it.'}
+        choice = entry.pop('choice', None)
+        if choices is not None:
+            choices[number] = choice
         result.append(dict(entry, clip=number))
     return result
 
@@ -14877,6 +15119,26 @@ def refuse_sound_mp4_cannot_hold(sources, movies, extension, job):
         if any(track.get('codec_type') == 'audio' and track.get('codec_name') == 'mp2' for track in movie['streams']):
             raise ValueError(f'{source.name} has MP2 sound, which MP4 cannot keep as it is. Choose MKV or MOV, which '
                              'hold it unchanged, or convert the sound. Nothing was joined.')
+
+
+# What the join check says about space, for the destination the app named; None without one, or where it cannot be
+# worked out (the join then checks for itself). The numbers are bytes.
+def join_check_space(job, sources, movies, trims, choices):
+    if not job.get('destination'):
+        return None
+    destination = Path(job['destination']).absolute()
+    try:
+        methods = [choice['method'] if choice else exact_starts.KEYFRAME for choice in choices]
+        needed, stage, finished, keyframes = join_space_estimate(
+            sources, movies, trims, methods, choices, destination.suffix.lower(), job.get('layout'),
+            job.get('convertAudioTo'), forecast_reordered(movies, sources, job.get('layout')))
+        free = shutil.disk_usage(destination.parent).free
+    except (OSError, ValueError, RuntimeError, KeyError, StopIteration, subprocess.SubprocessError):
+        LOG.warning('The space this join needs could not be worked out in advance.', exc_info=True)
+        return None
+    return {'needed': needed, 'free': free, 'finished': finished, 'stage': stage, 'enough': free >= needed,
+            'keyframes': keyframes, 'message': join_space.report(needed, stage, finished, free, destination.parent,
+                                                               keyframes)}
 
 
 # Report whether the clips can be joined as they are, without writing any media.
@@ -14919,7 +15181,9 @@ def run_join_check(job):
             start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in (start, end))
             durations.append(max(Fraction(0), min(end if end is not None else length, length) - (start or 0)))
         # Read from the clips as they are, before pairing describes them differently.
-        starts = forecast_starts(job, sources, movies, trims)
+        choices = [None] * len(sources)
+        starts = forecast_starts(job, sources, movies, trims, choices)
+        space = join_check_space(job, sources, movies, trims, choices)
         result = {'ready': False, 'differences': [], 'options': []}
         if job.get('layout') is None and needs_pairing(movies):
             check_video_counts(sources, movies)
@@ -14949,6 +15213,8 @@ def run_join_check(job):
         if SHAPE_JOIN and result.get('ready'):
             result['information'] = [*result.get('information', []), SHAPE_JOIN_INFORMATION]
         result['starts'] = starts
+        if space:
+            result['space'] = space
         print('MEEDYA_JOIN_CHECK=' + json.dumps(result), flush=True)
     except Exception as error:
         report_failure('Checking join inputs', error)
@@ -14999,30 +15265,53 @@ def join_start_choices(sources, movies, trims, extension, reordered, layout=None
     return choices
 
 
-# Notice E: an exact start that could not be made or checked. method is what the section does now: a hidden lead-in
-# where a re-compressed start gave way to one, otherwise the keyframe start.
+# What a section that fell back to its keyframe puts into the joined file.
+def early_frames_note(number, frames):
+    if not number:
+        return f' Those {frames} frame(s) from before your chosen start are at the start of the joined file.'
+    return (f' Those {frames} frame(s) from before your chosen start are in the joined file at this join, and play '
+            'twice where the section before runs up to that start.')
+
+
+# Notice E: an exact start that was tried and failed its checks. method is what the section does now: a hidden
+# lead-in where a re-compressed start gave way to one, otherwise the keyframe start.
 def exact_start_notice(number, source, choice, error, method=exact_starts.KEYFRAME):
     reason = str(error).rstrip('.')
+    frames = choice["wanted"] - choice["first_key"]
     if method == exact_starts.LEAD_IN:
-        return (f'Clip {number + 1} ({source.name}): the re-compressed start could not be made or checked ({reason}), '
-                f'so a hidden lead-in of {choice["wanted"] - choice["first_key"]} frame(s) starts the section on the '
+        return (f'Clip {number + 1} ({source.name}): the re-compressed start was checked and FAILED ({reason}), '
+                f'so a hidden lead-in of {frames} frame(s) starts the section on the '
                 'chosen frame instead. The rest of the join was checked as usual.')
-    return (f'Clip {number + 1} ({source.name}): the exact start could not be checked ({reason}), so it starts '
-            f'{choice["wanted"] - choice["first_key"]} frame(s) early, at keyframe {choice["first_key"] + 1}. The '
-            'rest of the join was checked as usual.')
+    return (f'Clip {number + 1} ({source.name}): the exact start was checked and FAILED ({reason}), so it starts '
+            f'{frames} frame(s) early, at keyframe {choice["first_key"] + 1}.' + early_frames_note(number, frames)
+            + ' The rest of the join was checked as usual.')
 
 
 # The same, where the whole join failed: the cause may be another clip, or nothing to do with exact starts.
 def joined_again_notice(number, source, choice, error, method=exact_starts.KEYFRAME):
     reason = str(error).rstrip('.')
+    frames = choice["wanted"] - choice["first_key"]
     if method == exact_starts.LEAD_IN:
-        return (f'Clip {number + 1} ({source.name}): the join with a re-compressed start could not be made or checked '
-                f'({reason}), so a hidden lead-in of {choice["wanted"] - choice["first_key"]} frame(s) starts this '
+        return (f'Clip {number + 1} ({source.name}): the join with a re-compressed start was checked and FAILED '
+                f'({reason}), so a hidden lead-in of {frames} frame(s) starts this '
                 'section on the chosen frame instead. The cause may lie elsewhere in the join.')
-    return (f'Clip {number + 1} ({source.name}): this section starts {choice["wanted"] - choice["first_key"]} '
-            f'frame(s) early, at keyframe {choice["first_key"] + 1}. The join with exact starts could not be made or '
-            f'checked ({reason}), so every such section starts at its keyframe. The cause may lie elsewhere in the '
-            'join.')
+    return (f'Clip {number + 1} ({source.name}): this section starts {frames} '
+            f'frame(s) early, at keyframe {choice["first_key"] + 1}. The join with exact starts was checked and '
+            f'FAILED ({reason}), so every such section starts at its keyframe.' + early_frames_note(number, frames)
+            + ' The cause may lie elsewhere in the join.')
+
+
+# The line that ends a join in which an exact start failed, or None. asked are the methods the join began with.
+def failed_starts_summary(asked, methods, choices):
+    failed = [(number + 1, choices[number]['wanted'] - choices[number]['first_key'])
+              for number, (before, now) in enumerate(zip(asked, methods))
+              if before in EXACT_METHODS and now == exact_starts.KEYFRAME]
+    if not failed:
+        return None
+    return ('WARNING: an exact start FAILED its checks, so the joined file does not start every section where you '
+            'chose: ' + '; '.join(f'clip {number} starts {frames} frame(s) early' + (
+                f' and they can repeat at the join before it' if number > 1 else '') for number, frames in failed)
+            + '. See the lines above for the reason.')
 
 
 # One step down the chain of exact starts for a section (D-050): a re-compressed start gives way to the hidden
@@ -15059,6 +15348,34 @@ def no_recompressed_hevc_start_across_shapes(sources, movies, methods, choices):
 EXACT_METHODS = (exact_starts.LEAD_IN, exact_starts.RECOMPRESS)
 
 
+# Whether FFmpeg's own append can still be asked to join these sections: it cannot take a re-compressed start (4.3.6)
+# or cut Opus pre-roll.
+def ffmpeg_join_reachable(methods, movies):
+    return exact_starts.RECOMPRESS not in methods and not any(movie.get('opus_pre_roll') for movie in movies)
+
+
+# Release the copies stage_for_append made for MKVToolNix (D-141).
+def release_append_copies(attempt_folder, keep):
+    for folder in [*attempt_folder.glob('stage-*'), *attempt_folder.glob('setup-*')]:
+        for path in folder.iterdir():
+            join_space.release_staged(path, attempt_folder, keep)
+
+
+# The steps of a join, weighted by the bytes each is expected to read or write, from the space estimate's sizes.
+def join_steps(sources, movies, trims, extension):
+    sizes = [section_bytes(source, movie, trim) for source, movie, trim in zip(sources, movies, trims)]
+    total = sum(sizes)
+    count = len(sources)
+    steps = [(('cut', number), f'Cutting section {number + 1} of {count}', 'write', source.stat().st_size + sizes[number])
+             for number, (source, trim) in enumerate(zip(sources, trims)) if trim != (None, None)]
+    steps += [('append', 'Appending the sections', 'write', total), ('check', 'Checking the joined file', 'read', 2 * total)]
+    if extension in QUICKTIME_EXTENSIONS:
+        name = extension[1:].upper()
+        steps += [('export', f'Writing and checking the {name} file', 'write', 3 * total),
+                  ('layout', 'Lining up the sound', 'write', total), ('web', 'Arranging the file for web use', 'write', total)]
+    return steps + [('inventory', 'Checking what the joined file holds', 'read', total)]
+
+
 # Cut, arrange, convert, stage, append and check one attempt at the joined MKV, all in a new folder (4.4).
 # movies are this attempt's own copies. methods says how each section starts and is changed where a clip falls
 # back, with the notice added to early.
@@ -15085,6 +15402,14 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     quicktime=extension in QUICKTIME_EXTENSIONS, first_section=i == 0, joined=len(sources) > 1,
                     method=method, choice=plan['choices'][i])
 
+            working = section_bytes(sources[i], movies[i], (start, end))
+            if methods[i] == exact_starts.RECOMPRESS:
+                working = 2 * working + recompression_bytes(movies[i], plan['choices'][i]['frames'])
+            require_room(attempt_folder, working, f'cutting section {i + 1}')
+            job_progress.step(('cut', i), f'Cutting section {i + 1} of {len(sources)}' + (
+                ', re-compressing its start' if methods[i] == exact_starts.RECOMPRESS else ''), 'write',
+                sources[i].stat().st_size + section_bytes(sources[i], movies[i], (start, end)),
+                watch=attempt_folder)
             untouched = deepcopy(movies[i])
             tries = 0
             while True:
@@ -15172,10 +15497,13 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     with falling_back(methods), explained_by_leading(leaving, methods):
         if mkvmerge and not reordered:
             try:
-                parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder)
+                parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder,
+                                                      release_cuts=not ffmpeg_join_reachable(methods, movies))
                 for i, part in enumerate(parts):
                     video = next(track for track in part_movies[i]['streams'] if is_motion_video(track))
                     check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
+                require_room(attempt_folder, file_bytes(*parts), 'appending the sections')
+                job_progress.step('append', size=file_bytes(*parts))
                 progress('Appending with MKVToolNix…')
                 passthrough = False
                 while True:
@@ -15185,6 +15513,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     if exact_starts.RECOMPRESS in methods:
                         correct_join_timing(parts, output, mkvmerge, part_movies, recorded)
                     primed, ended = {}, {}
+                    job_progress.step('check', size=2 * file_bytes(output))
                     try:
                         verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
                                                       check_chapters=not layered, primed=primed, facts=facts,
@@ -15208,7 +15537,11 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                         output.unlink(missing_ok=True)
                         facts.clear()
                         passthrough = True
-                # Later checks compare the output with the parts it was made from.
+                # Later checks compare the output with the parts it was made from. A section that was replaced by a
+                # copy is not read again: a join made again starts from the sources.
+                for earlier in staged:
+                    if earlier not in parts:
+                        join_space.release_staged(earlier, attempt_folder, [*sources, *parts])
                 staged, movies = parts, part_movies
                 if extension == '.mkv':
                     report_played_priming(primed, movies, ended)
@@ -15241,8 +15574,14 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             except ExactJoinFailed as refused:
                 # What went wrong with MKVToolNix, where it was tried, is the reason worth giving.
                 raise refused from failure
+            # FFmpeg appends the sections as they were before MKVToolNix's copies, which can now go.
+            release_append_copies(attempt_folder, [*sources, *staged])
+            require_room(attempt_folder, 2 * file_bytes(*staged), 'appending the sections with FFmpeg')
+            job_progress.step(('ffmpeg', 0), 'Appending the sections with FFmpeg', 'write', file_bytes(*staged),
+                              watch=attempt_folder)
             progress('Appending with FFmpeg stream copy…')
             append_join_clips(staged, output, None, movies, recorded)
+            job_progress.step('check', 'Checking the joined file', 'read', 2 * file_bytes(output))
             verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
                                           restore_chapters=0 if layered else 2, check_chapters=not layered,
                                           facts=facts, lined_up=lined_up)
@@ -15368,7 +15707,11 @@ def run_join_job(job, nested=False):
         extension = destination.suffix.lower()
         if extension not in MEDIA_MUXERS or os.path.lexists(destination):
             raise ValueError('Choose an unused MKV, MP4 or MOV output path.')
+        if not nested:
+            output_names.check_output(destination)
         job_control.watch(destination)
+        if not nested:
+            leftovers.tidy(destination.parent, progress)
         check_clip_order(sources)
         originals = sources
         revisions = [file_revision(source) for source in originals]
@@ -15446,23 +15789,9 @@ def run_join_job(job, nested=False):
         with job_control.staging('.meedya-join-', destination.parent) as folder:
             scratch = Path(folder)
             reference = job.get('convertAudioTo')
-            staged_work = any(trim != (None, None) for trim in trims) or reference is not None
             layout = job.get('layout')
             if layout is None and needs_pairing(movies):
                 raise ValueError('These clips have different tracks. Approve how they are paired first.')
-            factor = (3 if extension == '.mkv' else 5) + staged_work + (layout is not None)
-            needed = factor * sum(section_bytes(source, movie, trim)
-                                  for source, movie, trim in zip(sources, movies, trims))
-            # Some parts are copied once more before MKVToolNix appends them.
-            needed += sum(section_bytes(source, movie, trim) for source, movie, trim in zip(sources, movies, trims)
-                          if any(track.get('codec_name') == 'hevc' for track in movie['streams'])
-                          or trim == (None, None) and source.suffix.lower() in ORIGINAL_CLIP_TYPES
-                          and any(track.get('codec_name') == 'aac' for track in movie['streams']))
-            if reference == LOSSLESS_AUDIO:
-                # Allow for uncompressed audio in every staged copy.
-                needed += factor * sum(
-                    pcm_bytes(dict(track, codec_name='pcm_s24le'), Fraction(movie['format'].get('duration') or 0))
-                    for movie in movies for track in movie['streams'] if track['codec_type'] == 'audio')
             # How each section starts. A start between keyframes that no method can make moves back to one.
             choices = join_start_choices(sources, original_movies, trims, extension,
                                          forecast_reordered(original_movies, sources, layout), layout,
@@ -15479,30 +15808,32 @@ def run_join_job(job, nested=False):
                 for source, movie in zip(sources, original_movies):
                     for stream in movie['streams']:
                         require_unbroken_join_sound(source, movie, stream)
-            # Writing the edit lists makes one more copy of the output.
-            if exact_starts.LEAD_IN in methods:
-                needed += sum(section_bytes(source, movie, trim)
-                              for source, movie, trim in zip(sources, movies, trims))
-            if exact_starts.RECOMPRESS in methods:
-                for source, movie, trim, choice, method in zip(sources, movies, trims, choices, methods):
-                    if method == exact_starts.RECOMPRESS:
-                        # The new pictures, and the pieces a section is put together from.
-                        needed += recompression_bytes(movie, choice['frames']) + 4 * section_bytes(source, movie, trim)
-                    elif trim == (None, None):
-                        # Any whole clip may be copied once more so that its keyframes carry their setup data.
-                        needed += section_bytes(source, movie, trim)
-            if shutil.disk_usage(scratch).free < needed:
-                free = shutil.disk_usage(scratch).free
-                raise RuntimeError(f'Not enough free space beside the destination. About {needed // 1_000_000_000 + 1} '
-                                   f'GB is needed while the join is staged and checked, and {free // 1_000_000_000} GB '
-                                   'is free. Choose another folder or drive under Save to, then join again.')
+            at('Checking the free space')
+            needed, busiest, finished_size, keyframes = join_space_estimate(
+                sources, original_movies, trims, methods, choices, extension, layout, reference,
+                forecast_reordered(original_movies, sources, layout))
+            free = shutil.disk_usage(scratch).free
+            said = join_space.report(needed, busiest, finished_size, free, destination.parent, keyframes)
+            if free < needed:
+                raise RuntimeError(said)
+            progress(said)
+            approved = {number for number, value in enumerate(job.get('trims') or []) if value.get('approvedKeyframe')}
             for number, (source, choice) in enumerate(zip(sources, choices), 1):
                 if choice and choice['method'] == exact_starts.KEYFRAME:
-                    progress(f'Clip {number} ({source.name}): {choice["message"]}')
+                    if number - 1 in approved and choice.get('wanted') is not None:
+                        # The person was asked before the join and chose this: it is not tried the other way first, and
+                        # it is not reported as a failure.
+                        progress(f'Clip {number} ({source.name}): started at the keyframe, '
+                                 f'{choice["wanted"] - choice["first_key"]} frame(s) early, as you approved.')
+                    else:
+                        progress(f'Clip {number} ({source.name}): {choice["message"]}')
+            if not nested:
+                job_progress.begin(join_steps(sources, original_movies, trims, extension))
             plan = {'extension': extension, 'layout': layout, 'reference': reference, 'speakers': speakers,
                     'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at}
             early = []
             joined_parts = []
+            asked = list(methods)
 
             # Make the whole join once, in a new folder, up to the file that is ready to publish.
             def attempt(number):
@@ -15552,6 +15883,8 @@ def run_join_job(job, nested=False):
                 if extension in QUICKTIME_EXTENSIONS:
                     at(f'Exporting the verified join to {extension[1:].upper()}')
                     exported = folder / destination.name
+                    require_room(folder, 2 * file_bytes(output), f'writing the {extension[1:].upper()} file')
+                    job_progress.step('export', size=3 * file_bytes(output), watch=folder)
                     progress(f'Writing and verifying {extension[1:].upper()}…')
                     try:
                         # Setup data that only Joining added comes out again, so the file holds the clips' own
@@ -15567,12 +15900,14 @@ def run_join_job(job, nested=False):
                         remux(output, exported, progress, apple_hevc=True, remove_added_setup=remove_setup,
                               remove_added_sei=remove_setup and not own_sei, sound_placed_later=sound_led,
                               stream_hdr=False if hdr_skip else None,
-                              update_progress=lambda fraction: print(
+                              update_progress=lambda fraction: job_progress.inner(fraction) or print(
                                   f'MEEDYA_PROGRESS={0.70 + 0.29 * fraction:.3f}', flush=True))
                     except (RuntimeError, ValueError):
                         progress('The intermediate MKV passed Joining verification. Choose MKV as the output '
                                  'to keep that timeline and its tracks.')
                         raise
+                    # The export has been checked against the joined MKV, which nothing reads again.
+                    join_space.release_staged(output, folder, sources)
                     output = exported
                 if recording_details.applies(sources[0]) and extension in recording_details.EXACT_OUTPUTS:
                     at('Keeping recording details')
@@ -15581,9 +15916,15 @@ def run_join_job(job, nested=False):
                     at('Lining up the sound at each join point')
                     progress('Lining up the sound at each join point and checking it…')
                     sections = [facts[number] for number in range(len(sources))]
+                    unlaid = output
+                    require_room(folder, file_bytes(output), 'lining up the sound')
+                    job_progress.step('layout', size=file_bytes(output), watch=folder)
                     output = (lay_out_join(output, sections, sources, staged, [movie.get('run') for movie in movies])
                               if sound_led
                               else line_up_single_section(output, sections, sources))
+                    if output != unlaid:
+                        # The laid-out file has been checked against the plain export.
+                        join_space.release_staged(unlaid, folder, sources)
                 if SHAPE_JOIN:
                     at('Keeping each clip\'s picture shape')
                     progress('Giving each clip its own picture shape in the joined file and checking it…')
@@ -15616,6 +15957,10 @@ def run_join_job(job, nested=False):
                                                              now))
                             progress(early[-1])
                     number += 1
+                    again = join_space_estimate(
+                        sources, original_movies, trims, methods, choices, extension, layout, reference,
+                        forecast_reordered(original_movies, sources, layout))[0]
+                    require_room(scratch, again - join_space.PAD, 'making the join again')
                     progress('Joining again with ' + (
                         'those sections starting with a hidden lead-in or at their keyframes…'
                         if exact_starts.LEAD_IN in methods else 'those sections starting at their keyframes…'))
@@ -15624,21 +15969,32 @@ def run_join_job(job, nested=False):
             hidden = (sum(track['hidden'] for track in picture_edits(output) or ())
                       if extension in QUICKTIME_EXTENSIONS else 0)
             at('Checking what the joined file holds')
+            job_progress.step('inventory', size=file_bytes(output))
             agree_to_losses(join_inventory_check(sources[0], original_movies[0], output, *joined_parts),
                             progress, JOIN_INVENTORY_ADVICE if extension != '.mkv' else JOIN_INVENTORY_ADVICE_FOR_MKV,
                             inventory=True)
-            optimise_layout(output, progress)
-            library.publish_file(output, destination)
+            if extension in QUICKTIME_EXTENSIONS:
+                require_room(scratch, file_bytes(output), 'arranging the file for web use')
+                job_progress.step('web', size=file_bytes(output), watch=scratch)
+            optimise_layout(output, progress, job_progress.inner if extension in QUICKTIME_EXTENSIONS else None)
+            # A request to stop waits while the file is put under its name.
+            with job_control.unstoppable():
+                library.publish_file(output, destination)
         print('MEEDYA_PROGRESS=1.000', flush=True)
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
         for line in early:
             progress(line)
+        if summary := failed_starts_summary(asked, methods, plan['choices']):
+            progress(summary)
+            print(f'MEEDYA_JOIN_WARNING={summary}', flush=True)
         if hidden:
             progress(hidden_join_notice(hidden))
     except Exception as error:
         report_failure(stage_name, error)
         raise SystemExit(1)
     finally:
+        if not nested:
+            job_progress.end()
         set_shape_join(False)
         television.close()
         if nested:
@@ -16032,8 +16388,10 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
                                track_properties=track_properties, verify_track_properties=verify_properties,
                                media_only=replace_original)
 
+    leftovers.tidy(source.parent if replace_original else Path(changes['destination']), progress)
     if replace_original:
-        with tempfile.TemporaryDirectory(prefix='.meedya-metadata-', dir=source.parent) as folder:
+        with job_progress.writing('Writing and checking the edited file', source, source.parent, '.meedya-metadata-'), \
+                job_control.staging('.meedya-metadata-', source.parent) as folder:
             staged = Path(folder) / 'edited'
             write(staged)
             trash_original_and_publish(staged / source.name, source, revision)
@@ -16044,7 +16402,8 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
     if not destination.is_absolute() or not destination.is_dir():
         raise ValueError('Choose an existing destination folder.')
     output = destination / (source.stem + ' - library package')
-    res = write(output)
+    with job_progress.writing('Writing and checking the library package', source, destination, output.name):
+        res = write(output)
     progress(f'Saved tagged copy and sidecars: {output}')
     confirm_completion('Library package saved', f'{res["quality"]} · {res["width"]} × {res["height"]}\n{output}',
                        output, log_path)
@@ -16165,7 +16524,9 @@ def save_chapters(job, tools):
     job['source'] = str(source)
     document, info, kind = chapter_save.prepare(job, tools)
     job_control.sweep_staging('.meedya-chapters-', source.parent)
-    with job_control.staging('.meedya-chapters-', source.parent) as folder:
+    leftovers.tidy(source.parent, progress)
+    with job_progress.writing('Writing and checking the new chapters', source, source.parent, '.meedya-chapters-', 1), \
+            job_control.staging('.meedya-chapters-', source.parent) as folder:
         staged = chapter_save.stage(source, Path(folder), document, kind, tools, progress)
         library.copy_file_attributes(source, staged)
         with job_control.unstoppable():
@@ -16193,10 +16554,16 @@ def dispatch():
     batch = sys.argv[1:2] == ['--batch']
     if batch:
         del sys.argv[1]
-    if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect'], ['--save-chapters']):
+    if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
+                         ['--metadata-edit']):
         job_control.enable()
     if len(sys.argv) == 3 and sys.argv[1] == '--job':
         run_native_job(json.loads(sys.argv[2]), batch=batch)
+    elif sys.argv[1:] == ['--leftovers']:
+        leftovers.at_start(progress)
+    elif len(sys.argv) == 3 and sys.argv[1] == '--leftover-trash':
+        item = leftovers.move_to_trash(sys.argv[2], trash_path)
+        progress(f'Moved to the Trash: {leftovers.words(item)}.')
     elif sys.argv[1:] == ['--setup-tools']:
         if not check_dependencies():
             progress('FFmpeg setup was cancelled.')

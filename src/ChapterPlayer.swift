@@ -536,7 +536,7 @@ private struct VideoPart: View {
             if let picture = video.picture {
                 Image(nsImage: picture).resizable().scaledToFit()
             } else if video.problem.isEmpty {
-                ProgressView("Reading the file…").colorScheme(.dark)
+                VStack { ProgressView("Reading the file…"); ElapsedNote(what: "Reading") }.colorScheme(.dark)
             }
             if video.timeline == nil && !video.problem.isEmpty {
                 Text("This file cannot be previewed here (\(video.problem)). You can still type the chapter times.")

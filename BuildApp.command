@@ -228,7 +228,7 @@ if [[ "$release_build" == false ]]; then
     cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
-cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,audio_export.py,plain_copy.py,inventory.py,loss_items.py,recording_details.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,chapter_files.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
+cp "$sources"/{remux_helper.py,caption_tracks.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,leftovers.py,audio_export.py,plain_copy.py,inventory.py,job_progress.py,join_space.py,output_names.py,loss_items.py,recording_details.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,chapter_files.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
     "$bundle/Contents/Resources/"
 # Credit and licences for the Auro-3D detection code that auro_detect.py was rewritten from.
 mkdir -p "$bundle/Contents/Resources/Auro-3D Detection Notices"
@@ -256,8 +256,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>MeedyaMuxer</string>
     <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>70</string>
-    <key>CFBundleShortVersionString</key><string>0.22.0</string>
+    <key>CFBundleVersion</key><string>71</string>
+    <key>CFBundleShortVersionString</key><string>0.23.0</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>CFBundleDocumentTypes</key>
     <array>
@@ -271,6 +271,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     </array>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>MeedyaMuxer asks System Events to put the Mac to sleep, restart it or shut it down when every queued job has finished, only if you chose that in Settings.</string>
 </dict>
 </plist>
 PLIST
@@ -278,7 +279,7 @@ PLIST
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/AppIdentity.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
+    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/AppIdentity.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" "$sources/OutputName.swift" "$sources/OutputNameViews.swift" "$sources/ProgressEstimate.swift" "$sources/ProgressViews.swift" "$sources/OutputPump.swift" "$sources/CompletionAction.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
@@ -304,7 +305,7 @@ if [[ "$release_build" == false ]]; then
     "${sign[@]}" --force "$bundle/Contents/MacOS/ffmpeg-fdk"
 fi
 # Sign the complete bundle after adding its helper executables and resources.
-"${sign[@]}" "$bundle"
+"${sign[@]}" --entitlements "$sources/MeedyaMuxer.entitlements" "$bundle"
 /usr/bin/codesign --verify --deep --strict "$bundle"
 if [[ "$sign_identity" != - ]]; then
     # Every program and library, and the app itself, must carry the hardened runtime flag (D-095).

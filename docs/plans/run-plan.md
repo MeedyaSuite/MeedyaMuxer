@@ -831,7 +831,7 @@ The findings and their triage go in the run's scan report, and anything left bec
 ## 7. Release build (P41)
 
 1. **Before starting:** R9 and P40 are clean, the tree is clean, and HEAD is pushed to `feature/audio-formats`.
-2. **Version:** by D-004 new functionality raises the minor version and fixes raise the patch version; `CFBundleVersion` is the next build number (the last built is 68, version 0.21.0). Set both in `BuildApp.command` and commit "release candidate v<version> build N (no tag)".
+2. **Version:** by D-004 new functionality raises the minor version and fixes raise the patch version; `CFBundleVersion` is the next build number (the last built is 71, version 0.23.0). Set both in `BuildApp.command` and commit "release candidate v<version> build N (no tag)".
 3. **Build** in this worktree, by the README section "Build and publish a GitHub release":
    - MediaInfo is reused from `build/MeedyaMuxer.app`, or `MEEDYA_MEDIAINFO_BUILD` is set;
    - MKVToolNix is taken from the official DMG named by `MEEDYA_MKVTOOLNIX_BUILD` at the pinned version (104.0 after Q1);
@@ -926,3 +926,9 @@ Plan: [player-and-suite-folder.md](player-and-suite-folder.md), Part A. Branch `
 ## Added 4 December 2026: the Applications/MeedyaSuite folder (D-140, #298)
 
 Plan: [player-and-suite-folder.md](player-and-suite-folder.md), Part B. Same branch, built by Sonnet, not yet reviewed. WP-B1 and WP-B3 (`4718028`), WP-B2 (`2b4a04a`), WP-B4 documents. WP-B5, the Opus review, is not done; the "Never" list in the plan's B.3 is its checklist. The owner confirmed the approach in chat on 4 December 2026. Not built: a move with an administrator password (#300), copying straight from the disk image (#301). Human click-through: #303.
+
+**D-145 (4 December 2026, #301):** the DMG now has a background picture and the app installs itself from it; see [dmg-one-step-install.md](dmg-one-step-install.md) (click-through in its section 7) and the new release-notes sentence in the README's "Publishing" paragraph. Before the first release with it, look at the DMG window in the Finder.
+
+## Added 4 December 2026: join space, output names, pixel shape, one-step install and progress (build 71 material)
+
+Built on `fix/join-space-and-output-names`, not yet reviewed: [join-space-and-output-names.md](join-space-and-output-names.md) (#308, #188, #306), [exact-start-pixel-shape.md](exact-start-pixel-shape.md) (#309), [dmg-one-step-install.md](dmg-one-step-install.md) (#301) and progress with a time left (#310, D-146). Next: an Opus review of the branch, then the release procedure of section 7. The auto-updater (#304) was planned as build 71; whichever is released first takes that number.

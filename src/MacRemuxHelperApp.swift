@@ -2,6 +2,7 @@
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
 import AppKit
+import ApplicationServices
 import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
@@ -115,35 +116,93 @@ private struct AudioSettings: View {
 /// Where the app is kept: the move into the MeedyaSuite folder in Applications, for someone who first kept it where it
 /// was (D-140). The button is shown only where the move can be made; "Don't ask again" does not hide it.
 private struct GeneralSettings: View {
-    @State private var offered = false
+    @State private var place = InstallPlace.Where.development
+    @AppStorage(AwakeKeeper.key) private var keepAwake = true
+    @AppStorage(CompletionChoice.key) private var whenFinished = CompletionChoice.nothing.rawValue
+    @AppStorage(CompletionChoice.alsoIfFailedKey) private var alsoIfFailed = false
+    @ObservedObject private var automation = AutomationModel.shared
+
+    /// Why Sleep, Restart and Shut down are greyed out, with the way to allow them.
+    private var automationNotice: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Sleep, Restart and Shut down are not available: macOS has not allowed MeedyaMuxer to control System "
+                  + "Events. " + CompletionAvailability.help, systemImage: "exclamationmark.triangle")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("Sleep, Restart and Shut down are not available. " + CompletionAvailability.help)
+            Button("Open Automation Settings…") {
+                if let address = URL(string: AutomationStatus.settingsAddress) { NSWorkspace.shared.open(address) }
+            }
+        }
+    }
 
     var body: some View {
         Form {
-            if offered {
+            Toggle("Keep the Mac awake while processing", isOn: $keepAwake)
+                .onChange(of: keepAwake) { _ in AwakeKeeper.shared.settingChanged() }
+                .help("While a job runs the Mac does not go to sleep. The screen may still turn off. On by default.")
+            explain("While a join, remux, export, save or other job is running, the Mac does not go to sleep, so the work "
+                    + "finishes. The screen may still turn off and lock. An app cannot stop a shut down, restart or logout "
+                    + "you ask for (MeedyaMuxer then stops the job and removes its working files first), a forced shut down, "
+                    + "closing the lid of a Mac on battery, or a power cut. Keeping a Mac awake uses battery.")
+            Picker("When all queued jobs finish", selection: $whenFinished) {
+                ForEach(CompletionChoice.allCases) { choice in
+                    Text(CompletionAvailability.label(choice, automation.status)).tag(choice.rawValue)
+                        .disabled(!CompletionAvailability.isAvailable(choice, automation.status) && choice.rawValue != whenFinished)
+                }
+            }
+            .accessibilityHint(automation.status == .denied ? "Sleep, Restart and Shut down are not available. " + CompletionAvailability.help : "")
+            .help("What the Mac does after the whole queue has finished. Do nothing unless you choose otherwise.")
+            if automation.status == .denied { automationNotice }
+            Toggle("Also if some jobs failed", isOn: $alsoIfFailed).disabled(whenFinished == CompletionChoice.nothing.rawValue)
+                .help("Off: the Mac is only put to sleep, restarted or shut down when every job succeeded. Never after Stop.")
+            explain("Off unless you choose it. After the whole queue has run, and only if every job succeeded (or the box "
+                    + "above is ticked), you get a countdown of \(CompletionRules.seconds) seconds with a Cancel button, "
+                    + "and then macOS is asked to sleep, restart or shut down; other apps are asked to save first and can "
+                    + "cancel it. Never after a stopped queue, and never while a chapter or metadata change is unsaved. It "
+                    + "also happens on battery. The first time, macOS asks whether MeedyaMuxer may control System Events "
+                    + "(Privacy & Security, Automation); if you say no, nothing happens and the Run Log says why.")
+            Divider()
+            switch place {
+            case .applications:
                 Button("Move into Applications/MeedyaSuite…") {
                     InstallAlerts.offerMove(asked: true)
                     check()
                 }
-                Text("Moves MeedyaMuxer into the MeedyaSuite folder in Applications, where the other MeedyaSuite apps go, "
-                     + "and opens it again from there. It works the same either way.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("MeedyaMuxer can move itself into the MeedyaSuite folder in Applications when it is opened from "
-                     + "directly inside Applications. There is nothing to move from where this copy is.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                explain("Moves MeedyaMuxer into the MeedyaSuite folder in Applications, where the other MeedyaSuite apps "
+                        + "go, and opens it again from there. It works the same either way.")
+            case .copyFrom, .moveFrom:
+                Button("Install into Applications/MeedyaSuite…") {
+                    InstallAlerts.offerMove(asked: true)
+                    check()
+                }
+                explain("Puts MeedyaMuxer in the MeedyaSuite folder in Applications and opens it from there.")
+            case .suite:
+                explain("MeedyaMuxer is in the MeedyaSuite folder in Applications.")
+                Button("Look for Other Copies…") {
+                    InstallFlow.askAboutOtherCopies(here: Bundle.main.bundleURL, applications: InstallPlace.applications,
+                                                    ignoringKept: true, store: UserDefaults.standard, system: .live,
+                                                    questions: InstallAlerts())
+                }
+            case .development:
+                explain("This copy is a development build, or is not a signed and notarised release, so it is not "
+                        + "offered an install into Applications.")
             }
         }
         .padding(20)
         .frame(width: 420)
-        .onAppear(perform: check)
+        .onAppear {
+            check()
+            automation.refresh()
+        }
+    }
+
+    private func explain(_ words: String) -> some View {
+        Text(words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func check() {
-        offered = InstallPlace.canOffer(bundle: Bundle.main.bundleURL, applications: InstallPlace.applications)
+        place = InstallPlace.place(of: Bundle.main.bundleURL, applications: InstallPlace.applications, system: .live)
     }
 }
 
@@ -700,8 +759,20 @@ private struct JoinCheck: Decodable {
         let frames: Int?
         let extraBytes: Int64?
         let message: String
+        /// An exact start was expected and cannot be made, so the app asks before joining from the keyframe (D-144).
+        let ask: Bool?
     }
 
+    /// The free space the join needs where it will be saved, and the sentence that says so (D-142). Sizes in bytes.
+    struct Space: Decodable {
+        let needed: Int64
+        let free: Int64
+        let finished: Int64
+        let enough: Bool
+        let message: String
+    }
+
+    let space: Space?
     let notices: [String]?
     /// Every detail the joined file would not keep, as items (D-113). Absent from an older worker, which sends only
     /// `notices`.
@@ -1106,6 +1177,163 @@ private enum WorkerDiagnostics {
     }
 }
 
+/// What macOS allows for the Mac's sleep, restart and shut down, read without asking and read again whenever the app
+/// becomes active, so that allowing it in System Settings takes effect without a restart (D-151).
+@MainActor
+final class AutomationModel: ObservableObject {
+    static let shared = AutomationModel()
+    /// Replaced by a test with its own answers.
+    static var checker: () -> AutomationStatus = AutomationModel.liveStatus
+    @Published private(set) var status = AutomationStatus.notDetermined
+    private var observer: NSObjectProtocol?
+
+    /// Ask macOS what it would do, with `askUserIfNeeded` false: the person is never prompted from here.
+    nonisolated static func liveStatus() -> AutomationStatus {
+        var address = AEAddressDesc()
+        let identifier = "com.apple.systemevents"
+        guard AECreateDesc(DescType(typeApplicationBundleID), identifier, identifier.utf8.count, &address) == noErr else {
+            return .notDetermined
+        }
+        defer { AEDisposeDesc(&address) }
+        let result = AEDeterminePermissionToAutomateTarget(&address, typeWildCard, typeWildCard, false)
+        switch result {
+        case noErr: return .granted
+        case OSStatus(errAEEventNotPermitted): return .denied
+        // Not asked yet, or System Events is not running yet: the choices stay, and the first use asks.
+        default: return .notDetermined
+        }
+    }
+
+    func refresh() { status = Self.checker() }
+
+    /// Read again whenever the app becomes active.
+    func start() {
+        guard observer == nil else { return }
+        refresh()
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
+                                                          queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+    }
+
+    func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+    }
+}
+
+/// The countdown window and the call to macOS for what the Mac does when the queue is finished (D-149).
+@MainActor
+enum CompletionAlerts {
+    /// The one place a question is asked, so that the countdown and the leftover-folder question never overlap.
+    static let gate = PromptGate()
+    /// What a sheet ends with when its own button or its own time ends it: only these mean go.
+    static let doNow = NSApplication.ModalResponse.alertSecondButtonReturn.rawValue
+    static let due = 2001
+
+    /// True to go ahead. The countdown is a sheet on the main window, with a timer that ends only that sheet, so no other
+    /// question can answer it and it can answer none. Only its own "now" button, or its own time running out, is go;
+    /// Cancel, a closed window, a stop or any other answer is a cancel, and so is having no window to show it in.
+    static func countdown(_ choice: CompletionChoice, announce: (String) -> Void) async -> CountdownEnding {
+        guard gate.begin("countdown") else { return .busy }
+        defer { gate.end("countdown") }
+        // Bring the app back first (hidden with Cmd-H, or its window minimised), then look for a window.
+        InstallAlerts.bringToFront()
+        guard let window = CountdownWindow.find(
+            appIsHidden: NSApp.isHidden, unhide: { NSApp.unhide(nil) }, windows: { NSApp.windows },
+            isMinimised: { $0.isMiniaturized }, restore: { $0.deminiaturize(nil) },
+            canShowSheet: { $0.isVisible && $0.canBecomeMain && $0.attachedSheet == nil }) else {
+            return .noWindow
+        }
+        var counter = Countdown(choice: choice, now: ProcessInfo.processInfo.systemUptime)
+        let alert = NSAlert()
+        alert.messageText = "The Mac will \(choice.verb) unless you cancel"
+        alert.informativeText = CompletionWords.countdown(choice, left: CompletionRules.seconds)
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        alert.addButton(withTitle: "\(choice.title) Now")
+        announce(CompletionWords.countdown(choice, left: CompletionRules.seconds))
+        speak(CompletionWords.countdown(choice, left: CompletionRules.seconds))
+        var spoken = Set<Int>()
+        var timer: Timer?
+        defer { timer?.invalidate() }
+        let response: Int = await withCheckedContinuation { continuation in
+            let ticking = Timer(timeInterval: 1, repeats: true) { [weak window, weak alert] timer in
+                MainActor.assumeIsolated {
+                    counter.tick(now: ProcessInfo.processInfo.systemUptime)
+                    guard let window, let alert else { timer.invalidate(); return }
+                    switch counter.state {
+                    case .counting(let left):
+                        let words = CompletionWords.countdown(choice, left: left)
+                        alert.informativeText = words
+                        if [30, 10].contains(left), spoken.insert(left).inserted { speak(words) }
+                    case .due:
+                        timer.invalidate()
+                        // Ends this alert's own sheet, and nothing else.
+                        window.endSheet(alert.window, returnCode: NSApplication.ModalResponse(rawValue: due))
+                    case .cancelled:
+                        timer.invalidate()
+                    }
+                }
+            }
+            timer = ticking
+            RunLoop.main.add(ticking, forMode: .common)
+            alert.beginSheetModal(for: window) { continuation.resume(returning: $0.rawValue) }
+        }
+        timer?.invalidate()
+        return CountdownEnding.ending(response: response, goResponses: [doNow, due])
+    }
+
+    private static func speak(_ text: String) {
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// Ask macOS, through System Events, which asks the other apps to save first. No password is asked for or used, no
+    /// command-line shutdown is run, and no other app is forced to quit.
+    static func perform(_ choice: CompletionChoice) -> SystemActionResult {
+        let word: String
+        switch choice {
+        case .nothing: return .done
+        case .sleep: word = "sleep"
+        case .restart: word = "restart"
+        case .shutDown: word = "shut down"
+        }
+        var problem: NSDictionary?
+        _ = NSAppleScript(source: "tell application \"System Events\" to \(word)")?.executeAndReturnError(&problem)
+        guard let problem else { return .done }
+        let number = problem[NSAppleScript.errorNumber] as? Int
+        // -1743 and -1744: not allowed to control System Events; -10004: a privilege violation.
+        if number == -1743 || number == -1744 || number == -10004 { return .notAllowed }
+        return .failed((problem[NSAppleScript.errorMessage] as? String) ?? "macOS gave no reason")
+    }
+}
+
+/// A working folder an interrupted job left, as the worker describes it.
+private struct Leftover: Decodable {
+    let path: String
+    let name: String
+    let job: String
+    let bytes: Int64
+    let modified: Double
+    let holds: String?
+
+    var description: String {
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        let date = Date(timeIntervalSince1970: modified).formatted(date: .abbreviated, time: .shortened)
+        return "\(name)\nIn \(URL(fileURLWithPath: path).deletingLastPathComponent().path)\n\(job) · \(size) · \(date)\n"
+            + (holds.map { "It may hold \($0)." } ?? "What it holds is not known.")
+    }
+}
+
+/// Where and under what name a job would be saved, and what stands in its way.
+private struct PlannedOutput {
+    let folder: URL
+    let fileExtension: String
+    let defaultStem: String
+    let plan: OutputNamePlan
+    let replaces: Bool
+}
+
 /// Keeps an immutable snapshot of a job’s arguments and destination reservation.
 private struct QueuedRemux: Identifiable {
     let id = UUID()
@@ -1123,6 +1351,9 @@ private struct QueuedRemux: Identifiable {
     var inspection: QueueInspection? = nil
     var override: QueueOptions? = nil
     var alacOverride: [String: Int]? = nil
+    /// The name the job was queued with, and the one typed for it, if any.
+    var outputName = ""
+    var typedName: String? = nil
     var name: String { source.lastPathComponent }
 }
 
@@ -1386,10 +1617,10 @@ final class Workflow: ObservableObject {
     @Published fileprivate var propertiesDetail: MediaInfoDetail = .standard
     @Published fileprivate var propertiesReport = ""
     @Published fileprivate var propertiesStatus = ""
-    @Published private(set) fileprivate var readingProperties = false
+    @Published private(set) fileprivate var readingProperties = false { didSet { refreshAwake() } }
     @Published fileprivate var analysisSections: [String] = []
     @Published fileprivate var analysisStatus = ""
-    private var analysisProcess: Process?
+    private var analysisProcess: Process? { didSet { refreshAwake() } }
     private var analysisRun = 0
     private var analysisKey = ""
     private var analysisFinished = false
@@ -1408,7 +1639,10 @@ final class Workflow: ObservableObject {
     // What the last comparison said about where each clip's chosen start falls.
     @Published fileprivate var joinStartNotes: [UUID: String] = [:]
     @Published fileprivate var joinList: [JoinClip] = [] {
-        didSet { joinStartNotes = [:] }
+        didSet {
+            joinStartNotes = [:]
+            if joinList.isEmpty { joinTypedName = nil }
+        }
     }
     fileprivate var joinSources: [URL] { joinList.map(\.url) }
     @Published fileprivate var joinSelection: UUID?
@@ -1435,6 +1669,12 @@ final class Workflow: ObservableObject {
     @Published fileprivate var auroExamining: URL?
     private var auroWorker: Process?
     @Published fileprivate var joinedFile: URL?
+    // The name typed for the joined file, or nil for the default; and the name of the join now running.
+    @Published fileprivate var joinTypedName: String? = nil
+    @Published fileprivate var joiningName: String? = nil
+    private var joinReservation: String?
+    // The join said that an exact start failed.
+    private var joinWarned = false
     // Something to know about the current join that needs no approval.
     @Published fileprivate var joinInformation: [String] = []
     // Where joined files are saved. Nil means beside the first clip.
@@ -1443,16 +1683,28 @@ final class Workflow: ObservableObject {
         didSet { SavedChoices.store.set(joinFolder?.path, forKey: SavedChoices.joinFolder) }
     }
     @Published fileprivate var joining = false {
-        didSet { if !joining { showPendingFileSoon() } }
+        didSet {
+            refreshAwake()
+            if !joining { showPendingFileSoon() }
+        }
     }
 
     @Published private(set) var running = false {
         didSet {
-            keepAwake(running)
+            refreshAwake()
             if !running { showPendingFileSoon() }
         }
     }
-    private var awake: NSObjectProtocol?
+    // Held while any work runs, so that the Mac does not sleep in the middle of it (D-148); let go as the work ends.
+    private var awakeHold: AwakeKeeper.Hold?
+    // A logout, restart or shut down has been asked for by the person (D-148).
+    // When it was asked, and for how long that still counts: a logout or restart that another app cancelled must not leave the
+    // flag set for ever.
+    private var powerOffAsked: Date?
+    fileprivate var powerOffRequested: Bool { powerOffAsked.map { Date().timeIntervalSince($0) < 30 } ?? false }
+    private var powerObserver: NSObjectProtocol?
+    // What to do when this run of the queue finishes, instead of the setting; nil follows the setting.
+    @Published fileprivate var finishOverride: CompletionChoice?
     @Published private(set) fileprivate var stopping = false
     private var stopRequested = false
     private var stoppableWorker: Process?
@@ -1460,6 +1712,7 @@ final class Workflow: ObservableObject {
     private var lastRunStopped = false
     @Published private(set) var inspecting = false {
         didSet {
+            refreshAwake()
             guard !inspecting else { return }
             showPendingFileSoon()
             if !openedWhileBusy.isEmpty { Task { addOpenedFiles() } }
@@ -1493,7 +1746,12 @@ final class Workflow: ObservableObject {
     private var toolsChecked = false
     @Published private(set) var inspectionFailures: [URL] = []
     @Published private(set) var status = "Add video or audio files to begin."
-    @Published private(set) var transcript = ""
+    // The Run Log in memory is bounded, whoever adds to it; the worker's own log file has every line.
+    @Published private(set) var transcript = "" {
+        didSet { if transcript.utf8.count > BoundedLog.limit { transcript = BoundedLog.shortened(transcript) } }
+    }
+
+    fileprivate func appendToTranscript(_ text: String) { transcript.append(text) }
     @Published var followLog = true
     @Published private(set) var sources: [URL] = []
     // Waiting jobs keep their prepared destinations and settings even when defaults change.
@@ -1525,6 +1783,15 @@ final class Workflow: ObservableObject {
     @Published fileprivate var options = QueueOptions()
     @Published fileprivate var overrides: [URL: QueueOptions] = [:]
     @Published fileprivate var alacOverrides: [URL: [String: Int]] = [:]
+    // The install offer could not be put at launch because the app was busy: said in a bar until chosen or dismissed.
+    @Published var pendingInstallOffer = false
+    // The time left for the work now running, from what the worker reports (D-146).
+    @Published fileprivate var estimator: ProgressEstimator?
+    // Working folders of interrupted jobs that the worker found and did not clear, waiting to be offered.
+    fileprivate var leftovers: [Leftover] = []
+    private var presentingLeftovers = false
+    // The names typed for files in the list, without extensions. A file without one gets its default name.
+    @Published fileprivate var customNames: [URL: String] = [:]
 
     @Published fileprivate var editor: QueueEditorSelection?
     @Published fileprivate var draft = QueueOptions()
@@ -1560,6 +1827,83 @@ final class Workflow: ObservableObject {
             }
         }
     }
+    /// The sizes of the running job's source and of those waiting, for the whole queue's time left.
+    fileprivate var queueBytes: (current: Double, waiting: Double)? {
+        guard let activeJob, !pendingJobs.isEmpty, queueProgress?.includesWaitingJobs == true else { return nil }
+        func size(_ url: URL) -> Double {
+            Double((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
+        return (size(activeJob.source), pendingJobs.reduce(0) { $0 + size($1.source) })
+    }
+
+    fileprivate func noteLeftovers(_ line: String) {
+        guard let found = try? JSONDecoder().decode([Leftover].self,
+                                                    from: Data(line.dropFirst("MEEDYA_LEFTOVERS=".count).utf8)) else { return }
+        for item in found where !leftovers.contains(where: { $0.path == item.path }) { leftovers.append(item) }
+        offerLeftoversSoon()
+    }
+
+    /// Ask about them once nothing is running and nothing else is being asked, one at a time, through one presenter, so that
+    /// the questions cannot stack. Keeping is the default, and only the person's own click on "Move to Trash" trashes.
+    private func offerLeftoversSoon() {
+        guard !presentingLeftovers else { return }
+        presentingLeftovers = true
+        Task { @MainActor in
+            defer { presentingLeftovers = false }
+            while !leftovers.isEmpty {
+                while running || !CompletionAlerts.gate.begin("leftover") { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+                let item = leftovers.removeFirst()
+                let alert = NSAlert()
+                alert.messageText = "A working folder was left by an interrupted job"
+                alert.informativeText = item.description + "\n\nIt may be large. Keep it if you are not sure; you can "
+                    + "also look at it in the Finder (it is hidden: press Command-Shift-Period)."
+                alert.addButton(withTitle: "Keep")
+                alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
+                let moves = alert.runModal() == .alertSecondButtonReturn
+                CompletionAlerts.gate.end("leftover")
+                guard moves, let script = engine else { continue }
+                let said = await Self.quietWorker(script, ["--leftover-trash", item.path])
+                transcript.append(said)
+            }
+        }
+    }
+
+    /// Look, as the app starts, for folders it recorded as in progress. Those that held only copies are cleared.
+    func findLeftovers() {
+        guard let script = engine else { return }
+        Task { @MainActor in
+            let said = await Self.quietWorker(script, ["--leftovers"])
+            for line in said.split(separator: "\n") {
+                if line.hasPrefix("MEEDYA_LEFTOVERS=") { noteLeftovers(String(line)) } else { transcript.append(line + "\n") }
+            }
+        }
+    }
+
+    private nonisolated static func quietWorker(_ script: URL, _ arguments: [String]) async -> String {
+        await Task.detached(priority: .utility) {
+            let worker = Process(), pipe = Pipe()
+            worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            worker.arguments = ["-B", script.path] + arguments
+            worker.currentDirectoryURL = script.deletingLastPathComponent()
+            worker.standardOutput = pipe
+            worker.standardError = pipe
+            worker.standardInput = FileHandle.nullDevice
+            guard (try? worker.run()) != nil else { return "" }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            worker.waitUntilExit()
+            return String(decoding: data, as: UTF8.self)
+        }.value
+    }
+
+    /// Stop the running remux or join and let the app quit when it has ended, with its working folders removed.
+    func stopThenQuit() {
+        stopRunningJob()
+        Task { @MainActor in
+            while running { try? await Task.sleep(nanoseconds: 200_000_000) }
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+    }
+
     var runnable: [URL] {
         sources.filter { source in
             guard let inspection = inspections[source] else { return false }
@@ -1966,6 +2310,7 @@ final class Workflow: ObservableObject {
             inspections.removeValue(forKey: source)
             overrides.removeValue(forKey: source)
             alacOverrides.removeValue(forKey: source)
+            customNames.removeValue(forKey: source)
         }
         releaseAuroChecks(removed)
     }
@@ -2297,6 +2642,7 @@ final class Workflow: ObservableObject {
         } else {
             let picker = NSOpenPanel()
             picker.title = "Choose where to save the tagged copy"
+            picker.message = "The package is saved in a new folder named “\(source.deletingPathExtension().lastPathComponent) - library package”."
             picker.canChooseFiles = false
             picker.canChooseDirectories = true
             picker.canCreateDirectories = true
@@ -2380,6 +2726,7 @@ final class Workflow: ObservableObject {
         inspections[job.source] = inspection
         overrides[job.source] = job.override
         alacOverrides[job.source] = job.alacOverride
+        customNames[job.source] = job.typedName
         if hasLosslessAudio(job.source) { detectAuro([job.source]) }
     }
 
@@ -2388,14 +2735,73 @@ final class Workflow: ObservableObject {
         stopping = false
     }
 
-    /// Stop the Mac sleeping while work is running.
-    private func keepAwake(_ busy: Bool) {
-        if busy, awake == nil {
-            awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
-                                                          reason: "Processing media files")
-        } else if !busy, let activity = awake {
-            ProcessInfo.processInfo.endActivity(activity)
-            awake = nil
+    /// Keep the Mac awake while any work runs (a join, a remux, a read of a file, an analysis), when the setting is on.
+    /// The hold is let go as soon as nothing is running, and by `AwakeKeeper.releaseAll` as the app quits.
+    private func refreshAwake() {
+        if running || joining || inspecting || readingProperties || analysisProcess != nil {
+            if awakeHold == nil {
+                awakeHold = AwakeKeeper.shared.hold("processing files")
+                AwakeKeeper.shared.say = { [weak self] line in
+                    // After the Run Log is cleared for a new job, not before.
+                    DispatchQueue.main.async { self?.appendToTranscript(line + "\n") }
+                }
+            }
+        } else {
+            awakeHold = nil
+        }
+    }
+
+    /// Listen for the person asking for a logout, restart or shut down.
+    func watchForPowerOff() {
+        guard powerObserver == nil else { return }
+        powerObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.powerOffAsked = Date() }
+        }
+    }
+
+    func stopWatchingPowerOff() {
+        if let powerObserver { NSWorkspace.shared.notificationCenter.removeObserver(powerObserver) }
+        powerObserver = nil
+    }
+
+    /// What still holds work in the app, in words, or nil: nothing may be done to the Mac meanwhile (D-149).
+    fileprivate var finishBlocker: String? {
+        if running || joining || activeJob != nil { return "a job is still running" }
+        if !pendingJobs.isEmpty { return "jobs are still waiting" }
+        let chapters = ChapterEditorModel.unsavedWork
+        if chapters.dirty || chapters.saving != nil || chapterTarget != nil || !editedChapters.isEmpty {
+            return "the chapter editor is open or has chapter changes that are not saved"
+        }
+        if metadataDraft.editing || metadataDraft.hasEdits { return "metadata changes are not saved" }
+        if trimming != nil || editor != nil { return "a window for a file is open" }
+        return nil
+    }
+
+    /// After the whole queue has run: count down, and then, only if the person chose it, sleep, restart or shut down.
+    fileprivate func finishQueue(_ outcome: QueueOutcome) async {
+        let choice = finishOverride ?? CompletionChoice.setting(in: UserDefaults.standard)
+        finishOverride = nil
+        switch CompletionRules.decide(choice: choice, alsoIfFailed: CompletionChoice.alsoIfFailed(in: UserDefaults.standard),
+                                      outcome: outcome, blocker: finishBlocker, permission: AutomationModel.checker()) {
+        case .skip(let why):
+            if !why.isEmpty { appendToTranscript(why + "\n") }
+        case .countdown(let chosen):
+            appendToTranscript("When the queue finished, the Mac was set to \(chosen.verb) after a countdown of \(CompletionRules.seconds) seconds.\n")
+            let ending = await CompletionAlerts.countdown(chosen, announce: { self.announce("Queue finished", $0) })
+            guard ending == .go else { appendToTranscript(CountdownWindow.words(ending) + "\n"); return }
+            // Looked at again: something may have been started or opened during the countdown.
+            if let blocker = finishBlocker {
+                appendToTranscript("The Mac was left as it is, because \(blocker).\n")
+                return
+            }
+            let result = CompletionAlerts.perform(chosen)
+            appendToTranscript(CompletionWords.result(chosen, result) + "\n")
+            if result == .done, chosen != .sleep {
+                // macOS asks the other apps to save and the person may cancel there: say so if the Mac is still here.
+                try? await Task.sleep(nanoseconds: 90_000_000_000)
+                appendToTranscript("The Mac has not \(chosen == .restart ? "restarted" : "shut down"): macOS or an app cancelled it.\n")
+            }
         }
     }
 
@@ -2584,6 +2990,73 @@ final class Workflow: ObservableObject {
         return kept == available || kept.isEmpty ? nil : kept.sorted()
     }
 
+    /// The folder, name and problems of what a file in the list would be saved as with these options and this typed
+    /// name, given the names already spoken for.
+    fileprivate func plannedOutput(_ source: URL, options chosen: QueueOptions, typed: String?, reserved: Set<String>,
+                                   listing: Bool = false) -> PlannedOutput? {
+        guard let info = inspections[source] else { return nil }
+        let plain = chosen.isAudio || info.copiesWhole(chosen.format)
+        let replaces = !plain && chosen.overwrite && info.container == chosen.format
+        let sourceFolder = source.deletingLastPathComponent()
+        let folder = useSourceFolder || replaces ? sourceFolder : outputFolder ?? sourceFolder
+        let ext = chosen.format.lowercased()
+        if replaces {
+            var plan = OutputNamePlan(name: source.lastPathComponent)
+            if reserved.contains(OutputNamer.reservationKey(folder: folder, name: plan.name)) {
+                plan.errors = ["Already queued for replacement."]
+            }
+            return PlannedOutput(folder: folder, fileExtension: ext,
+                                 defaultStem: source.deletingPathExtension().lastPathComponent, plan: plan,
+                                 replaces: true)
+        }
+        var derived: [String] = []
+        if !plain && chosen.package {
+            derived.append("package")
+        } else if !plain && chosen.includeSubtitles && ["MP4", "MOV"].contains(chosen.format) {
+            derived.append("subtitles")
+        }
+        if RemuxSettings.keepsDataSidecar && MediaTypes.television.contains(source.pathExtension.lowercased()) {
+            derived.append("data")
+        }
+        let workflow: OutputWorkflow = source.pathExtension.lowercased() == ext ? .remux
+            : chosen.isAudio ? .audio : .convert
+        let taken = OutputNamer.taken(in: folder, reserved: reserved, listing: listing)
+        let fat = OutputNameRules.isFAT(folder.path)
+        let standard = OutputNamer.defaultPlan(
+            pattern: workflow.pattern(in: UserDefaults.standard),
+            source: source.deletingPathExtension().lastPathComponent, extension: ext, folder: folder.path,
+            derived: derived, fat: fat, taken: taken)
+        let plan = typed.map {
+            OutputNamer.typedPlan($0, extension: ext, folder: folder.path, derived: derived, fat: fat, taken: taken)
+        } ?? standard
+        return PlannedOutput(folder: folder, fileExtension: ext, defaultStem: OutputNameRules.split(standard.name).stem,
+                             plan: plan, replaces: false)
+    }
+
+    /// The names the files in the list would get if they were all queued now, each keeping clear of the others.
+    /// Typed names are placed first, so that a default never takes a name the person asked for.
+    fileprivate func plannedOutputs(_ files: [URL], listing: Bool = false) -> [URL: PlannedOutput] {
+        var reserved = reservedDestinations
+        if let joinReservation { reserved.insert(joinReservation) }
+        var planned: [URL: PlannedOutput] = [:]
+        for source in files.filter({ customNames[$0] != nil }) + files.filter({ customNames[$0] == nil }) {
+            guard let output = plannedOutput(source, options: overrides[source] ?? options, typed: customNames[source],
+                                             reserved: reserved, listing: listing) else { continue }
+            if output.plan.canUse {
+                reserved.insert(OutputNamer.reservationKey(folder: output.folder, name: output.plan.name))
+            }
+            planned[source] = output
+        }
+        return planned
+    }
+
+    /// For the options sheet, which shows the name for options not yet saved.
+    fileprivate func previewOutput(_ source: URL, options chosen: QueueOptions, typed: String?) -> PlannedOutput? {
+        var reserved = reservedDestinations
+        if let joinReservation { reserved.insert(joinReservation) }
+        return plannedOutput(source, options: chosen, typed: typed, reserved: reserved)
+    }
+
     /// Resolve file overrides, reserve unique destinations and snapshot the verified worker inputs.
     private func prepareJobs(_ ready: [URL]) -> [QueuedRemux] {
         guard !ready.isEmpty, !inspecting else { return [] }
@@ -2594,6 +3067,8 @@ final class Workflow: ObservableObject {
         }
         guard approveDetailLoss(ready) else { return [] }
         guard let shapeChoices = askPictureShapes(ready) else { return [] }
+        // The names the list shows, read again from the drive.
+        let names = plannedOutputs(runnable, listing: true)
         let jobs: [QueuedRemux] = ready.compactMap { source in
             guard let info = inspections[source] else { return nil }
             var selected = overrides[source] ?? options
@@ -2610,9 +3085,14 @@ final class Workflow: ObservableObject {
                 selected.renameSubtitles = false
                 selected.trashSourceAfterExport = false
             }
-            let sourceFolder = source.deletingLastPathComponent()
+            guard let output = names[source], output.plan.canUse else {
+                let why = names[source]?.plan.errors.joined(separator: " ") ?? "Its output name could not be worked out."
+                status = "\(source.lastPathComponent) was not queued. \(why)"
+                transcript.append("Could not add \(source.lastPathComponent): \(why)\n")
+                return nil
+            }
             // Use one publication path for an original so replacement and post-export Trash are mutually exclusive.
-            let replacesOriginal = selected.overwrite && info.container == selected.format
+            let replacesOriginal = output.replaces
             let trashesSource = selected.trashSourceAfterExport && !replacesOriginal
             let sourceKey = source.standardizedFileURL
             let overlaps = pendingJobs + (activeJob.map { [$0] } ?? [])
@@ -2621,8 +3101,7 @@ final class Workflow: ObservableObject {
                 transcript.append("Could not add \(source.lastPathComponent): another job still needs this source.\n")
                 return nil
             }
-            let folder = useSourceFolder || replacesOriginal ? sourceFolder : outputFolder ?? sourceFolder
-            let folderKey = folder.resolvingSymlinksInPath().standardizedFileURL.path
+            let folder = output.folder
             let types = info.capabilities
             let titles = [(selected.renameVideo, "video"), (selected.renameAudio, "audio"),
                           (selected.renameSubtitles, "subtitle")]
@@ -2634,24 +3113,8 @@ final class Workflow: ObservableObject {
             // Exactly the details the person was shown and agreed to (or the setting agreed to for them).
             let shown = LossNotice.agreeable(lossItems(for: source))
             let agreed = agreedBySetting.contains(source) ? LossNotice.markedAsAgreedBySetting(shown) : shown
-            let stem = source.deletingPathExtension().lastPathComponent
-            let ext = selected.format.lowercased()
-            var sequence = 1
-            let base = source.pathExtension.lowercased() == ext ? "\(stem) - remux" : stem
-            var filename = "\(base).\(ext)"
-            if replacesOriginal {
-                let sourceKey = folderKey + "/" + source.lastPathComponent.lowercased()
-                guard !reservedDestinations.contains(sourceKey) else {
-                    transcript.append("Already queued for replacement: \(source.lastPathComponent)\n")
-                    return nil
-                }
-            } else {
-                while reservedDestinations.contains(folderKey + "/" + filename.lowercased())
-                    || FileManager.default.fileExists(atPath: folder.appendingPathComponent(filename).path) {
-                    sequence += 1
-                    filename = "\(base) \(sequence).\(ext)"
-                }
-            }
+            // The name is fixed now: a later change of the list or of Settings does not rename this job.
+            let filename = output.plan.name
             let job = RemuxJob(source: source.path, destination: folder.appendingPathComponent(filename).path,
                                subtitles: selected.includeSubtitles, cea_formats: cea,
                                aac: selected.aac && types.contains("audio"),
@@ -2686,8 +3149,7 @@ final class Workflow: ObservableObject {
                 transcript.append(status + " Remove some chapters or use fewer, shorter names, then queue it again.\n")
                 return nil
             }
-            let name = replacesOriginal ? source.lastPathComponent : filename
-            let destinationKey = folderKey + "/" + name.lowercased()
+            let destinationKey = OutputNamer.reservationKey(folder: folder, name: filename)
             reservedDestinations.insert(destinationKey)
             return QueuedRemux(source: source, folder: folder,
                                destinationKey: destinationKey, trashesSourceAfterExport: trashesSource,
@@ -2696,7 +3158,8 @@ final class Workflow: ObservableObject {
                                    .compactMap { $0 }.joined(separator: " · "),
                                arguments: ["--job", json], agreedCount: LossNotice.ids(agreed).count,
                                replacesOriginal: replacesOriginal, inspection: info, override: overrides[source],
-                               alacOverride: alacOverrides[source])
+                               alacOverride: alacOverrides[source], outputName: filename,
+                               typedName: customNames[source])
         }
         removeSources(Set(jobs.map(\.source)))
         return jobs
@@ -3038,25 +3501,41 @@ final class Workflow: ObservableObject {
         joinFolder = folder
     }
 
-    /// Choose a destination and run the verified joining worker.
+    /// The name the join will be saved under, and what stands in its way. `listing` reads the whole folder, as the
+    /// start of a join does, so that a drive that tells capitals apart is covered too.
+    fileprivate func plannedJoin(listing: Bool = false) -> PlannedOutput? {
+        guard let first = joinSources.first, let folder = joinSaveFolder else { return nil }
+        let ext = joinFormat
+        let taken = OutputNamer.taken(in: folder, reserved: reservedDestinations, listing: listing)
+        let fat = OutputNameRules.isFAT(folder.path)
+        let standard = OutputNamer.defaultPlan(
+            pattern: OutputWorkflow.join.pattern(in: UserDefaults.standard),
+            source: first.deletingPathExtension().lastPathComponent, extension: ext, folder: folder.path, fat: fat,
+            taken: taken)
+        let plan = joinTypedName.map {
+            OutputNamer.typedPlan($0, extension: ext, folder: folder.path, fat: fat, taken: taken)
+        } ?? standard
+        return PlannedOutput(folder: folder, fileExtension: ext, defaultStem: OutputNameRules.split(standard.name).stem,
+                             plan: plan, replaces: false)
+    }
+
+    /// Whether the name shown for the join can be used.
+    var joinNameUsable: Bool { plannedJoin()?.plan.canUse ?? false }
+
+    /// Run the verified joining worker, saving under the name shown beside Save to.
     func joinClips() {
-        guard !running, !inspecting, !joinList.isEmpty, joinOrderProblem == nil,
-              let script = jobEngine() else { return }
-        let panel = NSSavePanel()
-        let format = joinFormat
-        panel.title = "Save Joined \(format.uppercased())"
-        panel.allowedContentTypes = [UTType(filenameExtension: format) ?? .data]
-        panel.nameFieldStringValue = "Joined Clips.\(format)"
-        panel.directoryURL = joinSaveFolder
-        // Open the full dialog, where other folders and drives can be chosen.
-        UserDefaults.standard.set(true, forKey: "NSNavPanelExpandedStateForSaveMode")
-        UserDefaults.standard.set(true, forKey: "NSNavPanelExpandedStateForSaveMode2")
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let output = panel.url else { return }
-        // Remember a folder chosen in the dialog too.
-        if output.deletingLastPathComponent().standardizedFileURL != joinSaveFolder?.standardizedFileURL {
-            joinFolder = output.deletingLastPathComponent()
+        guard !running, !inspecting, !joinList.isEmpty, joinOrderProblem == nil, let planned = plannedJoin(listing: true)
+        else { return }
+        guard planned.plan.canUse else {
+            status = "Choose another file name. " + planned.plan.errors.joined(separator: " ")
+            return
         }
+        guard let script = jobEngine() else { return }
+        let format = joinFormat
+        let output = planned.folder.appendingPathComponent(planned.plan.name)
+        // No queued job can take the name while the join runs.
+        joinReservation = OutputNamer.reservationKey(folder: planned.folder, name: planned.plan.name)
+        joiningName = planned.plan.name
         let clips = joinList
         let sources = clips.map(\.url)
         let trims = clips.map { clip -> [String: String] in
@@ -3078,6 +3557,7 @@ final class Workflow: ObservableObject {
         joining = true
         joinedFile = nil
         joinInformation = []
+        joinWarned = false
         progressValue = 0
         status = "Joining clips…"
         transcript = ""
@@ -3095,6 +3575,8 @@ final class Workflow: ObservableObject {
             guard var check = await compareClips(script, options, name: output.lastPathComponent) else {
                 return stopJoin(failed)
             }
+            // Said before any question is asked: pairing or converting only needs more.
+            if let space = check.space, !space.enough { return stopJoinForSpace(space.message) }
             if let pairing = check.pairing {
                 guard let layout = choosePairing(pairing) else { return stopJoin(cancelled) }
                 options["layout"] = layout
@@ -3113,7 +3595,9 @@ final class Workflow: ObservableObject {
                 check = next
             }
             rememberAuro(check, in: &options)
-            joinInformation = check.information ?? []
+            // How much room the join needs, on which drive and when, is said before it starts.
+            if let space = check.space, !space.enough { return stopJoinForSpace(space.message) }
+            joinInformation = (check.information ?? []) + [check.space?.message].compactMap { $0 }
             for line in joinInformation { transcript.append(line + "\n") }
             for start in check.starts ?? [] where clips.indices.contains(start.clip) && !start.message.isEmpty {
                 joinStartNotes[clips[start.clip].id] = start.message
@@ -3142,6 +3626,20 @@ final class Workflow: ObservableObject {
                 options["allowPlainChapters"] = true
                 options["acceptDetailLoss"] = true
             }
+            let moved = (check.starts ?? []).filter { $0.ask == true && clips.indices.contains($0.clip) }
+            if !moved.isEmpty {
+                guard approveKeyframeStarts(moved.map { "\(clips[$0.clip].url.lastPathComponent): \($0.message)" }) else {
+                    return stopJoin(cancelled)
+                }
+                // What was approved is what the join does: those sections start at the keyframe, with no other way tried
+                // first, and the space it needs is worked out for that plan.
+                var chosen = options["trims"] as? [[String: String]] ?? []
+                for start in moved where chosen.indices.contains(start.clip) {
+                    chosen[start.clip]["method"] = "keyframe"
+                    chosen[start.clip]["approvedKeyframe"] = "1"
+                }
+                options["trims"] = chosen
+            }
             if !check.ready {
                 guard let reference = chooseAudioConversion(check.options) else { return stopJoin(cancelled) }
                 options["convertAudioTo"] = reference
@@ -3154,20 +3652,31 @@ final class Workflow: ObservableObject {
                                     stoppable: true) { fraction in
                 if fraction.isFinite { self.progressValue = min(1, max(self.progressValue, fraction)) }
             }
-            status = success ? "Joined \(format.uppercased()) is ready."
+            status = success ? (joinWarned ? "Joined \(format.uppercased()) is ready, but a start is not exact. See the Run Log."
+                                            : "Joined \(format.uppercased()) is ready.")
                 : lastRunStopped ? "Joining stopped. Nothing was saved." : "Joining failed. See the Run Log."
             if success { joinedFile = output } else if lastRunStopped { progressValue = 0 }
             if !lastRunStopped { announce(success ? "Join finished" : "Join failed", output.lastPathComponent) }
             clearStop()
+            joinReservation = nil
+            joiningName = nil
             joining = false
             running = false
         }
+    }
+
+    private func stopJoinForSpace(_ message: String) {
+        joinInformation = [message]
+        transcript.append(message + "\n")
+        stopJoin("Not enough free space to join. Nothing was written.")
     }
 
     /// Stop a join before anything is written and say why.
     private func stopJoin(_ message: String) {
         // Nothing has been written at this point, so a requested stop is simply honoured.
         status = stopRequested ? "Joining stopped. Nothing was saved." : message
+        joinReservation = nil
+        joiningName = nil
         clearStop()
         joining = false
         running = false
@@ -3283,6 +3792,16 @@ final class Workflow: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    /// A start the person expected to be exact cannot be: ask before a long join, not after it.
+    private func approveKeyframeStarts(_ lines: [String]) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = lines.count == 1 ? "One start cannot be exact" : "Some starts cannot be exact"
+        alert.informativeText = lines.joined(separator: "\n\n")
+        alert.addButton(withTitle: "Start at the Keyframe").keyEquivalent = ""
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     private func jsonString(_ object: [String: Any]) -> String? {
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
         return String(data: data, encoding: .utf8)
@@ -3338,6 +3857,9 @@ final class Workflow: ObservableObject {
                 var unagreedItems: [LossItem] = []
                 let success = await run(script, arguments: arguments, name: job.name, stoppable: true, statistics: {
                     self.jobStatistics = $0
+                    // The phase is the step, so one that cannot be measured is named instead of hidden.
+                    self.estimator?.step(StepReport(step: $0.phase, kind: nil, inner: nil, bytes: nil, left: nil, later: nil),
+                                         now: ProcessInfo.processInfo.systemUptime)
                 }, unagreed: { unagreedItems = $0 }) { fraction in
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
                     self.queueProgress?.currentFraction = min(1, max(progress.currentFraction, fraction))
@@ -3384,10 +3906,13 @@ final class Workflow: ObservableObject {
             if stopped { progressValue = 0 }
             // The user is at the app when they press Stop.
             if !stopped { announce(includesWaiting ? "Queue finished" : "MeedyaMuxer", status) }
+            let finished = QueueOutcome(processed: count, failures: failures, reviews: reviews, stopped: stopped || stopRequested)
             clearStop()
             queueProgress = nil
             reservedDestinations = Set(pendingJobs.map(\.destinationKey))
             running = false
+            // Only after the whole queue, never from a single remux or a stopped run.
+            if includesWaiting { await finishQueue(finished) }
         }
     }
 
@@ -3420,6 +3945,8 @@ final class Workflow: ObservableObject {
         worker.standardOutput = pipe
         worker.standardError = pipe
         var sawUnagreed = false
+        estimator = ProgressEstimator(now: ProcessInfo.processInfo.systemUptime, store: UserDefaults.standard)
+        defer { estimator?.save(to: UserDefaults.standard) }
         // Only a stopped-job line that carries this token is the worker's (R9); a file's own text cannot know it.
         let runToken = UUID().uuidString
         var workerOutput = ""
@@ -3472,9 +3999,27 @@ final class Workflow: ObservableObject {
                 try settingsPipe.fileHandleForWriting.write(contentsOf: settings)
             }
             stage = "Reading worker output"
-            for try await line in pipe.fileHandleForReading.bytes.lines {
+            // The worker's lines are read away from the window and handed over a few times a second, so that a flood of
+            // them cannot freeze it or grow without limit (#310). Everything the app acts on still arrives, in order.
+            let batcher = OutputBatcher()
+            let reading = Task.detached(priority: .userInitiated) {
+                do {
+                    for try await line in pipe.fileHandleForReading.bytes.lines { batcher.add(line) }
+                    batcher.finish()
+                } catch {
+                    batcher.finish(error)
+                }
+            }
+            defer { reading.cancel() }
+            func handle(_ line: String) throws {
                 if line.hasPrefix("MEEDYA_PROGRESS="), let fraction = Double(line.dropFirst(16)) {
+                    estimator?.progress(fraction, now: ProcessInfo.processInfo.systemUptime)
                     update(fraction)
+                } else if line.hasPrefix("MEEDYA_STEP=") {
+                    if let report = try? JSONDecoder().decode(StepReport.self,
+                                                              from: Data(line.dropFirst("MEEDYA_STEP=".count).utf8)) {
+                        estimator?.step(report, now: ProcessInfo.processInfo.systemUptime)
+                    }
                 } else if line.hasPrefix("MEEDYA_STATISTICS=") {
                     if let statistics, let value = try? JSONDecoder().decode(
                         JobStatistics.self, from: Data(line.dropFirst("MEEDYA_STATISTICS=".count).utf8)
@@ -3483,19 +4028,23 @@ final class Workflow: ObservableObject {
                     }
                 } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") && !line.hasPrefix("MEEDYA_UNAGREED_LOSSES=\(runToken):") {
                     // No token: this is text from a file's own tags or names, not the worker's list.
-                    transcript.append("A line that looked like a stopped-job line was ignored.\n")
+                    appendToTranscript("A line that looked like a stopped-job line was ignored.\n")
                 } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") {
                     // The worker stopped after the copy, with nothing saved, because of details that were not on the
                     // agreed list. The list is for the review; the worker's own message follows in the log.
                     if sawUnagreed {
                         // Only the first list counts. A later line is text a file's tags put into the output.
-                        transcript.append("A later stopped-job line was ignored.\n")
+                        appendToTranscript("A later stopped-job line was ignored.\n")
                     } else if let found = LossNotice.parseUnagreed(line, token: runToken) {
                         sawUnagreed = true
                         unagreed?(found)
                     } else {
-                        transcript.append("A detail was not on the agreed list, but the worker's list could not be read.\n")
+                        appendToTranscript("A detail was not on the agreed list, but the worker's list could not be read.\n")
                     }
+                } else if line.hasPrefix("MEEDYA_LEFTOVERS=") {
+                    noteLeftovers(line)
+                } else if line.hasPrefix("MEEDYA_JOIN_WARNING=") {
+                    joinWarned = true
                 } else if line.hasPrefix("MEEDYA_JOIN_CHECK=") {
                     if let joinCheck {
                         joinCheck(try JSONDecoder().decode(
@@ -3510,15 +4059,27 @@ final class Workflow: ObservableObject {
                     }
                 } else {
                     workerOutput.append(line + "\n")
-                    if workerOutput.count > 40_000 { workerOutput = String(workerOutput.suffix(32_000)) }
-                    transcript.append(line + "\n")
-                    if transcript.count > 40_000 { transcript = String(transcript.suffix(32_000)) }
+                    if workerOutput.utf8.count > 60_000 { workerOutput = String(workerOutput.suffix(32_000)) }
+                    appendToTranscript(line + "\n")
                     if line.hasPrefix("Metadata warning: "), !NSApplication.shared.isActive {
                         NSApplication.shared.requestUserAttention(.informationalRequest)
                     }
                 }
             }
+            while true {
+                try await Task.sleep(nanoseconds: 120_000_000)
+                let finished = batcher.isFinished
+                if let batch = batcher.drain(now: ProcessInfo.processInfo.systemUptime, force: finished) {
+                    if batch.alive { estimator?.alive(now: ProcessInfo.processInfo.systemUptime) }
+                    for line in batch.lines { try handle(line) }
+                    if batch.dropped > 0 { appendToTranscript("(\(batch.dropped) lines are in the Run Log file only.)\n") }
+                    for line in [batch.step, batch.statistics, batch.progress] { if let line { try handle(line) } }
+                }
+                if finished { break }
+            }
+            if let failure = batcher.failure { throw failure }
             worker.waitUntilExit()
+            try? pipe.fileHandleForReading.close()
             guard worker.terminationStatus != 0 else { return true }
             // Status 130 is the worker's own "stopped". Signal 15 means it ended before it could listen.
             if stoppable {
@@ -3542,6 +4103,7 @@ final class Workflow: ObservableObject {
                     worker.waitUntilExit()
                 }.value
             }
+            try? pipe.fileHandleForReading.close()
             if stoppable && lastRunStopped { return false }
             transcript.append(WorkerDiagnostics.record("\(stage) for \(name)",
                                                         reason: WorkerDiagnostics.reason(error),
@@ -3556,10 +4118,19 @@ final class Workflow: ObservableObject {
 final class InstallAlerts: InstallQuestions {
     /// Run the offer for this running app: at launch (`asked` false) or from Settings. Nothing is moved while the app
     /// holds any work; when the move is made, the moved copy is opened and this one quits.
-    static func offerMove(asked: Bool) {
+    static func offerMove(asked: Bool, place known: InstallPlace.Where? = nil) {
         let bundle = Bundle.main.bundleURL, applications = InstallPlace.applications
+        let place = known ?? InstallPlace.place(of: bundle, applications: applications, system: .live)
         if let busy = Workflow.shared.installMoveBlocker {
-            guard asked else { return }
+            guard asked else {
+                // Said in the window instead of passing silently, and asked again when the person chooses.
+                let declined = UserDefaults.standard.bool(forKey: InstallPlace.declinedKey)
+                if !declined && [.applications, .copyFrom, .moveFrom].contains(place) {
+                    Workflow.shared.pendingInstallOffer = true
+                }
+                return
+            }
+            bringToFront()
             let alert = NSAlert()
             alert.messageText = "MeedyaMuxer cannot move itself just now"
             alert.informativeText = "Moving means quitting and opening again, and \(busy). Finish or clear that, or quit and "
@@ -3567,19 +4138,85 @@ final class InstallAlerts: InstallQuestions {
             alert.runModal()
             return
         }
+        Workflow.shared.pendingInstallOffer = false
+        let eject = place == .copyFrom ? InstallPlace.ejectCandidate(
+            bundle: bundle, mountedFrom: InstallPlace.mountedFrom(bundle),
+            volumes: URL(fileURLWithPath: "/Volumes", isDirectory: true), isDiskImage: InstallPlace.isDiskImage) : nil
         let outcome = InstallFlow.run(bundle: bundle, applications: applications, asked: asked, store: UserDefaults.standard,
-                                      system: .live, questions: InstallAlerts())
-        if let copy = outcome.open { openAndQuit(copy, moved: outcome.moved) }
+                                      system: .live, questions: InstallAlerts(), eject: eject)
+        if let copy = outcome.open { openAndQuit(copy, moved: outcome.moved, environment: outcome.environment) }
     }
 
-    private static func openAndQuit(_ copy: URL, moved: Bool) {
+    /// At launch: the ordinary offer, or, for a copy that an install has just opened, what is left to do.
+    static func atLaunch() {
+        switch InstallPlace.arrival(bundle: Bundle.main.bundleURL, environment: ProcessInfo.processInfo.environment) {
+        case .none:
+            // "Don't ask again" is checked first, and the place (which checks the signature of the whole app) is worked
+            // out away from the window.
+            guard !UserDefaults.standard.bool(forKey: InstallPlace.declinedKey) else { return }
+            Task.detached(priority: .utility) {
+                let place = InstallPlace.place(of: Bundle.main.bundleURL, applications: InstallPlace.applications, system: .live)
+                await MainActor.run { offerMove(asked: false, place: place) }
+            }
+        case .installed(let eject):
+            InstallFlow.askAboutOtherCopies(here: Bundle.main.bundleURL, applications: InstallPlace.applications,
+                                            ignoringKept: false, store: UserDefaults.standard, system: .live,
+                                            questions: InstallAlerts())
+            if let eject { ejectDisk(eject, after: ProcessInfo.processInfo.environment[InstallPlace.installedByVariable]) }
+        case .elsewhere(let installedAt):
+            bringToFront()
+            let alert = NSAlert()
+            alert.messageText = "MeedyaMuxer was installed, but opened from a temporary place"
+            alert.informativeText = InstallPlace.elsewhereWords(installedAt: installedAt)
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Show in Finder")
+            if alert.runModal() == .alertSecondButtonReturn {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: installedAt)])
+            }
+        }
+    }
+
+    /// Eject the disk image once the copy that installed us has gone, checking again that it is what it was.
+    private static func ejectDisk(_ volume: URL, after installer: String?) {
+        Task { @MainActor in
+            let process = installer.flatMap { pid_t($0) }
+            for _ in 0..<30 {
+                guard let process, kill(process, 0) == 0 else { break }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            for attempt in 0..<4 {
+                guard InstallPlace.ejectCandidate(bundle: Bundle.main.bundleURL,
+                                                  mountedFrom: volume.path + "/", volumes: URL(fileURLWithPath: "/Volumes"),
+                                                  isDiskImage: InstallPlace.isDiskImage) == volume else { return }
+                if (try? NSWorkspace.shared.unmountAndEjectDevice(at: volume)) != nil { return }
+                if attempt < 3 { try? await Task.sleep(nanoseconds: 2_000_000_000) }
+            }
+            bringToFront()
+            let alert = NSAlert()
+            alert.messageText = "The MeedyaMuxer disk could not be ejected"
+            alert.informativeText = "You can eject it in the Finder."
+            alert.runModal()
+        }
+    }
+
+    static func bringToFront() {
+        if #available(macOS 14, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    private static func openAndQuit(_ copy: URL, moved: Bool, environment: [String: String]) {
         let configuration = NSWorkspace.OpenConfiguration()
+        configuration.environment = environment
         // The same app is running (this one), so a new instance is asked for.
         configuration.createsNewApplicationInstance = true
         NSWorkspace.shared.openApplication(at: copy, configuration: configuration) { _, error in
             let reason = error?.localizedDescription
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
+                    // This copy quits only once the other one is open.
                     guard let reason else { NSApp.terminate(nil); return }
                     let alert = NSAlert()
                     alert.messageText = moved ? "MeedyaMuxer has moved, but could not be opened again" : "The other copy could not be opened"
@@ -3596,6 +4233,7 @@ final class InstallAlerts: InstallQuestions {
     }
 
     private func ask(_ title: String, _ text: String, _ buttons: [String]) -> Int {
+        InstallAlerts.bringToFront()
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = text
@@ -3605,7 +4243,28 @@ final class InstallAlerts: InstallQuestions {
 
     func mayMoveNow() -> Bool { Workflow.shared.installMoveBlocker == nil }
 
+    func offerInstall(to target: URL, mayStopAsking: Bool, eject: URL?) -> (install: Bool, stopAsking: Bool, eject: Bool) {
+        InstallAlerts.bringToFront()
+        let alert = NSAlert()
+        alert.messageText = "Install MeedyaMuxer?"
+        alert.informativeText = "MeedyaMuxer can install itself into the MeedyaSuite folder in Applications, where MeedyaDL "
+            + "and the other MeedyaSuite apps go, and open from there.\n\nNew place: \(target.path)"
+        alert.addButton(withTitle: "Install")
+        alert.addButton(withTitle: "Not Now").keyEquivalent = "\u{1b}"
+        let ejecting = NSButton(checkboxWithTitle: "Eject the MeedyaMuxer disk afterwards", target: nil, action: nil)
+        if eject != nil {
+            ejecting.state = .on
+            ejecting.sizeToFit()
+            alert.accessoryView = ejecting
+        }
+        alert.showsSuppressionButton = mayStopAsking
+        alert.suppressionButton?.title = "Don't ask again"
+        let install = alert.runModal() == .alertFirstButtonReturn
+        return (install, mayStopAsking && alert.suppressionButton?.state == .on, eject != nil && ejecting.state == .on)
+    }
+
     func offerMove(to target: URL, mayStopAsking: Bool) -> (move: Bool, stopAsking: Bool) {
+        InstallAlerts.bringToFront()
         let alert = NSAlert()
         alert.messageText = "Keep MeedyaMuxer with your other MeedyaSuite apps?"
         alert.informativeText = "MeedyaMuxer can move itself into the MeedyaSuite folder in Applications, where MeedyaDL and the "
@@ -3651,9 +4310,11 @@ final class InstallAlerts: InstallQuestions {
     }
 
     func reportOldCopyLeft(at url: URL) {
-        _ = ask("The older copy was not put in the Trash",
-                "MeedyaMuxer was moved. The copy it replaced is still at \(url.path); you can drag it to the Trash in the Finder.",
-                ["OK"])
+        if ask("The older copy was not put in the Trash",
+               "MeedyaMuxer was installed. The copy it replaced could not be put in the Trash and is still at \(url.path), in a "
+               + "temporary folder of macOS; drag it to the Trash in the Finder.", ["OK", "Show in Finder"]) == 1 {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
     }
 }
 
@@ -3663,7 +4324,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Offer, once the app is up and before anything is added, to move into the MeedyaSuite folder in Applications
     /// (D-140). It is only offered when the app was opened from directly inside Applications.
     func applicationDidFinishLaunching(_ notification: Notification) {
-        DispatchQueue.main.async { MainActor.assumeIsolated { InstallAlerts.offerMove(asked: false) } }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                InstallAlerts.atLaunch()
+                Workflow.shared.findLeftovers()
+                Workflow.shared.watchForPowerOff()
+                AutomationModel.shared.start()
+            }
+        }
     }
 
     /// Receive files from Open With and the Dock icon.
@@ -3673,6 +4341,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Leave no preview tool running behind the app.
     func applicationWillTerminate(_ notification: Notification) {
+        AwakeKeeper.shared.releaseAll()
+        Workflow.shared.stopWatchingPowerOff()
+        AutomationModel.shared.stop()
         Workflow.shared.stopAuroChecks()
         HelperGroup.quit()
     }
@@ -3700,6 +4371,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: "Keep Editing")
             alert.addButton(withTitle: "Quit Without Saving").hasDestructiveAction = true
             if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
+        }
+        if Workflow.shared.canStop && Workflow.shared.powerOffRequested {
+            // The Mac is being shut down, restarted or logged out of: the job is stopped as Stop does, its working files
+            // are removed, and the app quits, without a question that would hold the shutdown up.
+            Workflow.shared.stopMeasuring()
+            ChapterEditorModel.stopWorkers()
+            Workflow.shared.stopThenQuit()
+            return .terminateLater
+        }
+        if Workflow.shared.canStop {
+            // Also what a logout asks: the job can be stopped cleanly, as Stop does, and then the app quits.
+            let alert = NSAlert()
+            alert.messageText = "A job is still running"
+            alert.informativeText = "Stop and Quit ends it as Stop does: the unfinished output and its working files are "
+                + "removed and your files are not changed. Keep Running leaves it and does not quit."
+            alert.addButton(withTitle: "Keep Running")
+            alert.addButton(withTitle: "Stop and Quit")
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            Workflow.shared.stopMeasuring()
+            ChapterEditorModel.stopWorkers()
+            Workflow.shared.stopThenQuit()
+            return .terminateLater
         }
         guard Workflow.shared.running else {
             Workflow.shared.stopMeasuring()
@@ -3988,6 +4681,10 @@ private struct MetadataEditor: View {
                     .foregroundStyle(.secondary)
             }
             if !workflow.metadataStatus.isEmpty {
+                if workflow.running && workflow.tab == .metadata {
+                    JobProgressView(title: "Metadata progress", fraction: workflow.estimator?.fraction ?? 0,
+                                    estimator: workflow.estimator)
+                }
                 Text(workflow.metadataStatus).font(.caption)
             }
             if workflow.metadataStatus.hasPrefix("Could not") {
@@ -4041,6 +4738,11 @@ private struct QueueFileEditor: View {
     let inspection: QueueInspection
     @Binding var options: QueueOptions
     let apply: (QueueOptions?) -> Void
+    /// The name typed for this file so far, what a name and options not yet saved would give, and where to keep it.
+    let initialName: String?
+    let preview: (QueueOptions, String?) -> PlannedOutput?
+    let saveName: (String?) -> Void
+    @State private var typedName: String? = nil
     @Environment(\.dismiss) private var dismiss
 
     /// Lossless companions: the speaker choice for this file and what each track gets, as the worker planned it.
@@ -4094,6 +4796,15 @@ private struct QueueFileEditor: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let output = preview(options, typedName) {
+                        if output.replaces {
+                            Text("Replaces the original: \(output.plan.name)").font(.callout)
+                        } else {
+                            OutputNameField(subject: source.lastPathComponent, typed: $typedName,
+                                            defaultStem: output.defaultStem, plan: output.plan,
+                                            fileExtension: output.fileExtension)
+                        }
+                    }
                     DisclosureGroup("Detected Tracks") {
                         Text(inspection.tracks.joined(separator: "\n")).font(.callout)
                     }
@@ -4175,10 +4886,12 @@ private struct QueueFileEditor: View {
                 Button("Use Batch Defaults") { apply(nil); dismiss() }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save for This File") { apply(options); dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Save for This File") { apply(options); saveName(typedName); dismiss() }
+                    .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
+        .onAppear { typedName = initialName }
         .resizableSheet(minWidth: 560, minHeight: 680, autosaveName: "queueFileOptions")
     }
 }
@@ -4290,7 +5003,7 @@ private struct AppCommands: Commands {
             Button("Run Queue") { workflow.runQueue() }
                 .keyboardShortcut("r")
                 .disabled(editing || workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
-            Button("Join Clips…") { workflow.tab = .joining; workflow.joinClips() }
+            Button("Join Clips") { workflow.tab = .joining; workflow.joinClips() }
                 .keyboardShortcut("j")
                 .disabled(editing || workflow.running || workflow.inspecting || workflow.joinSources.isEmpty || workflow.joinOrderProblem != nil)
             Divider()
@@ -4359,6 +5072,7 @@ private struct DestinationHeightKey: PreferenceKey {
 /// Defines the main workflow window and macOS Settings scene.
 @main
 struct MacRemuxHelperApp: App {
+    @ObservedObject private var automation = AutomationModel.shared
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var workflow = Workflow.shared
     // Read here so that the Auro-3D lines follow the setting as soon as it changes.
@@ -4394,6 +5108,24 @@ struct MacRemuxHelperApp: App {
             Button("Queue Ready Files", action: workflow.addToQueue)
                 .help("Queue all ready input files with their current options and destination.")
                 .disabled(workflow.runnable.isEmpty || workflow.inspecting)
+            Picker("When finished", selection: $workflow.finishOverride) {
+                Text("Use setting (\(CompletionAvailability.label(CompletionChoice.setting(in: UserDefaults.standard), automation.status)))").tag(CompletionChoice?.none)
+                ForEach(CompletionChoice.allCases) { choice in
+                    Text(CompletionAvailability.label(choice, automation.status)).tag(CompletionChoice?.some(choice))
+                        .disabled(!CompletionAvailability.isAvailable(choice, automation.status) && workflow.finishOverride != choice)
+                }
+            }
+            .fixedSize()
+            .help("What the Mac does when every queued job has finished, for this run only. Settings, General, sets the usual choice.")
+            .accessibilityHint(automation.status == .denied ? "Sleep, Restart and Shut down are not available. " + CompletionAvailability.help : "")
+            .onAppear { automation.refresh() }
+            if automation.status == .denied {
+                Button("Allow in System Settings…") {
+                    if let address = URL(string: AutomationStatus.settingsAddress) { NSWorkspace.shared.open(address) }
+                }
+                .help("Sleep, Restart and Shut down are not available: macOS has not allowed MeedyaMuxer to control System Events. " + CompletionAvailability.help)
+                .accessibilityLabel("Open Automation settings. Sleep, Restart and Shut down are not available until you allow it.")
+            }
             primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
                 .keyboardShortcut(workflow.canRemuxNow ? nil : .defaultAction)
                 .disabled(workflow.pendingJobs.isEmpty || workflow.running)
@@ -4453,6 +5185,7 @@ struct MacRemuxHelperApp: App {
             }
             if !workflow.sources.isEmpty {
                 Text("Input Files · \(workflow.sources.count)").font(.headline)
+                let names = workflow.plannedOutputs(workflow.runnable)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(workflow.sources, id: \.self) { source in
@@ -4482,6 +5215,9 @@ struct MacRemuxHelperApp: App {
                                             .lineLimit(1)
                                             .truncationMode(.tail)
                                             .help(workflow.queueSummary(for: source))
+                                        if let output = names[source] {
+                                            outputName(of: source, output)
+                                        }
                                         if let note = workflow.remuxAuroNote(source, protects: protectUnchecked) {
                                             Text(note)
                                                 .font(.caption)
@@ -4629,6 +5365,11 @@ struct MacRemuxHelperApp: App {
                         .monospacedDigit()
                 }
             }
+            if let job = workflow.activeJob {
+                JobProgressView(title: "Progress of \(job.name)", fraction: workflow.jobFraction,
+                                estimator: workflow.estimator, phase: workflow.jobStatistics?.phase,
+                                queue: workflow.queueBytes)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
@@ -4662,6 +5403,24 @@ struct MacRemuxHelperApp: App {
         .padding(.vertical, 7)
     }
 
+    /// The name a file in the list will be saved under, editable unless it replaces its original.
+    @ViewBuilder private func outputName(of source: URL, _ output: PlannedOutput) -> some View {
+        if output.replaces {
+            Text("Replaces the original: \(output.plan.name)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            ForEach(output.plan.errors, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").font(.caption) }
+        } else {
+            OutputNameField(subject: source.lastPathComponent,
+                            typed: Binding(get: { workflow.customNames[source] },
+                                           set: { workflow.customNames[source] = $0 }),
+                            defaultStem: output.defaultStem, plan: output.plan, fileExtension: output.fileExtension)
+                .disabled(workflow.inspecting)
+        }
+    }
+
     /// Show waiting jobs with each job’s saved settings and removal action.
     private func pendingQueue(expanded: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -4675,10 +5434,11 @@ struct MacRemuxHelperApp: App {
                     ForEach(workflow.pendingJobs) { job in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(job.name).lineLimit(1).truncationMode(.middle)
+                                Text("\(job.name) → \(job.outputName)").lineLimit(1).truncationMode(.middle)
+                                    .accessibilityLabel("\(job.name), saved as \(job.outputName)")
                                 Text(job.settingsSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
-                            .help(job.source.path + "\n" + job.settingsSummary)
+                            .help(job.source.path + "\nSaved as " + job.outputName + "\n" + job.settingsSummary)
                             Spacer()
                             Button {
                                 workflow.removePendingJob(job.id)
@@ -4852,6 +5612,7 @@ struct MacRemuxHelperApp: App {
                     method: { workflow.joinRanges[$0]?.method ?? "" },
                     chooseMethod: { clip, method in workflow.joinRanges[clip, default: JoinRange()].method = method },
                     done: { workflow.trimming = nil })
+                .overlay(alignment: .topTrailing) { GuideButton(topic: "Trim player").padding(6) }
             }
             .overlay {
                 if workflow.joinSources.isEmpty {
@@ -4906,11 +5667,11 @@ struct MacRemuxHelperApp: App {
                 .pickerStyle(.segmented)
                 .fixedSize()
                 .disabled(workflow.joining)
-                if workflow.joining || workflow.joinedFile != nil { ProgressView(value: workflow.progressValue) }
                 Spacer()
                 if workflow.joining { stopButton }
-                primaryWorkflowButton(Button("Join Clips…", action: workflow.joinClips))
-                    .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty || workflow.joinOrderProblem != nil)
+                primaryWorkflowButton(Button("Join Clips", action: workflow.joinClips))
+                    .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty
+                              || workflow.joinOrderProblem != nil || !workflow.joinNameUsable)
             }
             HStack {
                 Text("Save to").font(.caption).foregroundStyle(.secondary)
@@ -4927,6 +5688,21 @@ struct MacRemuxHelperApp: App {
                 }
             }
             .disabled(workflow.joining)
+            if workflow.joining {
+                JobProgressView(title: "Join progress", fraction: workflow.progressValue, estimator: workflow.estimator)
+            } else if workflow.joinedFile != nil {
+                HStack {
+                    ProgressView(value: workflow.progressValue).accessibilityLabel("Join progress")
+                    Text(workflow.progressValue, format: .percent.precision(.fractionLength(0))).font(.callout.monospacedDigit())
+                }
+            }
+            if let running = workflow.joiningName {
+                Text("Saving as \(running)").font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            } else if let output = workflow.plannedJoin() {
+                OutputNameField(subject: "the joined file", typed: $workflow.joinTypedName,
+                                defaultStem: output.defaultStem, plan: output.plan, fileExtension: output.fileExtension)
+            }
             if let problem = workflow.joinOrderProblem {
                 Text(problem).font(.caption).foregroundStyle(.red)
             }
@@ -5022,6 +5798,7 @@ struct MacRemuxHelperApp: App {
             }
             if workflow.readingProperties {
                 ProgressView("Reading file with MediaInfo…")
+                ElapsedNote(what: "Reading")
             } else if !workflow.propertiesStatus.isEmpty {
                 Text(workflow.propertiesStatus).foregroundStyle(.secondary).textSelection(.enabled)
             } else if workflow.propertiesReport.isEmpty {
@@ -5081,6 +5858,10 @@ struct MacRemuxHelperApp: App {
                 }
             }
             if !workflow.metadataStatus.isEmpty {
+                if workflow.running && workflow.tab == .metadata {
+                    JobProgressView(title: "Metadata progress", fraction: workflow.estimator?.fraction ?? 0,
+                                    estimator: workflow.estimator)
+                }
                 Text(workflow.metadataStatus).font(.caption)
             }
             Divider()
@@ -5115,7 +5896,25 @@ struct MacRemuxHelperApp: App {
                         .disabled(workflow.inspecting || workflow.runnable.isEmpty)
                     Spacer()
                     if workflow.activeJob != nil { stopButton }
-                    primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
+                    Picker("When finished", selection: $workflow.finishOverride) {
+                Text("Use setting (\(CompletionAvailability.label(CompletionChoice.setting(in: UserDefaults.standard), automation.status)))").tag(CompletionChoice?.none)
+                ForEach(CompletionChoice.allCases) { choice in
+                    Text(CompletionAvailability.label(choice, automation.status)).tag(CompletionChoice?.some(choice))
+                        .disabled(!CompletionAvailability.isAvailable(choice, automation.status) && workflow.finishOverride != choice)
+                }
+            }
+            .fixedSize()
+            .help("What the Mac does when every queued job has finished, for this run only. Settings, General, sets the usual choice.")
+            .accessibilityHint(automation.status == .denied ? "Sleep, Restart and Shut down are not available. " + CompletionAvailability.help : "")
+            .onAppear { automation.refresh() }
+            if automation.status == .denied {
+                Button("Allow in System Settings…") {
+                    if let address = URL(string: AutomationStatus.settingsAddress) { NSWorkspace.shared.open(address) }
+                }
+                .help("Sleep, Restart and Shut down are not available: macOS has not allowed MeedyaMuxer to control System Events. " + CompletionAvailability.help)
+                .accessibilityLabel("Open Automation settings. Sleep, Restart and Shut down are not available until you allow it.")
+            }
+            primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
                         .disabled(workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
                 }
                 .padding(.horizontal, 16)
@@ -5152,8 +5951,9 @@ struct MacRemuxHelperApp: App {
                         Text(job.name).fontWeight(.medium).textSelection(.enabled)
                         Text(workflow.jobStatistics?.phase ?? "Starting worker…")
                             .foregroundStyle(.secondary)
-                        ProgressView(value: workflow.jobFraction)
-                            .accessibilityLabel("Current job progress")
+                        JobProgressView(title: "Current job progress", fraction: workflow.jobFraction,
+                                        estimator: workflow.estimator, phase: workflow.jobStatistics?.phase,
+                                        queue: workflow.queueBytes)
                         let metrics = workflow.jobStatistics
                         TimelineView(.periodic(from: .now, by: 1)) { _ in
                             HStack(alignment: .top, spacing: 12) {
@@ -5184,6 +5984,19 @@ struct MacRemuxHelperApp: App {
     var body: some Scene {
         Window(appTitle, id: "main") {
             VStack(spacing: 0) {
+                if workflow.pendingInstallOffer {
+                    HStack(spacing: 10) {
+                        Text("MeedyaMuxer can install itself into Applications › MeedyaSuite when you have finished.")
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Install…") { InstallAlerts.offerMove(asked: true) }
+                        Button("Not Now") { workflow.pendingInstallOffer = false }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .background(Color.secondary.opacity(0.12))
+                }
                 Picker("Workflow", selection: $workflow.tab) {
                     Text("Remuxing").tag(WorkflowTab.remuxing)
                     Text("Joining").tag(WorkflowTab.joining)
@@ -5288,13 +6101,17 @@ struct MacRemuxHelperApp: App {
             .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: workflow.dropFiles)
             .sheet(item: $workflow.chapterTarget) { target in
                 ChapterEditorView(target: target) { workflow.finishChapters(target, $0) }
+                    .overlay(alignment: .topTrailing) { GuideButton(topic: "Chapter editor").padding(6) }
             }
             .sheet(item: $workflow.editor) { selection in
                 if let inspection = workflow.inspections[selection.source] {
                     QueueFileEditor(source: selection.source, inspection: inspection,
-                                    options: $workflow.draft) {
-                        workflow.overrides[selection.source] = $0
-                    }
+                                    options: $workflow.draft,
+                                    apply: { workflow.overrides[selection.source] = $0 },
+                                    initialName: workflow.customNames[selection.source],
+                                    preview: { workflow.previewOutput(selection.source, options: $0, typed: $1) },
+                                    saveName: { workflow.customNames[selection.source] = $0 })
+                    .overlay(alignment: .topTrailing) { GuideButton(topic: "Remuxing").padding(6) }
                 }
             }
         }
@@ -5309,6 +6126,7 @@ struct MacRemuxHelperApp: App {
             TabView {
                 GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
                 RemuxSettings().tabItem { Label("Remuxing", systemImage: "arrow.triangle.swap") }
+                OutputNameSettings().tabItem { Label("Output Names", systemImage: "character.cursor.ibeam") }
                 JoiningSettings().tabItem { Label("Joining", systemImage: "rectangle.stack") }
                 TrackTitleSettings().tabItem { Label("Track Titles", systemImage: "tag") }
                 ChapterSettings().tabItem { Label("Chapters", systemImage: "list.bullet.indent") }
@@ -5318,6 +6136,7 @@ struct MacRemuxHelperApp: App {
                 CatalogSettings().tabItem { Label("Catalogs", systemImage: "tv") }
                 CatalogCredits().tabItem { Label("Credits", systemImage: "info.circle") }
             }
+            .overlay(alignment: .bottomTrailing) { GuideButton(topic: "Settings").padding(8) }
         }
     }
 }

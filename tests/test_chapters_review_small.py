@@ -72,7 +72,7 @@ class StagingFolders(unittest.TestCase):
                     raise RuntimeError('the real error')
             self.assertEqual(list(Path(parent).iterdir()), [])
 
-    def test_old_staging_folders_are_swept_and_new_ones_are_left(self):
+    def test_old_unmarked_staging_folders_are_left_and_offered_not_swept(self):
         with tempfile.TemporaryDirectory() as parent:
             parent = Path(parent)
             old, fresh, other = parent / '.meedya-chapters-old', parent / '.meedya-chapters-new', parent / 'keep'
@@ -82,9 +82,9 @@ class StagingFolders(unittest.TestCase):
             then = time.time() - 3 * 86400
             os.utime(old, (then, then))
             os.utime(other, (then, then))
-            self.assertEqual(job_control.sweep_staging('.meedya-chapters-', parent), 1)
-            self.assertFalse(old.exists())
-            self.assertTrue(fresh.exists() and other.exists())
+            # Never by age alone (D-147): an old folder without the app's marker is left for the person to be offered.
+            self.assertEqual(job_control.sweep_staging('.meedya-chapters-', parent), 0)
+            self.assertTrue(old.exists() and fresh.exists() and other.exists())
 
 
 if __name__ == '__main__':

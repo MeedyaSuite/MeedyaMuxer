@@ -174,8 +174,8 @@ class JoinTests(unittest.TestCase):
     def exact(self, text, count):
         self.assertEqual(text.count('the re-compressed pictures match the original pictures exactly'), count,
                          text[-3000:])
-        self.assertNotIn('the exact start could not be checked', text)
-        self.assertNotIn('could not be made or checked', text)
+        self.assertNotIn('the exact start was checked and FAILED', text)
+        self.assertNotIn('was checked and FAILED', text)
 
     def test_8_bit_and_10_bit_from_mp4_mov_and_mkv(self):
         for pixels in ('yuv420p', 'yuv420p10le'):
@@ -290,7 +290,7 @@ class JoinTests(unittest.TestCase):
             'ac3', first)
         output = base / 'joined.mkv'
         text = sections_joined([(first, 13, None), (other, 13, None)], output, {'convertAudioTo': 0})
-        again = 'The join with exact starts could not be made or checked' in text
+        again = 'The join with exact starts was checked and FAILED' in text
         start = 0 if again else 12
         wanted = pictures(first, 'yuv420p')[start:] + pictures(other, 'yuv420p')[start:]
         self.assertEqual([digest for _, digest in pictures(output, 'yuv420p')], [digest for _, digest in wanted])
@@ -371,14 +371,14 @@ class JoinTests(unittest.TestCase):
             return ['0' * 32, *real(*arguments)[1:]]
 
         text = self.fallback('changed', clips, [patch.object(lossless, 'reference_hashes', changed)])
-        self.assertIn('could not be checked (The re-compressed pictures are not identical to the source), so it starts '
+        self.assertIn('was checked and FAILED (The re-compressed pictures are not identical to the source), so it starts '
                       '12 frame(s) early', text)
 
     def test_a_section_that_fails_its_check_starts_at_the_keyframe(self):
         clips = self.clips('checked')[:2]
         text = self.fallback('checked', clips, [patch.object(exact_sections, '_check_pictures',
                                                              side_effect=ValueError('injected'))])
-        self.assertIn('could not be checked (injected)', text)
+        self.assertIn('was checked and FAILED (injected)', text)
 
     def test_missing_tools_h264_and_an_early_end(self):
         clips = self.clips('tools')[:2]
@@ -406,7 +406,7 @@ class JoinTests(unittest.TestCase):
                     return real(*arguments, **named)
 
                 text = self.fallback(name, clips, [patch.object(worker, name, failing)], reason=str(error))
-                self.assertIn('The join with exact starts could not be made or checked', text)
+                self.assertIn('The join with exact starts was checked and FAILED', text)
                 self.assertIn('Joining again with those sections starting at their keyframes', text)
 
     def test_misplaced_pictures_are_corrected_in_one_more_append(self):

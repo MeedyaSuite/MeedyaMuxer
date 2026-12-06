@@ -16,6 +16,7 @@ from fractions import Fraction
 import json
 from statistics import median_low
 
+import join_space
 import lossless
 
 # Matroska keeps times to the millisecond.
@@ -49,10 +50,12 @@ def _projection(host, mkvmerge, path, video_number=0):
     return {key: value for key, value in properties.items() if key.startswith('projection_')}
 
 
-def assemble_section(host, mkvmerge, source, movie, packets, planned, folder):
+def assemble_section(host, mkvmerge, source, movie, packets, planned, folder, chapters=()):
     """Write folder/<name>.mkv from the plan of plan_exact_start. packets holds every track of the source.
 
-    Returns what verify_section needs. folder must exist; the pieces are made in folder/parts.
+    chapters are the section's chapters, timed from its first picture; they are written in the same pass that writes
+    the section, so that no second full copy is made. Returns what verify_section needs. folder must exist; the pieces
+    are made in folder/parts, and each is released as soon as the next one has been checked against it (D-141).
     """
     tracks = movie['streams']
     video = next(track for track in tracks if host.is_motion_video(track))
@@ -86,7 +89,10 @@ def assemble_section(host, mkvmerge, source, movie, packets, planned, folder):
     # MKVToolNix writes the last setup data it saw into a keyframe that lacks its own, which here would be the
     # re-compressed pictures'. So every copied keyframe carries the source's (4.3.5).
     if not host.setup_is_complete(host.setup_coverage(tail, 0)):
-        tail = host.add_inband_setup(tail, parts / 'tail-setup', 0)
+        plain = tail
+        # add_inband_setup compares its copy with the plain tail before it returns.
+        tail = host.add_inband_setup(plain, parts / 'tail-setup', 0)
+        join_space.release_staged(plain, parts, (source,))
 
     joined = parts / 'video.mkv'
     wanted = key_time - first
@@ -105,6 +111,9 @@ def assemble_section(host, mkvmerge, source, movie, packets, planned, folder):
         if attempt:
             raise ValueError('The copied pictures could not be placed after the re-compressed ones.')
         shift = round(-off * 1000)
+    # The section's check compares the copied pictures with the tail's packets, so they are read before it goes.
+    tail_packets = host.read_clip_packets(tail).get(0, [])
+    join_space.release_staged(tail, parts, (source,))
 
     # FFmpeg puts the video and the other tracks into one file, as it writes every other section. MKVToolNix would
     # work out new times for the sound here, a millisecond or two from the source's.
@@ -121,12 +130,19 @@ def assemble_section(host, mkvmerge, source, movie, packets, planned, folder):
         inputs, described = ('-i', str(joined), '-copyts', '-i', str(rest)), '1'
     else:
         mapping, inputs, described = ['-map', '0:0'], ('-i', str(joined)), '0'
-    host.run(host.tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-copyts', *inputs, *mapping, '-c', 'copy',
-             '-map_metadata', described, '-map_chapters', '-1', '-avoid_negative_ts', 'disabled',
+    listed, from_input = (), '-1'
+    if chapters:
+        metadata = parts / 'section-chapters.ffmeta'
+        host.write_chapter_metadata(metadata, [(chapter, Fraction(0)) for chapter in chapters])
+        listed, from_input = ('-f', 'ffmetadata', '-i', str(metadata)), str(inputs.count('-i'))
+    host.run(host.tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-copyts', *inputs, *listed, *mapping, '-c', 'copy',
+             '-map_metadata', described, '-map_chapters', from_input, '-avoid_negative_ts', 'disabled',
              *host.stale_statistic_options(tracks), str(output))
+    # The section's check reads the section, the tail's packets and the other tracks, never the joined video.
+    join_space.release_staged(joined, parts, (source,))
     if source.suffix.lower() == '.mkv':
         _keep_projection(host, mkvmerge, source, output)
-    return {'output': output, 'parts': parts, 'tail': tail, 'others': parts / 'others.mkv' if others else None,
+    return {'output': output, 'parts': parts, 'tail_packets': tail_packets, 'others': parts / 'others.mkv' if others else None,
             'step': step, 'first_key': first_key}
 
 
@@ -158,7 +174,7 @@ def verify_section(host, source, movie, packets, planned, made):
 
     # Pictures: the re-compressed ones at the source's own times, then the copied ones, unchanged.
     stored = written.get(positions[index], [])
-    tail = host.read_clip_packets(made['tail']).get(0, [])
+    tail = made['tail_packets']
     if len(stored) != len(times) + len(tail) or len(tail) != len(planned['kept'][index]):
         raise ValueError('The section does not hold the planned number of pictures.')
     run, copied = stored[:len(times)], stored[len(times):]

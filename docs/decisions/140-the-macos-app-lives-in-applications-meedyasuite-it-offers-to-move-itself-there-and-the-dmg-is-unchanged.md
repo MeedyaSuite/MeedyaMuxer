@@ -9,3 +9,5 @@
 **Where:** `src/InstallPlace.swift`, `src/MacRemuxHelperApp.swift`; `tests/test_install_place.py`, `tests/install_place_check.swift`; `README.md`, `docs/USER_GUIDE.md`, `docs/PROJECT_OUTLINE.md`, `docs/plans/run-plan.md` sections 1 and 7.
 **Supersedes:** nothing.
 **Issue:** [#298](https://github.com/MeedyaSuite/MacRemuxHelper/issues/298)
+
+**Superseded in part by:** D-145

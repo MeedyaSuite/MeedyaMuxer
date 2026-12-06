@@ -1068,7 +1068,7 @@ struct TrimPlayerView: View {
                 if let picture = model.picture {
                     Image(nsImage: picture).resizable().scaledToFit()
                 } else if model.problem.isEmpty {
-                    ProgressView("Reading the clip…").colorScheme(.dark)
+                    VStack { ProgressView("Reading the clip…"); ElapsedNote(what: "Reading") }.colorScheme(.dark)
                 }
                 if !model.problem.isEmpty { Text(model.problem).foregroundStyle(.white).padding() }
             }

@@ -2,6 +2,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 from array import array
+import job_control
 import ctypes as c
 from pathlib import Path
 import struct
@@ -37,7 +38,7 @@ def replace(payload,key,value):
 
 # Build the native byte-range helper in a temporary directory and compact the staged MP4.
 def remove(source, dest, removed_id, compiler):
-    with tempfile.TemporaryDirectory(prefix='mp4-offset-tool-', dir=dest.parent) as scratch:
+    with job_control.staging('mp4-offset-tool-', dest.parent) as scratch:
         build = Path(scratch) / 'compact.dylib'
         subprocess.run([compiler, '-O3', '-dynamiclib',
                         str(Path(__file__).with_name('compact_flac.c')), '-o', str(build)], check=True)

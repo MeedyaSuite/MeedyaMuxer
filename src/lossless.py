@@ -12,6 +12,7 @@ makes the run refuse. Dolby Vision per-picture units (type 62) are copied (#74);
 """
 from fractions import Fraction
 from hashlib import sha256
+from functools import lru_cache
 from pathlib import Path
 import re
 import subprocess
@@ -40,7 +41,10 @@ PLAIN_SIDE_DATA = {'MPEGTS Stream ID', 'Skip Samples'}
 END_OF_SEQUENCE = b'\x00\x00\x01\x48\x01'
 # What the new pictures must share with the source's.
 SAME = ('profile', 'pix_fmt', 'width', 'height', 'color_range', 'color_space', 'color_transfer', 'color_primaries',
-        'sample_aspect_ratio', 'chroma_location')
+        'chroma_location')
+# The pixel shapes that x265 writes as an entry of H.265's table when it is given one of these spellings.
+X265_TABLE_NAMES = {'1:1', '12:11', '10:11', '16:11', '40:33', '24:11', '20:11', '32:11', '80:33', '18:11', '15:11',
+                    '64:33', '160:99', '4:3', '3:2', '2:1'}
 
 
 def _run(command, cwd=None):
@@ -371,17 +375,86 @@ def expected_signatures(found):
     return result
 
 
-def _own_pixel_shape(ffmpeg, ffprobe, source, video, key_time):
-    """The pixel shape (as a fraction) that the video states at its keyframe key_time, or None when it cannot be read."""
-    import picture_shapes
-    if video.get('codec_name') not in picture_shapes.CODECS:
-        return None
+def aspect_signals(ffmpeg, path, index, seek=None, frames=None):
+    """The pixel shape statement of every sequence header FFmpeg reads: [(aspect_ratio_idc, sar_width, sar_height)].
+
+    The stored setup data comes first, then any in the packets. Where a header states no aspect ratio the idc is 0,
+    "unspecified", which H.265 (E.3.1) gives to an absent field. Nothing is rounded and no container value is read.
+    """
+    command = [ffmpeg, '-nostdin', '-v', 'debug', *(() if seek is None else ('-ss', f'{float(seek):.9f}')), '-i',
+               str(Path(path).resolve()), '-map', f'0:{index}', '-c', 'copy', '-bsf:v', 'trace_headers',
+               *(() if frames is None else ('-frames:v', str(frames))), '-f', 'null', '-']
+    result = subprocess.run(command, capture_output=True, text=True, errors='replace')
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip()[-600:] or f'{command[0]} failed.')
+    found, header = [], None
+    for line in result.stderr.splitlines():
+        if '[trace_headers' not in line:
+            continue
+        words = line.split()
+        if line.rstrip().endswith('Sequence Parameter Set'):
+            header = {}
+            found.append(header)
+        elif line.rstrip().endswith('Parameter Set') or line.rstrip().endswith('Slice Segment Header'):
+            header = None
+        elif header is not None and len(words) > 4 and words[-2] == '=':
+            # "<bit position> <name> <bits> = <value>"
+            if words[-4] in ('aspect_ratio_idc', 'sar_width', 'sar_height'):
+                header[words[-4]] = int(words[-1])
+    return [tuple(item.get(name, 0) for name in ('aspect_ratio_idc', 'sar_width', 'sar_height')) for item in found]
+
+
+def x265_aspect(statement):
+    """What to tell x265 so that it writes exactly this statement: '' for none, else one -x265-params option.
+    Raises where it cannot."""
+    idc, width, height = statement
+    if idc == 0:
+        return ''
+    if 1 <= idc <= 16:
+        return f'sar={idc}'
+    if idc == 255 and width > 0 and height > 0:
+        # Spelled like a table entry, x265 would write the entry; with a leading zero it writes the pair.
+        first = f'0{width}' if f'{width}:{height}' in X265_TABLE_NAMES else str(width)
+        # The colon is escaped, because FFmpeg splits the option list on colons.
+        return f'sar={first}\\:{height}'
+    raise ValueError('The pixel shape statement cannot be written again by the encoder.')
+
+
+def source_aspect(ffmpeg, source, index, first_key, start, frame):
+    """The one statement at the source's keyframe at first_key. start is the file's own first time."""
+    found = set(aspect_signals(ffmpeg, source, index, max(first_key - start + frame / 4, Fraction(0)), 1))
+    if len(found) > 1:
+        raise ValueError('The video states more than one pixel shape in the stretch to be re-compressed, so it cannot be written again exactly. The section starts at the keyframe instead, which keeps them as they are.')
+    if not found:
+        raise ValueError('The pixel shape statement at the keyframe could not be read.')
+    return found.pop()
+
+
+@lru_cache(maxsize=4)
+def x265_pixel_formats(ffmpeg):
+    """The picture formats FFmpeg's libx265 encoder takes, or an empty set where it does not say."""
+    listing = _run([ffmpeg, '-hide_banner', '-h', 'encoder=libx265'])
+    found = re.search(r'Supported pixel formats: (.+)', listing)
+    return frozenset(found[1].split()) if found else frozenset()
+
+
+def unwritable_setup(ffmpeg, source, index, first_key, start, frame, pixels):
+    """Plain names of what the encoder could not reproduce of this keyframe's setup, found from headers only, by the
+    same rules the encoding uses."""
+    found = set()
     try:
-        runs = picture_shapes.runs_of(ffprobe, source, video['index'], Fraction(0), raw=(ffmpeg, video['codec_name']))
-    except (RuntimeError, ValueError, OSError):
-        return None
-    chosen = [run for run in runs if run['start'] <= key_time + Fraction(1, 1000)]
-    return chosen[-1]['shape'][2] if chosen else None
+        x265_aspect(source_aspect(ffmpeg, source, index, first_key, start, frame))
+    except ValueError as error:
+        if 'more than one' in str(error):
+            found.add('more than one pixel shape statement')
+        elif 'cannot be written' in str(error):
+            found.add('a pixel shape statement the encoder cannot write')
+        else:
+            raise
+    formats = x265_pixel_formats(ffmpeg)
+    if formats and pixels not in formats:
+        found.add('a pixel format the lossless encoder cannot write')
+    return found
 
 
 def encode_lossless_run(ffmpeg, ffprobe, probe, source, video, plan, folder, frame, first_key):
@@ -410,11 +483,12 @@ def encode_lossless_run(ffmpeg, ffprobe, probe, source, video, plan, folder, fra
         # Some containers, such as transport streams, cannot be entered accurately, so read from the start.
         seek = None
         wanted = reference_hashes(ffmpeg, source, index, pixels, times, key_time, seek, frame)
-    # The pictures keep the pixel shape their own source keyframe states inside the video. FFprobe shows only the
-    # container's value for an MKV, MP4 or MOV, which may differ, so the video is read as a raw stream (#215).
-    shape = _own_pixel_shape(ffmpeg, ffprobe, source, video, first_key)
-    if shape:
-        filters = f'{filters},setsar={shape.numerator}/{shape.denominator}'
+    # The new pictures state the pixel shape exactly as the source's keyframe states it inside the video (D-144).
+    # FFmpeg is told to pass none of its own, which would be the container's value, and rounded: its setsar filter
+    # keeps no term above 100 (#309).
+    statement = source_aspect(ffmpeg, source, index, first_key, start, frame)
+    shape_option = x265_aspect(statement)
+    filters = f'{filters},setsar=0'
     quality = folder / 'run.qp'
     quality.write_text(''.join(f'{number} {"P" if number else "I"}\n' for number in range(len(times))))
     run = folder / 'run.hevc'
@@ -422,19 +496,19 @@ def encode_lossless_run(ffmpeg, ffprobe, probe, source, video, plan, folder, fra
     # colon, quote or backslash would cut the picture-type file's path short. FFmpeg is therefore started inside the
     # folder and given only the file's plain name, whatever the folder is called (R9).
     options = ('lossless=1:keyint=100000:min-keyint=100000:scenecut=0:open-gop=0:bframes=0:wpp=0:slices=1:'
-               f'info=0:repeat-headers=1:log-level=error:qpfile={quality.name}')
+               f'info=0:repeat-headers=1:log-level=error:qpfile={quality.name}'
+               + (f':{shape_option}' if shape_option else ''))
     _run(_decode(ffmpeg, source, index, seek, filters)
          + ['-frames:v', str(len(times)), '-c:v', 'libx265', '-preset', 'veryfast', '-pix_fmt', pixels,
             '-x265-params', options, '-f', 'hevc', str(run.resolve())], cwd=folder)
     put = copy_picture_metadata(run, found)
     verify_copy(run, put)
     written = next(stream for stream in probe(run)['streams'] if stream['codec_type'] == 'video')
+    # Compared field by field as the headers state it, never through FFprobe's rounded or container-coloured text.
+    if set(aspect_signals(ffmpeg, run, 0)) != {statement}:
+        raise ValueError('The re-compressed pictures differ in sample aspect ratio.')
     for field in SAME:
         old, new = video.get(field), written.get(field)
-        if field == 'sample_aspect_ratio':
-            if shape:
-                old = f'{shape.numerator}:{shape.denominator}'
-            old, new = (None if value in ('0:1', '1:1') else value for value in (old, new))
         if old not in (None, 'unknown') and old != new:
             raise ValueError(f'The re-compressed pictures differ in {field.replace("_", " ")}.')
     listing = _run([ffmpeg, '-nostdin', '-v', 'error', '-noautorotate', '-i', str(run), '-pix_fmt', pixels, '-f',
