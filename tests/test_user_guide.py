@@ -36,6 +36,33 @@ class UserGuideTests(unittest.TestCase):
             text = GUIDE.split(f'\n## {topic}\n', 1)[1].split('\n## ', 1)[0]
             self.assertIn(f'\n### {heading}\n', text)
 
+    def test_every_guide_button_opens_a_topic_that_exists(self):
+        found = set(re.findall(r'GuideButton\(topic: "([^"]+)"\)', APP))
+        self.assertTrue({'Trim player', 'Chapter editor', 'Settings', 'Remuxing'} <= found, found)
+        for topic in found:
+            self.assertIn(topic, TOPICS)
+
+    def test_every_topic_has_a_body_and_can_be_reached_by_the_list_and_the_search(self):
+        sections = re.split(r'^## ', GUIDE, flags=re.M)[1:]
+        self.assertEqual(len(sections), len(TOPICS))
+        for section in sections:
+            title, _, body = section.partition('\n')
+            # The app shows each topic's non-empty lines, and finds a topic by any word of its title or text.
+            self.assertTrue(any(line.strip() for line in body.splitlines()), f'{title} is empty')
+        # The Settings topic names every Settings tab, and the new tabs have words of their own.
+        tabs = re.findall(r'\.tabItem \{ Label\("([^"]+)"', APP)
+        settings = GUIDE.split('\n## Settings\n', 1)[1].split('\n## ', 1)[0]
+        for tab in tabs:
+            self.assertIn(f'**{tab}**', settings, tab)
+
+    def test_nothing_the_new_behaviour_made_untrue_is_left(self):
+        for stale in ('save dialog', 'Joined Clips', ' - remux copy', 'choose an unused filename', 'and give the new file a name',
+                      'asks once'):
+            self.assertNotIn(stale, GUIDE, stale)
+        for needed in ('File name', 'Stop and Quit', 'Open Automation Settings', 'Leftover working folders',
+                       'Keeping the Mac awake', 'Progress and time left', 'BCP 47', 'Reset Layout'):
+            self.assertIn(needed, GUIDE, needed)
+
     def test_build_copies_the_guide(self):
         self.assertIn('docs/USER_GUIDE.md', (ROOT / 'BuildApp.command').read_text(encoding='utf-8'))
 

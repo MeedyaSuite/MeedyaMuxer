@@ -94,6 +94,27 @@ class Source(unittest.TestCase):
         terminate = APP[APP.index('Workflow.shared.canStop && Workflow.shared.powerOffRequested'):]
         self.assertLess(terminate.index('stopThenQuit()'), terminate.index('"Stop and Quit"'))
 
+    def test_a_denied_permission_greys_out_the_choices_and_says_why_without_prompting(self):
+        model = APP[APP.index('final class AutomationModel'):APP.index('/// The countdown window and the call to macOS')]
+        self.assertIn('AEDeterminePermissionToAutomateTarget(&address, typeWildCard, typeWildCard, false)', model)
+        self.assertIn('com.apple.systemevents', model)
+        self.assertIn('static var checker: () -> AutomationStatus', model)
+        self.assertIn('NSApplication.didBecomeActiveNotification', model)
+        self.assertIn('NotificationCenter.default.removeObserver(observer)', model)
+        self.assertIn('[weak self]', model)
+        self.assertIn('AutomationModel.shared.stop()', APP[APP.index('func applicationWillTerminate'):])
+        self.assertIn('AutomationModel.shared.start()', APP)
+        # Settings, the queue screen and the run itself all follow it.
+        general = APP[APP.index('private struct GeneralSettings'):APP.index('/// Stores opt-in defaults')]
+        for needed in ('CompletionAvailability.label(choice, automation.status)', 'CompletionAvailability.isAvailable(choice, automation.status)',
+                       'Button("Open Automation Settings…")', 'AutomationStatus.settingsAddress', 'accessibilityHint', 'automation.refresh()'):
+            self.assertIn(needed, general)
+        self.assertEqual(APP.count('Picker("When finished"'), 2)
+        self.assertEqual(APP.count('Button("Allow in System Settings…")'), 2)
+        self.assertIn('permission: AutomationModel.checker()', APP)
+        # A denied choice is never swapped for another.
+        self.assertNotIn('choice = .nothing', APP[APP.index('fileprivate func finishQueue'):APP.index('/// What macOS allows')])
+
     def test_the_permission_the_action_needs_is_declared_and_signed_in(self):
         self.assertIn('<key>NSAppleEventsUsageDescription</key>', BUILD)
         self.assertIn('--entitlements "$sources/MeedyaMuxer.entitlements" "$bundle"', BUILD)

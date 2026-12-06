@@ -88,6 +88,7 @@ struct OutputNameSettings: View {
                             UserDefaults.standard.set(value, forKey: workflow.settingsKey)
                         }
                     }))
+                .help("{name} stands for the source's name. Example: \(workflow.defaultPattern)")
                 if let problem = OutputWorkflow.patternProblem(patterns[workflow] ?? workflow.defaultPattern) {
                     Label("\(problem) The last pattern that worked stays in use.",
                           systemImage: "exclamationmark.triangle")

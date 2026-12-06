@@ -2,6 +2,7 @@
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
 import AppKit
+import ApplicationServices
 import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
@@ -119,19 +120,42 @@ private struct GeneralSettings: View {
     @AppStorage(AwakeKeeper.key) private var keepAwake = true
     @AppStorage(CompletionChoice.key) private var whenFinished = CompletionChoice.nothing.rawValue
     @AppStorage(CompletionChoice.alsoIfFailedKey) private var alsoIfFailed = false
+    @ObservedObject private var automation = AutomationModel.shared
+
+    /// Why Sleep, Restart and Shut down are greyed out, with the way to allow them.
+    private var automationNotice: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Sleep, Restart and Shut down are not available: macOS has not allowed MeedyaMuxer to control System "
+                  + "Events. " + CompletionAvailability.help, systemImage: "exclamationmark.triangle")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("Sleep, Restart and Shut down are not available. " + CompletionAvailability.help)
+            Button("Open Automation Settings…") {
+                if let address = URL(string: AutomationStatus.settingsAddress) { NSWorkspace.shared.open(address) }
+            }
+        }
+    }
 
     var body: some View {
         Form {
             Toggle("Keep the Mac awake while processing", isOn: $keepAwake)
                 .onChange(of: keepAwake) { _ in AwakeKeeper.shared.settingChanged() }
+                .help("While a job runs the Mac does not go to sleep. The screen may still turn off. On by default.")
             explain("While a join, remux, export, save or other job is running, the Mac does not go to sleep, so the work "
                     + "finishes. The screen may still turn off and lock. An app cannot stop a shut down, restart or logout "
                     + "you ask for (MeedyaMuxer then stops the job and removes its working files first), a forced shut down, "
                     + "closing the lid of a Mac on battery, or a power cut. Keeping a Mac awake uses battery.")
             Picker("When all queued jobs finish", selection: $whenFinished) {
-                ForEach(CompletionChoice.allCases) { Text($0.title).tag($0.rawValue) }
+                ForEach(CompletionChoice.allCases) { choice in
+                    Text(CompletionAvailability.label(choice, automation.status)).tag(choice.rawValue)
+                        .disabled(!CompletionAvailability.isAvailable(choice, automation.status) && choice.rawValue != whenFinished)
+                }
             }
+            .accessibilityHint(automation.status == .denied ? "Sleep, Restart and Shut down are not available. " + CompletionAvailability.help : "")
+            .help("What the Mac does after the whole queue has finished. Do nothing unless you choose otherwise.")
+            if automation.status == .denied { automationNotice }
             Toggle("Also if some jobs failed", isOn: $alsoIfFailed).disabled(whenFinished == CompletionChoice.nothing.rawValue)
+                .help("Off: the Mac is only put to sleep, restarted or shut down when every job succeeded. Never after Stop.")
             explain("Off unless you choose it. After the whole queue has run, and only if every job succeeded (or the box "
                     + "above is ticked), you get a countdown of \(CompletionRules.seconds) seconds with a Cancel button, "
                     + "and then macOS is asked to sleep, restart or shut down; other apps are asked to save first and can "
@@ -167,7 +191,10 @@ private struct GeneralSettings: View {
         }
         .padding(20)
         .frame(width: 420)
-        .onAppear(perform: check)
+        .onAppear {
+            check()
+            automation.refresh()
+        }
     }
 
     private func explain(_ words: String) -> some View {
@@ -1147,6 +1174,51 @@ private enum WorkerDiagnostics {
             }
         }
         return "\(detail)\nCould not save a diagnostic log."
+    }
+}
+
+/// What macOS allows for the Mac's sleep, restart and shut down, read without asking and read again whenever the app
+/// becomes active, so that allowing it in System Settings takes effect without a restart (D-150).
+@MainActor
+final class AutomationModel: ObservableObject {
+    static let shared = AutomationModel()
+    /// Replaced by a test with its own answers.
+    static var checker: () -> AutomationStatus = AutomationModel.liveStatus
+    @Published private(set) var status = AutomationStatus.notDetermined
+    private var observer: NSObjectProtocol?
+
+    /// Ask macOS what it would do, with `askUserIfNeeded` false: the person is never prompted from here.
+    nonisolated static func liveStatus() -> AutomationStatus {
+        var address = AEAddressDesc()
+        let identifier = "com.apple.systemevents"
+        guard AECreateDesc(DescType(typeApplicationBundleID), identifier, identifier.utf8.count, &address) == noErr else {
+            return .notDetermined
+        }
+        defer { AEDisposeDesc(&address) }
+        let result = AEDeterminePermissionToAutomateTarget(&address, typeWildCard, typeWildCard, false)
+        switch result {
+        case noErr: return .granted
+        case OSStatus(errAEEventNotPermitted): return .denied
+        // Not asked yet, or System Events is not running yet: the choices stay, and the first use asks.
+        default: return .notDetermined
+        }
+    }
+
+    func refresh() { status = Self.checker() }
+
+    /// Read again whenever the app becomes active.
+    func start() {
+        guard observer == nil else { return }
+        refresh()
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
+                                                          queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+    }
+
+    func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
     }
 }
 
@@ -2678,7 +2750,7 @@ final class Workflow: ObservableObject {
         let choice = finishOverride ?? CompletionChoice.setting(in: UserDefaults.standard)
         finishOverride = nil
         switch CompletionRules.decide(choice: choice, alsoIfFailed: CompletionChoice.alsoIfFailed(in: UserDefaults.standard),
-                                      outcome: outcome, blocker: finishBlocker) {
+                                      outcome: outcome, blocker: finishBlocker, permission: AutomationModel.checker()) {
         case .skip(let why):
             if !why.isEmpty { appendToTranscript(why + "\n") }
         case .countdown(let chosen):
@@ -4208,6 +4280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 InstallAlerts.atLaunch()
                 Workflow.shared.findLeftovers()
                 Workflow.shared.watchForPowerOff()
+                AutomationModel.shared.start()
             }
         }
     }
@@ -4221,6 +4294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         AwakeKeeper.shared.releaseAll()
         Workflow.shared.stopWatchingPowerOff()
+        AutomationModel.shared.stop()
         Workflow.shared.stopAuroChecks()
         HelperGroup.quit()
     }
@@ -4949,6 +5023,7 @@ private struct DestinationHeightKey: PreferenceKey {
 /// Defines the main workflow window and macOS Settings scene.
 @main
 struct MacRemuxHelperApp: App {
+    @ObservedObject private var automation = AutomationModel.shared
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var workflow = Workflow.shared
     // Read here so that the Auro-3D lines follow the setting as soon as it changes.
@@ -4985,11 +5060,23 @@ struct MacRemuxHelperApp: App {
                 .help("Queue all ready input files with their current options and destination.")
                 .disabled(workflow.runnable.isEmpty || workflow.inspecting)
             Picker("When finished", selection: $workflow.finishOverride) {
-                Text("Use setting (\(CompletionChoice.setting(in: UserDefaults.standard).title))").tag(CompletionChoice?.none)
-                ForEach(CompletionChoice.allCases) { Text($0.title).tag(CompletionChoice?.some($0)) }
+                Text("Use setting (\(CompletionAvailability.label(CompletionChoice.setting(in: UserDefaults.standard), automation.status)))").tag(CompletionChoice?.none)
+                ForEach(CompletionChoice.allCases) { choice in
+                    Text(CompletionAvailability.label(choice, automation.status)).tag(CompletionChoice?.some(choice))
+                        .disabled(!CompletionAvailability.isAvailable(choice, automation.status) && workflow.finishOverride != choice)
+                }
             }
             .fixedSize()
             .help("What the Mac does when every queued job has finished, for this run only. Settings, General, sets the usual choice.")
+            .accessibilityHint(automation.status == .denied ? "Sleep, Restart and Shut down are not available. " + CompletionAvailability.help : "")
+            .onAppear { automation.refresh() }
+            if automation.status == .denied {
+                Button("Allow in System Settings…") {
+                    if let address = URL(string: AutomationStatus.settingsAddress) { NSWorkspace.shared.open(address) }
+                }
+                .help("Sleep, Restart and Shut down are not available: macOS has not allowed MeedyaMuxer to control System Events. " + CompletionAvailability.help)
+                .accessibilityLabel("Open Automation settings. Sleep, Restart and Shut down are not available until you allow it.")
+            }
             primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
                 .keyboardShortcut(workflow.canRemuxNow ? nil : .defaultAction)
                 .disabled(workflow.pendingJobs.isEmpty || workflow.running)
@@ -5476,6 +5563,7 @@ struct MacRemuxHelperApp: App {
                     method: { workflow.joinRanges[$0]?.method ?? "" },
                     chooseMethod: { clip, method in workflow.joinRanges[clip, default: JoinRange()].method = method },
                     done: { workflow.trimming = nil })
+                .overlay(alignment: .topTrailing) { GuideButton(topic: "Trim player").padding(6) }
             }
             .overlay {
                 if workflow.joinSources.isEmpty {
@@ -5760,11 +5848,23 @@ struct MacRemuxHelperApp: App {
                     Spacer()
                     if workflow.activeJob != nil { stopButton }
                     Picker("When finished", selection: $workflow.finishOverride) {
-                Text("Use setting (\(CompletionChoice.setting(in: UserDefaults.standard).title))").tag(CompletionChoice?.none)
-                ForEach(CompletionChoice.allCases) { Text($0.title).tag(CompletionChoice?.some($0)) }
+                Text("Use setting (\(CompletionAvailability.label(CompletionChoice.setting(in: UserDefaults.standard), automation.status)))").tag(CompletionChoice?.none)
+                ForEach(CompletionChoice.allCases) { choice in
+                    Text(CompletionAvailability.label(choice, automation.status)).tag(CompletionChoice?.some(choice))
+                        .disabled(!CompletionAvailability.isAvailable(choice, automation.status) && workflow.finishOverride != choice)
+                }
             }
             .fixedSize()
             .help("What the Mac does when every queued job has finished, for this run only. Settings, General, sets the usual choice.")
+            .accessibilityHint(automation.status == .denied ? "Sleep, Restart and Shut down are not available. " + CompletionAvailability.help : "")
+            .onAppear { automation.refresh() }
+            if automation.status == .denied {
+                Button("Allow in System Settings…") {
+                    if let address = URL(string: AutomationStatus.settingsAddress) { NSWorkspace.shared.open(address) }
+                }
+                .help("Sleep, Restart and Shut down are not available: macOS has not allowed MeedyaMuxer to control System Events. " + CompletionAvailability.help)
+                .accessibilityLabel("Open Automation settings. Sleep, Restart and Shut down are not available until you allow it.")
+            }
             primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
                         .disabled(workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
                 }
@@ -5952,6 +6052,7 @@ struct MacRemuxHelperApp: App {
             .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: workflow.dropFiles)
             .sheet(item: $workflow.chapterTarget) { target in
                 ChapterEditorView(target: target) { workflow.finishChapters(target, $0) }
+                    .overlay(alignment: .topTrailing) { GuideButton(topic: "Chapter editor").padding(6) }
             }
             .sheet(item: $workflow.editor) { selection in
                 if let inspection = workflow.inspections[selection.source] {
@@ -5961,6 +6062,7 @@ struct MacRemuxHelperApp: App {
                                     initialName: workflow.customNames[selection.source],
                                     preview: { workflow.previewOutput(selection.source, options: $0, typed: $1) },
                                     saveName: { workflow.customNames[selection.source] = $0 })
+                    .overlay(alignment: .topTrailing) { GuideButton(topic: "Remuxing").padding(6) }
                 }
             }
         }
@@ -5985,6 +6087,7 @@ struct MacRemuxHelperApp: App {
                 CatalogSettings().tabItem { Label("Catalogs", systemImage: "tv") }
                 CatalogCredits().tabItem { Label("Credits", systemImage: "info.circle") }
             }
+            .overlay(alignment: .bottomTrailing) { GuideButton(topic: "Settings").padding(8) }
         }
     }
 }

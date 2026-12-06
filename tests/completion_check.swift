@@ -69,6 +69,34 @@ struct CompletionCheck {
         jump.tick(now: 8 * 3600)
         expect(jump.state == .due, "a long sleep of the Mac ends the wait, never shortens it below sixty ticks of real time")
 
+        // What macOS allows, as an injected checker would report it, changing while the window is open.
+        var answers: [AutomationStatus] = [.notDetermined, .granted, .denied, .denied, .granted, .notDetermined]
+        var seen: [Bool] = []
+        for _ in answers.indices {
+            let status = answers.removeFirst()
+            for choice in CompletionChoice.allCases {
+                let available = CompletionAvailability.isAvailable(choice, status)
+                expect(available || choice != .nothing, "Do nothing is always available (\(status))")
+                expect(available == (status != .denied || choice == .nothing), "\(choice) with \(status)")
+                expect((CompletionAvailability.reason(choice, status) == nil) == available, "a reason exactly when unavailable: \(choice) \(status)")
+                expect(CompletionAvailability.label(choice, status).hasSuffix("(not available)") == !available, "label \(choice) \(status)")
+            }
+            seen.append(CompletionAvailability.isAvailable(.shutDown, status))
+        }
+        expect(seen == [true, true, false, false, true, true], "availability follows the permission both ways: \(seen)")
+        expect(CompletionAvailability.reason(.restart, .denied)?.contains("System Events") == true, "the reason names System Events")
+        expect(CompletionAvailability.help.contains("Privacy & Security, Automation"), "the way to allow it is named")
+        expect(AutomationStatus.settingsAddress.hasPrefix("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"), "settings address")
+        // A saved choice that macOS no longer allows runs nothing, says why, and is never swapped for another.
+        for choice in [CompletionChoice.sleep, .restart, .shutDown] {
+            let denied = CompletionRules.decide(choice: choice, alsoIfFailed: false, outcome: good, blocker: nil, permission: .denied)
+            if case .skip(let why) = denied { expect(why.contains("Nothing was done") && why.contains(choice.title) && why.contains("Automation"), "denied words: \(why)") }
+            else { expect(false, "denied must skip: \(denied)") }
+            expect(CompletionRules.decide(choice: choice, alsoIfFailed: false, outcome: good, blocker: nil, permission: .notDetermined) == .countdown(choice), "not asked yet still counts down")
+            expect(CompletionRules.decide(choice: choice, alsoIfFailed: false, outcome: good, blocker: nil, permission: .granted) == .countdown(choice), "granted counts down")
+        }
+        expect(CompletionRules.decide(choice: .nothing, alsoIfFailed: false, outcome: good, blocker: nil, permission: .denied) == .skip(""), "do nothing needs no permission")
+
         for choice in [CompletionChoice.sleep, .restart, .shutDown] {
             expect(CompletionWords.countdown(choice, left: 1).contains("in 1 second."), "singular")
             expect(CompletionWords.result(choice, .notAllowed).contains("Automation"), "denial is explained")

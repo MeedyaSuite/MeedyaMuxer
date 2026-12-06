@@ -363,11 +363,19 @@ A join, copy or save makes hidden working folders beside the file it writes (the
 **Settings**, **General**, has two choices.
 
 - **Keep the Mac awake while processing** is on unless you turn it off. While any job runs (a join, a remux, the queue, an export, a save, reading a file) the Mac does not go to sleep, so long work finishes; the Run Log says when it starts and stops. The screen may still turn off and lock. No app can stop a shut down, restart or logout that you ask for, a forced shut down, closing the lid of a Mac on battery, or a power cut. If you ask for a shut down, restart or logout while a job runs, MeedyaMuxer stops the job as Stop does, removes its working files and quits, so that the shutdown is not held up. Keeping a Mac awake uses battery.
-- **When all queued jobs finish** is **Do nothing** unless you choose **Sleep**, **Restart** or **Shut down**. It acts only after the whole queue has run and every job succeeded (tick **Also if some jobs failed** to include failures), never after you pressed Stop, and never while chapter or metadata changes are unsaved or a job is running. A window counts down 60 seconds, announces itself to VoiceOver, and has **Cancel** as its default button. Then macOS is asked, through System Events, so other apps are asked to save first and can cancel it, and the Run Log says if the Mac did not restart or shut down. The queue screen has a **When finished** menu to choose differently for one run. The first time, macOS asks whether MeedyaMuxer may control System Events (System Settings, Privacy & Security, Automation); if you say no, nothing happens and the Run Log says how to allow it. It also happens when the Mac is on battery.
+- **When all queued jobs finish** is **Do nothing** unless you choose **Sleep**, **Restart** or **Shut down**. It acts only after the whole queue has run and every job succeeded (tick **Also if some jobs failed** to include failures), never after you pressed Stop, and never while chapter or metadata changes are unsaved or a job is running. A window counts down 60 seconds, announces itself to VoiceOver, and has **Cancel** as its default button. Then macOS is asked, through System Events, so other apps are asked to save first and can cancel it, and the Run Log says if the Mac did not restart or shut down. The queue screen has a **When finished** menu to choose differently for one run. The first time, macOS asks whether MeedyaMuxer may control System Events (System Settings, Privacy & Security, Automation); if you say no, **Sleep**, **Restart** and **Shut down** are greyed out in Settings and in the **When finished** menu on the queue screen, with the reason beside them and a button that opens System Settings, **Automation**; **Do nothing** always stays available. The app looks again whenever you come back to it, so allowing it in System Settings works without restarting, and it never asks you except when you first choose one of these. A saved choice that is no longer possible does nothing and never turns into another action; the Run Log says why. It also happens when the Mac is on battery.
 
 ### Space and time
 
 A join needs free space while it works, on the drive it saves to. Before it starts, the app says how much is needed at the busiest point, on which drive, during which step, how much is free and how big the finished file will be, and, when there is not enough, what would help. As a guide, an MKV join needs about two to three times the size of the sections kept, and an MP4 or MOV join about four times. The figure allows for the fallbacks the join may take (joining with FFmpeg, or making the join again with sections starting on keyframes), so a join that goes through the first time uses less. Temporary files are deleted as soon as their checks have passed; your own files are never changed or deleted. The free space is checked again before each large step, and a join that has run out of room stops, removes its unfinished files and saves nothing. The app reads and checks the source files, so large files take a while even when the result is short. A section cut from a large file reads only its own stretch of the file, and a join of two 5-second sections from two 1.9 GB files took 11 s where it took 17 s before (the same checks still run on every copied packet). Video that carries delimiter or filler units, which MKVToolNix would remove, is joined by running MKVToolNix again told to copy packets unchanged; the Run Log says so. Any drive format can be used. On exFAT and FAT32 a force-quit or a power cut at the very moment of saving can leave an empty file under the new name; delete it and save again, and an existing file is never replaced. A FAT32 drive cannot hold a file larger than 4 GB.
+
+## Windows and layout
+
+Every sheet and window that holds a lot (the chapter editor, the trim player, a file's options, the black-bar and bulk-change sheets) can be resized by dragging its edge, remembers the size you gave it, and never opens larger than the screen. The main window can be resized too.
+
+- The trim player opens at about 70 percent of the screen, with the picture taking the main share.
+- In the chapter editor the player takes the main part of the window and the lines between the parts can be dragged; double-click a line to put it back, or choose **Reset Layout** on the **Chapters** menu to put all of them back. **Hide Checks** and **Hide Chapter List** (**Control-Command-S**) give the player more room. See **The window's layout** under Chapter editor.
+- With VoiceOver each line is announced with its name and size and can be moved with the increase and decrease actions.
 
 ## Trim player
 
@@ -593,7 +601,7 @@ Each chapter has a table of names with a language for each. Type a language tag,
 
 ### Languages and regions
 
-A language tag can say more than the language: `en-ZA` is English as used in South Africa, `zh-Hant-TW` is Chinese in the Traditional script as used in Taiwan, and `sr-Latn` is Serbian in Latin letters. In the picker, search for the language by its English or its own name or by its code, then choose a script, a region and a variant if you want them. The line under the picker shows the tag and its name, or says why it is not valid, for example that a region is not in the official list. **Custom Tag…** takes a tag typed by hand, such as `de-CH-1996` or `x-private`. The tags you used lately are at the top of the list. Every tag is checked against the official language registry of IANA, and is stored the way MKVToolNix stores it (for example `hbs` becomes `sh`, and `en-za` becomes `en-ZA`). The Metadata tab uses the same picker for a track's language.
+A language tag, written as the internet standard BCP 47 describes, can say more than the language: `en-ZA` is English as used in South Africa, `zh-Hant-TW` is Chinese in the Traditional script as used in Taiwan, and `sr-Latn` is Serbian in Latin letters. In the picker, search for the language by its English or its own name or by its code, then choose a script, a region and a variant if you want them. The line under the picker shows the tag and its name, or says why it is not valid, for example that a region is not in the official list. **Custom Tag…** takes a tag typed by hand, such as `de-CH-1996` or `x-private`. The tags you used lately are at the top of the list. Every tag is checked against the official language registry of IANA, and is stored the way MKVToolNix stores it (for example `hbs` becomes `sh`, and `en-za` becomes `en-ZA`). The Metadata tab uses the same picker for a track's language.
 
 MKV and MKA keep the whole tag. MP4, M4A and MOV keep the whole tag too: the track's language field gets the closest three-letter code, and an extra box holds the full tag only when the tag says more than that code (a region, a script, or a language such as Cantonese with no code of its own). Apple's players then show the bare language beside the full one, for example "English" beside "English (South Africa)". WebM keeps the three-letter code and a two-letter country, but not a script or variant, and MP3, FLAC and Ogg chapter names carry no language at all, so each of those losses is listed before you save.
 
@@ -663,9 +671,11 @@ On a chapter's picture, **Remove Black Bars…** looks for bars above and below,
 
 ## Stopping, notifications and logs
 
-**Stop** (**Command-.**) ends a remux or join after asking. Unfinished files are removed and source files are not changed. If the app is already saving the result, it finishes first. A stopped queue job goes back to the front and the queue pauses.
+**Stop** (**Command-.**) ends a remux or join after asking. Unfinished files and the job's hidden working folder are removed and source files are not changed. If the app is already saving the result, it finishes first. A stopped queue job goes back to the front and the queue pauses, and a stopped queue never puts the Mac to sleep or shuts it down.
 
-The Mac is kept awake while a job runs, but closing a laptop lid still puts it to sleep. If you are using another app, a notification tells you when a job ends.
+Quitting the app while a remux or join runs asks **Keep Running** or **Stop and Quit**; **Stop and Quit** does what Stop does and then quits. If you ask the Mac to shut down, restart or log out, MeedyaMuxer does the same without asking, so the shutdown is not held up. If the app or the Mac is stopped in a way that gives it no chance to clean up (a crash, a force quit, a power cut), a working folder can be left behind: see **Leftover working folders** under Joining.
+
+The Mac is kept awake while a job runs (see **Keeping the Mac awake** under Joining). If you are using another app, a notification tells you when a job ends.
 
 The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 
@@ -687,6 +697,10 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 
 ## Settings
 
+Every Settings tab has a question-mark button that opens this topic, and every window of the app that has features of its own (the chapter editor, the trim player and a file's options) has one that opens its topic.
+
+- **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Keep the Mac awake while processing** (on by default); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
+- **Output Names**: the pattern of the default file name for a join, a remux in the same format, a change of format and an audio export. They affect only jobs added afterwards (see **Output names** under Remuxing).
 - **Remuxing**: whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**), and **Make MP4 and MOV files web-optimised** (on by default; see **Web-optimised MP4 and MOV files** under Remuxing).
 - **Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV (see **Starting a section on any frame** under Joining).
 - **Track Titles**: which kinds of track are renamed by default.
@@ -697,13 +711,17 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 - **Catalogs**: keys for online catalogs and the IMDb data folder.
 - **Credits**: the services and programs the app uses, including MKVToolNix.
 
-The app also remembers the last tab, output folder, join output format, join save folder, whether you enter times or frames, and whether the chapter editor shows times or picture numbers. The chapter editor's only settings are in **Chapters**.
+The app also remembers the size of every window and sheet that can be resized, the last tab, output folder, join output format, join save folder, whether you enter times or frames, and whether the chapter editor shows times or picture numbers. The chapter editor's only settings are in **Chapters**.
 
 ## When something goes wrong
 
 - **A file is not accepted**: its type or contents are not supported. The message says why.
 - **A format is not offered**: it cannot hold one of the tracks without re-encoding. Try MKV.
 - **A join is refused**: the clips differ in a way that cannot be copied. The Run Log names the file and the difference.
-- **Not enough space**: choose another folder or drive.
+- **Not enough space**: the message before the join says how much is needed, on which drive and during which step, and what would help: choose another folder or drive under **Save to**, or start sections on keyframes.
+- **A file name is refused**: the line under **File name** says why (a slash or colon, too long, a character FAT or exFAT cannot keep, or the name is taken). Change the name, or use **Use** the next free name it offers. Nothing is ever replaced.
+- **An exact start failed its checks**: the Run Log says FAILED, how many frames before your start are in the file and where they repeat, and the Joining tab says a start is not exact. The join before it started asked you when it could tell in advance.
+- **Sleep, Restart and Shut down are greyed out**: macOS has not allowed MeedyaMuxer to control System Events. Press **Open Automation Settings…** (or **Allow in System Settings…** on the queue screen) and turn it on; the choices come back by themselves when you return to the app. A saved choice that is no longer possible is shown as not available and does nothing at the end of the queue; the Run Log says why.
+- **A hidden working folder was left behind**: after a crash or power cut, the app offers **Move to Trash** or **Keep**.
 - **A tool is missing**: click **Set Up Tools…**.
 - **A job fails**: source files are left as they were. The Run Log gives the reason.

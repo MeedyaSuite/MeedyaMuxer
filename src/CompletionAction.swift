@@ -47,6 +47,37 @@ struct QueueOutcome: Equatable {
     var stopped = false
 }
 
+/// Whether macOS lets MeedyaMuxer control System Events, which the Mac's sleep, restart and shut down go through. Read
+/// without asking the person: asking happens only when they first choose such an action (D-150).
+enum AutomationStatus: Equatable {
+    /// Not asked yet (or System Events is not running yet): the choices stay available, and the first use asks.
+    case notDetermined
+    case granted
+    case denied
+
+    static let settingsAddress = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
+}
+
+/// Which choices can be made, and why not, given what macOS allows.
+enum CompletionAvailability {
+    static func isAvailable(_ choice: CompletionChoice, _ status: AutomationStatus) -> Bool {
+        choice == .nothing || status != .denied
+    }
+
+    /// The reason a choice cannot be made, in plain words, or nil.
+    static func reason(_ choice: CompletionChoice, _ status: AutomationStatus) -> String? {
+        isAvailable(choice, status) ? nil
+            : "macOS has not allowed MeedyaMuxer to control System Events, which is how it asks the Mac to \(choice.verb.replacingOccurrences(of: "go to ", with: ""))."
+    }
+
+    /// What to show for a saved choice: its title, marked when it cannot be carried out.
+    static func label(_ choice: CompletionChoice, _ status: AutomationStatus) -> String {
+        isAvailable(choice, status) ? choice.title : "\(choice.title) (not available)"
+    }
+
+    static let help = "Allow it in System Settings, Privacy & Security, Automation: turn on System Events under MeedyaMuxer."
+}
+
 enum CompletionDecision: Equatable {
     case skip(String)
     case countdown(CompletionChoice)
@@ -57,8 +88,13 @@ enum CompletionRules {
 
     /// Whether to count down to an action. `blocker` says what still holds work in the app (a running job, unsaved
     /// chapters, an open editor), or is nil.
-    static func decide(choice: CompletionChoice, alsoIfFailed: Bool, outcome: QueueOutcome, blocker: String?) -> CompletionDecision {
+    static func decide(choice: CompletionChoice, alsoIfFailed: Bool, outcome: QueueOutcome, blocker: String?,
+                       permission: AutomationStatus = .notDetermined) -> CompletionDecision {
         guard choice != .nothing else { return .skip("") }
+        // A choice that macOS no longer allows is never swapped for another: nothing is done, and the log says why.
+        if let reason = CompletionAvailability.reason(choice, permission) {
+            return .skip("Nothing was done after the queue, although \(choice.title) was chosen: \(reason) \(CompletionAvailability.help)")
+        }
         if outcome.stopped { return .skip("The queue was stopped, so the Mac was left as it is.") }
         if let blocker { return .skip("The Mac was left as it is, because \(blocker).") }
         if outcome.completed == 0 { return .skip("Nothing was finished, so the Mac was left as it is.") }
