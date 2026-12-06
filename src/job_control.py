@@ -9,7 +9,10 @@ being moved to the Trash, the request waits. After the output has been published
 to stop, and the job finishes normally.
 """
 from contextlib import contextmanager
+import fcntl
+import json
 import os
+from pathlib import Path
 import signal
 import stat
 import subprocess
@@ -27,6 +30,27 @@ class Cancelled(BaseException):
     """Not an Exception, so that ordinary error handling does not swallow a request to stop."""
 
 
+# Every kind of working folder the app makes, and the job it belongs to. staging() refuses any other name, so that a
+# new kind cannot be left out of the search for folders an interrupted job left behind (D-147).
+KINDS = {
+    '.meedya-job-': 'Remux', '.meedya-join-': 'Join', '.meedya-remux-': 'Remux', '.meedya-audio-': 'Audio copy',
+    '.meedya-copy-': 'Plain copy', '.meedya-splice-': 'Spliced recording', '.meedya-programmes-': 'Channel copies',
+    '.meedya-apple-': 'Apple spatial copy', '.meedya-tv-': 'Television recording copy',
+    '.meedya-ts-': 'Transport stream copy', '.meedya-chapters-': 'Chapter save', '.chap-': 'Chapters for a new file',
+    '.meedya-metadata-': 'Metadata save', '.remux-titles-': 'Track titles', '.remux-captions-': 'Captions',
+    '.meedya-captions-': 'Settings of the Advanced workflow', '.library-package-': 'Library package',
+    'mp4-offset-tool-': 'FLAC removal',
+}
+MARKER = '.meedya-working.json'
+LOCK = '.meedya-working.lock'
+# What a folder holds. Only a folder that holds nothing but copies is ever cleared without asking.
+COPIES = 'only copies'
+ORIGINAL = 'the only good copy while an original was being replaced'
+FINISHED = 'a finished, checked file that was not yet saved'
+
+# The folders this worker holds now: {path: lock file descriptor}.
+_active = {}
+
 _state = {'destination': None, 'committed': False, 'protected': 0, 'waiting': False, 'stopping': False}
 
 
@@ -41,7 +65,9 @@ def enable():
         os.setpgrp()
     except OSError:
         pass
-    signal.signal(signal.SIGTERM, _requested)
+    # A logout or a closed terminal ends the job as Stop does.
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(number, _requested)
 
 
 # Name the new file this job will publish. Once it exists, the job can no longer be stopped.
@@ -81,9 +107,12 @@ def unstoppable():
 # A staging folder that a stop cannot strand: one arriving while it is made waits until it is cleaned up for.
 @contextmanager
 def staging(prefix, folder):
+    if prefix not in KINDS:
+        raise ValueError(f'"{prefix}" is not a listed kind of working folder (job_control.KINDS).')
     _state['protected'] += 1
     try:
         holder = tempfile.TemporaryDirectory(prefix=prefix, dir=folder)
+        _hold(holder.name, prefix)
     finally:
         _state['protected'] -= 1
     try:
@@ -92,8 +121,144 @@ def staging(prefix, folder):
             _stop()
         yield holder.name
     finally:
-        remove_folder(holder.name)
+        _release(holder.name)
+        if remove_folder(holder.name):
+            forget(holder.name)
         holder._finalizer.detach()
+
+
+def _process_start(pid):
+    """When a process began, as ps words it; '' when there is no such process."""
+    try:
+        return subprocess.run(('/bin/ps', '-o', 'lstart=', '-p', str(int(pid))), capture_output=True,
+                              text=True, timeout=30).stdout.strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ''
+
+
+def _write_marker(path, marker):
+    staged = os.path.join(path, MARKER + '.new')
+    with open(staged, 'w', encoding='utf-8') as file:
+        json.dump(marker, file)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(staged, os.path.join(path, MARKER))
+
+
+def _hold(path, prefix):
+    """Mark a new working folder as the app's own and in use. A drive that cannot take the marker or the lock still
+    gets its job done; the folder is then never cleared automatically."""
+    try:
+        descriptor = os.open(os.path.join(path, LOCK), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            pass
+        _active[path] = descriptor
+        _write_marker(path, {'app': 'MeedyaMuxer', 'name': os.path.basename(path), 'kind': prefix,
+                             'pid': os.getpid(), 'started': _process_start(os.getpid()), 'holds': COPIES})
+    except OSError:
+        pass
+    _record(add=path)
+
+
+def _release(path):
+    descriptor = _active.pop(path, None)
+    if descriptor is not None:
+        os.close(descriptor)
+
+
+def read_marker(path):
+    """The marker of a working folder the app made, or None: missing, a link, unreadable or about another folder."""
+    place = os.path.join(path, MARKER)
+    try:
+        if not stat.S_ISREG(os.lstat(place).st_mode):
+            return None
+        with open(place, encoding='utf-8') as file:
+            marker = json.load(file)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(marker, dict) or marker.get('app') != 'MeedyaMuxer' or marker.get('name') != Path(path).name:
+        return None
+    return marker
+
+
+def in_use(path, marker):
+    """Whether a running process holds the folder: its lock, or the process that made it, still the same one."""
+    try:
+        place = os.path.join(path, LOCK)
+        if stat.S_ISREG(os.lstat(place).st_mode):
+            descriptor = os.open(place, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+            except BlockingIOError:
+                return True
+            except OSError:
+                pass
+            finally:
+                os.close(descriptor)
+    except OSError:
+        pass
+    started = marker.get('started')
+    return bool(started) and _process_start(marker.get('pid', 0)) == started
+
+
+@contextmanager
+def precious(why, containing=None):
+    """While this runs, the working folders (or the one containing a file) hold more than copies, so an interrupted
+    job's folder is kept. Left marked when the block fails."""
+    changed = []
+    for path in list(_active):
+        if containing is None or str(Path(containing)).startswith(path + os.sep):
+            marker = read_marker(path)
+            if marker and marker.get('holds') == COPIES:
+                try:
+                    _write_marker(path, dict(marker, holds=why))
+                    changed.append(path)
+                except OSError:
+                    pass
+    yield
+    for path in changed:
+        marker = read_marker(path)
+        if marker:
+            try:
+                _write_marker(path, dict(marker, holds=COPIES))
+            except OSError:
+                pass
+
+
+def _registry():
+    return Path.home() / 'Library/Application Support/MacRemuxHelper/working-folders.json'
+
+
+def recorded():
+    """The working folders recorded as in progress."""
+    try:
+        found = json.loads(_registry().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    return [item for item in found if isinstance(item, str)] if isinstance(found, list) else []
+
+
+def _record(add=None, drop=None):
+    place = _registry()
+    try:
+        place.parent.mkdir(parents=True, exist_ok=True)
+        with open(place.with_suffix('.lock'), 'a') as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            found = [item for item in recorded() if item != drop and item != add]
+            if add:
+                found.append(add)
+            staged = place.with_suffix(f'.{os.getpid()}.new')
+            staged.write_text(json.dumps(found), encoding='utf-8')
+            os.replace(staged, place)
+    except OSError:
+        pass
+
+
+def forget(path):
+    _record(drop=str(path))
 
 
 # Remove a staging folder even when something in it cannot be deleted at first (a "deny delete" access rule, or a
@@ -163,6 +328,9 @@ def sweep_staging(prefix, folder, age=86400):
     removed = 0
     for entry in entries:
         try:
+            marker = read_marker(entry.path) if entry.name.startswith(prefix) else None
+            if marker and (marker.get('holds') != COPIES or in_use(entry.path, marker)):
+                continue
             if entry.name.startswith(prefix) and entry.is_dir(follow_symlinks=False) \
                     and time.time() - entry.stat(follow_symlinks=False).st_mtime > age and remove_folder(entry.path):
                 removed += 1

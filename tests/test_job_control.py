@@ -96,7 +96,7 @@ class StopTests(unittest.TestCase):
         job_control.reset()
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaises(job_control.Cancelled):
-                with job_control.staging('.stage-', folder) as stage:
+                with job_control.staging('.meedya-join-', folder) as stage:
                     self.assertTrue(os.path.isdir(stage))
                     raise job_control.Cancelled()
             self.assertEqual(os.listdir(folder), [])

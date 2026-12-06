@@ -49,6 +49,7 @@ import embedded_captions
 import flac_removal
 import inventory
 import job_progress
+import leftovers
 import join_space
 import exact_sections
 import exact_starts
@@ -5964,7 +5965,7 @@ def edit_mp4_titles(source, before, revision, auto_titles=True):
         tags.update(handler_name=title, name=title)
     if not names:
         return f'{source.name} already has the requested titles.'
-    with tempfile.TemporaryDirectory(prefix='.remux-titles-', dir=source.parent) as folder:
+    with job_control.staging('.remux-titles-', source.parent) as folder:
         staged = Path(folder, source.name)
         run('/bin/cp', '-cp', str(source), str(staged))
         library.write_mp4_track_names(staged, names)
@@ -6033,7 +6034,7 @@ def edit_mkv_titles(source, before, revision, merge_tool, edit_tool, auto_titles
     if not edits:
         return 'The MKV already has the requested titles.'
     progress('Updating MKV track titles in a temporary copy…')
-    with tempfile.TemporaryDirectory(prefix='.remux-titles-', dir=source.parent) as folder:
+    with job_control.staging('.remux-titles-', source.parent) as folder:
         staged = Path(folder, source.name)
         run('/bin/cp', '-cp', str(source), str(staged))
         run(edit_tool, str(staged), *edits)
@@ -7063,7 +7064,9 @@ def report_old_job_folders(parent, report, now=None, age=24 * 3600):
     found = []
     for entry in entries:
         try:
+            # One with the app's marker is dealt with by leftovers.tidy (D-147).
             if (entry.name.startswith('.meedya-job-') and entry.is_dir(follow_symlinks=False)
+                    and job_control.read_marker(entry.path) is None
                     and now - entry.stat(follow_symlinks=False).st_mtime > age):
                 found.append(entry.path)
         except OSError:
@@ -7598,7 +7601,7 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
     videos = {int(stream['id'], 0) for stream in video_streams}
     if not videos:
         raise RuntimeError('The MP4 has no video track to link to the captions.')
-    with tempfile.TemporaryDirectory(prefix='.remux-captions-', dir=destination.parent) as folder:
+    with job_control.staging('.remux-captions-', destination.parent) as folder:
         stage = Path(folder)
         output = stage / f'captioned{extension}'
         run('/bin/cp', '-cp', str(source), str(output))
@@ -8579,7 +8582,7 @@ def read_remux_preset():
 def save_remux_preset(data):
     destination = remux_preset_path()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=destination.parent) as folder:
+    with job_control.staging('.meedya-captions-', destination.parent) as folder:
         staged = Path(folder) / destination.name
         staged.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
         staged.replace(destination)
@@ -8979,6 +8982,14 @@ def confirm_standard_subtitle_placement(stream):
     return choice == 'Use Standard Placement'
 
 
+# Move a path to the system Trash with the bundled helper, and say where it went.
+def trash_path(path):
+    helper = Path(__file__).resolve().parent.parent / 'MacOS' / 'TrashOriginal'
+    if not helper.is_file():
+        raise RuntimeError('The app bundle is missing its Trash helper.')
+    return Path(run(str(helper), str(path)).rstrip('\n'))
+
+
 # Recheck the source revision and call the bundled system Trash helper.
 def trash_original(source, revision):
     if not can_replace_source(source) or file_revision(source) != revision:
@@ -8991,6 +9002,13 @@ def trash_original(source, revision):
 
 # Publish the verified replacement without overwriting a file that appears at the same path.
 def trash_original_and_publish(staged, source, revision):
+    # From here until the new file is in place, a working folder may hold the only copy outside the Trash. Left
+    # marked so if anything goes wrong.
+    with job_control.precious(job_control.ORIGINAL):
+        _trash_original_and_publish(staged, source, revision)
+
+
+def _trash_original_and_publish(staged, source, revision):
     trashed = trash_original(source, revision)
     try:
         library.publish_file(staged, source)
@@ -10356,6 +10374,7 @@ def run_native_job(job, batch=False):
         stage_name = 'Preparing tracks and staging files'
         statistics(stage_name)
         report_old_job_folders(destination.parent, progress)
+        leftovers.tidy(destination.parent, progress)
         with job_control.staging('.meedya-job-', destination.parent) as folder:
             stage = Path(folder)
             drafts, positions = {}, {}
@@ -15642,6 +15661,8 @@ def run_join_job(job, nested=False):
         if not nested:
             output_names.check_output(destination)
         job_control.watch(destination)
+        if not nested:
+            leftovers.tidy(destination.parent, progress)
         check_clip_order(sources)
         originals = sources
         revisions = [file_revision(source) for source in originals]
@@ -16309,9 +16330,10 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
                                track_properties=track_properties, verify_track_properties=verify_properties,
                                media_only=replace_original)
 
+    leftovers.tidy(source.parent if replace_original else Path(changes['destination']), progress)
     if replace_original:
         with job_progress.writing('Writing and checking the edited file', source, source.parent, '.meedya-metadata-'), \
-                tempfile.TemporaryDirectory(prefix='.meedya-metadata-', dir=source.parent) as folder:
+                job_control.staging('.meedya-metadata-', source.parent) as folder:
             staged = Path(folder) / 'edited'
             write(staged)
             trash_original_and_publish(staged / source.name, source, revision)
@@ -16444,6 +16466,7 @@ def save_chapters(job, tools):
     job['source'] = str(source)
     document, info, kind = chapter_save.prepare(job, tools)
     job_control.sweep_staging('.meedya-chapters-', source.parent)
+    leftovers.tidy(source.parent, progress)
     with job_progress.writing('Writing and checking the new chapters', source, source.parent, '.meedya-chapters-', 1), \
             job_control.staging('.meedya-chapters-', source.parent) as folder:
         staged = chapter_save.stage(source, Path(folder), document, kind, tools, progress)
@@ -16473,10 +16496,16 @@ def dispatch():
     batch = sys.argv[1:2] == ['--batch']
     if batch:
         del sys.argv[1]
-    if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect'], ['--save-chapters']):
+    if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
+                         ['--metadata-edit']):
         job_control.enable()
     if len(sys.argv) == 3 and sys.argv[1] == '--job':
         run_native_job(json.loads(sys.argv[2]), batch=batch)
+    elif sys.argv[1:] == ['--leftovers']:
+        leftovers.at_start(progress)
+    elif len(sys.argv) == 3 and sys.argv[1] == '--leftover-trash':
+        item = leftovers.move_to_trash(sys.argv[2], trash_path)
+        progress(f'Moved to the Trash: {leftovers.words(item)}.')
     elif sys.argv[1:] == ['--setup-tools']:
         if not check_dependencies():
             progress('FFmpeg setup was cancelled.')

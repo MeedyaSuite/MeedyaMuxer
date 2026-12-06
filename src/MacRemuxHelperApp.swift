@@ -1130,6 +1130,23 @@ private enum WorkerDiagnostics {
     }
 }
 
+/// A working folder an interrupted job left, as the worker describes it.
+private struct Leftover: Decodable {
+    let path: String
+    let name: String
+    let job: String
+    let bytes: Int64
+    let modified: Double
+    let holds: String?
+
+    var description: String {
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        let date = Date(timeIntervalSince1970: modified).formatted(date: .abbreviated, time: .shortened)
+        return "\(name)\nIn \(URL(fileURLWithPath: path).deletingLastPathComponent().path)\n\(job) · \(size) · \(date)\n"
+            + (holds.map { "It may hold \($0)." } ?? "What it holds is not known.")
+    }
+}
+
 /// Where and under what name a job would be saved, and what stands in its way.
 private struct PlannedOutput {
     let folder: URL
@@ -1574,6 +1591,8 @@ final class Workflow: ObservableObject {
     @Published var pendingInstallOffer = false
     // The time left for the work now running, from what the worker reports (D-146).
     @Published fileprivate var estimator: ProgressEstimator?
+    // Working folders of interrupted jobs that the worker found and did not clear, waiting to be offered.
+    fileprivate var leftovers: [Leftover] = []
     // The names typed for files in the list, without extensions. A file without one gets its default name.
     @Published fileprivate var customNames: [URL: String] = [:]
 
@@ -1618,6 +1637,68 @@ final class Workflow: ObservableObject {
             Double((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
         }
         return (size(activeJob.source), pendingJobs.reduce(0) { $0 + size($1.source) })
+    }
+
+    fileprivate func noteLeftovers(_ line: String) {
+        guard let found = try? JSONDecoder().decode([Leftover].self,
+                                                    from: Data(line.dropFirst("MEEDYA_LEFTOVERS=".count).utf8)) else { return }
+        for item in found where !leftovers.contains(where: { $0.path == item.path }) { leftovers.append(item) }
+        offerLeftoversSoon()
+    }
+
+    /// Ask about them once nothing is running, one at a time. Keeping is the default.
+    private func offerLeftoversSoon() {
+        Task { @MainActor in
+            while running { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            while !leftovers.isEmpty {
+                let item = leftovers.removeFirst()
+                let alert = NSAlert()
+                alert.messageText = "A working folder was left by an interrupted job"
+                alert.informativeText = item.description + "\n\nIt may be large. Keep it if you are not sure; you can "
+                    + "also look at it in the Finder (it is hidden: press Command-Shift-Period)."
+                alert.addButton(withTitle: "Keep")
+                alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
+                guard alert.runModal() == .alertSecondButtonReturn, let script = engine else { continue }
+                let said = await Self.quietWorker(script, ["--leftover-trash", item.path])
+                transcript.append(said)
+            }
+        }
+    }
+
+    /// Look, as the app starts, for folders it recorded as in progress. Those that held only copies are cleared.
+    func findLeftovers() {
+        guard let script = engine else { return }
+        Task { @MainActor in
+            let said = await Self.quietWorker(script, ["--leftovers"])
+            for line in said.split(separator: "\n") {
+                if line.hasPrefix("MEEDYA_LEFTOVERS=") { noteLeftovers(String(line)) } else { transcript.append(line + "\n") }
+            }
+        }
+    }
+
+    private nonisolated static func quietWorker(_ script: URL, _ arguments: [String]) async -> String {
+        await Task.detached(priority: .utility) {
+            let worker = Process(), pipe = Pipe()
+            worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            worker.arguments = ["-B", script.path] + arguments
+            worker.currentDirectoryURL = script.deletingLastPathComponent()
+            worker.standardOutput = pipe
+            worker.standardError = pipe
+            worker.standardInput = FileHandle.nullDevice
+            guard (try? worker.run()) != nil else { return "" }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            worker.waitUntilExit()
+            return String(decoding: data, as: UTF8.self)
+        }.value
+    }
+
+    /// Stop the running remux or join and let the app quit when it has ended, with its working folders removed.
+    func stopThenQuit() {
+        stopRunningJob()
+        Task { @MainActor in
+            while running { try? await Task.sleep(nanoseconds: 200_000_000) }
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
     }
 
     var runnable: [URL] {
@@ -3506,6 +3587,9 @@ final class Workflow: ObservableObject {
                 var unagreedItems: [LossItem] = []
                 let success = await run(script, arguments: arguments, name: job.name, stoppable: true, statistics: {
                     self.jobStatistics = $0
+                    // The phase is the step, so one that cannot be measured is named instead of hidden.
+                    self.estimator?.step(StepReport(step: $0.phase, kind: nil, inner: nil, bytes: nil, left: nil, later: nil),
+                                         now: ProcessInfo.processInfo.systemUptime)
                 }, unagreed: { unagreedItems = $0 }) { fraction in
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
                     self.queueProgress?.currentFraction = min(1, max(progress.currentFraction, fraction))
@@ -3672,6 +3756,8 @@ final class Workflow: ObservableObject {
                     } else {
                         transcript.append("A detail was not on the agreed list, but the worker's list could not be read.\n")
                     }
+                } else if line.hasPrefix("MEEDYA_LEFTOVERS=") {
+                    noteLeftovers(line)
                 } else if line.hasPrefix("MEEDYA_JOIN_WARNING=") {
                     joinWarned = true
                 } else if line.hasPrefix("MEEDYA_JOIN_CHECK=") {
@@ -3932,7 +4018,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Offer, once the app is up and before anything is added, to move into the MeedyaSuite folder in Applications
     /// (D-140). It is only offered when the app was opened from directly inside Applications.
     func applicationDidFinishLaunching(_ notification: Notification) {
-        DispatchQueue.main.async { MainActor.assumeIsolated { InstallAlerts.atLaunch() } }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                InstallAlerts.atLaunch()
+                Workflow.shared.findLeftovers()
+            }
+        }
     }
 
     /// Receive files from Open With and the Dock icon.
@@ -3969,6 +4060,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: "Keep Editing")
             alert.addButton(withTitle: "Quit Without Saving").hasDestructiveAction = true
             if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
+        }
+        if Workflow.shared.canStop {
+            // Also what a logout asks: the job can be stopped cleanly, as Stop does, and then the app quits.
+            let alert = NSAlert()
+            alert.messageText = "A job is still running"
+            alert.informativeText = "Stop and Quit ends it as Stop does: the unfinished output and its working files are "
+                + "removed and your files are not changed. Keep Running leaves it and does not quit."
+            alert.addButton(withTitle: "Keep Running")
+            alert.addButton(withTitle: "Stop and Quit")
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            Workflow.shared.stopMeasuring()
+            ChapterEditorModel.stopWorkers()
+            Workflow.shared.stopThenQuit()
+            return .terminateLater
         }
         guard Workflow.shared.running else {
             Workflow.shared.stopMeasuring()

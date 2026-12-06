@@ -188,3 +188,5 @@ machine-detectable:
 | [D-144](144-a-recompressed-start-states-the-sources-pixel-shape-exactly-as-the-source-states-it.md) | 2026-12-04 | A re-compressed start states the source's pixel shape exactly as the source states it; what cannot be written is asked about before the join | in force |
 | [D-145](145-the-dmg-window-shows-how-to-install-and-the-app-can-install-itself-from-the-dmg-into-applications-meedyasuite.md) | 2026-12-04 | The DMG window shows how to install, and the app can install itself from the DMG into Applications/MeedyaSuite (supersedes D-140 and D-135 in part) | in force |
 | [D-146](146-long-jobs-show-a-percentage-the-step-and-an-honest-time-left-that-is-never-made-up.md) | 2026-12-04 | Long jobs show a percentage, the step and a time left that is measured, never made up; 100% only on success | in force |
+
+| [D-147](147-leftover-working-folders-are-found-and-offered-and-only-folders-that-hold-only-copies-are-cleared-by-themselves.md) | 2026-12-06 | Leftover working folders are found and offered (Trash, Keep by default); only folders that hold only copies are cleared by themselves; quitting during a job stops and cleans up | in force |\n

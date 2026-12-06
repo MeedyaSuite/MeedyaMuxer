@@ -3,6 +3,7 @@
 # Reference: https://developer.apple.com/documentation/quicktime-file-format/metadata_atoms_and_types
 
 """Write verified media metadata and library sidecars."""
+import job_control
 import errno
 import base64
 import csv
@@ -2244,6 +2245,12 @@ NO_HARD_LINKS = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS, err
 
 # Give a finished staged file its final name, never replacing a file that is already there.
 def publish_file(staged, destination):
+    # A kill during the publication must not let the finished file be cleared as a mere copy (D-147).
+    with job_control.precious(job_control.FINISHED, containing=staged):
+        _publish_file(staged, destination)
+
+
+def _publish_file(staged, destination):
     try:
         os.link(staged, destination)
         return
@@ -2462,7 +2469,7 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
             raise ValueError('Unrecognised artwork role.')
         if name.startswith('season') and record['type'] != 'episode':
             raise ValueError('Season art belongs in a TV package.')
-    with tempfile.TemporaryDirectory(prefix='.library-package-', dir=output.parent) as scratch:
+    with job_control.staging('.library-package-', output.parent) as scratch:
         staging = Path(scratch, 'package')
         staging.mkdir()
         target = staging / source.name
