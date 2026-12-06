@@ -282,12 +282,6 @@ class Measured(unittest.TestCase):
         busy = cls.folder / 'busy.mkv'
         run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=gray:s=640x360:r=25:d=20',
             '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=20', '-f', 'lavfi', '-i', 'anoisesrc=r=48000:a=0.3:seed=9:d=40',
-            '-filter_complex', '[1:v]noise=alls=60:allf=t[n];[0:v][n]concat=n=2:v=1:a=0[v]', '-map', '[v]', '-map', '2:a',
-            '-vf', 'format=yuv420p', '-c:v', 'libx265', '-tag:v', 'hvc1', '-preset', 'ultrafast', '-b:v', '16M',
-            '-x265-params', 'log-level=none:keyint=50:min-keyint=50:scenecut=0:bframes=3:open-gop=1:vbv-maxrate=20000:vbv-bufsize=20000',
-            '-c:a', 'ac3', busy) if False else None
-        run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=gray:s=640x360:r=25:d=20',
-            '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=20', '-f', 'lavfi', '-i', 'anoisesrc=r=48000:a=0.3:seed=9:d=40',
             '-filter_complex', '[1:v]noise=alls=60:allf=t,format=yuv420p[n];[0:v]format=yuv420p[g];[g][n]concat=n=2:v=1:a=0[v]',
             '-map', '[v]', '-map', '2:a', '-c:v', 'libx265', '-tag:v', 'hvc1', '-preset', 'ultrafast', '-b:v', '16M',
             '-x265-params', 'log-level=none:keyint=50:min-keyint=50:scenecut=0:bframes=3:open-gop=1:vbv-maxrate=20000:vbv-bufsize=20000',

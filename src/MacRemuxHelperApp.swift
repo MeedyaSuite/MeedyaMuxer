@@ -1178,7 +1178,7 @@ private enum WorkerDiagnostics {
 }
 
 /// What macOS allows for the Mac's sleep, restart and shut down, read without asking and read again whenever the app
-/// becomes active, so that allowing it in System Settings takes effect without a restart (D-150).
+/// becomes active, so that allowing it in System Settings takes effect without a restart (D-151).
 @MainActor
 final class AutomationModel: ObservableObject {
     static let shared = AutomationModel()
@@ -1234,13 +1234,17 @@ enum CompletionAlerts {
     /// True to go ahead. The countdown is a sheet on the main window, with a timer that ends only that sheet, so no other
     /// question can answer it and it can answer none. Only its own "now" button, or its own time running out, is go;
     /// Cancel, a closed window, a stop or any other answer is a cancel, and so is having no window to show it in.
-    static func countdown(_ choice: CompletionChoice, announce: (String) -> Void) async -> Bool {
-        guard gate.begin("countdown") else { return false }
+    static func countdown(_ choice: CompletionChoice, announce: (String) -> Void) async -> CountdownEnding {
+        guard gate.begin("countdown") else { return .busy }
         defer { gate.end("countdown") }
-        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain && $0.attachedSheet == nil }) else {
-            return false
-        }
+        // Bring the app back first (hidden with Cmd-H, or its window minimised), then look for a window.
         InstallAlerts.bringToFront()
+        guard let window = CountdownWindow.find(
+            appIsHidden: NSApp.isHidden, unhide: { NSApp.unhide(nil) }, windows: { NSApp.windows },
+            isMinimised: { $0.isMiniaturized }, restore: { $0.deminiaturize(nil) },
+            canShowSheet: { $0.isVisible && $0.canBecomeMain && $0.attachedSheet == nil }) else {
+            return .noWindow
+        }
         var counter = Countdown(choice: choice, now: ProcessInfo.processInfo.systemUptime)
         let alert = NSAlert()
         alert.messageText = "The Mac will \(choice.verb) unless you cancel"
@@ -1276,7 +1280,7 @@ enum CompletionAlerts {
             alert.beginSheetModal(for: window) { continuation.resume(returning: $0.rawValue) }
         }
         timer?.invalidate()
-        return CountdownEnding.ending(response: response, goResponses: [doNow, due]) == .go
+        return CountdownEnding.ending(response: response, goResponses: [doNow, due])
     }
 
     private static func speak(_ text: String) {
@@ -2784,8 +2788,8 @@ final class Workflow: ObservableObject {
             if !why.isEmpty { appendToTranscript(why + "\n") }
         case .countdown(let chosen):
             appendToTranscript("When the queue finished, the Mac was set to \(chosen.verb) after a countdown of \(CompletionRules.seconds) seconds.\n")
-            let go = await CompletionAlerts.countdown(chosen, announce: { self.announce("Queue finished", $0) })
-            guard go else { appendToTranscript("Cancelled: the Mac was left as it is.\n"); return }
+            let ending = await CompletionAlerts.countdown(chosen, announce: { self.announce("Queue finished", $0) })
+            guard ending == .go else { appendToTranscript(CountdownWindow.words(ending) + "\n"); return }
             // Looked at again: something may have been started or opened during the countdown.
             if let blocker = finishBlocker {
                 appendToTranscript("The Mac was left as it is, because \(blocker).\n")

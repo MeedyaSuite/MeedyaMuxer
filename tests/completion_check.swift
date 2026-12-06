@@ -100,6 +100,23 @@ struct CompletionCheck {
             expect((ending == .go) == (response == 1001 || response == 2001), "response \(response) is \(ending)")
         }
         expect(CountdownEnding.ending(response: NSApplicationAbort, goResponses: [1001, 2001]) == .cancelled, "abort is a cancel")
+        // A hidden app or a minimised window is brought back before looking; with no window the log does not say cancelled.
+        struct Win { var minimised: Bool; var visible: Bool; var sheet = false }
+        var wins = [Win(minimised: true, visible: false)]
+        var hidden = true
+        var order: [String] = []
+        let found = CountdownWindow.find(appIsHidden: hidden, unhide: { hidden = false; order.append("unhide") }, windows: { wins },
+                                         isMinimised: { $0.minimised }, restore: { _ in wins[0] = Win(minimised: false, visible: true); order.append("restore") },
+                                         canShowSheet: { $0.visible && !$0.sheet })
+        expect(found != nil && order == ["unhide", "restore"], "a hidden app with a minimised window still finds its window: \(order)")
+        let none: Win? = CountdownWindow.find(appIsHidden: false, unhide: {}, windows: { [Win]() }, isMinimised: { $0.minimised },
+                                              restore: { _ in }, canShowSheet: { _ in true })
+        expect(none == nil, "no window at all finds none")
+        expect(!CountdownWindow.words(.noWindow).contains("Cancelled") && CountdownWindow.words(.noWindow).contains("No window"),
+               "no window is not worded as a cancel")
+        expect(!CountdownWindow.words(.busy).contains("Cancelled"), "a busy gate is not worded as a cancel")
+        expect(CountdownWindow.words(.cancelled).hasPrefix("Cancelled"), "a real cancel says cancelled")
+        expect(CountdownEnding.ending(response: 1, goResponses: [2]) != .noWindow, "an answer is never no-window")
         let gate = PromptGate()
         expect(gate.begin("countdown"), "the countdown may show")
         expect(!gate.begin("leftover"), "a leftover question waits while the countdown shows")

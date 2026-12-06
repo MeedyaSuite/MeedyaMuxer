@@ -66,7 +66,7 @@ struct QueueOutcome: Equatable {
 }
 
 /// Whether macOS lets MeedyaMuxer control System Events, which the Mac's sleep, restart and shut down go through. Read
-/// without asking the person: asking happens only when they first choose such an action (D-150).
+/// without asking the person: asking happens only when they first choose such an action (D-151).
 enum AutomationStatus: Equatable {
     /// Not asked yet (or System Events is not running yet): the choices stay available, and the first use asks.
     case notDetermined
@@ -196,9 +196,33 @@ enum CompletionWords {
 /// How a countdown ended. Only an explicit "go" is go: a closed window, a stop, an abort or any other answer is a
 /// cancel, so that nothing but the countdown's own button or its own time running out can act (D-152).
 enum CountdownEnding: Equatable {
-    case go, cancelled
+    /// `noWindow` and `busy` are not cancels by the person: the countdown could not be shown, so nothing was asked and
+    /// nothing is done, and the log must not say anybody cancelled.
+    case go, cancelled, noWindow, busy
 
     static func ending(response: Int, goResponses: Set<Int>) -> CountdownEnding { goResponses.contains(response) ? .go : .cancelled }
+}
+
+/// Finds the window the countdown sheet is shown on. A hidden app and a minimised window are brought back first, because
+/// a person who started the queue and walked away is exactly who this is for. Only when no window can be found is there
+/// none (D-152, the re-check of 6 December 2026).
+enum CountdownWindow {
+    static func find<W>(appIsHidden: Bool, unhide: () -> Void, windows: () -> [W],
+                        isMinimised: (W) -> Bool, restore: (W) -> Void, canShowSheet: (W) -> Bool) -> W? {
+        if appIsHidden { unhide() }
+        for window in windows() where isMinimised(window) { restore(window) }
+        return windows().first(where: canShowSheet)
+    }
+
+    /// The log line for a countdown that did not end in go.
+    static func words(_ ending: CountdownEnding) -> String {
+        switch ending {
+        case .go: return ""
+        case .cancelled: return "Cancelled: the Mac was left as it is."
+        case .noWindow: return "No window could be shown for the countdown, so the Mac was left as it is."
+        case .busy: return "Another question was open, so the countdown was not shown and the Mac was left as it is."
+        }
+    }
 }
 
 /// One thing at a time may ask the person a question. The countdown holds the gate while it is showing, and a question

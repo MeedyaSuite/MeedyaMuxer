@@ -84,7 +84,7 @@ class Source(unittest.TestCase):
         self.assertIn('announcementRequested', alerts)
         self.assertIn('timer.invalidate()', alerts)
         # It is looked at again after the countdown, and the queue screen can choose for one run.
-        self.assertLess(APP.index('let go = await CompletionAlerts.countdown'), APP.index('CompletionAlerts.perform(chosen)'))
+        self.assertLess(APP.index('let ending = await CompletionAlerts.countdown'), APP.index('CompletionAlerts.perform(chosen)'))
         self.assertIn('Picker("When finished", selection: $workflow.finishOverride)', APP)
 
     def test_a_shutdown_restart_or_logout_stops_the_job_and_cleans_up(self):
@@ -121,9 +121,9 @@ class Source(unittest.TestCase):
             self.assertNotIn('performClick', text, path.name)
             self.assertNotIn('stopModal', text, path.name)
         alerts = APP[APP.index('enum CompletionAlerts'):APP.index('/// A working folder an interrupted job left')]
-        for needed in ('guard gate.begin("countdown") else { return false }', 'beginSheetModal(for: window)',
-                       'window.endSheet(alert.window, returnCode:', 'CountdownEnding.ending(response: response, goResponses: [doNow, due]) == .go',
-                       'else {\n            return false\n        }'):
+        for needed in ('guard gate.begin("countdown") else { return .busy }', 'beginSheetModal(for: window)',
+                       'window.endSheet(alert.window, returnCode:', 'CountdownEnding.ending(response: response, goResponses: [doNow, due])',
+                       'CountdownWindow.find(', 'appIsHidden: NSApp.isHidden', 'return .noWindow'):
             self.assertIn(needed, alerts)
         self.assertNotIn('runModal', alerts)
         offer = APP[APP.index('private func offerLeftoversSoon'):APP.index('func findLeftovers')]
