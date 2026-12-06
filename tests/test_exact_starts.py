@@ -312,6 +312,12 @@ class JoinCheckStartTests(unittest.TestCase):
             worker.run_join_check(job)
         line = next(line for line in printed.getvalue().splitlines() if line.startswith('MEEDYA_JOIN_CHECK='))
         reads = [command for command in commands if any('packet=' in str(part) for part in command)]
+        # The space estimate reads the sizes of the packets in each section's own stretch (D-153): never the whole file.
+        sizes = [command for command in reads if 'packet=stream_index,size,pts_time,flags' in command]
+        for command in sizes:
+            begin, end = command[command.index('-read_intervals') + 1].split('%')
+            self.assertLess(float(end) - float(begin), 120, command)
+        reads = [command for command in reads if command not in sizes]
         return json.loads(line.split('=', 1)[1])['starts'], reads
 
     def intervals(self, reads, source):

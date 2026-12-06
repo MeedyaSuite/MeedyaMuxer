@@ -14639,7 +14639,7 @@ def section_bytes(source, movie, trim, widening=0):
     begin = max(Fraction(0), (start or 0) - SECTION_LEAD - widening)
     last = min(length, (length if end is None else end) + SECTION_TAIL)
     video = next((t['index'] for t in movie['streams'] if is_motion_video(t)), 0)
-    real = window_bytes(str(source), float(begin), float(last), size, source.stat().st_mtime_ns, video,
+    real = window_bytes(str(source), float(begin), float(last), size, getattr(source.stat(), 'st_mtime_ns', 0), video,
                         float(start or 0))
     if real:
         return min(size, int(real * join_space.TRIMMED_MARGIN * join_space.CONTAINER_OVERHEAD))
