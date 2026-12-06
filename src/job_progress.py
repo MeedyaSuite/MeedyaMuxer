@@ -74,8 +74,7 @@ class Tracker:
             measure = watch if callable(watch) else (lambda: size_of(watch)) if watch else None
             self.watched = (measure, measure()) if measure else None
             self._emit(True)
-        if watch:
-            self._start_watching()
+        self._start_watching()
 
     def inner(self, value):
         """How far the step is by its own account, from 0 to 1."""
@@ -128,12 +127,18 @@ class Tracker:
         self.say(f'MEEDYA_PROGRESS={self.fraction:.3f}')
 
     def _start_watching(self):
+        """One light thread: it measures what is being written and, every two seconds, says the worker is alive, so
+        that a long silent step (a check, hashing, re-compression) still shows the job has not hung."""
         if self.thread:
             return
 
         def watching():
+            beats = 0
             while not self.stop.wait(1.0):
                 self.sample()
+                beats += 1
+                if beats % 2 == 0:
+                    self.say('MEEDYA_BEAT=1')
 
         self.thread = threading.Thread(target=watching, daemon=True)
         self.thread.start()

@@ -116,9 +116,29 @@ private struct AudioSettings: View {
 /// was (D-140). The button is shown only where the move can be made; "Don't ask again" does not hide it.
 private struct GeneralSettings: View {
     @State private var place = InstallPlace.Where.development
+    @AppStorage(AwakeKeeper.key) private var keepAwake = true
+    @AppStorage(CompletionChoice.key) private var whenFinished = CompletionChoice.nothing.rawValue
+    @AppStorage(CompletionChoice.alsoIfFailedKey) private var alsoIfFailed = false
 
     var body: some View {
         Form {
+            Toggle("Keep the Mac awake while processing", isOn: $keepAwake)
+                .onChange(of: keepAwake) { _ in AwakeKeeper.shared.settingChanged() }
+            explain("While a join, remux, export, save or other job is running, the Mac does not go to sleep, so the work "
+                    + "finishes. The screen may still turn off and lock. An app cannot stop a shut down, restart or logout "
+                    + "you ask for (MeedyaMuxer then stops the job and removes its working files first), a forced shut down, "
+                    + "closing the lid of a Mac on battery, or a power cut. Keeping a Mac awake uses battery.")
+            Picker("When all queued jobs finish", selection: $whenFinished) {
+                ForEach(CompletionChoice.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            Toggle("Also if some jobs failed", isOn: $alsoIfFailed).disabled(whenFinished == CompletionChoice.nothing.rawValue)
+            explain("Off unless you choose it. After the whole queue has run, and only if every job succeeded (or the box "
+                    + "above is ticked), you get a countdown of \(CompletionRules.seconds) seconds with a Cancel button, "
+                    + "and then macOS is asked to sleep, restart or shut down; other apps are asked to save first and can "
+                    + "cancel it. Never after a stopped queue, and never while a chapter or metadata change is unsaved. It "
+                    + "also happens on battery. The first time, macOS asks whether MeedyaMuxer may control System Events "
+                    + "(Privacy & Security, Automation); if you say no, nothing happens and the Run Log says why.")
+            Divider()
             switch place {
             case .applications:
                 Button("Move into Applications/MeedyaSuite…") {
@@ -1130,6 +1150,69 @@ private enum WorkerDiagnostics {
     }
 }
 
+/// The countdown window and the call to macOS for what the Mac does when the queue is finished (D-149).
+@MainActor
+enum CompletionAlerts {
+    /// True to go ahead. The window counts down in whole seconds and is read out to VoiceOver at the start and near the end.
+    static func countdown(_ choice: CompletionChoice, announce: (String) -> Void) async -> Bool {
+        InstallAlerts.bringToFront()
+        var counter = Countdown(choice: choice, now: ProcessInfo.processInfo.systemUptime)
+        let alert = NSAlert()
+        alert.messageText = "The Mac will \(choice.verb) unless you cancel"
+        alert.informativeText = CompletionWords.countdown(choice, left: CompletionRules.seconds)
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        alert.addButton(withTitle: "\(choice.title) Now")
+        announce(CompletionWords.countdown(choice, left: CompletionRules.seconds))
+        speak(CompletionWords.countdown(choice, left: CompletionRules.seconds))
+        var spoken = Set<Int>()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak alert] timer in
+            MainActor.assumeIsolated {
+                counter.tick(now: ProcessInfo.processInfo.systemUptime)
+                guard let alert else { timer.invalidate(); return }
+                switch counter.state {
+                case .counting(let left):
+                    let words = CompletionWords.countdown(choice, left: left)
+                    alert.informativeText = words
+                    if [30, 10].contains(left), spoken.insert(left).inserted { speak(words) }
+                case .due, .cancelled:
+                    timer.invalidate()
+                    alert.buttons[1].performClick(nil)
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        let response = alert.runModal()
+        timer.invalidate()
+        if response == .alertFirstButtonReturn { counter.cancel() }
+        return counter.state != .cancelled
+    }
+
+    private static func speak(_ text: String) {
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// Ask macOS, through System Events, which asks the other apps to save first. No password is asked for or used, no
+    /// command-line shutdown is run, and no other app is forced to quit.
+    static func perform(_ choice: CompletionChoice) -> SystemActionResult {
+        let word: String
+        switch choice {
+        case .nothing: return .done
+        case .sleep: word = "sleep"
+        case .restart: word = "restart"
+        case .shutDown: word = "shut down"
+        }
+        var problem: NSDictionary?
+        _ = NSAppleScript(source: "tell application \"System Events\" to \(word)")?.executeAndReturnError(&problem)
+        guard let problem else { return .done }
+        let number = problem[NSAppleScript.errorNumber] as? Int
+        // -1743 and -1744: not allowed to control System Events; -10004: a privilege violation.
+        if number == -1743 || number == -1744 || number == -10004 { return .notAllowed }
+        return .failed((problem[NSAppleScript.errorMessage] as? String) ?? "macOS gave no reason")
+    }
+}
+
 /// A working folder an interrupted job left, as the worker describes it.
 private struct Leftover: Decodable {
     let path: String
@@ -1439,10 +1522,10 @@ final class Workflow: ObservableObject {
     @Published fileprivate var propertiesDetail: MediaInfoDetail = .standard
     @Published fileprivate var propertiesReport = ""
     @Published fileprivate var propertiesStatus = ""
-    @Published private(set) fileprivate var readingProperties = false
+    @Published private(set) fileprivate var readingProperties = false { didSet { refreshAwake() } }
     @Published fileprivate var analysisSections: [String] = []
     @Published fileprivate var analysisStatus = ""
-    private var analysisProcess: Process?
+    private var analysisProcess: Process? { didSet { refreshAwake() } }
     private var analysisRun = 0
     private var analysisKey = ""
     private var analysisFinished = false
@@ -1505,16 +1588,25 @@ final class Workflow: ObservableObject {
         didSet { SavedChoices.store.set(joinFolder?.path, forKey: SavedChoices.joinFolder) }
     }
     @Published fileprivate var joining = false {
-        didSet { if !joining { showPendingFileSoon() } }
+        didSet {
+            refreshAwake()
+            if !joining { showPendingFileSoon() }
+        }
     }
 
     @Published private(set) var running = false {
         didSet {
-            keepAwake(running)
+            refreshAwake()
             if !running { showPendingFileSoon() }
         }
     }
-    private var awake: NSObjectProtocol?
+    // Held while any work runs, so that the Mac does not sleep in the middle of it (D-148); let go as the work ends.
+    private var awakeHold: AwakeKeeper.Hold?
+    // A logout, restart or shut down has been asked for by the person (D-148).
+    fileprivate var powerOffRequested = false
+    private var powerObserver: NSObjectProtocol?
+    // What to do when this run of the queue finishes, instead of the setting; nil follows the setting.
+    @Published fileprivate var finishOverride: CompletionChoice?
     @Published private(set) fileprivate var stopping = false
     private var stopRequested = false
     private var stoppableWorker: Process?
@@ -1522,6 +1614,7 @@ final class Workflow: ObservableObject {
     private var lastRunStopped = false
     @Published private(set) var inspecting = false {
         didSet {
+            refreshAwake()
             guard !inspecting else { return }
             showPendingFileSoon()
             if !openedWhileBusy.isEmpty { Task { addOpenedFiles() } }
@@ -1555,7 +1648,12 @@ final class Workflow: ObservableObject {
     private var toolsChecked = false
     @Published private(set) var inspectionFailures: [URL] = []
     @Published private(set) var status = "Add video or audio files to begin."
-    @Published private(set) var transcript = ""
+    // The Run Log in memory is bounded, whoever adds to it; the worker's own log file has every line.
+    @Published private(set) var transcript = "" {
+        didSet { if transcript.utf8.count > BoundedLog.limit { transcript = BoundedLog.shortened(transcript) } }
+    }
+
+    fileprivate func appendToTranscript(_ text: String) { transcript.append(text) }
     @Published var followLog = true
     @Published private(set) var sources: [URL] = []
     // Waiting jobs keep their prepared destinations and settings even when defaults change.
@@ -2532,14 +2630,73 @@ final class Workflow: ObservableObject {
         stopping = false
     }
 
-    /// Stop the Mac sleeping while work is running.
-    private func keepAwake(_ busy: Bool) {
-        if busy, awake == nil {
-            awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
-                                                          reason: "Processing media files")
-        } else if !busy, let activity = awake {
-            ProcessInfo.processInfo.endActivity(activity)
-            awake = nil
+    /// Keep the Mac awake while any work runs (a join, a remux, a read of a file, an analysis), when the setting is on.
+    /// The hold is let go as soon as nothing is running, and by `AwakeKeeper.releaseAll` as the app quits.
+    private func refreshAwake() {
+        if running || joining || inspecting || readingProperties || analysisProcess != nil {
+            if awakeHold == nil {
+                awakeHold = AwakeKeeper.shared.hold("processing files")
+                AwakeKeeper.shared.say = { [weak self] line in
+                    // After the Run Log is cleared for a new job, not before.
+                    DispatchQueue.main.async { self?.appendToTranscript(line + "\n") }
+                }
+            }
+        } else {
+            awakeHold = nil
+        }
+    }
+
+    /// Listen for the person asking for a logout, restart or shut down.
+    func watchForPowerOff() {
+        guard powerObserver == nil else { return }
+        powerObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.powerOffRequested = true }
+        }
+    }
+
+    func stopWatchingPowerOff() {
+        if let powerObserver { NSWorkspace.shared.notificationCenter.removeObserver(powerObserver) }
+        powerObserver = nil
+    }
+
+    /// What still holds work in the app, in words, or nil: nothing may be done to the Mac meanwhile (D-149).
+    fileprivate var finishBlocker: String? {
+        if running || joining || activeJob != nil { return "a job is still running" }
+        if !pendingJobs.isEmpty { return "jobs are still waiting" }
+        let chapters = ChapterEditorModel.unsavedWork
+        if chapters.dirty || chapters.saving != nil || chapterTarget != nil || !editedChapters.isEmpty {
+            return "the chapter editor is open or has chapter changes that are not saved"
+        }
+        if metadataDraft.editing || metadataDraft.hasEdits { return "metadata changes are not saved" }
+        if trimming != nil || editor != nil { return "a window for a file is open" }
+        return nil
+    }
+
+    /// After the whole queue has run: count down, and then, only if the person chose it, sleep, restart or shut down.
+    fileprivate func finishQueue(_ outcome: QueueOutcome) async {
+        let choice = finishOverride ?? CompletionChoice.setting(in: UserDefaults.standard)
+        finishOverride = nil
+        switch CompletionRules.decide(choice: choice, alsoIfFailed: CompletionChoice.alsoIfFailed(in: UserDefaults.standard),
+                                      outcome: outcome, blocker: finishBlocker) {
+        case .skip(let why):
+            if !why.isEmpty { appendToTranscript(why + "\n") }
+        case .countdown(let chosen):
+            appendToTranscript("When the queue finished, the Mac was set to \(chosen.verb) after a countdown of \(CompletionRules.seconds) seconds.\n")
+            let go = await CompletionAlerts.countdown(chosen, announce: { self.announce("Queue finished", $0) })
+            guard go else { appendToTranscript("Cancelled: the Mac was left as it is.\n"); return }
+            // Looked at again: something may have been started or opened during the countdown.
+            if let blocker = finishBlocker {
+                appendToTranscript("The Mac was left as it is, because \(blocker).\n")
+                return
+            }
+            let result = CompletionAlerts.perform(chosen)
+            appendToTranscript(CompletionWords.result(chosen, result) + "\n")
+            if result == .done, chosen != .sleep {
+                // macOS asks the other apps to save and the person may cancel there: say so if the Mac is still here.
+                try? await Task.sleep(nanoseconds: 90_000_000_000)
+                appendToTranscript("The Mac has not \(chosen == .restart ? "restarted" : "shut down"): macOS or an app cancelled it.\n")
+            }
         }
     }
 
@@ -3636,10 +3793,13 @@ final class Workflow: ObservableObject {
             if stopped { progressValue = 0 }
             // The user is at the app when they press Stop.
             if !stopped { announce(includesWaiting ? "Queue finished" : "MeedyaMuxer", status) }
+            let finished = QueueOutcome(completed: count, failures: failures, reviews: reviews, stopped: stopped || stopRequested)
             clearStop()
             queueProgress = nil
             reservedDestinations = Set(pendingJobs.map(\.destinationKey))
             running = false
+            // Only after the whole queue, never from a single remux or a stopped run.
+            if includesWaiting { await finishQueue(finished) }
         }
     }
 
@@ -3726,7 +3886,19 @@ final class Workflow: ObservableObject {
                 try settingsPipe.fileHandleForWriting.write(contentsOf: settings)
             }
             stage = "Reading worker output"
-            for try await line in pipe.fileHandleForReading.bytes.lines {
+            // The worker's lines are read away from the window and handed over a few times a second, so that a flood of
+            // them cannot freeze it or grow without limit (#310). Everything the app acts on still arrives, in order.
+            let batcher = OutputBatcher()
+            let reading = Task.detached(priority: .userInitiated) {
+                do {
+                    for try await line in pipe.fileHandleForReading.bytes.lines { batcher.add(line) }
+                    batcher.finish()
+                } catch {
+                    batcher.finish(error)
+                }
+            }
+            defer { reading.cancel() }
+            func handle(_ line: String) throws {
                 if line.hasPrefix("MEEDYA_PROGRESS="), let fraction = Double(line.dropFirst(16)) {
                     estimator?.progress(fraction, now: ProcessInfo.processInfo.systemUptime)
                     update(fraction)
@@ -3743,18 +3915,18 @@ final class Workflow: ObservableObject {
                     }
                 } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") && !line.hasPrefix("MEEDYA_UNAGREED_LOSSES=\(runToken):") {
                     // No token: this is text from a file's own tags or names, not the worker's list.
-                    transcript.append("A line that looked like a stopped-job line was ignored.\n")
+                    appendToTranscript("A line that looked like a stopped-job line was ignored.\n")
                 } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") {
                     // The worker stopped after the copy, with nothing saved, because of details that were not on the
                     // agreed list. The list is for the review; the worker's own message follows in the log.
                     if sawUnagreed {
                         // Only the first list counts. A later line is text a file's tags put into the output.
-                        transcript.append("A later stopped-job line was ignored.\n")
+                        appendToTranscript("A later stopped-job line was ignored.\n")
                     } else if let found = LossNotice.parseUnagreed(line, token: runToken) {
                         sawUnagreed = true
                         unagreed?(found)
                     } else {
-                        transcript.append("A detail was not on the agreed list, but the worker's list could not be read.\n")
+                        appendToTranscript("A detail was not on the agreed list, but the worker's list could not be read.\n")
                     }
                 } else if line.hasPrefix("MEEDYA_LEFTOVERS=") {
                     noteLeftovers(line)
@@ -3774,15 +3946,27 @@ final class Workflow: ObservableObject {
                     }
                 } else {
                     workerOutput.append(line + "\n")
-                    if workerOutput.count > 40_000 { workerOutput = String(workerOutput.suffix(32_000)) }
-                    transcript.append(line + "\n")
-                    if transcript.count > 40_000 { transcript = String(transcript.suffix(32_000)) }
+                    if workerOutput.utf8.count > 60_000 { workerOutput = String(workerOutput.suffix(32_000)) }
+                    appendToTranscript(line + "\n")
                     if line.hasPrefix("Metadata warning: "), !NSApplication.shared.isActive {
                         NSApplication.shared.requestUserAttention(.informationalRequest)
                     }
                 }
             }
+            while true {
+                try await Task.sleep(nanoseconds: 120_000_000)
+                let finished = batcher.isFinished
+                if let batch = batcher.drain(now: ProcessInfo.processInfo.systemUptime, force: finished) {
+                    if batch.alive { estimator?.alive(now: ProcessInfo.processInfo.systemUptime) }
+                    for line in batch.lines { try handle(line) }
+                    if batch.dropped > 0 { appendToTranscript("(\(batch.dropped) lines are in the Run Log file only.)\n") }
+                    for line in [batch.step, batch.statistics, batch.progress] { if let line { try handle(line) } }
+                }
+                if finished { break }
+            }
+            if let failure = batcher.failure { throw failure }
             worker.waitUntilExit()
+            try? pipe.fileHandleForReading.close()
             guard worker.terminationStatus != 0 else { return true }
             // Status 130 is the worker's own "stopped". Signal 15 means it ended before it could listen.
             if stoppable {
@@ -3806,6 +3990,7 @@ final class Workflow: ObservableObject {
                     worker.waitUntilExit()
                 }.value
             }
+            try? pipe.fileHandleForReading.close()
             if stoppable && lastRunStopped { return false }
             transcript.append(WorkerDiagnostics.record("\(stage) for \(name)",
                                                         reason: WorkerDiagnostics.reason(error),
@@ -4022,6 +4207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 InstallAlerts.atLaunch()
                 Workflow.shared.findLeftovers()
+                Workflow.shared.watchForPowerOff()
             }
         }
     }
@@ -4033,6 +4219,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Leave no preview tool running behind the app.
     func applicationWillTerminate(_ notification: Notification) {
+        AwakeKeeper.shared.releaseAll()
+        Workflow.shared.stopWatchingPowerOff()
         Workflow.shared.stopAuroChecks()
         HelperGroup.quit()
     }
@@ -4060,6 +4248,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: "Keep Editing")
             alert.addButton(withTitle: "Quit Without Saving").hasDestructiveAction = true
             if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
+        }
+        if Workflow.shared.canStop && Workflow.shared.powerOffRequested {
+            // The Mac is being shut down, restarted or logged out of: the job is stopped as Stop does, its working files
+            // are removed, and the app quits, without a question that would hold the shutdown up.
+            Workflow.shared.stopMeasuring()
+            ChapterEditorModel.stopWorkers()
+            Workflow.shared.stopThenQuit()
+            return .terminateLater
         }
         if Workflow.shared.canStop {
             // Also what a logout asks: the job can be stopped cleanly, as Stop does, and then the app quits.
@@ -4788,6 +4984,12 @@ struct MacRemuxHelperApp: App {
             Button("Queue Ready Files", action: workflow.addToQueue)
                 .help("Queue all ready input files with their current options and destination.")
                 .disabled(workflow.runnable.isEmpty || workflow.inspecting)
+            Picker("When finished", selection: $workflow.finishOverride) {
+                Text("Use setting (\(CompletionChoice.setting(in: UserDefaults.standard).title))").tag(CompletionChoice?.none)
+                ForEach(CompletionChoice.allCases) { Text($0.title).tag(CompletionChoice?.some($0)) }
+            }
+            .fixedSize()
+            .help("What the Mac does when every queued job has finished, for this run only. Settings, General, sets the usual choice.")
             primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
                 .keyboardShortcut(workflow.canRemuxNow ? nil : .defaultAction)
                 .disabled(workflow.pendingJobs.isEmpty || workflow.running)
@@ -5557,7 +5759,13 @@ struct MacRemuxHelperApp: App {
                         .disabled(workflow.inspecting || workflow.runnable.isEmpty)
                     Spacer()
                     if workflow.activeJob != nil { stopButton }
-                    primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
+                    Picker("When finished", selection: $workflow.finishOverride) {
+                Text("Use setting (\(CompletionChoice.setting(in: UserDefaults.standard).title))").tag(CompletionChoice?.none)
+                ForEach(CompletionChoice.allCases) { Text($0.title).tag(CompletionChoice?.some($0)) }
+            }
+            .fixedSize()
+            .help("What the Mac does when every queued job has finished, for this run only. Settings, General, sets the usual choice.")
+            primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
                         .disabled(workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
                 }
                 .padding(.horizontal, 16)

@@ -316,14 +316,20 @@ final class ChapterSession: ObservableObject, Identifiable {
     @Published private(set) var collapsed = Set<UInt64>()
     @Published var message = ""
     @Published var messageIsError = false
-    @Published private(set) var busy = false
+    @Published private(set) var busy = false { didSet { refreshAwake() } }
     @Published private(set) var loaded = false
     @Published var bulk: ChapterBulkRequest?
     /// The black-bar offer being looked at (D-133): nothing is cropped until the person chooses "Remove Bars" in its sheet.
     @Published var barsPreview: BarsPreview?
     /// Where this session's chapter pictures are kept (the worker reads them from here), and whether a picture is being made.
     let pictureFolder: URL
-    @Published var picturesWorking = false
+    @Published var picturesWorking = false { didSet { refreshAwake() } }
+    // Held while a save, a check or a chapter picture is being made, so that the Mac does not sleep in the middle (D-148).
+    private var awakeHold: AwakeKeeper.Hold?
+
+    private func refreshAwake() {
+        if busy || picturesWorking { awakeHold = awakeHold ?? AwakeKeeper.shared.hold("editing chapters") } else { awakeHold = nil }
+    }
 
     /// This file's own undo list, so that Undo in one tab never changes another tab. It lives and dies with the session, so
     /// it can never hold a step for a session that has gone (an UndoManager does not keep its targets alive).

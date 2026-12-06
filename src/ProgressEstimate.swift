@@ -37,7 +37,14 @@ struct ProgressEstimator {
     /// Where the learned speeds (bytes a second, by kind of step) are kept in the app's settings.
     static let ratesKey = "progress.rates"
 
+    /// The most measurements kept, however fast they arrive.
+    static let capacity = 240
+
     private(set) var started: Double
+    /// Time only goes forward here: a clock that is set back (or a Mac that slept) is read as no time passing.
+    private var latest: Double
+    private(set) var beat: Double?
+    var sampleCount: Int { samples.count + stepSamples.count }
     private(set) var fraction = 0.0
     private(set) var report: StepReport?
     private(set) var rates: [String: Double]
@@ -49,6 +56,7 @@ struct ProgressEstimator {
 
     init(now: Double, store: SettingsStore? = nil) {
         started = now
+        latest = now
         advanced = now
         stepStarted = now
         samples = [(now, 0)]
@@ -57,10 +65,18 @@ struct ProgressEstimator {
 
     func save(to store: SettingsStore) { store.set(rates, forKey: Self.ratesKey) }
 
-    func elapsed(now: Double) -> Double { max(0, now - started) }
+    func elapsed(now: Double) -> Double { max(0, max(now, latest) - started) }
 
     /// The whole job's fraction. It never goes back.
-    mutating func progress(_ value: Double, now: Double) {
+    /// The worker said it is alive.
+    mutating func alive(now: Double) { beat = max(now, latest) }
+
+    /// Seconds since the worker last said it was alive, or nil when it never has.
+    func beatAge(now: Double) -> Double? { beat.map { max(0, max(now, latest) - $0) } }
+
+    mutating func progress(_ value: Double, now rawNow: Double) {
+        let now = max(rawNow, latest)
+        latest = now
         guard value.isFinite else { return }
         let value = min(max(value, fraction), 1)
         guard value > fraction + 0.0001 else { return }
@@ -72,7 +88,9 @@ struct ProgressEstimator {
         reconsider(now: now)
     }
 
-    mutating func step(_ next: StepReport, now: Double) {
+    mutating func step(_ next: StepReport, now rawNow: Double) {
+        let now = max(rawNow, latest)
+        latest = now
         if let old = report, old.step != next.step {
             // The speed of the finished step teaches what its kind does on this Mac.
             let seconds = now - stepStarted
@@ -99,7 +117,7 @@ struct ProgressEstimator {
 
     /// Keep the last minute, and always the last two measurements.
     private func trim<Sample>(_ list: inout [Sample], now: Double, time: (Sample) -> Double) {
-        while list.count > 2 && time(list[0]) < now - Self.window { list.removeFirst() }
+        while list.count > 2 && (time(list[0]) < now - Self.window || list.count > Self.capacity) { list.removeFirst() }
     }
 
     /// A long silence must not be counted into the speed once work moves again.
@@ -112,6 +130,7 @@ struct ProgressEstimator {
 
     /// The unsmoothed estimate, or nil where there is nothing measured to go on.
     private func measured(now: Double) -> Double? {
+        if !fraction.isFinite { return nil }
         if let report, let left = report.left {
             // This step at its own recent speed (or the learned one), and each later step at its kind's speed.
             var current: Double?
@@ -145,7 +164,8 @@ struct ProgressEstimator {
         }
     }
 
-    func timeLeft(now: Double) -> TimeLeft {
+    func timeLeft(now rawNow: Double) -> TimeLeft {
+        let now = max(rawNow, latest)
         if now - advanced > Self.stallAfter { return .stalled(now - advanced) }
         if let shown { return .remaining(max(0, shown.value - (now - shown.time))) }
         if let report, report.inner == nil, now - stepStarted > 15 { return .cannot(report.step) }

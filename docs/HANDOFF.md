@@ -10,7 +10,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
   output names shown and editable, joins `_joined`, same-format remuxes `_remux` (#306, D-143); exact starts keep the
   source's pixel shape, predicted and asked, failures said (#309, D-144); DMG window instruction by pinned dmgbuild and
   one-step install (#301, D-145; plan [dmg-one-step-install.md](plans/dmg-one-step-install.md)); percentage, step and
-  time left for long jobs (#310, D-146). Type-checked, tested on generated files and made-up folders; the app was not
+  time left for long jobs, realtime and bounded (#310, D-146, D-150); leftover working folders (#315, D-147); the Mac kept awake and an optional finish action (#317, #318, D-148, D-149). Type-checked, tested on generated files and made-up folders; the app was not
   launched and nothing was clicked, played or built as a release.
 - **Next:** Opus review of this branch; a release build after it (D-134), looking at the DMG window first; click-throughs
   (#303 H1 to H10, #312); #311 (working-space drive), #313, #314.
@@ -41,7 +41,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
 - **Tests:** full run at `2dda274`: 1720 tests OK, 3 skipped (`/usr/bin/python3` 3.9.6, scratch HOME and TMPDIR); no
   new file appeared in the real preferences folder. Swift: type check with the BuildApp list, window-less checks, and
   the real editor and trim player measured in windows never shown. No app launch, no playback, generated files only.
-- **Settled, not open:** D-001 to D-147 in [decisions/README.md](decisions/README.md); search it before asking the owner.
+- **Settled, not open:** D-001 to D-150 in [decisions/README.md](decisions/README.md); search it before asking the owner.
   Documentation was brought up to date after build 68 (README, guide, project plan, run plan, resume guide, this file).
 - **Open tracker issues, by theme (numbers only; the tracker has the text):**
   - Joins and exact starts: #91 to #123, #138 to #143, #146 to #181, #185 to #194, #195, #197,

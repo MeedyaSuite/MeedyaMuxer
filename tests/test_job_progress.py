@@ -39,8 +39,20 @@ class Tracker(unittest.TestCase):
         self.tracker = job_progress.Tracker([('a', 'First', 'write', 100), ('b', 'Second', 'read', 300)],
                                             self.lines.append, lambda: self.time[0])
 
+    def tearDown(self):
+        self.tracker.close()
+
     def values(self):
         return fractions('\n'.join(self.lines))
+
+    def test_a_silent_step_still_shows_the_worker_is_alive(self):
+        import time
+        self.tracker.step('b')
+        deadline = time.time() + 6
+        while 'MEEDYA_BEAT=1' not in self.lines and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertIn('MEEDYA_BEAT=1', self.lines)
+        self.assertEqual(self.values(), sorted(self.values()))
 
     def test_steps_are_weighted_by_bytes_and_movement_inside_them_shows(self):
         self.tracker.step('a')
@@ -152,6 +164,52 @@ class Estimates(unittest.TestCase):
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertIn('DONE', ran.stdout)
 
+    def build(self, folder, *names):
+        program = Path(folder, 'progress-flood-check')
+        built = subprocess.run(
+            ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-O', '-suppress-warnings',
+             '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
+             *[str(SRC / name) for name in names], str(ROOT / 'tests' / 'memory_settings.swift'),
+             str(ROOT / 'tests' / 'progress_flood_check.swift'), '-o', str(program)],
+            capture_output=True, text=True, timeout=900)
+        self.assertEqual(built.returncode, 0, built.stderr[-3000:])
+        return program
+
+    def test_a_flood_of_output_and_six_hours_stay_bounded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = self.build(folder, 'OutputPump.swift', 'ProgressEstimate.swift', 'SettingsStore.swift')
+            ran = preference_guard.run(self, [program], timeout=300)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertIn('DONE', ran.stdout)
+            print(ran.stdout, file=sys.stderr)
+            leaks = Path('/usr/bin/leaks')
+            if leaks.exists():
+                found = subprocess.run([str(leaks), '--atExit', '--', str(program)], capture_output=True, text=True,
+                                       timeout=600)
+                text = found.stdout + found.stderr
+                if 'leaks for' not in text:
+                    self.skipTest('leaks could not examine the program here: ' + text[-300:])
+                self.assertIn('0 leaks for 0 total leaked bytes', text)
+
+    def test_every_timer_observer_and_reader_has_its_teardown(self):
+        pairs = (('Timer.scheduledTimer', '.invalidate()'), ('addObserver(', 'removeObserver('),
+                 ('readabilityHandler = {', 'readabilityHandler = nil'), ('makeTimerSource', '.cancel()'),
+                 ('.sink', '.cancel()'), ('Task.detached', '.cancel()'))
+        for path in sorted(SRC.glob('*.swift')):
+            text = path.read_text(encoding='utf-8')
+            for made, ended in pairs:
+                if made in text and made != 'Task.detached':
+                    self.assertIn(ended, text, f'{path.name} makes {made} but never ends it')
+            for line in text.splitlines():
+                if 'Timer.scheduledTimer' in line or 'center.addObserver(' in line:
+                    self.assertIn('[weak ', line, f'{path.name}: {line.strip()}')
+        app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        # The output is read away from the window, handed over in batches, and the reader stops with the job.
+        self.assertIn('OutputBatcher()', app)
+        self.assertIn('defer { reading.cancel() }', app)
+        self.assertIn('BoundedLog.shortened', app)
+        self.assertNotIn('transcript.count', app)
+
     def test_every_job_bar_has_the_percentage_and_the_time(self):
         app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         self.assertGreaterEqual(app.count('JobProgressView('), 5)
@@ -162,7 +220,7 @@ class Estimates(unittest.TestCase):
             self.assertIn(needed, views)
         build = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
         self.assertIn('struct ElapsedNote', (SRC / 'ResizableSheet.swift').read_text(encoding='utf-8'))
-        for name in ('job_progress.py', 'ProgressEstimate.swift', 'ProgressViews.swift'):
+        for name in ('job_progress.py', 'ProgressEstimate.swift', 'ProgressViews.swift', 'OutputPump.swift'):
             self.assertIn(name, build)
 
 

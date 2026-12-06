@@ -155,7 +155,7 @@ class BuildScriptTests(unittest.TestCase):
         places = {name: BUILD.index(text) for name, text in (
             ('nested', '"${sign[@]}" --force "$mkv_file"'),
             ('helpers', '"${sign[@]}" --force "$bundle/Contents/MacOS/AppleDecodeCheck"'),
-            ('bundle', '"${sign[@]}" "$bundle"\n'),
+            ('bundle', '"${sign[@]}" --entitlements "$sources/MeedyaMuxer.entitlements" "$bundle"\n'),
             ('verify', '/usr/bin/codesign --verify --deep --strict "$bundle"\nif'),
             ('runtime', 'Hardened runtime confirmed'),
             ('notarise', 'tools/notarize_release.zsh'),
@@ -181,8 +181,11 @@ class BuildScriptTests(unittest.TestCase):
     def test_the_fdk_exclusion_is_kept(self):
         self.assertIn('if [[ "$release_build" == false ]]; then\n    fdk_build', BUILD)
 
-    def test_no_entitlements_file_is_used_because_none_is_needed(self):
-        self.assertNotIn('--entitlements', BUILD)
+    def test_the_only_entitlement_is_the_one_the_finish_action_needs(self):
+        # Changed by D-149: the hardened app sends one Apple event, to System Events, and needs this to be allowed to ask.
+        self.assertEqual(BUILD.count('--entitlements'), 1)
+        keys = re.findall(r'<key>([^<]+)</key>', (ROOT / 'src' / 'MeedyaMuxer.entitlements').read_text())
+        self.assertEqual(keys, ['com.apple.security.automation.apple-events'])
 
     def test_the_record_is_kept_beside_the_archive_and_the_zip_is_made_from_the_stapled_app(self):
         self.assertIn('-notarisation.txt', BUILD)

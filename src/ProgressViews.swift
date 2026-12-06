@@ -38,6 +38,10 @@ struct JobProgressView: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if case .stalled = left, let age = estimator.beatAge(now: now), age < 6 {
+                        Text("The worker is still answering, so the app is not frozen; this step simply has not moved.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     if let queue {
                         let current: Double? = { if case .remaining(let value) = left { return value }; return nil }()
                         let whole = ProgressEstimator.queueLeft(current: current, currentBytes: queue.current,

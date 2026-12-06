@@ -1,0 +1,106 @@
+# Keeping the Mac awake while work runs, and what the Mac does when the queue is finished (#317, #318, D-148, D-149).
+# Copyright © 2026 MWBM Partners. All rights reserved.
+"""Window-less Swift programs: the assertion's lifecycle with a stand-in system and the real one read back with pmset, and
+the rules and countdown of the finish action on a fake clock. Nothing is ever put to sleep, restarted or shut down, and
+System Events is never asked. HOME and TMPDIR must be scratch folders when this runs."""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import preference_guard
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / 'src'
+SWIFTC = shutil.which('swiftc')
+ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
+APP = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
+
+
+def build_and_run(case, sources, check):
+    with tempfile.TemporaryDirectory() as folder:
+        program = Path(folder, 'check')
+        built = subprocess.run(
+            ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
+             '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
+             *[str(SRC / name) for name in sources], str(ROOT / 'tests' / 'memory_settings.swift'),
+             str(ROOT / 'tests' / check), '-o', str(program)], capture_output=True, text=True, timeout=900)
+        case.assertEqual(built.returncode, 0, built.stderr[-3000:])
+        ran = preference_guard.run(case, [program], timeout=120)
+        case.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        case.assertIn('DONE', ran.stdout)
+
+
+@unittest.skipUnless(SWIFTC, 'swiftc is needed')
+class Harnesses(unittest.TestCase):
+    def test_the_assertion_is_taken_once_and_let_go_on_success_failure_stop_and_quit(self):
+        build_and_run(self, ['SettingsStore.swift'], 'awake_check.swift')
+
+    def test_the_finish_action_rules_and_countdown(self):
+        build_and_run(self, ['CompletionAction.swift', 'SettingsStore.swift'], 'completion_check.swift')
+
+
+class Source(unittest.TestCase):
+    def test_every_kind_of_work_holds_the_mac_awake_and_the_app_lets_go_at_the_end(self):
+        refresh = APP[APP.index('private func refreshAwake()'):APP.index('/// Listen for the person asking')]
+        for needed in ('running || joining || inspecting || readingProperties || analysisProcess != nil',
+                       'AwakeKeeper.shared.hold(', 'awakeHold = nil'):
+            self.assertIn(needed, refresh)
+        for needed in ('didSet {\n            refreshAwake()', 'private var analysisProcess: Process? { didSet { refreshAwake() } }'):
+            self.assertIn(needed, APP)
+        self.assertIn('AwakeKeeper.shared.releaseAll()', APP[APP.index('func applicationWillTerminate'):])
+        self.assertIn('AwakeKeeper.shared.hold("editing chapters")', (SRC / 'ChapterEditor.swift').read_text(encoding='utf-8'))
+        keeper = (SRC / 'SettingsStore.swift').read_text(encoding='utf-8')
+        self.assertNotIn('idleDisplaySleepDisabled', keeper)
+        self.assertIn('Keeping the Mac awake', keeper)
+        self.assertIn('No longer keeping the Mac awake', keeper)
+        self.assertIn('store.object(forKey: Self.key) as? Bool ?? true', keeper)
+
+    def test_the_settings_are_in_general_with_safe_defaults(self):
+        general = APP[APP.index('private struct GeneralSettings'):APP.index('/// Stores opt-in defaults')]
+        for needed in ('Toggle("Keep the Mac awake while processing"', 'Picker("When all queued jobs finish"',
+                       'Toggle("Also if some jobs failed"', 'private var keepAwake = true',
+                       'CompletionChoice.nothing.rawValue', 'private var alsoIfFailed = false', 'Automation',
+                       'forced shut down', 'power cut', 'on battery'):
+            self.assertIn(needed, general)
+
+    def test_the_action_follows_only_a_finished_queue_and_asks_macos_the_supported_way(self):
+        run = APP[APP.index('let finished = QueueOutcome('):APP.index('/// Start the Python worker')]
+        self.assertIn('if includesWaiting { await finishQueue(finished) }', run)
+        self.assertIn('stopped: stopped || stopRequested', run)
+        self.assertNotIn('finishQueue', APP[APP.index('func joinClips()'):APP.index('private func stopJoin(')])
+        alerts = APP[APP.index('enum CompletionAlerts'):APP.index('/// A working folder an interrupted job left')]
+        self.assertIn('NSAppleScript(source: "tell application \\"System Events\\" to \\(word)")', alerts)
+        self.assertIn('-1743', alerts)
+        self.assertIn('.notAllowed', alerts)
+        for forbidden in ('sudo', 'shutdown(8)', '/sbin/shutdown', 'Process()', 'killall', 'kill(', 'forceTerminate', 'AuthorizationExecute'):
+            self.assertNotIn(forbidden, alerts)
+        self.assertIn('alert.addButton(withTitle: "Cancel").keyEquivalent = "\\r"', alerts)
+        self.assertIn('announcementRequested', alerts)
+        self.assertIn('timer.invalidate()', alerts)
+        # It is looked at again after the countdown, and the queue screen can choose for one run.
+        self.assertLess(APP.index('let go = await CompletionAlerts.countdown'), APP.index('CompletionAlerts.perform(chosen)'))
+        self.assertIn('Picker("When finished", selection: $workflow.finishOverride)', APP)
+
+    def test_a_shutdown_restart_or_logout_stops_the_job_and_cleans_up(self):
+        for needed in ('NSWorkspace.willPowerOffNotification', 'powerOffRequested = true', 'removeObserver(powerObserver)',
+                       'Workflow.shared.canStop && Workflow.shared.powerOffRequested'):
+            self.assertIn(needed, APP)
+        terminate = APP[APP.index('Workflow.shared.canStop && Workflow.shared.powerOffRequested'):]
+        self.assertLess(terminate.index('stopThenQuit()'), terminate.index('"Stop and Quit"'))
+
+    def test_the_permission_the_action_needs_is_declared_and_signed_in(self):
+        self.assertIn('<key>NSAppleEventsUsageDescription</key>', BUILD)
+        self.assertIn('--entitlements "$sources/MeedyaMuxer.entitlements" "$bundle"', BUILD)
+        self.assertIn('com.apple.security.automation.apple-events', (SRC / 'MeedyaMuxer.entitlements').read_text(encoding='utf-8'))
+        for name in ('CompletionAction.swift',):
+            self.assertIn(name, BUILD)
+
+
+if __name__ == '__main__':
+    unittest.main()
