@@ -110,7 +110,7 @@ checks.
 | Range | Time to the millisecond or frame number, Time/Frame chooser, blank = file start / file end (D-011). Start method per D-074; the trim player's Start method menu works as in Joining (D-040, D-047, D-050, D-071, D-072). |
 | Chapters | Re-timed by the cut: the chapter in force at the start begins at zero and keeps its name; chapters after the end are dropped; MP4/MOV move a later first chapter to zero (D-090, D-091). Editions and nested chapters stay in MKV (D-013, D-058). **Chapters edited in the chapter editor** are on the original's timeline: the worker shifts them by the real `shown_from` and keeps those inside the section, with the same rule (new `retime_chapter_document`, T2). Chapter pictures stay with their chapters (D-126). |
 | Subtitles | Text subtitles cut as in joins; a cut through an on-screen subtitle is refused with the time and "move the Start or End" (`subtitles_between`). Picture subtitles (PGS, VobSub, DVB) are allowed in a lone cut by T6 under the same rule; until T6 lands they are refused with the existing message. |
-| Attachments, cover art | Kept (T3). The cut stage leaves them out; the remux stage adds them back unchanged from the original: MKV attachments (fonts and other files) with their names, types and identifiers; MP4/MOV cover art byte for byte. They are not timed, so a trim cannot affect them. |
+| Attachments, cover art | Kept (T3). The cut stage leaves them out; the remux stage adds them back unchanged from the original: MKV attachments (fonts and other files) with their names, types and identifiers; MP4/MOV cover art byte for byte (CORRECTED in section 11: as built, cover art in MP4/MOV is refused, and only MKV attachments from an MKV into an MKV are kept). They are not timed, so a trim cannot affect them. |
 | Metadata | Everything is kept (D-044). Losses the cut stage would cause are predicted and shown with the remux's own list, in one notice, and are approved once (D-102, D-113). A detail lost and writable is written back (D-046). |
 | Recording date and place | Kept as stated; the Run Log says it tells when the whole recording began (D-085). |
 | In place vs new file | **Always a new file.** Replace Original and Move Original to Trash are greyed while a trim is set, with the reason in the help text. (Applied from "never lose the only good copy" and D-030's precedent for outputs that hold less than the original.) |
@@ -343,3 +343,16 @@ check, which no generator here can make. It is tracked in its own issue. T9 is t
 
 **Unverified (no sample, nothing claimed):** real E-AC-3 JOC, DTS:X, DTS-HD MA decode in the source region, Auro-3D,
 Apple APAC with video, playback on a receiver. The DTS rows are synthetic and labelled so.
+
+
+---
+
+## 11. Corrections after the Opus review of 73aedd5
+
+- Cover art: section 2.2 and the table above say cover art is kept in MP4/MOV; the code refuses it (attachments are kept
+  only from an MKV into an MKV). The code is the truth.
+- The packet proof for an MKV with attached files is made against the original before the cut (D-158).
+- The worker modules of this package are now in the `BuildApp.command` copy list; `tests/test_build_module_list.py`
+  keeps that list complete.
+- The MP4 sound-box reader reads only the movie index; the AC-3 extended bit stream information is 14 bits.
+- A trim that is set but cannot be used (sound-only output, whole-file copy) blocks the job and is said on the row.
