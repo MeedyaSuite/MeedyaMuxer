@@ -3,6 +3,11 @@
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
 read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 6 December 2026.
 
+- **Build 72 work (newest):** branch `feature/remux-trim` (from `fix/join-space-and-output-names` at `7015c2b`), pushed, **not yet
+  reviewed**, no PR. Optional Trim in Remux built (T1 to T7, #322, D-154 to D-157), plus #323, #324, #325; plan and
+  measurements in [plans/remux-trim.md](plans/remux-trim.md). Not built: Apple route for APAC (#330, refusal kept). Open:
+  #331 to #334. Needs Opus review (T2, T5, T6, T8 refusal). App never launched; generated files only; DTS flag tests
+  are synthetic. Next: Opus review, full suite result, click-through of Trim… in the Remux tab.
 - **Branch:** `fix/join-space-and-output-names` (from `main` at build 70), pushed, **not yet reviewed**, no PR. `main`
   holds everything through build 70.
 - **On this branch:** join space estimated stage by stage, said before the join and re-checked, and staging released
