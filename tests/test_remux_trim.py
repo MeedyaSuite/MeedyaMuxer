@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media_fixtures as media
 import remux_helper as worker
 import audio_flags
+import flac_streaminfo
 import auro_fixtures as auro
 import mp4_audio_boxes
 import remux_trim
@@ -447,6 +448,53 @@ class SoundBoxTests(unittest.TestCase):
         self.assertEqual((entry['codec'], entry['dec3'], entry['sa3d']), ('mp4a', None, None))
         self.assertIsNone(mp4_audio_boxes.audio_entries(self.folder / 'missing.mp4'))
         self.assertEqual(mp4_audio_boxes.problems(None, [entry]), [])
+
+
+@unittest.skipUnless(READY, 'FFmpeg with x264 and MKVToolNix are needed')
+class FlacLengthTests(unittest.TestCase):
+    """Package T4: a cut FLAC track states its own length and no checksum (#324)."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        media.SOUND.setdefault('flac', ('-c:a', 'flac'))
+        cls.clips = {extension: media.make_clip(cls.folder / f'f.{extension}', media.H264, 0, codec='flac')
+                     for extension in ('mkv', 'mp4')}
+
+    def stated(self, path):
+        info = flac_streaminfo.streaminfo(media.FFMPEG, path, 1)
+        return flac_streaminfo.total_samples(info), info[18:34]
+
+    def test_a_cut_flac_track_states_its_own_length_and_no_checksum_in_each_container(self):
+        self.assertEqual(self.stated(self.clips['mkv'])[0], 4 * 48000)
+        self.assertTrue(any(self.stated(self.clips['mkv'])[1]))
+        for extension, clip in self.clips.items():
+            with self.subTest(extension):
+                out = self.folder / f'cut.{extension}'
+                _, printed = quietly(worker.run_join_job, {'sources': [str(clip)], 'destination': str(out),
+                                                           'trims': [{'start': '1', 'end': '3'}]})
+                total, md5 = self.stated(out)
+                counted = flac_streaminfo.counted_samples(media.FFMPEG, out, 1, 1)
+                self.assertEqual(total, counted)
+                self.assertLess(total, 4 * 48000)
+                self.assertEqual(md5, bytes(16))
+                self.assertIn('its stated length is now', printed.getvalue())
+                media.run(media.FFMPEG, '-v', 'error', '-i', out, '-f', 'null', '-')
+
+    def test_a_trimmed_remux_keeps_the_corrected_length_and_a_whole_file_is_left_alone(self):
+        folder = self.folder / 'job'
+        folder.mkdir()
+        printed, failed = run_job(remux_job(self.clips['mkv'], folder / 'out_trimmed.mkv', trim={'start': '1', 'end': '3'}))
+        self.assertFalse(failed, printed[-2000:])
+        total, md5 = self.stated(folder / 'out_trimmed.mkv')
+        self.assertEqual(total, flac_streaminfo.counted_samples(media.FFMPEG, folder / 'out_trimmed.mkv', 1, 1))
+        self.assertEqual(md5, bytes(16))
+        whole = folder / 'whole.mkv'
+        self.assertEqual(flac_streaminfo.correct(media.FFMPEG, media.shutil.which('ffprobe'), self.clips['mkv']), [])
+        self.assertEqual(self.stated(self.clips['mkv'])[0], 4 * 48000)
+        self.assertFalse(whole.exists())
 
 
 class RetimeChapterTests(unittest.TestCase):

@@ -55,6 +55,7 @@ import exact_sections
 import exact_starts
 import lead_in_checks
 import loss_items
+import flac_streaminfo
 import mp4_audio_boxes
 import audio_flags
 import remux_trim
@@ -16206,6 +16207,12 @@ def run_join_job(job, nested=False, staged=False):
             agree_to_losses(join_inventory_check(sources[0], original_movies[0], output, *joined_parts),
                             progress, JOIN_INVENTORY_ADVICE if extension != '.mkv' else JOIN_INVENTORY_ADVICE_FOR_MKV,
                             inventory=True)
+            # A FLAC track cut out of a longer one states the whole recording's length and checksum: it now states its
+            # own (#324, D-155). The sound packets are not touched.
+            if any(track.get('codec_name') == 'flac' for movie in original_movies for track in movie['streams']):
+                at('Correcting the stated length of FLAC sound')
+                for line in flac_streaminfo.correct(tool('ffmpeg'), tool('ffprobe'), output):
+                    progress(line)
             if extension in QUICKTIME_EXTENSIONS:
                 require_room(scratch, file_bytes(output), 'arranging the file for web use')
                 job_progress.step('web', size=file_bytes(output), watch=scratch)
