@@ -62,6 +62,8 @@ This is a pre-release build. What it does, and what was and was not tried:
 4. Choose where to save: **Save in Same Folder as Source**, or **Choose Output Folder…**.
 5. Click **Remux Now** for one file, **Queue File** or **Queue Ready Files** to line jobs up, then **Run Queue**.
 
+**The Remuxing tab has three parts.** **Input Files** is at the top: its list grows with the files you add, up to about two-fifths of the window, and then scrolls. It always shows at least one whole file. **Batch Defaults** is in the middle and takes all the room that is left; if its choices are taller than that room, it scrolls (so do the lists of stopped and waiting jobs under it). At the bottom are **New Job Destination**, the buttons and the **Run Log**. Drag the line under Input Files to change the list's height, or the line above the destination to change the Run Log's height; double-click a line to put it back. Both are remembered, and VoiceOver can adjust them as "Input Files height" and "Run Log height". The window can be made larger; it cannot be made so small that a button is cut off. In **Joining**, **Properties** and **Metadata**, a window that is too short for the controls makes the whole tab scroll instead of cutting something off. This was checked on stand-in rows with a window that was never shown; no person has dragged the lines or looked at it yet. (#348)
+
 **Format** lists only the containers that can hold the file's tracks without re-encoding. MOV cannot hold Opus, FLAC or Dolby TrueHD sound here, so use MP4 or MKV for those.
 
 **Advanced…** asks about each choice in turn for a single file: track order, track names, added audio, captions, lyrics, presets, and **Tag and Package**.

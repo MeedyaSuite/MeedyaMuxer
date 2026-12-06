@@ -1741,9 +1741,6 @@ final class Workflow: ObservableObject {
     // Reservations prevent two prepared jobs from claiming the same output path.
     private var reservedDestinations: Set<String> = []
     @Published private(set) fileprivate var inspections: [URL: QueueInspection] = [:]
-    @Published fileprivate var logHeight: CGFloat = 130
-    @Published fileprivate var destinationHeight: CGFloat = 0
-    fileprivate var logHeightAtDragStart: CGFloat?
     @Published private(set) var progressValue = 0.0
     @Published private(set) var outputFolder = SavedChoices.folder {
         didSet { SavedChoices.store.set(outputFolder?.path, forKey: SavedChoices.outputFolder) }
@@ -4607,6 +4604,10 @@ private struct MetadataEditor: View {
     }
 
     var body: some View {
+        ScrollsWhenCramped(minimumHeight: 460) { content }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(workflow.metadataSource?.lastPathComponent ?? "Metadata")
                 .font(.headline)
@@ -5064,16 +5065,6 @@ private struct RemuxLogPane: View {
     }
 }
 
-/// Carries destination-control height to the Run Log layout.
-private struct DestinationHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    /// Use the latest reported height from the destination controls.
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 /// Defines the main workflow window and macOS Settings scene.
 @main
 struct MacRemuxHelperApp: App {
@@ -5151,12 +5142,6 @@ struct MacRemuxHelperApp: App {
         }
     }
 
-    private var fileListHeight: CGFloat {
-        let rows = min(workflow.sources.count, 3) * 64
-        let pickers = workflow.sources.reduce(0) { $0 + workflow.alacGroups(for: $1).count }
-        return CGFloat(min(182, rows + pickers * 28))
-    }
-
     /// Right-click actions for a listed file.
     @ViewBuilder
     private func fileMenu(_ source: URL) -> some View {
@@ -5180,7 +5165,8 @@ struct MacRemuxHelperApp: App {
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) }
     }
 
-    private var queueContents: some View {
+    /// Above the rows: the drop target when there are no files, and the heading with the Trim by choice (D-185).
+    private var inputHeader: some View {
         VStack(alignment: .leading, spacing: 10) {
             if workflow.sources.isEmpty || workflow.dropTargeted {
                 Label("Drop video or audio files here", systemImage: "arrow.down.to.line")
@@ -5210,183 +5196,207 @@ struct MacRemuxHelperApp: App {
                     .frame(maxWidth: 200)
                     .help("Whether a trim's Start and End are times or picture numbers.")
                 }
-                let names = workflow.plannedOutputs(workflow.runnable)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(workflow.sources, id: \.self) { source in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(alignment: .top) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(source.lastPathComponent)
-                                                .fontWeight(.medium)
-                                                .lineLimit(1)
-                                                .truncationMode(.middle)
-                                                .help(source.path)
-                                            Text(workflow.overrides[source] == nil ? "Batch Defaults" : "Custom")
-                                                .font(.caption2)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 2)
-                                                .background(
-                                                    workflow.overrides[source] == nil ? .secondary.opacity(0.12)
-                                                        : Color.accentColor.opacity(0.2),
-                                                    in: Capsule()
-                                                )
-                                                .fixedSize()
-                                        }
-                                        Text(workflow.queueSummary(for: source))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                            .help(workflow.queueSummary(for: source))
-                                        if let output = names[source] {
-                                            outputName(of: source, output)
-                                        }
-                                        if let note = workflow.remuxAuroNote(source, protects: protectUnchecked) {
-                                            Text(note)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                                .help(note + ". A protected track is copied untouched, and no "
-                                                      + "lossy copy is made from it. See Settings, under Audio, "
-                                                      + "for tracks that cannot be checked.")
-                                        }
-                                        if let line = workflow.trimLine(source) {
-                                            HStack(spacing: 6) {
-                                                Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                                    .help("The part you cut away is never lost: the original is kept, and Replace Original and Move to Trash do not apply.")
-                                                Button("Clear Trim") { workflow.remuxRanges[source] = nil }
-                                                    .buttonStyle(.link).font(.caption)
-                                                    .accessibilityLabel("Clear the trim of \(source.lastPathComponent)")
-                                            }
-                                        }
-                                        if let edited = workflow.editedChapters[source] {
-                                            Text("Edited chapters (\(edited.chapterCount)) will be written")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                        if let note = workflow.hdrApplicability(for: source) {
-                                            Text(note)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                                .help(note)
-                                        }
-                                        if let warning = workflow.lossWarning(for: source) {
-                                            HStack(spacing: 4) {
-                                                Image(systemName: workflow.lossSymbol(for: source))
-                                                    .accessibilityHidden(true)
-                                                Text(warning).lineLimit(1).help(warning)
-                                                Button("Review…") { workflow.reviewLosses(for: source) }
-                                                    .buttonStyle(.link)
-                                                    .accessibilityLabel("Review the details \(source.lastPathComponent) would not keep")
-                                            }
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    Button("Trim…") { workflow.trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source)) }
-                                        .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting
-                                                  || workflow.inspections[source]?.copiesWhole(workflow.options.format) == true)
-                                        .help("Keep only a section of this file. The new file is always a separate one, and the sound is copied exactly.")
-                                        .accessibilityLabel("Trim \(source.lastPathComponent) to a section")
-                                    Button("Chapters…") { workflow.showChapters(of: source, forRemux: true) }
-                                        .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting)
-                                        .accessibilityLabel("Edit the chapters of the new file made from \(source.lastPathComponent)")
-                                    Button("Edit Options…") {
-                                        workflow.draft = workflow.overrides[source] ?? workflow.options
-                                        workflow.editor = QueueEditorSelection(source: source)
-                                    }
-                                    .disabled(workflow.inspections[source] == nil)
-                                    .accessibilityLabel("Edit options for \(source.lastPathComponent)")
-                                    Button("Queue File") {
-                                        workflow.addFileToQueue(source)
-                                    }
-                                    .disabled(!workflow.runnable.contains(source))
-                                    .accessibilityLabel("Queue \(source.lastPathComponent)")
-                                    .help("Queue this file only")
-                                    Button {
-                                        workflow.removeSource(source)
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                    }
-                                    .accessibilityLabel("Remove \(source.lastPathComponent) from Remuxing")
-                                    .help("Remove this file from the list")
-                                }
-                                ForEach(workflow.alacGroups(for: source)) { group in
-                                    if let preferred = group.choices.first {
-                                        Picker("ALAC source · \(group.label)", selection: Binding(
-                                            get: {
-                                                let selected = workflow.alacOverrides[source]?[group.id]
-                                                return group.choices.first { $0.id == selected }?.id ?? preferred.id
-                                            },
-                                            set: { workflow.alacOverrides[source, default: [:]][group.id] = $0 }
-                                        )) {
-                                            ForEach(group.choices) { track in
-                                                Text(track.label).tag(track.id)
-                                            }
-                                        }
-                                        .pickerStyle(.menu)
-                                        .controlSize(.small)
-                                    }
-                                }
-                            }
-                            .padding(6)
-                            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
-                            .contentShape(Rectangle())
-                            .contextMenu { fileMenu(source) }
-                        }
-                    }
-                }
-                .accessibilityLabel("Files to add")
-                .frame(height: fileListHeight)
-                .sheet(item: $workflow.trimmingRemux) { target in
-                    // The same player and start methods as Joining, with one clip; the output's own format decides
-                    // which exact starts are possible (D-154).
-                    let source = target.clip.url
-                    TrimPlayerView(
-                        clips: [target.clip], selected: target.id, unit: workflow.joinUnit,
-                        destinationExtension: (workflow.overrides[source] ?? workflow.options).format.lowercased(),
-                        values: { _ in
-                            let range = workflow.remuxRanges[source] ?? ClipRange()
-                            return (range.start, range.end)
-                        },
-                        apply: { _, start, end in
-                            if let start { workflow.remuxRanges[source, default: ClipRange()].start = start }
-                            if let end { workflow.remuxRanges[source, default: ClipRange()].end = end }
-                        },
-                        method: { _ in workflow.remuxRanges[source]?.method ?? "" },
-                        chooseMethod: { _, method in workflow.remuxRanges[source, default: ClipRange()].method = method },
-                        done: { workflow.trimmingRemux = nil })
-                    .overlay(alignment: .topTrailing) { GuideButton(topic: "Trim player").padding(6) }
-                }
-
-                GroupBox {
-                    let count = workflow.sources.count - workflow.overrides.count
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("\(count) of \(workflow.sources.count) input files use these defaults.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if workflow.options.hdr.dolbyVisionFromHDR10Plus || workflow.options.hdr.dolbyVisionFromHDR10 {
-                            Text("Dolby Vision is only added to eligible video tracks.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        QueueOptionControls(options: $workflow.options, mediaTypes: workflow.mediaTypes,
-                                            sameFormat: workflow.hasSameFormat, formats: workflow.batchFormats,
-                                            hdrVideos: workflow.sources.filter { workflow.overrides[$0] == nil }
-                                                .flatMap { workflow.inspections[$0]?.videoHdr ?? [] })
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } label: {
-                    Text("Batch Defaults").font(.headline)
-                }
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, workflow.sources.isEmpty ? 10 : 4)
         .disabled(workflow.inspecting)
+    }
+
+    /// One block for every listed file. The first reports its height, so that the list never shows less than a whole row.
+    @ViewBuilder private var inputRows: some View {
+        let names = workflow.plannedOutputs(workflow.runnable)
+        ForEach(workflow.sources, id: \.self) { source in
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(source.lastPathComponent)
+                                .fontWeight(.medium)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(source.path)
+                            Text(workflow.overrides[source] == nil ? "Batch Defaults" : "Custom")
+                                .font(.caption2)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(
+                                    workflow.overrides[source] == nil ? .secondary.opacity(0.12)
+                                        : Color.accentColor.opacity(0.2),
+                                    in: Capsule()
+                                )
+                                .fixedSize()
+                        }
+                        Text(workflow.queueSummary(for: source))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(workflow.queueSummary(for: source))
+                        if let output = names[source] {
+                            outputName(of: source, output)
+                        }
+                        if let note = workflow.remuxAuroNote(source, protects: protectUnchecked) {
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .help(note + ". A protected track is copied untouched, and no "
+                                      + "lossy copy is made from it. See Settings, under Audio, "
+                                      + "for tracks that cannot be checked.")
+                        }
+                        if let line = workflow.trimLine(source) {
+                            HStack(spacing: 6) {
+                                Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    .help("The part you cut away is never lost: the original is kept, and Replace Original and Move to Trash do not apply.")
+                                Button("Clear Trim") { workflow.remuxRanges[source] = nil }
+                                    .buttonStyle(.link).font(.caption)
+                                    .accessibilityLabel("Clear the trim of \(source.lastPathComponent)")
+                            }
+                        }
+                        if let edited = workflow.editedChapters[source] {
+                            Text("Edited chapters (\(edited.chapterCount)) will be written")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if let note = workflow.hdrApplicability(for: source) {
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .help(note)
+                        }
+                        if let warning = workflow.lossWarning(for: source) {
+                            HStack(spacing: 4) {
+                                Image(systemName: workflow.lossSymbol(for: source))
+                                    .accessibilityHidden(true)
+                                Text(warning).lineLimit(1).help(warning)
+                                Button("Review…") { workflow.reviewLosses(for: source) }
+                                    .buttonStyle(.link)
+                                    .accessibilityLabel("Review the details \(source.lastPathComponent) would not keep")
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button("Trim…") { workflow.trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source)) }
+                        .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting
+                                  || workflow.inspections[source]?.copiesWhole(workflow.options.format) == true)
+                        .help("Keep only a section of this file. The new file is always a separate one, and the sound is copied exactly.")
+                        .accessibilityLabel("Trim \(source.lastPathComponent) to a section")
+                    Button("Chapters…") { workflow.showChapters(of: source, forRemux: true) }
+                        .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting)
+                        .accessibilityLabel("Edit the chapters of the new file made from \(source.lastPathComponent)")
+                    Button("Edit Options…") {
+                        workflow.draft = workflow.overrides[source] ?? workflow.options
+                        workflow.editor = QueueEditorSelection(source: source)
+                    }
+                    .disabled(workflow.inspections[source] == nil)
+                    .accessibilityLabel("Edit options for \(source.lastPathComponent)")
+                    Button("Queue File") {
+                        workflow.addFileToQueue(source)
+                    }
+                    .disabled(!workflow.runnable.contains(source))
+                    .accessibilityLabel("Queue \(source.lastPathComponent)")
+                    .help("Queue this file only")
+                    Button {
+                        workflow.removeSource(source)
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("Remove \(source.lastPathComponent) from Remuxing")
+                    .help("Remove this file from the list")
+                }
+                ForEach(workflow.alacGroups(for: source)) { group in
+                    if let preferred = group.choices.first {
+                        Picker("ALAC source · \(group.label)", selection: Binding(
+                            get: {
+                                let selected = workflow.alacOverrides[source]?[group.id]
+                                return group.choices.first { $0.id == selected }?.id ?? preferred.id
+                            },
+                            set: { workflow.alacOverrides[source, default: [:]][group.id] = $0 }
+                        )) {
+                            ForEach(group.choices) { track in
+                                Text(track.label).tag(track.id)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .controlSize(.small)
+                    }
+                }
+            }
+            .padding(6)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+            .contextMenu { fileMenu(source) }
+            .measured(\.firstRow, if: source == workflow.sources.first)
+        }
+    }
+
+    /// The shared options, and the jobs that stopped or are waiting, in the middle part that takes the remaining room.
+    @ViewBuilder private var batchContent: some View {
+        if !workflow.sources.isEmpty {
+            GroupBox {
+                let count = workflow.sources.count - workflow.overrides.count
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(count) of \(workflow.sources.count) input files use these defaults.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if workflow.options.hdr.dolbyVisionFromHDR10Plus || workflow.options.hdr.dolbyVisionFromHDR10 {
+                        Text("Dolby Vision is only added to eligible video tracks.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    QueueOptionControls(options: $workflow.options, mediaTypes: workflow.mediaTypes,
+                                        sameFormat: workflow.hasSameFormat, formats: workflow.batchFormats,
+                                        hdrVideos: workflow.sources.filter { workflow.overrides[$0] == nil }
+                                            .flatMap { workflow.inspections[$0]?.videoHdr ?? [] })
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                Text("Batch Defaults").font(.headline)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+        if !workflow.stoppedReviews.isEmpty {
+            Divider()
+            stoppedJobs
+        }
+        if !workflow.pendingJobs.isEmpty {
+            Divider()
+            pendingQueue()
+        }
+    }
+
+    private var queueColumn: some View {
+        ThreePartColumn(header: { inputHeader }, rows: { inputRows.disabled(workflow.inspecting) },
+                        batch: { batchContent.disabled(workflow.inspecting) },
+                        controls: { destinationAndActions },
+                        log: { RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog) })
+        .sheet(item: $workflow.trimmingRemux) { target in
+            // The same player and start methods as Joining, with one clip; the output's own format decides
+            // which exact starts are possible (D-154).
+            let source = target.clip.url
+            TrimPlayerView(
+                clips: [target.clip], selected: target.id, unit: workflow.joinUnit,
+                destinationExtension: (workflow.overrides[source] ?? workflow.options).format.lowercased(),
+                values: { _ in
+                    let range = workflow.remuxRanges[source] ?? ClipRange()
+                    return (range.start, range.end)
+                },
+                apply: { _, start, end in
+                    if let start { workflow.remuxRanges[source, default: ClipRange()].start = start }
+                    if let end { workflow.remuxRanges[source, default: ClipRange()].end = end }
+                },
+                method: { _ in workflow.remuxRanges[source]?.method ?? "" },
+                chooseMethod: { _, method in workflow.remuxRanges[source, default: ClipRange()].method = method },
+                done: { workflow.trimmingRemux = nil })
+            .overlay(alignment: .topTrailing) { GuideButton(topic: "Trim player").padding(6) }
+        }
     }
 
     private var destinationAndActions: some View {
@@ -5574,7 +5584,12 @@ struct MacRemuxHelperApp: App {
                 set: { if $0 != workflow.joinUnit { workflow.joinRanges = [:] }; workflow.joinUnit = $0 })
     }
 
+    /// Scrolls as a whole when the window is shorter than its controls and the list's minimum need (D-185).
     private var joiningPane: some View {
+        ScrollsWhenCramped(minimumHeight: 660) { joiningContent }
+    }
+
+    private var joiningContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Button("Add Clips…", action: workflow.addJoinClips)
@@ -5655,6 +5670,7 @@ struct MacRemuxHelperApp: App {
                 .onMove { workflow.moveJoinClips(from: $0, to: $1) }
                 .moveDisabled(workflow.joining)
             }
+            .frame(minHeight: 120)
             .onDeleteCommand { if !workflow.joining { workflow.removeJoinClip() } }
             .sheet(item: $workflow.trimming) { target in
                 TrimPlayerView(
@@ -5787,6 +5803,10 @@ struct MacRemuxHelperApp: App {
 
     /// Shows the selected MediaInfo report with its original labels and selectable text.
     private var propertiesPane: some View {
+        ScrollsWhenCramped(minimumHeight: 440) { propertiesContent }
+    }
+
+    private var propertiesContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Button("Choose File…", action: workflow.choosePropertiesSource)
@@ -5871,7 +5891,7 @@ struct MacRemuxHelperApp: App {
                 }
             }
             ReportView(text: propertiesText)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
             .background(workflow.dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
             .accessibilityLabel("Media report")
         }
@@ -5891,6 +5911,10 @@ struct MacRemuxHelperApp: App {
     }
 
     private var metadataFilePane: some View {
+        ScrollsWhenCramped(minimumHeight: 380) { metadataFileContent }
+    }
+
+    private var metadataFileContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Drop one MKV, MP4, M4V or MOV file, or a television recording (TS, M2TS, MTS), here to view metadata. Only MKV, MP4, M4V and MOV files can be edited.")
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -6086,66 +6110,7 @@ struct MacRemuxHelperApp: App {
                     queueToolbar
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                    GeometryReader { geometry in
-                        let limits = CGFloat(90)...max(90, geometry.size.height - workflow.destinationHeight - 135)
-                        let visibleHeight = min(limits.upperBound, max(limits.lowerBound, workflow.logHeight))
-                        VStack(spacing: 0) {
-                            ScrollView {
-                                queueContents
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 16)
-                                    .padding(.bottom, 10)
-                            }
-                            .accessibilityLabel("Queue and shared options")
-                            .frame(minHeight: 0, maxHeight: .infinity)
-                            if !workflow.stoppedReviews.isEmpty {
-                                Divider()
-                                stoppedJobs
-                            }
-                            if !workflow.pendingJobs.isEmpty {
-                                Divider()
-                                pendingQueue()
-                            }
-                            ZStack {
-                                Divider()
-                                Capsule()
-                                    .fill(.secondary)
-                                    .frame(width: 28, height: 3)
-                            }
-                            .frame(height: 9)
-                            .contentShape(Rectangle())
-                            .help("Drag to adjust the height of the Run Log.")
-                            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                                .onChanged { value in
-                                    if workflow.logHeightAtDragStart == nil { workflow.logHeightAtDragStart = visibleHeight }
-                                    let start = workflow.logHeightAtDragStart ?? visibleHeight
-                                    workflow.logHeight = min(limits.upperBound, max(limits.lowerBound, start - value.translation.height))
-                                }
-                                .onEnded { _ in workflow.logHeightAtDragStart = nil })
-                            .accessibilityLabel("Run Log height")
-                            .accessibilityValue("\(Int(visibleHeight)) points")
-                            .accessibilityAdjustableAction { direction in
-                                let change: CGFloat
-                                switch direction {
-                                case .increment: change = 24
-                                case .decrement: change = -24
-                                @unknown default: return
-                                }
-                                workflow.logHeight = min(limits.upperBound, max(limits.lowerBound, visibleHeight + change))
-                            }
-                            destinationAndActions
-                                .fixedSize(horizontal: false, vertical: true)
-                                .background {
-                                    GeometryReader { controls in
-                                        Color.clear.preference(key: DestinationHeightKey.self, value: controls.size.height)
-                                    }
-                                }
-                            Divider()
-                            RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
-                                .frame(height: visibleHeight)
-                        }
-                        .onPreferenceChange(DestinationHeightKey.self) { workflow.destinationHeight = $0 }
-                    }
+                    queueColumn
                 }
                 Divider()
                 Text(appVersion)
@@ -6156,7 +6121,7 @@ struct MacRemuxHelperApp: App {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
             }
-            .frame(minWidth: 580, minHeight: 500, alignment: .topLeading)
+            .frame(minWidth: 580, minHeight: 600, alignment: .topLeading)
             .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: workflow.dropFiles)
             .sheet(item: $workflow.chapterTarget) { target in
                 ChapterEditorView(target: target) { workflow.finishChapters(target, $0) }
