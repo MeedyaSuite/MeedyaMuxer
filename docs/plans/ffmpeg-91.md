@@ -1,5 +1,11 @@
 # FFmpeg 9.1 and MeedyaMuxer: why ~86 tests fail, what users would see, and what to change
 
+**Status (6 Dec 2026, branch `fix/ffmpeg-91`):** built, not yet reviewed. Step 1 (A1) is D-201; steps 2 and 3 are the test
+changes (groups B to G); A7 is #365 (the end trim is written back or said); step 4 and 5 are D-200 (version named, notice,
+`MEEDYA_FFMPEG_DIR`). A8 is not fixed: it needs per-section sound edits for AC-3 (issue #366), pinned by a test. A2 (#363),
+A6 (#364) are open. The results of the runs on both FFmpeg versions are in #362. The text below is the original analysis,
+unchanged.
+
 Analysis date: 6 December 2026. Code analysed: build 71, commit `0769fb5` (extracted with `git archive`, never
 edited in the repository). Tracker: #361, #362. Analysis only: no repository file was changed and nothing was
 committed. All work was done in `/private/tmp/claude-501/s/905453578315/scratchpad/f91/`.

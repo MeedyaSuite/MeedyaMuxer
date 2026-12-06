@@ -75,6 +75,7 @@ import web_optimised
 import safe_xml
 import ts_segments
 import recording_details
+import ffmpeg_choice
 import trickplay
 import video_preservation as stereo_video
 
@@ -243,6 +244,10 @@ def tool(name):
             raise RuntimeError(f'{name} was not found.')
         return path
     directories = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')
+    if name in ffmpeg_choice.PROGRAMS and (chosen := ffmpeg_choice.override_directory()):
+        # A folder named by MEEDYA_FFMPEG_DIR (D-200) is looked at first; the installed copy is the fallback.
+        if found := find_tool(name, (chosen,)):
+            return found
     if name == 'mediainfo':
         bundled = Path(__file__).resolve().parent.parent / 'MacOS' / name
         if bundled.is_file() and os.access(bundled, os.X_OK):
@@ -7391,6 +7396,17 @@ def install_brew_formula(brew, formula, action='install'):
                            'Check the preceding output.')
 
 
+# Say which FFmpeg is in use, and when it is newer than the newest tested version say that too (D-200). A notice only:
+# nothing is refused, and every job is checked as always. Once for each job, and in Set Up Tools.
+def report_ffmpeg_choice():
+    try:
+        lines = ffmpeg_choice.describe(tool('ffmpeg'))
+    except RuntimeError:
+        return
+    for line in lines:
+        progress(line)
+
+
 # Say which MKVToolNix is in use and where it comes from, for the Run Log and Set Up Tools.
 def report_mkv_tool_choice():
     chosen = choose_mkv_tool('mkvmerge')
@@ -10429,6 +10445,7 @@ def cut_for_trim(job, source, movie, destination, extension, conversion):
 def run_native_job(job, batch=False):
     log_path, handler = start_run_log()
     progress(f'Run log: {log_path}')
+    report_ffmpeg_choice()
     # Emit structured statistics separately from the text transcript.
     def statistics(phase, fields=None):
         print('MEEDYA_STATISTICS=' + json.dumps({'phase': phase, 'fields': fields or {}}), flush=True)
@@ -16058,6 +16075,7 @@ def run_join_job(job, nested=False, staged=False):
     else:
         log_path, handler = start_run_log()
         progress(f'Run log: {log_path}')
+        report_ffmpeg_choice()
     stage_name = 'Checking join inputs'
     television = ExitStack()
 
@@ -16947,6 +16965,7 @@ def dispatch():
         if not check_dependencies():
             progress('FFmpeg setup was cancelled.')
             raise SystemExit(1)
+        report_ffmpeg_choice()
         for name, setup in (('MKVToolNix', setup_mkvtoolnix), ('MediaInfo', setup_mediainfo)):
             try:
                 setup()
