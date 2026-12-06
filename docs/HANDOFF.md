@@ -12,6 +12,10 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 6 Decem
   one-step install (#301, D-145; plan [dmg-one-step-install.md](plans/dmg-one-step-install.md)); percentage, step and
   time left for long jobs, realtime and bounded (#310, D-146, D-150); leftover working folders (#315, D-147); the Mac kept awake and an optional finish action (#317, #318, D-148, D-149). Type-checked, tested on generated files and made-up folders; the app was not
   launched and nothing was clicked, played or built as a release.
+- **Release channels (#328, D-175, D-176), branch `feature/release-channels`, pushed, not yet reviewed, no PR:** `main` builds
+  are full releases by default; `alpha`, `beta`, `release-candidate` (created from `main`, at `a6f2cfd`) and working
+  branches are pre-releases. `tools/publish_release.zsh` does the checks and the publishing, tested on a stand-in
+  repository only (no real release made with it). Guide: [RELEASE_CHANNELS.md](RELEASE_CHANNELS.md).
 - **Next:** Opus review of this branch; a release build after it (D-134), looking at the DMG window first; click-throughs
   (#303 H1 to H10, #312); #311 (working-space drive), #313, #314.
 - **Newest build:** v0.23.0 build 71 (build ID `20261206-192725`, source commit `0769fb5`), notarised and stapled on
@@ -43,7 +47,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 6 Decem
 - **Tests:** full run at `2dda274`: 1720 tests OK, 3 skipped (`/usr/bin/python3` 3.9.6, scratch HOME and TMPDIR); no
   new file appeared in the real preferences folder. Swift: type check with the BuildApp list, window-less checks, and
   the real editor and trim player measured in windows never shown. No app launch, no playback, generated files only.
-- **Settled, not open:** D-001 to D-153 in [decisions/README.md](decisions/README.md); search it before asking the owner.
+- **Settled, not open:** D-001 to D-153 and D-175, D-176 in [decisions/README.md](decisions/README.md); search it before asking the owner.
   Documentation was brought up to date after build 68 (README, guide, project plan, run plan, resume guide, this file).
 - **Open tracker issues, by theme (numbers only; the tracker has the text):**
   - Joins and exact starts: #91 to #123, #138 to #143, #146 to #181, #185 to #194, #195, #197,
