@@ -189,6 +189,12 @@ Originals are kept unless you choose otherwise:
 
 Some jobs always keep the original, and say so.
 
+### Trimming a file
+
+Click **Trim…** beside a file in the Remux tab to play it and choose a start, an end or both (**Time** or **Frame**). Leave both blank for no trim; the file is then remuxed as before. A trimmed job always writes a **new file** named `{name}_trimmed` (the pattern can be changed in Settings, under Output Names). **Replace Original** and **Move Original to Trash** are switched off for it, so the part you cut away is never lost. Sound is never re-encoded: every kept sound packet is the source's own, so Dolby Surround, Surround EX, Headphone and the DTS ES and DTS-HD extension flags stay as they were. The app reads these flags before and after, and stops with a reason, writing nothing, if the new file lost one. How a section that starts between keyframes is started follows **Settings > Trimming and Joining**.
+
+Refused, with the reason in the Run Log: Apple spatial audio (APAC; the Apple route is not built yet), IAMF, MPEG-H, AC-4 and unknown sound formats; an MP4 sound track with an SA3D (ambisonic) box; a Dolby Atmos label (dec3 JOC) that the new container would lose; attachments and cover art except MKV into MKV; picture subtitles except PGS, from one MKV into an MKV, cut by their display sets (a picture still on screen across the cut stops the job). A cut FLAC track gets its stored length and checksum corrected. Tested on generated files only; Dolby Atmos, DTS:X and Auro-3D samples were not available, and the app window was not opened. The trim in Remux is built but **not yet reviewed**. [#322](https://github.com/MeedyaSuite/MacRemuxHelper/issues/322)
+
 ### Output names
 
 Every new file shows its name before the job starts, and you can change it.

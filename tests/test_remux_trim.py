@@ -11,6 +11,7 @@ SYNTHETIC: header bits or boxes set by hand in generated files. They test that t
 nothing about how real recordings look, and none was available.
 """
 import hashlib
+import subprocess
 import json
 import re
 import io
@@ -297,6 +298,22 @@ class TrimmedSoundTests(unittest.TestCase):
                         continue
                     self.assertEqual(final_flags(destination, codec), {expected})
                     self.assertIn('copied exactly', printed)
+
+    def test_a_generated_truehd_track_is_trimmed_to_mkv_and_the_outcome_is_stated(self):
+        # #325: the README said TrueHD often cannot be trimmed. Measured here on a generated track (not owner media).
+        audio = self.folder / 'g.thd'
+        made = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=8',
+                               '-ac', '6', '-c:a', 'truehd', '-strict', '-2', str(audio)], capture_output=True)
+        if made.returncode != 0:
+            self.skipTest('this FFmpeg cannot make TrueHD')
+        clip = with_picture(self.folder / 'g-thd.mkv', '-i', audio, ['-c:a', 'copy'])
+        destination, printed, failed = self.trimmed(clip, 'mkv')
+        print('  TRUEHD trim to mkv:', 'refused' if failed else 'done', printed.strip().splitlines()[-1][:160])
+        if not failed:
+            self.assertTrue(destination.exists())
+            self.assertIn('copied exactly', printed)
+        else:
+            self.assertFalse(destination.exists())
 
     def test_a_flag_that_the_new_file_lacks_stops_the_job_and_nothing_is_saved(self):
         audio = encode_audio(self.folder / 'lost.ac3', 'ac3', 'stereo', '-dsur_mode', '2')
