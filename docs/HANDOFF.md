@@ -1,7 +1,7 @@
 # Handoff
 
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
-read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 December 2026.
+read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 6 December 2026.
 
 - **Branch:** `fix/join-space-and-output-names` (from `main` at build 70), pushed, **not yet reviewed**, no PR. `main`
   holds everything through build 70.
@@ -14,18 +14,20 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 4 Decem
   launched and nothing was clicked, played or built as a release.
 - **Next:** Opus review of this branch; a release build after it (D-134), looking at the DMG window first; click-throughs
   (#303 H1 to H10, #312); #311 (working-space drive), #313, #314.
-- **Newest build:** v0.22.0 build 70 (build ID `20261204-093348`, source commit `2dda274`), notarised and stapled on
-  4 Dec 2026: app submission `a7196c64-9fe7-4064-93cc-5e5381eae7d8`, DMG submission
-  `ef8e5b55-067d-4da2-a78f-7f3ed329a525`, both Accepted. `MeedyaMuxer-0.22.0-build70-macOS-arm64.dmg` SHA-256
-  `6b0c26203a16fa72fe0a0dd42cc904b2df131f8940eec5f4f49d01a714c2c588`; local ZIP
-  `0fcf799e8b919a0d4337b505f236c1f97e09891ae80d0a90ced10b45b6f9a22a`. Bundles MKVToolNix 104.0. Checked: checksum file,
-  Gatekeeper `Notarized Developer ID` for the DMG and the app inside (read-only mount), signature, staple, version,
-  build ID, `ImagePrepare`, Applications link, no FDK; from a fresh unzip: MKVToolNix 104.0, `--setup-tools`, a
-  two-clip join (fast start) and an en-ZA chapter edit on generated MKV and MP4. Full suite on `2dda274`: 1720 tests
-  OK, 3 skipped. App never launched. Installed in the main checkout's `build/release/` (D-137). **Published** as
-  [v0.22.0-build70](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.22.0-build70) (DMG downloaded back,
-  hash matches). An Opus review of the player layout and install move at `dc49ce1` found no serious problem; smaller
-  items are in #305. Merged into `main` with the owner's approval (4 Dec 2026).
+- **Newest build:** v0.23.0 build 71 (build ID `20261206-192725`, source commit `0769fb5`), notarised and stapled on
+  6 Dec 2026: app submission `907598d1-d26e-4b2d-8724-ff078b73b6b6`, DMG submission
+  `2db94801-169e-4e34-ad61-6c5d71342be9`, both Accepted. `MeedyaMuxer-0.23.0-build71-macOS-arm64.dmg` SHA-256
+  `645024569f05a2da14367672f5f17306f05f2fc740be5ab1ef2e8d4065c90085`; local ZIP
+  `5cabd85938d259f2b7a128deb88bea5e01d2393e6a099122a5ed073af532a221`. Bundles MKVToolNix 104.0 (official DMG, SHA-256
+  matched the pin). Checked: Gatekeeper `Notarized Developer ID` for the DMG and the app inside (read-only mount),
+  signature, staple, version, build ID, `ImagePrepare`, no FDK, `--setup-tools`, two-clip join (fast start); DMG holds
+  the app, an Applications link and the instruction picture, window settings point at it (read from files only). Full
+  suite on `0769fb5`: 1813 tests OK, 3 skipped. App never launched, DMG window never opened in Finder. Installed in the
+  main checkout's `build/release/` (D-137). **Published** as
+  [v0.23.0-build71](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.23.0-build71) (DMG downloaded back,
+  hash matches). Branch `fix/join-space-and-output-names` still **not independently reviewed**, no PR.
+- **Replaced build 70** (v0.22.0, DMG `6b0c26203a16fa72fe0a0dd42cc904b2df131f8940eec5f4f49d01a714c2c588`, published
+  and hash-checked first): its local files were moved, not deleted, to a session scratch folder (may be cleared).
 - **Previous build:** v0.21.0 build 69 (source `6ad52a3`), published as
   [v0.21.0-build69](https://github.com/MeedyaSuite/MacRemuxHelper/releases/tag/v0.21.0-build69). Before replacing it,
   the downloaded DMG matched SHA-256 `b4c852491f3819865bac52eeb965c650475ff235035d1f1a741455c76096d722` and its app
