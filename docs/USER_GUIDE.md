@@ -419,9 +419,27 @@ A queue run does not stop to ask questions. Where a choice would be needed it ta
 
 ## Properties
 
-Drop any media file, or click **Choose File…**. **Standard** and **Full** set how much detail is shown. **Switch File** moves between files you have already added.
+Drop any media file, or click **Choose File…**. **Switch File** moves between files you have already added. The tab shows the file's facts in groups: the file, then each video, sound, subtitle and picture track, then chapters. A sections list on the left jumps to a group, and **Show** has **Sections List** to hide it.
 
-**Find** searches the report, **Copy Report** copies it, and **Save Report…** writes a text file.
+At the top, a line sums the file up, small badges name its formats (HDR, Dolby Atmos and so on, drawn by the app as plain text), and notices say anything worth knowing, such as a tool that failed or a check that found a problem.
+
+### How much detail
+
+**Detail** has three levels: **Key facts**, **Standard** (the default) and **Everything**. Changing the level only changes what is shown. The file is not read again.
+
+### Where each fact comes from
+
+The app reads the file with its own checks, MediaInfo and FFprobe, and shows one value for each fact. When two tools state different values, the fact is marked, and clicking the mark lists every tool's value and why one was preferred. Nothing a tool says is dropped. **Show Sources** puts the source name beside each fact. **Show** also offers **Only where sources differ** and **Only notices**.
+
+If a tool fails, runs out of time or is missing, the notices say which, and the other tools' facts are still shown. The first result appears as soon as FFprobe and MediaInfo finish, and the app's own checks add to it a little later. A finished result is kept, so opening the same unchanged file again is quick.
+
+### View
+
+**View** switches between **Grouped**, **MediaInfo**, **FFprobe** and **Measurements**. The MediaInfo and FFprobe views show each tool's own output unchanged. **Measurements** shows only the whole-file figures below.
+
+### Find, copy and save
+
+**Find** (**Command-F**) searches the view and counts the matches. **Copy Report** copies the report as text at the level shown. **Save Report…** (**Command-S**) writes a text file or a JSON file; choose which in the save window. The JSON format is described in docs/properties-json.md. In a MediaInfo or FFprobe view, Save writes that tool's own output. Right-click a fact to copy its value, or every tool's value for it, and right-click a group or section to copy it. **Expand All** and **Collapse All** are in the **Show** menu.
 
 ### Measure whole file
 
@@ -429,7 +447,7 @@ Drop any media file, or click **Choose File…**. **Standard** and **Full** set 
 - **Loudness and peaks**: measures loudness, peaks and silences.
 - **Picture check**: counts picture types and notes interlacing and decoding problems.
 
-The last two take longer. **Stop** ends a measurement. Nothing in the file is changed.
+The last two take longer. A bar shows progress and **Stop** ends a measurement. The results join the grouped view as their own sections. Nothing in the file is changed.
 
 ## Metadata
 
