@@ -488,31 +488,41 @@ struct PropertiesModel: Codable, Equatable {
         }
         if show != .notices {
             for section in visible(level: level, search: search, show: show) {
-                out.append(section.title)
-                out.append(String(repeating: "=", count: min(max(section.title.count, 4), 100)))
-                for group in section.groups {
-                    out.append(group.title)
-                    let width = min(group.facts.map { $0.label.count }.max() ?? 0, 40) + 1
-                    for fact in group.facts {
-                        var value = fact.value
-                        if let exact = fact.exact, level == .everything { value += " (\(exact))" }
-                        out.append(Self.row("  " + fact.label, value, width: width + 2))
-                        if let differs = fact.differs {
-                            let each = differs.values.map { "\(PropertiesModel.sourceNames[$0.source] ?? $0.source): \($0.value)" }.joined(separator: "; ")
-                            out.append("      sources differ - \(each). \(differs.note)")
-                        }
-                    }
-                    if let rows = group.rows {
-                        for row in rows { out.append("  " + row.joined(separator: "  ")) }
-                        if let more = group.more, more > 0 { out.append("  ... and \(more) more (see the raw views)") }
-                        if let note = group.note, !note.isEmpty { out.append("  \(note)") }
-                    }
-                }
+                out += Self.sectionLines(section, level: level)
                 out.append("")
             }
         }
         while out.last == "" { out.removeLast() }
         return out.joined(separator: "\n") + "\n"
+    }
+
+    /// The lines of one section: its heading, then each group with aligned labels.
+    static func sectionLines(_ section: PropSection, level: PropertiesLevel) -> [String] {
+        var out: [String] = [section.title, String(repeating: "=", count: min(max(section.title.count, 4), 100))]
+        for group in section.groups {
+            out.append(group.title)
+            let width = min(group.facts.map { $0.label.count }.max() ?? 0, 40) + 1
+            for fact in group.facts {
+                var value = fact.value
+                if let exact = fact.exact, level == .everything { value += " (\(exact))" }
+                out.append(Self.row("  " + fact.label, value, width: width + 2))
+                if let differs = fact.differs {
+                    let each = differs.values.map { "\(PropertiesModel.sourceNames[$0.source] ?? $0.source): \($0.value)" }.joined(separator: "; ")
+                    out.append("      sources differ - \(each). \(differs.note)")
+                }
+            }
+            if let rows = group.rows {
+                for row in rows { out.append("  " + row.joined(separator: "  ")) }
+                if let more = group.more, more > 0 { out.append("  ... and \(more) more (see the raw views)") }
+                if let note = group.note, !note.isEmpty { out.append("  \(note)") }
+            }
+        }
+        return out
+    }
+
+    /// One section as text, for Copy Section.
+    func sectionText(_ section: PropSection, level: PropertiesLevel) -> String {
+        Self.sectionLines(section, level: level).joined(separator: "\n") + "\n"
     }
 
     private static func row(_ label: String, _ value: String, width: Int) -> String {

@@ -1477,35 +1477,6 @@ private struct AnalysisChoices: Equatable {
     }
 }
 
-/// Selects the bundled MediaInfo tool’s default or expanded text output.
-private enum MediaInfoDetail: String, CaseIterable {
-    case standard = "Standard", full = "Full"
-
-    /// Run the bundled MediaInfo executable and return its report or an actionable read error.
-    func report(executable: URL, source: URL) throws -> String {
-        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "The app bundle is missing MediaInfo."])
-        }
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = executable
-        process.arguments = (self == .full ? ["--Full"] : []) + [source.path]
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        try? output.fileHandleForWriting.close()
-        let report = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-        if process.terminationStatus != 0 || report.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let reason = report.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw CocoaError(.fileReadUnknown, userInfo: [
-                NSLocalizedDescriptionKey: reason.isEmpty ? "MediaInfo returned no report for this file." : reason
-            ])
-        }
-        return report
-    }
-}
-
 /// Identifies the destination for file selection and drag-and-drop.
 private enum WorkflowTab: String {
     case remuxing, joining, queue, properties, metadata
@@ -1614,8 +1585,29 @@ final class Workflow: ObservableObject {
     // Keep the draft here so switching tabs does not discard unsaved edits.
     fileprivate var metadataDraft = MetadataDraft()
     @Published fileprivate var propertiesSource: URL?
-    @Published fileprivate var propertiesDetail: MediaInfoDetail = .standard
-    @Published fileprivate var propertiesReport = ""
+    // The grouped Properties view (#349): the worker's model, the whole-file measurements put into it, and the person's choices.
+    @Published fileprivate var propertiesBase: PropertiesModel?
+    @Published fileprivate var propertiesModel: PropertiesModel?
+    @Published fileprivate var propertiesProgress = ""
+    @Published fileprivate var scanDocuments: [PropScanDocument] = []
+    @Published fileprivate var propertiesLevel = PropertiesSettings.level(in: UserDefaults.standard) {
+        didSet { UserDefaults.standard.set(propertiesLevel.rawValue, forKey: PropertiesLevel.storageKey) }
+    }
+    @Published fileprivate var propertiesMode = PropertiesSettings.mode(in: UserDefaults.standard) {
+        didSet { UserDefaults.standard.set(propertiesMode.rawValue, forKey: PropertiesMode.storageKey) }
+    }
+    @Published fileprivate var propertiesSearch = ""
+    @Published fileprivate var propertiesShow = PropertiesShow.all
+    @Published fileprivate var propertiesShowSources = UserDefaults.standard.bool(forKey: PropertiesSettings.sourcesKey) {
+        didSet { UserDefaults.standard.set(propertiesShowSources, forKey: PropertiesSettings.sourcesKey) }
+    }
+    @Published fileprivate var propertiesSidebarShown = !UserDefaults.standard.bool(forKey: PropertiesSettings.sidebarHiddenKey) {
+        didSet { UserDefaults.standard.set(!propertiesSidebarShown, forKey: PropertiesSettings.sidebarHiddenKey) }
+    }
+    private var propertiesRun = 0
+    private var propertiesProcess: Process?
+    // Models of the files shown before, so that switching back is instant while the file is unchanged.
+    private var propertiesKept: [URL: (stamp: String, model: PropertiesModel)] = [:]
     @Published fileprivate var propertiesStatus = ""
     @Published private(set) fileprivate var readingProperties = false { didSet { refreshAwake() } }
     @Published fileprivate var analysisSections: [String] = []
@@ -2129,27 +2121,45 @@ final class Workflow: ObservableObject {
         return (propertiesHistory + sources + joinSources).filter { seen.insert($0.standardizedFileURL).inserted }
     }
 
-    /// The MediaInfo report followed by whatever the whole-file analysis has finished.
-    var propertiesText: String {
-        ([propertiesReport] + analysisSections).filter { !$0.isEmpty }.joined(separator: "\n\n")
+    /// The model with the whole-file measurements put in; changed whenever either one changes.
+    fileprivate func refreshPropertiesModel() {
+        propertiesModel = propertiesBase?.applying(scan: scanDocuments)
     }
 
-    /// Save the report on screen as a text file.
-    func saveReport() {
-        guard let source = propertiesSource, !propertiesText.isEmpty else { return }
-        var text = propertiesText
-        if analysing { text += "\n\nThe whole-file analysis was still running when this report was saved." }
-        let panel = NSSavePanel()
-        panel.title = "Save Report"
-        panel.allowedContentTypes = [.plainText]
-        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + " properties.txt"
-        panel.directoryURL = source.deletingLastPathComponent()
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        do {
-            try (text + "\n").write(to: destination, atomically: true, encoding: .utf8)
-        } catch {
-            propertiesStatus = "Could not save the report. \(error.localizedDescription)"
+    /// True once there is a report to copy, save or search.
+    var hasPropertiesReport: Bool { propertiesModel != nil }
+
+    /// What Copy Report and the raw views work on: the grouped report, or the tool's own report on screen.
+    var propertiesText: String {
+        guard let model = propertiesModel else { return "" }
+        switch propertiesMode {
+        case .grouped:
+            return model.reportText(level: propertiesLevel, search: propertiesSearch, show: propertiesShow, appVersion: appVersion,
+                                    date: PropertiesExport.dateText(Date()))
+        case .mediaInfo: return propertiesLevel == .everything && !model.mediaInfoFullText.isEmpty ? model.mediaInfoFullText : model.mediaInfoText
+        case .ffprobe: return model.ffprobeText
+        case .measurements: return analysisSections.joined(separator: "\n\n")
         }
+    }
+
+    /// Save the report on screen: grouped text or JSON, or the raw text of the tool being shown.
+    func saveReport() {
+        guard let source = propertiesSource, let model = propertiesModel else { return }
+        var failure: String?
+        let name = source.deletingPathExtension().lastPathComponent
+        if propertiesMode == .grouped {
+            var whole = model
+            whole.raw["scanText"] = .array(analysisSections.map { .string($0) })
+            failure = PropertiesExport.save(model: whole, level: propertiesLevel, search: propertiesSearch, show: propertiesShow,
+                                            appVersion: appVersion, name: name, directory: source.deletingLastPathComponent(),
+                                            unfinished: analysing)
+        } else {
+            let json = propertiesMode == .ffprobe
+            failure = PropertiesExport.saveRaw(propertiesText + (analysing ? "\n\nThe whole-file analysis was still running when this report was saved." : ""),
+                                               name: name + " " + propertiesMode.rawValue.lowercased(), suffix: json ? "json" : "txt",
+                                               directory: source.deletingLastPathComponent())
+        }
+        if let failure { propertiesStatus = failure }
     }
 
     /// Accept a regular file of one of these types. Remuxing takes video and audio; other tabs take video.
@@ -2489,6 +2499,8 @@ final class Workflow: ObservableObject {
         analysisKey = key
         analysisFinished = false
         analysisSections = []
+        scanDocuments = []
+        refreshPropertiesModel()
         guard !stages.isEmpty else { return }
         guard let script = engine?.deletingLastPathComponent().appendingPathComponent("media_analysis.py") else {
             analysisStatus = "The app bundle is missing the file analysis."
@@ -2523,6 +2535,11 @@ final class Workflow: ObservableObject {
                               let text = try? JSONDecoder().decode(
                                 String.self, from: Data(line.dropFirst("MEEDYA_ANALYSIS=".count).utf8)) {
                         analysisSections.append(text)
+                    } else if line.hasPrefix("MEEDYA_ANALYSIS_FACTS="),
+                              let document = try? JSONDecoder().decode(PropScanDocument.self, from: Data(line.dropFirst("MEEDYA_ANALYSIS_FACTS=".count).utf8)) {
+                        // The same figures as the text, put into each track's section of the grouped view.
+                        scanDocuments.append(document)
+                        refreshPropertiesModel()
                     } else {
                         problem = line
                     }
@@ -2555,9 +2572,15 @@ final class Workflow: ObservableObject {
     var analysing: Bool { analysisProcess != nil }
 
     /// Let the app delegate end a measurement before quitting.
-    func stopMeasuring() { stopAnalysis() }
+    func stopMeasuring() {
+        stopAnalysis()
+        propertiesRun += 1
+        propertiesProcess?.terminate()
+        propertiesProcess = nil
+    }
 
-    /// Run MediaInfo off the main actor and publish the completed report.
+    /// Read the file with the worker's --properties command (FFprobe, MediaInfo and our own checks, D-192) and show each
+    /// revision as it arrives. A file already read and unchanged is shown again without reading it.
     fileprivate func inspectProperties(_ source: URL, changingDetail: Bool = false) {
         guard !readingProperties else { return }
         guard source.isFileURL, (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
@@ -2566,20 +2589,59 @@ final class Workflow: ObservableObject {
         }
         propertiesSource = source
         propertiesHistory = Array(([source] + propertiesHistory.filter { $0 != source }).prefix(20))
-        propertiesReport = ""
         propertiesStatus = ""
         // Choosing a file again retries a measurement that was stopped or failed.
         analyseProperties(source, again: !changingDetail && !analysisFinished && !analysing)
+        let values = try? source.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let stamp = "\(values?.fileSize ?? -1) \(values?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)"
+        if let kept = propertiesKept[source], kept.stamp == stamp {
+            propertiesBase = kept.model
+            refreshPropertiesModel()
+            showPendingFile()
+            return
+        }
+        propertiesBase = nil
+        refreshPropertiesModel()
+        guard let script = engine else {
+            propertiesStatus = "The app bundle is missing its worker."
+            return
+        }
+        propertiesProgress = "Starting…"
         readingProperties = true
-        let detail = propertiesDetail
-        let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mediainfo")
+        propertiesRun += 1
+        let current = propertiesRun
+        let mediaInfo = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mediainfo")
         Task {
+            var failure = ""
             do {
-                propertiesReport = try await Task.detached(priority: .userInitiated) {
-                    try detail.report(executable: executable, source: source)
-                }.value
+                let (process, output) = try PropertiesWorker.launch(script: script, source: source, mediaInfo: mediaInfo, build: appVersion)
+                propertiesProcess = process
+                for try await line in output.fileHandleForReading.bytes.lines {
+                    guard current == propertiesRun else { break }
+                    switch PropertiesLine.parse(line) {
+                    case .file(let path):
+                        if let model = await Task.detached(priority: .userInitiated, operation: { PropertiesWorker.load(path) }).value {
+                            guard current == propertiesRun else { break }
+                            propertiesBase = model
+                            refreshPropertiesModel()
+                        }
+                    case .status(let text): propertiesProgress = text
+                    case .error(let text): failure = text
+                    case .other(let text): if !text.isEmpty { failure = text }
+                    }
+                }
+                await Task.detached { process.waitUntilExit() }.value
+                if failure.isEmpty, process.terminationStatus != 0, propertiesBase == nil { failure = "The file could not be read." }
             } catch {
-                propertiesStatus = error.localizedDescription
+                failure = error.localizedDescription
+            }
+            guard current == propertiesRun else { return }
+            propertiesProcess = nil
+            propertiesProgress = ""
+            propertiesStatus = propertiesBase == nil ? failure : ""
+            if let model = propertiesBase, model.revision >= 2 {
+                propertiesKept[source] = (stamp, model)
+                for old in propertiesKept.keys where !propertiesHistory.contains(old) { propertiesKept[old] = nil }
             }
             readingProperties = false
             // A newer file may have been added while this one was being read.
@@ -4980,11 +5042,16 @@ private struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Open Files…") { workflow.openForCurrentTab() }.keyboardShortcut("o").disabled(editing)
             Button("Save Report…") { workflow.saveReport() }.keyboardShortcut("s")
-                .disabled(workflow.tab != .properties || workflow.propertiesText.isEmpty)
+                .disabled(workflow.tab != .properties || !workflow.hasPropertiesReport)
         }
         CommandGroup(after: .pasteboard) {
-            Button("Find in Report") { ReportView.find() }.keyboardShortcut("f")
-                .disabled(workflow.tab != .properties || workflow.propertiesText.isEmpty)
+            Button("Find in Report") {
+                // The grouped view has its own search field; the raw views use the text find bar.
+                if workflow.propertiesMode == .grouped { NotificationCenter.default.post(name: .propertiesFocusSearch, object: nil) }
+                else { ReportView.find() }
+            }
+            .keyboardShortcut("f")
+            .disabled(workflow.tab != .properties || !workflow.hasPropertiesReport)
         }
         CommandGroup(replacing: .help) { GuideCommand() }
         CommandMenu("Go") {
@@ -5726,24 +5793,11 @@ struct MacRemuxHelperApp: App {
         .padding(16)
     }
 
-    /// Shows the selected MediaInfo report with its original labels and selectable text.
+    /// The grouped Properties view, or one tool's own report, for the selected file.
     private var propertiesPane: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Button("Choose File…", action: workflow.choosePropertiesSource)
-                Picker("Detail", selection: Binding(get: { workflow.propertiesDetail }, set: { detail in
-                    workflow.propertiesDetail = detail
-                    if let source = workflow.propertiesSource {
-                        workflow.inspectProperties(source, changingDetail: true)
-                    }
-                })) {
-                    ForEach(MediaInfoDetail.allCases, id: \.self) { detail in
-                        Text(detail.rawValue).tag(detail)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 150)
                 Menu("Switch File") {
                     ForEach(workflow.knownFiles, id: \.self) { file in
                         Button {
@@ -5761,19 +5815,19 @@ struct MacRemuxHelperApp: App {
                 .fixedSize()
                 .disabled(workflow.knownFiles.isEmpty)
                 Spacer()
-            }
-            .disabled(workflow.readingProperties)
-            HStack {
-                Spacer()
-                Button("Find", action: ReportView.find).disabled(propertiesText.isEmpty)
-                Button("Save Report…", action: workflow.saveReport).disabled(propertiesText.isEmpty)
+                Button("Find", action: findInReport).disabled(!workflow.hasPropertiesReport)
+                Button("Save Report…", action: workflow.saveReport).disabled(!workflow.hasPropertiesReport)
                 Button("Copy Report") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(propertiesText, forType: .string)
                 }
-                .disabled(propertiesText.isEmpty)
+                .disabled(!workflow.hasPropertiesReport)
             }
-            .disabled(workflow.readingProperties)
+            .disabled(workflow.readingProperties && workflow.propertiesModel == nil)
+            PropertiesControls(level: $workflow.propertiesLevel, mode: $workflow.propertiesMode, search: $workflow.propertiesSearch,
+                               show: $workflow.propertiesShow, showSources: $workflow.propertiesShowSources,
+                               sidebarShown: $workflow.propertiesSidebarShown,
+                               matches: workflow.propertiesModel.map { $0.matchCount(level: workflow.propertiesLevel, search: workflow.propertiesSearch, show: workflow.propertiesShow) })
             HStack {
                 Text("Measure whole file:")
                 Toggle("Bit rates, timing and Dolby settings", isOn: $workflow.analysisChoices.scan)
@@ -5789,7 +5843,7 @@ struct MacRemuxHelperApp: App {
                 }
             }
             .toggleStyle(.checkbox)
-            if let source = workflow.propertiesSource {
+            if workflow.propertiesModel == nil, let source = workflow.propertiesSource {
                 Text(source.lastPathComponent)
                     .font(.headline)
                     .lineLimit(1)
@@ -5797,12 +5851,16 @@ struct MacRemuxHelperApp: App {
                     .help(source.path)
             }
             if workflow.readingProperties {
-                ProgressView("Reading file with MediaInfo…")
-                ElapsedNote(what: "Reading")
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(workflow.propertiesProgress.isEmpty ? "Reading file…" : "Reading file… \(workflow.propertiesProgress)")
+                        .foregroundStyle(.secondary)
+                    ElapsedNote(what: "Reading")
+                }
             } else if !workflow.propertiesStatus.isEmpty {
                 Text(workflow.propertiesStatus).foregroundStyle(.secondary).textSelection(.enabled)
-            } else if workflow.propertiesReport.isEmpty {
-                Text("Drop a media file here to see its MediaInfo report.")
+            } else if workflow.propertiesModel == nil {
+                Text("Drop a media file here to see its properties.")
                     .foregroundStyle(.secondary)
             }
             if !workflow.analysisStatus.isEmpty {
@@ -5811,12 +5869,28 @@ struct MacRemuxHelperApp: App {
                     Text(workflow.analysisStatus).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
-            ReportView(text: propertiesText)
+            Group {
+                if let model = workflow.propertiesModel, workflow.propertiesMode == .grouped {
+                    PropertiesBody(model: model, level: workflow.propertiesLevel, search: workflow.propertiesSearch,
+                                   show: workflow.propertiesShow, showSources: workflow.propertiesShowSources,
+                                   sidebarShown: workflow.propertiesSidebarShown, progress: workflow.analysing ? workflow.analysisStatus : "")
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("File properties")
+                } else {
+                    ReportView(text: propertiesText)
+                        .accessibilityLabel("Media report")
+                }
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(workflow.dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
-            .accessibilityLabel("Media report")
         }
         .padding(16)
+    }
+
+    /// Command-F: the grouped view's search field, or the text find bar of a raw view.
+    private func findInReport() {
+        if workflow.propertiesMode == .grouped { NotificationCenter.default.post(name: .propertiesFocusSearch, object: nil) }
+        else { ReportView.find() }
     }
 
     private var propertiesText: String { workflow.propertiesText }
