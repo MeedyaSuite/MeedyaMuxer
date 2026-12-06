@@ -33,6 +33,42 @@ INCOMPLETE = 3
 children = []
 
 
+class Recorder:
+    """The numbers behind the text lines, kept as facts for the Properties view (#349 package P3).
+
+    One function works a figure out; `line` writes it as a text line and records it as a fact in the same step, so the
+    two can never disagree. A fact is {id, label, value, number?, exact?, level}; `target` is the FFprobe stream index the
+    figure belongs to, or 'file'; `group` is the heading it is shown under."""
+
+    def __init__(self):
+        self.target, self.group, self.sections, self.spans = 'file', 'Measured across the whole file', {}, []
+
+    def reset(self):
+        self.target, self.group, self.sections, self.spans = 'file', 'Measured across the whole file', {}, []
+
+    def add(self, fact_id, label, value, number=None, exact=None, level='standard'):
+        fact = {'id': fact_id, 'label': label, 'value': str(value), 'level': level}
+        if number is not None and math.isfinite(number):
+            fact['number'] = round(number, 6)
+        if exact:
+            fact['exact'] = exact
+        self.sections.setdefault((self.target, self.group), []).append(fact)
+
+    def document(self, stage):
+        return {'stage': stage, 'sections': [{'streamIndex': target, 'group': group, 'facts': facts}
+                                              for (target, group), facts in self.sections.items()]}
+
+
+RECORD = Recorder()
+
+
+def report_line(label, value, fact_id=None, number=None, exact=None, level='standard', note=''):
+    """One report line, padded as before, and the same figure recorded as a fact."""
+    if fact_id:
+        RECORD.add(fact_id, label, value, number, exact, level)
+    return f'  {label}'.ljust(31) + f': {value}{note}'
+
+
 def find(name):
     path = next((candidate for candidate in (f'{folder}/{name}' for folder in TOOL_DIRECTORIES)
                  if os.access(candidate, os.X_OK)), None) or shutil.which(name)
@@ -199,15 +235,18 @@ def bit_rate_lines(timed):
         origin, end, size = min(origin, when), max(end, when + duration), size + bytes_used
     lines = []
     if end > origin:
-        lines.append(f'  Average bit rate             : {rate(size * 8 / (end - origin))}')
+        lines.append(report_line('Average bit rate', rate(size * 8 / (end - origin)), 'scan.average_bitrate', size * 8 / (end - origin),
+                          f'{size * 8 / (end - origin):,.0f} bit/s'))
     for length in WINDOWS:
         found = window_rates(timed, length)
         if not found:
             lines.append(f'  Min/max over {length} s'.ljust(31) + ': the track is shorter than that')
             continue
         low, high = min(found), max(found)
-        lines.append(f'  Minimum bit rate ({length} s)'.ljust(31) + f': {rate(low[0])} at {clock(low[1])}')
-        lines.append(f'  Maximum bit rate ({length} s)'.ljust(31) + f': {rate(high[0])} at {clock(high[1])}')
+        lines.append(report_line(f'Minimum bit rate ({length} s)', f'{rate(low[0])} at {clock(low[1])}',
+                          f'scan.min_bitrate_{length}s', low[0], f'{low[0]:,.0f} bit/s'))
+        lines.append(report_line(f'Maximum bit rate ({length} s)', f'{rate(high[0])} at {clock(high[1])}',
+                          f'scan.max_bitrate_{length}s', high[0], f'{high[0]:,.0f} bit/s'))
     return lines
 
 
@@ -241,11 +280,11 @@ def timing_breaks(shown):
     return gaps, overlaps, typical
 
 
-def break_line(label, found):
+def break_line(label, found, fact_id=None):
     if not found:
-        return f'  {label}'.ljust(31) + ': none'
+        return report_line(label, 'none', fact_id, 0)
     worst = max(found, key=lambda item: item[1])
-    return (f'  {label}'.ljust(31) + f': {len(found)}, largest {worst[1] * 1000:.0f} ms at {clock(worst[0])}')
+    return report_line(label, f'{len(found)}, largest {worst[1] * 1000:.0f} ms at {clock(worst[0])}', fact_id, len(found))
 
 
 # Picture subtitles come as "display sets": one packet each in MKV, one per segment in MPEG-TS and .sup.
@@ -276,13 +315,13 @@ def picture_subtitle_lines(packets):
                 updates += 1
         elif since is not None:
             on_screen, since = on_screen + when - since, None
-    lines = [f'  Subtitle events              : {captions:,}']
+    lines = [report_line('Subtitle events', f'{captions:,}', 'scan.subtitle_events', captions)]
     if updates:
         lines.append(f'  Changes while on screen      : {updates:,} (fades, or a caption replacing another)')
     shown = clock(on_screen) if on_screen > 0 else 'not recorded in the file'
     if since is not None and on_screen > 0:
         shown += ' (the last caption has no end time)'
-    return lines + [f'  Time on screen               : {shown}']
+    return lines + [report_line('Time on screen', shown, 'scan.time_on_screen', on_screen if on_screen > 0 else None)]
 
 
 # Count captions and the time they are on screen.
@@ -299,9 +338,10 @@ def subtitle_lines(codec, packets):
             on_screen += duration
         else:
             unknown = True
-    return [f'  Subtitle events              : {cues:,}',
-            '  Time on screen               : ' + (clock(on_screen) + (' (some captions have no end time)' if unknown
-                                                    else '') if on_screen else 'not recorded in the file')]
+    return [report_line('Subtitle events', f'{cues:,}', 'scan.subtitle_events', cues),
+            report_line('Time on screen', (clock(on_screen) + (' (some captions have no end time)' if unknown else '')
+                                    if on_screen else 'not recorded in the file'), 'scan.time_on_screen',
+                 on_screen if on_screen else None)]
 
 
 def structure_lines(stream, packets, total_bytes):
@@ -312,30 +352,37 @@ def structure_lines(stream, packets, total_bytes):
     for when, duration in shown:
         count, first, final = count + 1, when if first is None else first, when
         last = max(last, when + duration)
-    lines = [f'  Stream size                  : {size:,} bytes ({size * 100 / max(total_bytes, 1):.2f}% of the file)']
+    lines = [report_line('Stream size', f'{size:,} bytes ({size * 100 / max(total_bytes, 1):.2f}% of the file)', 'scan.stream_size',
+                  size, f'{size:,} bytes')]
     if not count:
         return lines
-    lines.append(f'  Starts / ends                : {clock(first)} / {clock(last)}')
+    lines.append(report_line('Starts / ends', f'{clock(first)} / {clock(last)}', 'scan.span', last - first))
+    RECORD.spans.append(last - first)
     if kind == 'subtitle':
         return lines + subtitle_lines(stream.get('codec_name'), packets)
-    lines.append(f'  {"Pictures" if kind == "video" else "Audio packets"}'.ljust(31) + f': {len(packets):,}')
-    lines.append(f'  Smallest / largest packet    : {min(packets.sizes):,} / {max(packets.sizes):,} bytes')
+    lines.append(report_line('Pictures' if kind == 'video' else 'Audio packets', f'{len(packets):,}', 'scan.packets', len(packets)))
+    lines.append(report_line('Smallest / largest packet', f'{min(packets.sizes):,} / {max(packets.sizes):,} bytes', 'scan.packet_sizes',
+                      max(packets.sizes)))
     gaps, overlaps, typical = timing_breaks(shown)
     if kind == 'video' and typical:
         steps = Counter(round(b[0] - a[0], 3) for a, b in pairs_in(shown))
-        lines.append(f'  Frame rate measured          : {(count - 1) / (final - first):.3f} fps')
+        lines.append(report_line('Frame rate measured', f'{(count - 1) / (final - first):.3f} fps', 'scan.frame_rate',
+                          (count - 1) / (final - first)))
         common = sum(number for step, number in steps.items() if abs(step - typical) <= 0.002)
-        lines.append(f'  Frame spacing                : {"constant" if common >= count * 0.999 - 1 else "variable"}'
-                     f' ({common * 100 / max(count - 1, 1):.2f}% at {typical * 1000:.2f} ms)')
+        steady = common >= count * 0.999 - 1
+        lines.append(report_line('Frame spacing', f'{"constant" if steady else "variable"}'
+                          f' ({common * 100 / max(count - 1, 1):.2f}% at {typical * 1000:.2f} ms)',
+                          'scan.frame_rate_variable', 0 if steady else 1))
         keys = sorted(when for when, key in zip(packets.shown_times, packets.keys) if key and not math.isnan(when))
-        lines.append(f'  Keyframes                    : {len(keys):,}')
+        lines.append(report_line('Keyframes', f'{len(keys):,}', 'scan.keyframes', len(keys)))
         if len(keys) > 1:
             distances = [b - a for a, b in zip(keys, keys[1:])]
             longest = max(range(len(distances)), key=distances.__getitem__)
-            lines.append(f'  Keyframe spacing             : average {sum(distances) / len(distances):.2f} s, '
-                         f'longest {distances[longest]:.2f} s at {clock(keys[longest])}')
-    lines.append(break_line('Timing gaps', gaps))
-    lines.append(break_line('Timing overlaps', overlaps))
+            lines.append(report_line('Keyframe spacing', f'average {sum(distances) / len(distances):.2f} s, '
+                              f'longest {distances[longest]:.2f} s at {clock(keys[longest])}',
+                              'scan.keyframe_spacing_max', distances[longest]))
+    lines.append(break_line('Timing gaps', gaps, 'scan.timing_gaps'))
+    lines.append(break_line('Timing overlaps', overlaps, 'scan.timing_overlaps'))
     return lines
 
 
@@ -453,14 +500,16 @@ def dolby_report(frames, extensions=0, channels=None):
     if not frames:
         return ['  Dolby frame settings         : none could be read']
     total = len(frames)
-    lines = [f'  Dolby frames read            : {total:,}']
+    RECORD.group = 'Dolby settings over time'
+    lines = [report_line('Dolby frames read', f'{total:,}', 'scan.dolby_frames', total)]
     if extensions:
         lines.append(f'  Extension frames             : {extensions:,}. They add channels'
                      + (f' ({channels} in total)' if channels else '')
                      + '. The settings and format below describe the core only.')
     levels = Counter(found['dialnorm'] for _, found in frames)
-    lines.append('  Dialogue level (dialnorm)    : ' + ', '.join(
-        f'{level} dB ({count * 100 / total:.1f}%)' for level, count in levels.most_common(4)))
+    lines.append(report_line('Dialogue level (dialnorm)', ', '.join(
+        f'{level} dB ({count * 100 / total:.1f}%)' for level, count in levels.most_common(4)), 'scan.dialnorm',
+        levels.most_common(1)[0][0]))
     lines.append('  compr (heavy compression)    : ' + spread((f.get('compr') for _, f in frames), total))
     if any('dynrng' in found for _, found in frames):
         lines.append('  dynrng (first block)         : ' + spread((f.get('dynrng') for _, f in frames), total))
@@ -479,7 +528,7 @@ def dolby_report(frames, extensions=0, channels=None):
 
     label = 'Core format at the start' if extensions else 'Format at the start'
     lines.append(f'  {label}'.ljust(31) + f': {describe(changes[0][1])}')
-    lines.append(f'  Format changes               : {len(changes) - 1}')
+    lines.append(report_line('Format changes', f'{len(changes) - 1}', 'scan.format_changes', len(changes) - 1))
     for when, shape in changes[1:11]:
         lines.append(f'    from {clock(when)}: {describe(shape)}')
     if len(changes) > 11:
@@ -562,6 +611,7 @@ def scan(path, movie, report_progress, status=None):
             continue
         numbers[kind] += 1
         entries = packets.get(stream['index'])
+        RECORD.target, RECORD.group = stream['index'], 'Measured across the whole file'
         lines.append(title(stream, numbers[kind]))
         if not entries:
             lines.extend(('  No packets.', ''))
@@ -576,10 +626,18 @@ def scan(path, movie, report_progress, status=None):
             update = status(label) if status else report_progress
             frames, extensions = read_dolby_track(path, stream, entries, update)
             lines.extend(dolby_report(frames, extensions, stream.get('channels')))
+            RECORD.group = 'Measured across the whole file'
         lines.append('')
     used = sum(sum(entries.sizes) for entries in packets.values())
+    RECORD.target, RECORD.group = 'file', 'Measured across the whole file'
+    spans = list(RECORD.spans)
     lines.append(f'Container overhead and other data: {max(total - used, 0):,} bytes '
                  f'({max(total - used, 0) * 100 / max(total, 1):.2f}% of the file)')
+    RECORD.add('scan.overhead', 'Container overhead and other data',
+               f'{max(total - used, 0):,} bytes ({max(total - used, 0) * 100 / max(total, 1):.2f}% of the file)',
+               max(total - used, 0), f'{max(total - used, 0):,} bytes')
+    if spans:
+        RECORD.add('scan.duration', 'Measured duration', clock(max(spans)), max(spans), f'{max(spans):.3f} s')
     return '\n'.join(lines)
 
 
@@ -600,6 +658,7 @@ def loudness(path, movie, failures):
         if stream['codec_type'] != 'audio':
             continue
         number += 1
+        RECORD.target, RECORD.group = stream['index'], 'Loudness and peaks'
         lines.append(title(stream, number))
         decoder = ('-drc_scale', '0') if stream.get('codec_name') in {'ac3', 'eac3'} else ()
         try:
@@ -619,19 +678,21 @@ def loudness(path, movie, failures):
         integrated, spread_value, peak = (value(r'\bI:\s+(-?[\d.]+|-?inf) LUFS'), value(r'LRA:\s+(-?[\d.]+) LU'),
                                           value(r'Peak:\s+(-?[\d.]+|-?inf) dBFS'))
         if integrated:
-            lines.append(f'  Integrated loudness          : {integrated} LUFS')
-            lines.append(f'  Loudness range               : {spread_value} LU')
+            lines.append(report_line('Integrated loudness', f'{integrated} LUFS', 'loudness.integrated',
+                              None if integrated.endswith('inf') else float(integrated)))
+            lines.append(report_line('Loudness range', f'{spread_value} LU', 'loudness.range', float(spread_value)))
         if peak:
             warning = '  (reaches full scale: possible clipping)' if peak not in ('-inf',) and float(peak) >= 0 else ''
-            lines.append(f'  True peak                    : {peak} dBFS{warning}')
+            lines.append(report_line('True peak', f'{peak} dBFS', 'loudness.true_peak', None if peak.endswith('inf') else float(peak),
+                              note=warning))
         silences = [(float(end) - float(length), float(length)) for end, length in
                     re.findall(r'silence_end: (-?[\d.]+) \| silence_duration: ([\d.]+)', text)]
         if silences:
             longest = max(silences, key=lambda item: item[1])
-            lines.append(f'  Silences of 2 s or more      : {len(silences)}, longest {longest[1]:.1f} s '
-                         f'at {clock(begins + max(longest[0], 0))}')
+            lines.append(report_line('Silences of 2 s or more', f'{len(silences)}, longest {longest[1]:.1f} s '
+                              f'at {clock(begins + max(longest[0], 0))}', 'loudness.silences', len(silences)))
         else:
-            lines.append('  Silences of 2 s or more      : none')
+            lines.append(report_line('Silences of 2 s or more', 'none', 'loudness.silences', 0))
         lines.append('')
     if not number:
         lines.append('The file has no audio.')
@@ -652,6 +713,7 @@ def picture(path, movie, report_progress):
         if stream['codec_type'] != 'video' or stream.get('disposition', {}).get('attached_pic'):
             continue
         number += 1
+        RECORD.target, RECORD.group = stream['index'], 'Picture check'
         lines.append(title(stream, number))
         command = (find('ffprobe'), '-v', 'error', '-threads', '0', '-select_streams', str(stream['index']),
                    '-show_frames', '-show_entries',
@@ -675,14 +737,15 @@ def picture(path, movie, report_progress):
             errors.seek(0)
             problems = [line for line in errors.read().decode(errors='replace').splitlines() if line.strip()]
         total = sum(types.values())
-        lines.append(f'  Frames decoded               : {total:,}')
+        lines.append(report_line('Frames decoded', f'{total:,}', 'picture.frames', total))
         for name, count in sorted(types.items()):
-            lines.append(f'  {name} frames'.ljust(31) + f': {count:,} ({count * 100 / max(total, 1):.1f}%)')
+            lines.append(report_line(f'{name} frames', f'{count:,} ({count * 100 / max(total, 1):.1f}%)', f'picture.frames_{name}', count))
         for name, count in scans.most_common():
-            lines.append(f'  Pictures marked {name}'.ljust(31) + f': {count * 100 / max(total, 1):.1f}%')
+            lines.append(report_line(f'Pictures marked {name}', f'{count * 100 / max(total, 1):.1f}%', 'picture.scan_' + name.split(',')[0],
+                              count * 100 / max(total, 1)))
         if status:
-            lines.append('  Decoding stopped early       : the file may be damaged')
-        lines.append(f'  Decoding messages            : {len(problems) or "none"}')
+            lines.append(report_line('Decoding stopped early', 'the file may be damaged', 'picture.stopped_early', 1))
+        lines.append(report_line('Decoding messages', f'{len(problems) or "none"}', 'picture.messages', len(problems)))
         lines.extend(f'    {line[:160]}' for line in problems[:5])
         if stream.get('color_transfer') == 'smpte2084':
             text = run_tool((find('ffmpeg'), '-v', 'info', '-hide_banner', '-nostats', '-nostdin', '-i', path,
@@ -693,8 +756,9 @@ def picture(path, movie, report_progress):
             if peaks:
                 limited = stream.get('color_range') != 'pc'
                 level = (max(peaks) - 64) / 876 if limited else max(peaks) / 1023
-                lines.append(f'  Brightest point (estimate)   : {pq_brightness(min(level, 1)):,.0f} cd/m², from '
-                             'brightness only. This is not the official MaxCLL figure.')
+                lines.append(report_line('Brightest point (estimate)', f'{pq_brightness(min(level, 1)):,.0f} cd/m², from '
+                                  'brightness only. This is not the official MaxCLL figure.', 'picture.brightest',
+                                  pq_brightness(min(level, 1))))
         lines.append('')
     if not number:
         lines.append('The file has no video.')
@@ -731,6 +795,11 @@ def analyse(path, stages, emit=print):
             failures.append(error)
             text = f'{label.rstrip("…")} failed: {error}'
         emit('MEEDYA_ANALYSIS=' + json.dumps(text))
+        # The same figures as the text, as facts the Properties view puts in each track (#349, package P3).
+        document = RECORD.document(stage)
+        if document['sections']:
+            emit('MEEDYA_ANALYSIS_FACTS=' + json.dumps(document, allow_nan=False))
+        RECORD.reset()
     return not failures
 
 
