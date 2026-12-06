@@ -27,6 +27,7 @@ import media_fixtures as media
 import remux_helper as worker
 import audio_flags
 import flac_streaminfo
+import trim_attachments
 import auro_fixtures as auro
 import mp4_audio_boxes
 import remux_trim
@@ -495,6 +496,63 @@ class FlacLengthTests(unittest.TestCase):
         self.assertEqual(flac_streaminfo.correct(media.FFMPEG, media.shutil.which('ffprobe'), self.clips['mkv']), [])
         self.assertEqual(self.stated(self.clips['mkv'])[0], 4 * 48000)
         self.assertFalse(whole.exists())
+
+
+@unittest.skipUnless(READY, 'FFmpeg with x264 and MKVToolNix are needed')
+class AttachedFilesTests(unittest.TestCase):
+    """Package T3: the attached files of an MKV are kept, byte for byte, through a trim into an MKV."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        base = media.make_clip(cls.folder / 'base.mkv', media.H264, 0)
+        cls.fonts = []
+        for number, (name, mime) in enumerate((('One.ttf', 'font/ttf'), ('notes.txt', 'text/plain'))):
+            path = cls.folder / name
+            path.write_bytes(bytes(range(256)) * (3 + number) + name.encode())
+            cls.fonts.append((path, mime))
+        command = [media.FFMPEG, '-v', 'error', '-y', '-i', base, '-map', '0', '-c', 'copy']
+        for number, (path, mime) in enumerate(cls.fonts):
+            command += ['-attach', path, f'-metadata:s:t:{number}', f'mimetype={mime}']
+        cls.clip = cls.folder / 'attached.mkv'
+        media.run(*command, cls.clip)
+
+    def test_the_attached_files_are_in_the_new_file_exactly_as_they_were(self):
+        tool = worker.mkv_tool_path('mkvmerge')
+        before = trim_attachments.listed(tool, self.clip)
+        self.assertEqual(len(before), 2)
+        destination = self.folder / 'out_trimmed.mkv'
+        printed, failed = run_job(remux_job(self.clip, destination, trim={'start': '1', 'end': '3'}))
+        self.assertFalse(failed, printed[-2500:])
+        after = trim_attachments.listed(tool, destination)
+        self.assertEqual([(a['name'], a['type'], a['size'], a['uid']) for a in after],
+                         [(b['name'], b['type'], b['size'], b['uid']) for b in before])
+        scratch = self.folder / 'extracted'
+        scratch.mkdir()
+        paths = trim_attachments.extract(worker.mkv_tool_path('mkvextract'), destination, scratch, after)
+        for item, (original, _) in zip(after, self.fonts):
+            self.assertEqual(trim_attachments.digest(paths[item['id']]), trim_attachments.digest(original))
+        self.assertEqual(leftovers(self.folder), [])
+        self.assertAlmostEqual(duration(destination), 2.0, delta=0.1)
+
+    def test_attached_files_cannot_be_carried_into_another_container_yet_and_nothing_is_written(self):
+        destination = self.folder / 'out_trimmed.mp4'
+        printed, failed = run_job(remux_job(self.clip, destination, trim={'start': '1', 'end': '3'}))
+        self.assertTrue(failed)
+        self.assertIn('can keep them only from an MKV into an MKV', printed)
+        self.assertFalse(destination.exists())
+        self.assertEqual(leftovers(self.folder), [])
+
+    def test_a_difference_in_an_attached_file_stops_the_job(self):
+        destination = self.folder / 'changed_trimmed.mkv'
+        real = trim_attachments.digest
+        with patch.object(trim_attachments, 'digest', lambda path: real(path) + ('x' if 'after' in str(path) else '')):
+            printed, failed = run_job(remux_job(self.clip, destination, trim={'start': '1', 'end': '3'}))
+        self.assertTrue(failed)
+        self.assertIn('not exactly the original', printed)
+        self.assertFalse(destination.exists())
 
 
 class RetimeChapterTests(unittest.TestCase):

@@ -56,6 +56,7 @@ import exact_starts
 import lead_in_checks
 import loss_items
 import flac_streaminfo
+import trim_attachments
 import mp4_audio_boxes
 import audio_flags
 import remux_trim
@@ -10317,7 +10318,22 @@ def cut_for_trim(job, source, movie, destination, extension, conversion):
                              'leave the sound unmarked. Nothing was changed.')
     folder = conversion.enter_context(job_control.staging('.meedya-trim-', destination.parent))
     staged = Path(folder, f'{source.stem}{extension}')
-    cut_job = {'sources': [str(source)], 'destination': str(staged), 'trims': [dict(job['trim'])],
+    attached = [s for s in movie['streams'] if is_attached(s)]
+    if attached:
+        if not (source.suffix.lower() == '.mkv' and extension == '.mkv'):
+            raise ValueError(f'{source.name} has attached files (fonts, pictures or other files). A trim can keep them '
+                             'only from an MKV into an MKV for now, so nothing was changed. Choose MKV, or take the '
+                             'attached files off first.')
+        # The attached files come off a copy before the cut, and are put back, checked, into the finished file.
+        lone = Path(folder, 'without-attachments')
+        lone.mkdir()
+        cut_source = lone / source.name
+        trim_attachments.strip(mkv_tool_path('mkvmerge'), source, cut_source)
+        progress(f'{len(attached)} attached file(s) are set aside for the cut and put back into the new file.')
+        source_for_cut = cut_source
+    else:
+        source_for_cut = source
+    cut_job = {'sources': [str(source_for_cut)], 'destination': str(staged), 'trims': [dict(job['trim'])],
                'exactStarts': job.get('exactStarts'), 'auroDetected': [job.get('auro_detected')],
                'auroUnchecked': [job.get('auro_unchecked')], 'auroUnexamined': [job.get('auro_unexamined')]}
     cut_job.update({key: job[key] for key in remux_trim.CARRIED_AGREEMENTS if key in job})
@@ -10740,6 +10756,13 @@ def run_native_job(job, batch=False):
                 # compared with it as well, so that a loss in the cut is found and written back or named (D-046).
                 stage_name = 'Checking what the trimmed file holds'
                 statistics(stage_name)
+                if any(is_attached(s) for s in original_movie['streams']):
+                    stage_name = 'Putting the attached files back'
+                    statistics(stage_name)
+                    with tempfile.TemporaryDirectory(dir=stage) as scratch_folder:
+                        count = trim_attachments.restore((mkv_tool_path('mkvmerge'), mkv_tool_path('mkvpropedit'),
+                                                          mkv_tool_path('mkvextract')), original, target, scratch_folder)
+                    progress(f'Put back {count} attached file(s), byte for byte, and checked them against the original.')
                 keep_recording_details(original, target, progress)
                 stage_name = 'Checking the sound of the trimmed file'
                 statistics(stage_name)
