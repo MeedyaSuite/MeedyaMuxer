@@ -73,9 +73,16 @@ def pictures(path, pixels):
 
 
 def decoding_complaints(path):
-    return subprocess.run([media.FFMPEG, '-v', 'warning', '-nostdin', '-i', str(path), '-fps_mode', 'passthrough',
+    """Everything FFmpeg warns about while decoding the file, except one remark that is not about the file: FFmpeg 9.1
+    says "Discarding stream metadata 'X' because the stream is being re-encoded" for each tag of the INPUT that the null
+    output does not keep (statistics such as DURATION, iTunes tags). It is about this decode command, not the file, and
+    9.0.x does not print it (#362, group C). Every other line is still a complaint."""
+    text = subprocess.run([media.FFMPEG, '-v', 'warning', '-nostdin', '-i', str(path), '-fps_mode', 'passthrough',
                            '-enc_time_base:v', 'demux', '-f', 'null', '-'],
-                          capture_output=True, text=True, timeout=LIMIT, check=True).stderr.strip()
+                          capture_output=True, text=True, timeout=LIMIT, check=True).stderr
+    return '\n'.join(line for line in text.splitlines()
+                     if "Discarding stream metadata '" not in line or 'because the stream is being re-encoded' not in line
+                     ).strip()
 
 
 def sections_joined(clips, output, job=None, times=False):
@@ -115,6 +122,10 @@ class JoinTests(unittest.TestCase):
         found = pictures(output, pixels)
         joined = worker.read_clip_packets(output)
         position, sound_position = 0, 0
+        # FFmpeg shows the pictures of a file with the file's own start time taken off. The packet times of the sound are
+        # raw, so the same start time is taken off them (#362, group G). On FFmpeg 9.0.x the joined file starts at zero,
+        # on the FFmpeg route of 9.1 it starts 21 ms later, with the sound and the pictures moved together.
+        start_time = Fraction(worker.probe(output)['format'].get('start_time') or 0)
         for number, (source, start, end) in enumerate(clips):
             table = worker.read_clip_packets(source)
             kinds = {track['index']: track['codec_type'] for track in worker.probe(source)['streams']}
@@ -155,7 +166,7 @@ class JoinTests(unittest.TestCase):
                 self.assertEqual([p['hash'] for p in written], [track[i]['hash'] for i in within],
                                  f'sound packets of section {number + 1}')
                 for packet, i in zip(written, within):
-                    self.assertLess(abs((packet['pts'] - origin) - (track[i]['pts'] - zero)), Fraction(4, 1000),
+                    self.assertLess(abs((packet['pts'] - start_time - origin) - (track[i]['pts'] - zero)), Fraction(4, 1000),
                                     f'sound timing of section {number + 1}')
                 self.assertGreaterEqual(zero + frame, track[within[0]]['pts'])
                 sound_position += len(within)

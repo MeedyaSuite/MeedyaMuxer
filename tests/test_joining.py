@@ -1832,8 +1832,13 @@ class SoundPositionTests(unittest.TestCase):
         cases = ((Fraction(30000, 1001), 'ac3', ('.mp4', '.mov')), (Fraction(24000, 1001), 'eac3', ('.mp4',)),
                  (Fraction(60000, 1001), 'dts', ('.mp4',)))
         for rate, codec, outputs in cases:
+            # D-064 is about a section whose sound packets end before its pictures do. FFmpeg 9.1 writes 4 s of AC-3 as
+            # 126 packets, the last of them mostly end padding, so the sound is made 3.99 s here: 125 whole packets
+            # (4.000 s), the same on 9.0.x and 9.1. The 9.1 form is tested apart, below (#362, groups A8 and B).
             clips = [media.make_clip(self.folder / f'short-{codec}-{n}.mp4', media.H264, n, codec=codec,
-                                     bursts=True, picture_rate=rate) for n in range(3)]
+                                     bursts=True, picture_rate=rate,
+                                     sound_seconds=media.SHORT_AC3_SECONDS if codec in ('ac3', 'eac3') else None)
+                     for n in range(3)]
             count = len(media.picture_times(clips[0]))
             for output_type in outputs:
                 with self.subTest(rate=rate, sound=codec, output=output_type):
@@ -1852,6 +1857,27 @@ class SoundPositionTests(unittest.TestCase):
                                        sections=[(0, count)] * 3)
                     self.assertEqual(set(worst), set(tracks))
 
+    def test_end_padding_that_the_encoder_marks_is_counted_as_sound_and_said(self):
+        """#362 group A8, as it is today: a join into MP4 or MOV places a section's sound by its whole packets, so the
+        end padding that FFmpeg 9.1 marks on a track's last AC-3 packet (1,280 samples for 4 s) is played at each join
+        and the last picture stays on screen that long. Sound and pictures stay in step, and the Run Log says so. Where
+        the clips carry no end padding (FFmpeg 9.0.x), D-064's "ends 4 ms early" is said instead. Playing the padding
+        is not hidden by this test: the behaviour is the open issue it names, and this pins what is true now."""
+        rate = Fraction(30000, 1001)
+        clips = [media.make_clip(self.folder / f'padded-{n}.mp4', media.H264, n, codec='ac3', bursts=True,
+                                 picture_rate=rate) for n in range(3)]
+        padding = worker.last_end_padding(clips[0], 1)
+        count = len(media.picture_times(clips[0]))
+        output, planned, text = self.join(clips, 'padded-end.mp4', False)
+        if padding > 1000:
+            self.assertRegex(text, r'stays on screen for up to \d+ ms while its sound ends')
+            self.assertNotIn('ends 4 ms early', text)
+        else:
+            self.assertIn('ends 4 ms early', text)
+        worst = self.check(clips, clips, output, planned, 48000, False, tracks=('Apple', 'by time', 'one run'),
+                           sections=[(0, count)] * 3)
+        self.assertEqual(set(worst), {'Apple', 'by time', 'one run'})
+
     def test_a_join_made_by_ffmpeg_is_in_step_too(self):
         """#108 and #117: without MKVToolNix, AAC joins from MKV sources now reach MP4."""
         real = worker.find_tool
@@ -1865,7 +1891,9 @@ class SoundPositionTests(unittest.TestCase):
     def test_a_longer_aac_track_gets_its_own_edits_beside_ac3(self):
         """4.12, test 3, with the tracks in both orders."""
         aac, _ = self.clips('.mp4', media.H264, 'aac')
-        ac3, _ = self.clips('.mp4', media.H264, 'ac3')
+        # The AC-3 sound is made shorter than the AAC on purpose: FFmpeg 9.0.x did it by losing the end of the sound.
+        ac3 = [media.make_clip(self.folder / f'short-ac3-{n}.mp4', media.H264, n, codec='ac3', bursts=True,
+                               sound_seconds=media.SHORT_AC3_SECONDS) for n in range(3)]
         for first, second, name in ((aac, ac3, 'aac'), (ac3, aac, 'ac3')):
             clips = [media.add_sound(one, other, self.folder / f'two-{name}-{n}.mp4')
                      for n, (one, other) in enumerate(zip(first, second))]

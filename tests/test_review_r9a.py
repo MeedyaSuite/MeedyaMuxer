@@ -251,7 +251,10 @@ class UnstatedColourTests(unittest.TestCase):
                   '-color_trc', 'smpte2084', '-colorspace', 'bt2020nc', source)
         media.run(media.FFMPEG, '-v', 'error', '-y', '-i', source, '-c', 'copy', output)
         before, after = worker.probe(source), worker.probe(output)
-        self.assertIn(before['streams'][0].get('color_transfer'), (None, 'unknown'))
+        # FFmpeg 9.0.x reports the transfer of this MKV as unknown. 9.1 reads it from the picture data instead
+        # (7c2853dfc1, #362 group F): the file is the same, and the true value is the same one the MP4 then shows.
+        self.assertIn(before['streams'][0].get('color_transfer'),
+                      (None, 'unknown') + (('smpte2084',) if (media.ffmpeg_version() or (9, 0)) >= (9, 1) else ()))
         self.assertEqual(after['streams'][0].get('color_transfer'), 'smpte2084')
         # Only the colour fields are under test, so the unrelated flags and tags of this plain copy are made equal.
         after['streams'][0]['disposition'] = before['streams'][0]['disposition']

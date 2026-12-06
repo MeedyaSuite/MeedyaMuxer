@@ -18,7 +18,9 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import library_metadata as library
+import media_fixtures
 import mp4_edits
 
 FFMPEG, FFPROBE = shutil.which('ffmpeg'), shutil.which('ffprobe')
@@ -560,9 +562,18 @@ class MediaTests(unittest.TestCase):
                 mp4_edits.write_join_edits(source, bad, sections)
             with self.assertRaisesRegex(ValueError, 'empty edit inside it'):
                 mp4_edits.verify_join_edits(source, bad, plan, sections, FFPROBE)
-            with patch.object(mp4_edits, '_check_sound'), \
-                    self.assertRaisesRegex(ValueError, 'planned sound'):
-                mp4_edits.verify_join_edits(source, bad, plan, sections, FFPROBE)
+            # The second safety net: what FFmpeg plays. FFmpeg 9.0.x wrongly replayed the opening of the track in the
+            # gap, so the planned sound did not match; FFmpeg 9.1 plays the gap correctly (e11ab82858), so it matches
+            # and there is nothing to catch there (#362, group D). The first net above does not depend on FFmpeg.
+            with patch.object(mp4_edits, '_check_sound'):
+                if (media_fixtures.ffmpeg_version() or (9, 0)) < (9, 1):
+                    with self.assertRaisesRegex(ValueError, 'planned sound'):
+                        mp4_edits.verify_join_edits(source, bad, plan, sections, FFPROBE)
+                else:
+                    try:
+                        mp4_edits.verify_join_edits(source, bad, plan, sections, FFPROBE)
+                    except ValueError as error:
+                        self.assertIn('planned sound', str(error))
 
     def late_second_section(self, source, output, first=50, ticks_ms=21):
         """A copy of source whose pictures from number first on are decoded earlier, with the same display times, so
