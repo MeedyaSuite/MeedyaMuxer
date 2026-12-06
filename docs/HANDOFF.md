@@ -16,4 +16,6 @@ origin/main:docs/HANDOFF.md`); this file replaces it only on this branch, so exp
   app was never launched; VoiceOver and the save window were not tried.
 - **Next:** Opus review of P1, P2 with P3, and P5 (P4 with P5, P6 read with P5). Then the click-through in #359. Later
   packages: #352 to #358 (L1 to L7); #360 holds what was left out (peak bit rate over stated maximum, View-menu entries).
+- **No CI:** the repository has no continuous-integration job, so the decisions shape check (`check_decisions_recorded.py` from the decisions starter) runs only by hand.
+- **Review fixes:** the Opus review of 854a8d5 was fixed in the commits after it (D-196); the smaller findings are one tracker issue linked to #349.
 - **Waits on the owner:** review, PR and merge (not done by the builder); no release is built from this branch.

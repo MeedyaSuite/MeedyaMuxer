@@ -409,6 +409,11 @@ def run_properties(path):
     except ValueError as error:
         print(f'MEEDYA_PROPERTIES_ERROR={error}', flush=True)
         raise SystemExit(2)
+    try:   # the words and the file names are UTF-8 whatever the person's locale says (a non-UTF-8 LANG would break printing)
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+    except (AttributeError, ValueError):
+        pass
     signal.signal(signal.SIGTERM, lambda *_: (properties_read.stop_all(), os._exit(properties_read.STOPPED)))
     properties_read.read_properties(
         path, properties_plan(path), lambda name: print(f'MEEDYA_PROPERTIES_FILE={name}', flush=True),

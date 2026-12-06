@@ -134,6 +134,13 @@ class Source(unittest.TestCase):
                        'Measure Again', 'ReportView(text: propertiesText)'):
             self.assertIn(needed, pane)
 
+    def test_the_ffprobe_view_shows_the_exact_text_and_the_worker_has_a_stated_locale(self):
+        reading = (SRC / 'PropertiesReading.swift').read_text(encoding='utf-8')
+        modelled = (SRC / 'PropertiesModel.swift').read_text(encoding='utf-8')
+        self.assertIn('raw["ffprobeText"]', modelled)
+        self.assertIn('environment["LC_ALL"] = "en_US.UTF-8"', reading)
+        self.assertIn('environment["LANG"] = "en_US.UTF-8"', reading)
+
     def test_save_report_offers_text_and_json(self):
         reading = (SRC / 'PropertiesReading.swift').read_text(encoding='utf-8')
         self.assertIn('Text (grouped)', reading)

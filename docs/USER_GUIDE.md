@@ -435,7 +435,7 @@ If a tool fails, runs out of time or is missing, the notices say which, and the 
 
 ### View
 
-**View** switches between **Grouped**, **MediaInfo**, **FFprobe** and **Measurements**. The MediaInfo and FFprobe views show each tool's own output unchanged. **Measurements** shows only the whole-file figures below.
+**View** switches between **Grouped**, **MediaInfo**, **FFprobe** and **Measurements**. The MediaInfo and FFprobe views show each tool's own text as it printed it, with its line breaks. Only control characters are shown as escapes, and output over four million characters is cut. **Measurements** shows only the whole-file figures below.
 
 ### Find, copy and save
 

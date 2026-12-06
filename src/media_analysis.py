@@ -680,7 +680,8 @@ def loudness(path, movie, failures):
         if integrated:
             lines.append(report_line('Integrated loudness', f'{integrated} LUFS', 'loudness.integrated',
                               None if integrated.endswith('inf') else float(integrated)))
-            lines.append(report_line('Loudness range', f'{spread_value} LU', 'loudness.range', float(spread_value)))
+            lines.append(report_line('Loudness range', f'{spread_value} LU' if spread_value is not None else 'not measured',
+                                     'loudness.range', float(spread_value) if spread_value is not None else None))
         if peak:
             warning = '  (reaches full scale: possible clipping)' if peak not in ('-inf',) and float(peak) >= 0 else ''
             lines.append(report_line('True peak', f'{peak} dBFS', 'loudness.true_peak', None if peak.endswith('inf') else float(peak),

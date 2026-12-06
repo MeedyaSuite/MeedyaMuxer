@@ -37,6 +37,10 @@ enum PropertiesWorker {
         environment["MEEDYA_MEDIAINFO"] = mediaInfo.path
         environment["MEEDYA_PROPERTIES_CACHE"] = cacheFolder.path
         environment["MEEDYA_APP_BUILD"] = build
+        // The locale is stated, not inherited: the tools then print the same text whatever the person's settings are.
+        environment["LC_ALL"] = "en_US.UTF-8"
+        environment["LANG"] = "en_US.UTF-8"
+        environment["PYTHONIOENCODING"] = "utf-8"
         return environment
     }
 

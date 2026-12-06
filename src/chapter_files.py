@@ -18,6 +18,8 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import tempfile
+import time
 
 import chapter_mp4
 import chapter_sound
@@ -60,12 +62,30 @@ def revision(path):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink]
 
 
-def _run(arguments):
-    result = subprocess.run(list(map(str, arguments)), capture_output=True)
-    if result.returncode:
-        raise ValueError((result.stderr or result.stdout).decode(errors='replace').strip()[-400:]
-                         or f'{Path(str(arguments[0])).name} failed.')
-    return result.stdout
+RUN_LIMIT = 120
+RUN_CAP = 64 * 1024 * 1024
+
+
+def _run(arguments, limit=RUN_LIMIT, cap=RUN_CAP):
+    """Run a program for its output, with a time limit and a cap: the output goes to a file while it runs (so memory holds
+    at most `cap` bytes at the end) and the program is stopped if it runs on or prints more than the cap."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        process = subprocess.Popen(list(map(str, arguments)), stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        name = Path(str(arguments[0])).name
+        deadline = time.monotonic() + limit
+        while process.poll() is None:
+            if time.monotonic() > deadline or os.fstat(out.fileno()).st_size > cap:
+                process.kill()
+                process.wait()
+                raise ValueError(f'{name} did not finish within {int(limit)} s or printed more than {cap // (1024 * 1024)} MB.')
+            time.sleep(0.02)
+        out.seek(0)
+        stdout = out.read(cap + 1)
+        err.seek(0)
+        stderr = err.read(4096 * 16)
+    if process.returncode:
+        raise ValueError((stderr or stdout[:400]).decode(errors='replace').strip()[-400:] or f'{name} failed.')
+    return stdout
 
 
 def probe_summary(path, tools):

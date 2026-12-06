@@ -43,19 +43,25 @@ def audio_facts(worker, movie):
             continue
         facts = {}
         try:
-            if worker.is_spatial_audio(stream) or stream['index'] in iamf:
-                codec = str(stream.get('codec_name', ''))
-                tag = str(stream.get('codec_tag_string', '')).casefold()
-                label = ('APAC' if codec == 'apple_apac' or tag == 'apac' else 'IAMF' if codec == 'iamf' or stream['index'] in iamf
-                         else 'MPEG-H 3D Audio' if codec == 'mpegh_3d_audio' or tag.startswith(('mha', 'mhm'))
-                         else 'Ambisonics' if 'ambisonic' in str(stream.get('channel_layout', '')).casefold() else None)
+            codec = str(stream.get('codec_name', ''))
+            tag = str(stream.get('codec_tag_string', '')).casefold()
+            profile = str(stream.get('profile') or '')
+            # Only the codec, its tag, its profile or its channel layout can say a track is spatial. A title or a handler
+            # name is whatever somebody typed, so it only gives a hint (a stereo AAC titled "Dolby Atmos" is not Atmos).
+            label = ('APAC' if codec == 'apple_apac' or tag == 'apac' else 'IAMF' if codec == 'iamf' or stream['index'] in iamf
+                     else 'MPEG-H 3D Audio' if codec == 'mpegh_3d_audio' or tag.startswith(('mha', 'mhm'))
+                     else 'Ambisonics' if 'ambisonic' in str(stream.get('channel_layout', '')).casefold() else None)
+            if re.search(r'dolby atmos', profile, re.I):
+                label = 'Dolby Atmos'
+            elif re.search(r'dts\s*:\s*x', profile, re.I):
+                label = 'DTS:X'
+            if label:
+                facts['audio.spatial'] = [label]
+            else:
                 words = ' '.join(str((stream.get('tags') or {}).get(k, '')) for k in ('title', 'handler_name'))
-                words += ' ' + str(stream.get('profile') or '')
-                if re.search(r'dolby atmos', words, re.I):
-                    label = 'Dolby Atmos'
-                elif re.search(r'dts\s*:\s*x', words, re.I):
-                    label = 'DTS:X'
-                facts['audio.spatial'] = [label or 'Spatial audio']
+                named = re.search(r'dolby atmos|dts\s*:\s*x|ambisonic|apple spatial audio|iamf|mpeg[- ]?h', words, re.I)
+                if named:
+                    facts['audio.title_hint'] = f'The title or track name mentions "{named.group(0)}"; the stream itself does not say so'
             if worker.is_lossless_source(stream):
                 facts['audio.compression'] = 'Lossless'
             if str(stream.get('codec_name')) in ('dts', 'truehd', 'mlp') or worker.is_lossless_source(stream):
@@ -83,8 +89,8 @@ def hdr_facts(worker, path, movie):
                 f', level {dolby["level"]}' if dolby.get('level') is not None else '')
         light = analysis.get('content_light')
         if isinstance(light, dict):
-            facts['video.maxcll'] = f'{light.get("max_cll", 0)} cd/m2'
-            facts['video.maxfall'] = f'{light.get("max_fall", 0)} cd/m2'
+            for key, fact in (('max_cll', 'video.maxcll'), ('max_fall', 'video.maxfall')):
+                facts[fact] = f'{light[key]} cd/m2' if light.get(key) is not None else 'not stated'
         if facts:
             found[str(index)] = facts
     return {'streams': found}
@@ -106,29 +112,37 @@ def matroska_facts(run_tool, mkvmerge, path, movie):
     if result.state != 'done':
         raise RuntimeError(result.message or 'mkvmerge did not answer.')
     data = json.loads(result.out.decode('utf-8', 'replace'))
-    order = [s['index'] for s in streams_of(movie) if not (s.get('disposition') or {}).get('attached_pic')
-             and s.get('codec_type') in ('video', 'audio', 'subtitle', 'data')]
-    found = {}
-    tracks = [t for t in data.get('tracks', []) if isinstance(t, dict)]
-    for position, track in enumerate(tracks):
-        if position >= len(order):
-            break
-        props = track.get('properties') if isinstance(track.get('properties'), dict) else {}
+    # Match each mkvmerge track to the FFprobe stream of the same kind and the same place among that kind. When the two
+    # programs list a different number of tracks of a kind, that kind is skipped rather than guessed.
+    ours = {}
+    for stream in streams_of(movie):
+        kind = kinds(stream)
+        if kind in ('video', 'audio', 'subtitle') and not (stream.get('disposition') or {}).get('attached_pic'):
+            ours.setdefault(kind, []).append(stream['index'])
+    theirs = {}
+    for track in [t for t in data.get('tracks', []) if isinstance(t, dict)]:
         kind = {'video': 'video', 'audio': 'audio', 'subtitles': 'subtitle'}.get(track.get('type'))
-        if not kind:
+        if kind:
+            theirs.setdefault(kind, []).append(track)
+    found = {}
+    for kind, tracks in theirs.items():
+        indexes = ours.get(kind, [])
+        if len(indexes) != len(tracks):
             continue
-        facts = {}
-        language = props.get('language_ietf') or props.get('language')
-        if isinstance(language, str) and language:
-            facts[f'{kind}.language'] = language
-        flags = [name for key, name in (('default_track', 'default'), ('forced_track', 'forced'),
-                                        ('flag_original', 'original'), ('flag_commentary', 'commentary'),
-                                        ('flag_hearing_impaired', 'hearing impaired'),
-                                        ('flag_visual_impaired', 'audio description')) if props.get(key) is True]
-        if flags:
-            facts[f'{kind}.flags'] = flags
-        if facts:
-            found[str(order[position])] = facts
+        for index, track in zip(indexes, tracks):
+            props = track.get('properties') if isinstance(track.get('properties'), dict) else {}
+            facts = {}
+            language = props.get('language_ietf') or props.get('language')
+            if isinstance(language, str) and language:
+                facts[f'{kind}.language'] = language
+            flags = [name for key, name in (('default_track', 'default'), ('forced_track', 'forced'),
+                                            ('flag_original', 'original'), ('flag_commentary', 'commentary'),
+                                            ('flag_hearing_impaired', 'hearing impaired'),
+                                            ('flag_visual_impaired', 'audio description')) if props.get(key) is True]
+            if flags:
+                facts[f'{kind}.flags'] = flags
+            if facts:
+                found[str(index)] = facts
     return {'streams': found}
 
 

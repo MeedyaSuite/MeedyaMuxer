@@ -46,7 +46,41 @@ class ToolResult:
 
 
 children = []
-children_lock = threading.Lock()
+children_lock = threading.RLock()   # re-entrant, so a stop request that arrives while this thread holds it cannot deadlock
+LOCALE = 'en_US.UTF-8'
+
+
+def tool_env(base=None):
+    """The environment for a program we run: the locale is stated, never inherited, so a tool prints the same text (and
+    the same decimal point and encoding) whatever the person's own settings are."""
+    env = dict(os.environ if base is None else base)
+    env['LC_ALL'] = LOCALE
+    env['LANG'] = LOCALE
+    return env
+
+
+_real_popen = subprocess.Popen
+_tracking = {'count': 0}
+
+
+class TrackedPopen(_real_popen):
+    """Every program started while a read is running (ours, or one a check starts itself) is put in its own process group
+    and written in `children`, so stopping the read stops it too."""
+
+    def __init__(self, args, *more, **options):
+        options.setdefault('start_new_session', True)
+        if options.get('env') is None:
+            options['env'] = tool_env()
+        super().__init__(args, *more, **options)
+        with children_lock:
+            children[:] = [c for c in children if c.poll() is None]
+            children.append(self)
+
+
+def track_programs(on):
+    with children_lock:
+        _tracking['count'] += 1 if on else -1
+        subprocess.Popen = TrackedPopen if _tracking['count'] > 0 else _real_popen
 
 
 def stop_group(process):
@@ -64,10 +98,15 @@ def stop_group(process):
 
 
 def stop_all():
-    with children_lock:
+    got = children_lock.acquire(timeout=1)   # never wait for ever: this runs inside a signal handler
+    try:
         running = list(children)
+    finally:
+        if got:
+            children_lock.release()
     for process in running:
-        stop_group(process)
+        if process.poll() is None:
+            stop_group(process)
 
 
 def run_tool(argv, limit=TOOL_LIMIT, cap=OUTPUT_CAP, env=None, name='The program'):
@@ -75,8 +114,8 @@ def run_tool(argv, limit=TOOL_LIMIT, cap=OUTPUT_CAP, env=None, name='The program
     done, failed, timedOut or missing, and (for failed) what the program said."""
     started = time.monotonic()
     try:
-        process = subprocess.Popen([str(a) for a in argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, start_new_session=True, env=env)
+        process = _real_popen([str(a) for a in argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, start_new_session=True, env=tool_env(env) if env is not None else tool_env())
     except FileNotFoundError:
         return ToolResult('missing', message=f'{name} was not found.')
     except OSError as error:
@@ -262,6 +301,14 @@ def read_properties(path, plan, publish, say=lambda text: None, limits=None):
     cap = limits.get('cap', OUTPUT_CAP)
     started = time.monotonic()
     status = regular_file(path)
+    track_programs(True)
+    try:
+        return _read(path, plan, publish, say, limits, started, status, tool_limit, overall, cap)
+    finally:
+        track_programs(False)
+
+
+def _read(path, plan, publish, say, limits, started, status, tool_limit, overall, cap):
     versions = dict(plan.get('versions') or {})
     key = identity(path, status, versions, plan.get('build', ''))
     folder = plan.get('cache')
@@ -300,6 +347,8 @@ def read_properties(path, plan, publish, say=lambda text: None, limits=None):
             future = jobs[name]
             results[name] = future.result() if future else ToolResult('missing')
             say(f'{"FFprobe" if name == "ffprobe" else "MediaInfo"}: {results[name].state}')
+        ffprobe_text = (results['ffprobe'].out.decode('utf-8', 'replace')
+                        if results['ffprobe'].state == 'done' else '')   # exactly as FFprobe printed it
         parsed = {}
         for name, label in (('ffprobe', 'FFprobe'), ('mediainfo', 'MediaInfo')):
             parsed[name], results[name] = parse_json(results[name], label)
@@ -323,7 +372,8 @@ def read_properties(path, plan, publish, say=lambda text: None, limits=None):
         states['ours'] = ours_state or {'state': 'running', 'seconds': None, 'message': '', 'version': ''}
         return states
 
-    raw = {'mediainfoText': texts['mediainfoText'], 'mediainfoFullText': texts['mediainfoFullText']}
+    raw = {'mediainfoText': texts['mediainfoText'], 'mediainfoFullText': texts['mediainfoFullText'],
+           'ffprobeText': ffprobe_text}
     model = properties_model.build_model(file=file_facts, ffprobe=parsed['ffprobe'], mediainfo=parsed['mediainfo'],
                                          states=states_now(), raw=raw, now=now, revision=1)
     emit(model)

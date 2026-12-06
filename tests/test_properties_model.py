@@ -322,5 +322,102 @@ class Helpers(unittest.TestCase):
         self.assertEqual(model.language_text('en-GB'), 'English (en-GB)')
 
 
+class ReviewFixes(unittest.TestCase):
+    """What the Opus review of 854a8d5 found (S1, S2 and the smaller model items)."""
+
+    def test_raw_text_keeps_its_line_breaks_and_tabs(self):
+        mediainfo = 'General\nComplete name                         : a.mkv\nFormat\t: Matroska\n'
+        probe = '{\n    "format": {\n        "format_name": "matroska"\n    }\n}\n'
+        built = model.build_model(file={'name': 'a.mkv'}, raw={'mediainfoText': mediainfo, 'mediainfoFullText': mediainfo,
+                                                              'ffprobeText': probe, 'scanText': ['A\nB']})
+        self.assertEqual(built['raw']['mediainfoText'], mediainfo)
+        self.assertEqual(built['raw']['ffprobeText'], probe)
+        self.assertEqual(built['raw']['scanText'], ['A\nB'])
+        self.assertEqual(len(built['raw']['mediainfoText'].splitlines()), 3)
+
+    def test_raw_text_still_escapes_other_control_and_direction_characters(self):
+        built = model.build_model(file={}, raw={'mediainfoText': 'a\x07b\u202ec\n'})
+        self.assertEqual(built['raw']['mediainfoText'], 'a\\x07b\\u202ec\n')
+
+    def test_invisible_marks_are_shown_not_hidden(self):
+        for mark in ('\u200e', '\u200f', '\u061c', '\u200b', '\ufeff'):
+            self.assertIn(f'\\u{ord(mark):04x}', model.clean(f'a{mark}b'), hex(ord(mark)))
+
+    def transport(self, case):
+        return build(case)
+
+    def test_transport_streams_keep_their_video_and_sound(self):
+        for case in ('ts_av', 'm2ts_av'):
+            with self.subTest(case=case):
+                built = self.transport(case)
+                kinds = [s['kind'] for s in built['sections']]
+                self.assertIn('video', kinds)
+                self.assertIn('audio', kinds)
+                self.assertNotIn('unmatched', [s['id'] for s in built['sections']])
+                self.assertNotIn('chapters', [s['id'] for s in built['sections']])
+                video = next(s for s in built['sections'] if s['kind'] == 'video')
+                values = {f['id']: f['value'] for g in video['groups'] for f in g['facts']}
+                self.assertEqual(values.get('video.resolution', '').replace(' ', ''), '1280x720')
+                self.assertEqual(video.get('streamIndex'), 0)
+
+    def test_every_fact_id_is_unique_within_its_section(self):
+        for case in CASES + ('ts_av', 'm2ts_av'):
+            with self.subTest(case=case):
+                for sect in build(case)['sections']:
+                    ids = [f['id'] for g in sect['groups'] for f in g['facts']]
+                    self.assertEqual(len(ids), len(set(ids)), sect['id'])
+
+    def test_two_unmatched_tracks_of_the_same_kind_get_different_fact_ids(self):
+        mediainfo = {'media': {'track': [
+            {'@type': 'General'},
+            {'@type': 'Audio', 'StreamOrder': 'x', 'Format': 'AC-3', 'Channels': '2'},
+            {'@type': 'Audio', 'StreamOrder': 'y', 'Format': 'AC-3', 'Channels': '6'}]}}
+        built = model.build_model(file={}, ffprobe={'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'h264'}]},
+                                  mediainfo=mediainfo)
+        odd = next(s for s in built['sections'] if s['id'] == 'unmatched')
+        ids = [f['id'] for g in odd['groups'] for f in g['facts']]
+        self.assertGreater(len(ids), 2)
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_a_chapter_track_still_matches_in_mp4_and_mkv(self):
+        built = build('mp4_hlg')
+        chapters = section(built, 'chapters')
+        notes = [g.get('note', '') for g in chapters['groups']]
+        self.assertTrue(any('QuickTime chapter track' in n for n in notes), notes)
+        kinds = [s['kind'] for s in built['sections']]
+        self.assertEqual(kinds.count('video'), 1)
+        self.assertEqual(kinds.count('audio'), 2)
+
+    def test_programme_stream_numbers_are_read(self):
+        self.assertEqual(model.stream_order('0-3'), 3)
+        self.assertEqual(model.stream_order('2'), 2)
+        self.assertIsNone(model.stream_order('x'))
+        self.assertIsNone(model.stream_order(None))
+
+    def dts(self, profile, mi_profile):
+        ffprobe = {'streams': [{'index': 0, 'codec_type': 'audio', 'codec_name': 'dts', 'profile': profile,
+                                'bits_per_raw_sample': '24', 'channels': 6}]}
+        mediainfo = {'media': {'track': [{'@type': 'General'}, {'@type': 'Audio', 'StreamOrder': '0', 'Format': 'DTS',
+                                                                 'Format_Profile': mi_profile, 'BitDepth': '24'}]}}
+        built = model.build_model(file={}, ffprobe=ffprobe, mediainfo=mediainfo)
+        audio = next(s for s in built['sections'] if s['kind'] == 'audio')
+        return {f['id']: f['value'] for g in audio['groups'] for f in g['facts']}
+
+    def test_dts_hd_master_audio_shows_its_bit_depth_and_a_dts_core_does_not(self):
+        master = self.dts('DTS-HD MA', 'MA / Core')
+        self.assertIn('audio.bit_depth', master)
+        self.assertEqual(master['audio.compression'], 'Lossless')
+        self.assertNotIn('audio.bit_depth', self.dts('DTS', 'DTS'))
+
+    def test_a_title_naming_atmos_is_a_hint_and_not_a_badge(self):
+        ffprobe = {'streams': [{'index': 0, 'codec_type': 'audio', 'codec_name': 'aac', 'channels': 2}]}
+        ours = {'streams': {'0': {'audio.title_hint': 'The title or track name mentions "Dolby Atmos"'}}}
+        built = model.build_model(file={}, ffprobe=ffprobe, ours=ours)
+        audio = next(s for s in built['sections'] if s['kind'] == 'audio')
+        self.assertEqual([b['text'] for b in audio['badges']], [])
+        self.assertEqual([b['text'] for b in built['summary']['badges']], [])
+        self.assertIn('audio.title_hint', {f['id'] for g in audio['groups'] for f in g['facts']})
+
+
 if __name__ == '__main__':
     unittest.main()

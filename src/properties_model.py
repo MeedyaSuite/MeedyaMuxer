@@ -75,7 +75,8 @@ CODEC_ALIAS = {'avc': 'h264', 'h265': 'hevc', 'mpegaudio': 'mp3', 'dtshd': 'dts'
                'mpeg2video': 'mpeg2', 'mpegvideo': 'mpeg2', 'mjpeg': 'jpeg', 'aaclc': 'aac', 'mlp': 'truehd',
                'dolbytruehd': 'truehd', 'mpeg4visual': 'mpeg4', 'ffv1': 'ffv1'}
 LOSSLESS_CODECS = {'flac', 'alac', 'truehd', 'ape', 'wavpack', 'tta', 'mlp'}
-LOSSY_CODECS = {'aac', 'ac3', 'eac3', 'mp3', 'mp2', 'opus', 'vorbis', 'dts', 'wmav2', 'amr_nb'}
+LOSSY_CODECS = {'aac', 'ac3', 'eac3', 'mp3', 'mp2', 'opus', 'vorbis', 'dts', 'wmav2', 'amr_nb'}   # 'dts' is lossy unless its profile says MA
+
 # Flag names, in the order they are shown.
 FLAGS = ('default', 'forced', 'original', 'commentary', 'dub', 'audio description', 'hearing impaired')
 MI_SERVICE = {'C': 'commentary', 'O': 'original', 'HI': 'hearing impaired', 'VI': 'audio description'}
@@ -84,19 +85,22 @@ FF_FLAGS = {'default': 'default', 'forced': 'forced', 'original': 'original', 'c
 FF_FLAG_UNUSED = {'lyrics', 'karaoke', 'clean_effects', 'attached_pic', 'timed_thumbnails', 'non_diegetic', 'captions',
                   'descriptions', 'metadata', 'dependent', 'still_image', 'multilayer'}
 
-BIDI = '‪‫‬‭‮⁦⁧⁨⁩'
+BIDI = '‪‫‬‭‮⁦⁧⁨⁩\u200e\u200f\u061c\u200b\u200c\u200d\u2060\ufeff'
 
 
 # ----------------------------------------------------------------------------------------------------------------
 # Safe text and numbers
 # ----------------------------------------------------------------------------------------------------------------
-def clean(value, cap=TEXT_CAP):
-    """Text that is safe to show: control and text-direction characters become visible escapes, and it is capped."""
+def clean(value, cap=TEXT_CAP, keep_lines=False):
+    """Text that is safe to show: control and text-direction characters become visible escapes, and it is capped.
+    `keep_lines` is for whole tool outputs shown as they are: line ends and tabs stay (the rest is still escaped)."""
     text = value if isinstance(value, str) else str(value)
     out = []
     for char in text[:cap * 2]:
         code = ord(char)
-        if char in BIDI or code < 32 or 127 <= code < 160 or code in (0x2028, 0x2029):
+        if keep_lines and char in '\n\t':
+            out.append(char)
+        elif char in BIDI or code < 32 or 127 <= code < 160 or code in (0x2028, 0x2029):
             out.append(f'\\u{code:04x}' if code > 255 else f'\\x{code:02x}' if char not in '\n\t\r' else
                        {'\n': '\\n', '\t': '\\t', '\r': '\\r'}[char])
         else:
@@ -121,6 +125,13 @@ def number(value, minimum=None):
 def whole(value, minimum=0):
     found = number(value, minimum)
     return None if found is None or abs(found) > 1e18 else int(found)
+
+
+def stream_order(value):
+    """The stream number from MediaInfo's StreamOrder: '3', or '0-3' (programme-stream, as in MPEG-TS) giving 3."""
+    if isinstance(value, str) and '-' in value.strip('-'):
+        value = value.strip().rsplit('-', 1)[-1]
+    return whole(value)
 
 
 def ratio(value):
@@ -600,6 +611,7 @@ AUDIO_FACTS = [
     ('audio.spatial', 'Spatial or immersive audio', 'Spatial and immersive', K, 'union', 'spatial', None,
      (mi_spatial, 'Format_AdditionalFeatures', 'Format_Commercial_IfAny', 'ChannelPositions')),
     ('audio.auro', 'Auro-3D', 'Spatial and immersive', S, 'text', 'only', None, None),
+    ('audio.title_hint', 'Spatial audio named in the title', 'Spatial and immersive', S, 'text', 'only', None, None),
     ('audio.compression', 'Compression', 'Coding', S, 'text', 'tool', (ff_compression, 'codec_name', 'profile'),
      'Compression_Mode_String'),
     ('audio.bit_depth', 'Bit depth', 'Coding', S, 'depth', 'bit_depth', (ff_audio_depth, 'bits_per_raw_sample',
@@ -854,10 +866,20 @@ def entries_from(ffprobe, mediainfo, problems):
     others = [t for t in tracks if mi_type(t) in MI_KIND]
     entries, by_order = [], {}
     for track in others:
-        order = whole(track.get('StreamOrder'))
+        order = stream_order(track.get('StreamOrder'))
         if order is not None:
             by_order.setdefault(order, track)
-    chapter_tracks = {whole(m.get('StreamOrder')): m for m in menus if whole(m.get('StreamOrder')) is not None}
+    kinds = {whole(s.get('index')): str(s.get('codec_type')) for s in streams}
+
+    def chapter_like(menu):
+        order = stream_order(menu.get('StreamOrder'))
+        if order is None:
+            return False
+        if kinds:
+            return kinds.get(order) in ('data', 'subtitle')   # a video or sound stream is never the chapter track
+        return isinstance(menu.get('extra'), dict) and any(re.match(r'^_\d+_\d{2}_\d{2}_\d{3}$', str(k)) for k in menu['extra'])
+
+    chapter_tracks = {stream_order(m.get('StreamOrder')): m for m in menus if chapter_like(m)}
     used = set()
     for stream in streams:
         index = whole(stream.get('index'))
@@ -870,12 +892,12 @@ def entries_from(ffprobe, mediainfo, problems):
         entries.append({'index': index, 'ff': stream, 'mi': by_order.get(index), 'kind': ff_kind(stream)})
         if index in by_order:
             used.add(index)
-    unmatched = [t for t in others if whole(t.get('StreamOrder')) not in used]
+    unmatched = [t for t in others if stream_order(t.get('StreamOrder')) not in used]
     # Entries FFprobe did not list (it took out the hidden chapter picture track), or all of them when FFprobe is missing.
     pictures = [e for e in entries if e['kind'] == 'picture' and e['mi'] is None]
     rest = []
     for track in unmatched:
-        order = whole(track.get('StreamOrder'))
+        order = stream_order(track.get('StreamOrder'))
         if mi_type(track) == 'Image' and pictures:
             name = track.get('Title')
             pick = next((e for e in pictures if name and tag(e['ff'].get('tags'), 'filename') == name), pictures[0])
@@ -963,7 +985,7 @@ def chapters_section(ffprobe, menus, chapter_tracks, ours):
             rows, extra = mediainfo_chapters(menu)
             if not rows:
                 continue
-            via_track = whole(menu.get('StreamOrder')) is not None
+            via_track = any(menu is m for m in chapter_tracks.values())
             if groups and not via_track and len(rows) == len(groups[0]['rows']) and len(mi_menus) == 1:
                 continue
             lists += 1
@@ -1212,7 +1234,10 @@ def build_model(file=None, ffprobe=None, mediainfo=None, ours=None, scan=None, s
         if kind == 'audio':
             facts = [f for f in facts if not (f['id'] == 'audio.bit_depth' and any(
                 x['id'] == 'audio.compression' and x['value'].lower() == 'lossy' for x in facts))]
-            facts = [f for f in facts if not (f['id'] == 'audio.bit_depth' and f['chosen'] != 'ours' and
+            profile_words = ' '.join(str(x) for x in ((ff or {}).get('profile'), (mi or {}).get('Format_Profile'),
+                                                       (mi or {}).get('Format_Commercial_IfAny')) if x)
+            core_only = not re.search(r'\bMA\b|lossless', profile_words)   # DTS-HD Master Audio is lossless, only a DTS core is not
+            facts = [f for f in facts if not (f['id'] == 'audio.bit_depth' and f['chosen'] != 'ours' and core_only and
                                               codec_key((ff or {}).get('codec_name') or (mi or {}).get('Format') or '') in
                                               LOSSY_CODECS)]
         mismatches += sum(1 for f in facts if 'differs' in f)
@@ -1268,10 +1293,10 @@ def build_model(file=None, ffprobe=None, mediainfo=None, ours=None, scan=None, s
         sections.append(section)
     # MediaInfo entries that matched no stream and no chapter list are kept, never dropped.
     odd = []
-    for track in leftovers:
+    for position, track in enumerate(leftovers, 1):
         label = f'{mi_type(track) or "Entry"} {clean(track.get("Title") or track.get("Format") or "", 80)}'.strip()
         odd.extend(other_facts('mediainfo', {f'{label}: {k}': v for k, v in track.items()}, set(),
-                               'unmatched', lambda k: bool(MI_SKIP.search(k.split(': ', 1)[-1])), limit=300))
+                               f'unmatched{position}', lambda k: bool(MI_SKIP.search(k.split(': ', 1)[-1])), limit=300))
     if odd:
         sections.append({'id': 'unmatched', 'kind': 'data', 'title': 'Unmatched MediaInfo details', 'badges': [],
                          'groups': [{'id': 'unmatched', 'title': 'Unmatched MediaInfo details', 'level': E, 'facts': odd}]})
@@ -1328,11 +1353,11 @@ def build_model(file=None, ffprobe=None, mediainfo=None, ours=None, scan=None, s
                     summary_badges.append(item)
     name = (file or {}).get('name') if isinstance(file, dict) else None
     raw = raw if isinstance(raw, dict) else {}
-    kept = {key: (clean(value, RAW_CAP) if isinstance(value, str) else value) for key, value in raw.items()
-            if key in ('mediainfoText', 'mediainfoFullText')}
+    kept = {key: (clean(value, RAW_CAP, keep_lines=True) if isinstance(value, str) else value) for key, value in raw.items()
+            if key in ('mediainfoText', 'mediainfoFullText', 'ffprobeText')}
     kept['mediainfoJSON'] = scrub(mediainfo)
     kept['ffprobeJSON'] = scrub(ffprobe)
-    kept['scanText'] = [clean(t, RAW_CAP) for t in raw.get('scanText', []) if isinstance(t, str)][:20]
+    kept['scanText'] = [clean(t, RAW_CAP, keep_lines=True) for t in raw.get('scanText', []) if isinstance(t, str)][:20]
     return {'schema': SCHEMA, 'revision': revision, 'file': dict(file) if isinstance(file, dict) else {},
             'readAt': now, 'sources': sources, 'summary': {'line': clean(line.strip(' -,') or (name or 'Unreadable file'), 600),
                                                            'badges': summary_badges},

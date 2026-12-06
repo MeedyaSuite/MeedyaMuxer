@@ -534,8 +534,12 @@ struct PropertiesModel: Codable, Equatable {
     var mediaInfoText: String { raw["mediainfoText"]?.text ?? "" }
     var mediaInfoFullText: String { raw["mediainfoFullText"]?.text ?? "" }
 
-    /// FFprobe's output, pretty-printed, or empty when FFprobe gave none.
-    var ffprobeText: String { Self.pretty(raw["ffprobeJSON"]) }
+    /// FFprobe's output exactly as it printed it (kept as text by the worker); documents made before that was kept fall back
+    /// to the cleaned copy, pretty-printed. Empty when FFprobe gave none.
+    var ffprobeText: String {
+        if let exact = raw["ffprobeText"]?.text, !exact.isEmpty { return exact }
+        return Self.pretty(raw["ffprobeJSON"])
+    }
 
     /// The measurement text blocks the scan printed.
     var scanText: String {

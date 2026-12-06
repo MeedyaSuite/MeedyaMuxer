@@ -261,6 +261,25 @@ class EndToEnd(unittest.TestCase):
                                    capture_output=True, text=True, timeout=180, env=env)
             self.assertEqual(len([l for l in again.stdout.splitlines() if l.startswith('MEEDYA_PROPERTIES_FILE=')]), 1)
 
+    def test_a_non_utf8_locale_and_a_non_ascii_name_still_work(self):
+        with tempfile.TemporaryDirectory() as holder:
+            root = Path(holder).resolve()
+            clip = root / 'Café – 日本語.mkv'
+            subprocess.run([shutil.which('ffmpeg'), '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=1', '-c:v', 'mpeg4',
+                            str(clip)], check=True, timeout=120)
+            env = {'PATH': os.environ.get('PATH', ''), 'HOME': str(root), 'TMPDIR': str(root), 'PYTHONPATH': str(ROOT / 'src'),
+                   'LC_ALL': 'C', 'LANG': 'C', 'PYTHONUTF8': '0', 'PYTHONCOERCECLOCALE': '0',
+                   'MEEDYA_PROPERTIES_CACHE': str(root / 'cache')}
+            done = subprocess.run([PYTHON, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--properties', str(clip)],
+                                  capture_output=True, timeout=180, env=env)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr[-2000:])
+            names = [l.split(b'=', 1)[1].decode('utf-8') for l in done.stdout.splitlines() if l.startswith(b'MEEDYA_PROPERTIES_FILE=')]
+            self.assertEqual(len(names), 2)
+            final = json.loads(Path(names[-1]).read_text(encoding='utf-8'))
+            self.assertEqual(final['file']['name'], 'Café – 日本語.mkv')
+            self.assertGreater(len(final['raw']['mediainfoText'].splitlines()), 3)   # real lines, not one escaped line
+            self.assertTrue(final['raw']['ffprobeText'].lstrip().startswith('{'))
+
     def test_a_folder_is_refused_with_one_plain_line(self):
         with tempfile.TemporaryDirectory() as holder:
             done = subprocess.run([PYTHON, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--properties', holder],
@@ -268,6 +287,136 @@ class EndToEnd(unittest.TestCase):
                                   env={'PATH': os.environ.get('PATH', ''), 'HOME': holder, 'TMPDIR': holder})
             self.assertEqual(done.returncode, 2)
             self.assertTrue(done.stdout.startswith('MEEDYA_PROPERTIES_ERROR='))
+
+
+import json as _json
+import threading
+import properties_ours as ours
+import chapter_files
+import remux_helper as worker
+
+
+class ReviewFixes(Base):
+    """What the Opus review of 854a8d5 found (S3, S4 and the locale)."""
+
+    def audio(self, **stream):
+        movie = {'streams': [{'index': 0, 'codec_type': 'audio', 'channels': 2, **stream}]}
+        return ours.audio_facts(worker, movie)['streams'].get('0', {})
+
+    def test_a_title_naming_atmos_on_stereo_aac_is_only_a_hint(self):
+        found = self.audio(codec_name='aac', tags={'title': 'English - Dolby Atmos'})
+        self.assertNotIn('audio.spatial', found)
+        self.assertIn('Dolby Atmos', found['audio.title_hint'])
+        found = self.audio(codec_name='aac', tags={'handler_name': 'DTS:X mix'})
+        self.assertNotIn('audio.spatial', found)
+
+    def test_a_profile_or_codec_still_proves_spatial_audio(self):
+        self.assertEqual(self.audio(codec_name='eac3', profile='Dolby Digital Plus + Dolby Atmos')['audio.spatial'], ['Dolby Atmos'])
+        self.assertEqual(self.audio(codec_name='iamf')['audio.spatial'], ['IAMF'])
+        self.assertEqual(self.audio(codec_name='pcm_s16le', channel_layout='ambisonic 1')['audio.spatial'], ['Ambisonics'])
+
+    def test_missing_light_levels_are_not_stated_and_not_zero(self):
+        class Fake:
+            @staticmethod
+            def analyze_movie_hdr(path, movie):
+                return {0: {'formats': [], 'content_light': {'max_cll': 1000}}}
+        found = ours.hdr_facts(Fake, '/x', {})['streams']['0']
+        self.assertEqual(found['video.maxcll'], '1000 cd/m2')
+        self.assertEqual(found['video.maxfall'], 'not stated')
+
+    def test_matroska_tracks_are_matched_by_kind_and_place_not_by_position(self):
+        movie = {'streams': [{'index': 0, 'codec_type': 'audio'}, {'index': 1, 'codec_type': 'video'}]}
+        listing = {'tracks': [{'type': 'video', 'properties': {'language': 'und'}},
+                              {'type': 'audio', 'properties': {'language_ietf': 'fr-CA', 'default_track': True}}]}
+
+        def fake(argv, limit, cap, env, name):
+            return read.ToolResult('done', out=_json.dumps(listing).encode())
+        found = ours.matroska_facts(fake, 'mkvmerge', '/x.mkv', movie)['streams']
+        self.assertEqual(found['0'], {'audio.language': 'fr-CA', 'audio.flags': ['default']})
+        self.assertEqual(found['1'], {'video.language': 'und'})
+
+    def test_a_kind_with_a_different_count_in_the_two_programs_is_skipped(self):
+        movie = {'streams': [{'index': 0, 'codec_type': 'audio'}]}
+        listing = {'tracks': [{'type': 'audio', 'properties': {'language': 'eng'}}, {'type': 'audio', 'properties': {'language': 'fra'}}]}
+        found = ours.matroska_facts(lambda *a: read.ToolResult('done', out=_json.dumps(listing).encode()), 'm', '/x', movie)
+        self.assertEqual(found['streams'], {})
+
+    def slow_check(self, pidfile, seconds=47):
+        """A check that starts its own program the way the HDR, caption and chapter checks do (subprocess.run)."""
+        script = self.root / 'slow.py'
+        script.write_text(f"import os, time\nopen({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep({seconds})\n")
+
+        def check():
+            subprocess.run([PYTHON, str(script)], timeout=seconds + 5)
+            return {}
+        return check
+
+    def plan_with(self, check, limit):
+        probe = self.script('probe.py', 'import json; print(json.dumps({"streams": [], "format": {}}))')
+        return {'ffprobe': probe, 'mediainfo': None, 'make_checks': lambda movie, info: [('slow', check, limit)],
+                'cache': None, 'versions': {}}
+
+    def test_a_program_a_check_started_itself_is_stopped_with_the_read(self):
+        pidfile = self.root / 'pid.txt'
+        started = time.monotonic()
+        read.read_properties(str(self.media), self.plan_with(self.slow_check(pidfile), 1), lambda name: None,
+                             limits={'overall': 2})
+        self.assertLess(time.monotonic() - started, 10)
+        pid = int(pidfile.read_text())
+        for _ in range(40):
+            if not pids_alive(pid):
+                break
+            time.sleep(0.1)
+        self.assertFalse(pids_alive(pid), 'the check\'s own program was left running')
+
+    def test_the_chapter_reader_stops_a_program_that_runs_on_or_prints_too_much(self):
+        script = self.root / 'loud.py'
+        script.write_text("import sys\nwhile True:\n    sys.stdout.write('x' * 65536)\n    sys.stdout.flush()\n")
+        with self.assertRaises(ValueError) as caught:
+            chapter_files._run([PYTHON, str(script)], limit=20, cap=1024 * 1024)
+        self.assertIn('printed more than', str(caught.exception))
+        sleeper = self.root / 'sleeper.py'
+        sleeper.write_text('import time\ntime.sleep(30)\n')
+        started = time.monotonic()
+        with self.assertRaises(ValueError):
+            chapter_files._run([PYTHON, str(sleeper)], limit=1)
+        self.assertLess(time.monotonic() - started, 6)
+        self.assertEqual(chapter_files._run([PYTHON, '-c', 'print("ok")']).strip(), b'ok')
+
+    def test_stopping_never_waits_for_ever_on_the_list_of_programs(self):
+        holding = threading.Event()
+
+        def hold():
+            with read.children_lock:
+                holding.set()
+                time.sleep(4)
+        thread = threading.Thread(target=hold, daemon=True)
+        thread.start()
+        holding.wait(2)
+        started = time.monotonic()
+        read.stop_all()
+        self.assertLess(time.monotonic() - started, 2.5)
+        thread.join()
+
+    def test_the_locale_is_stated_for_every_program_whatever_the_parent_has(self):
+        script = self.script('env.py', 'import os; print(os.environ.get("LC_ALL"), os.environ.get("LANG"))')
+        saved = {k: os.environ.get(k) for k in ('LC_ALL', 'LANG')}
+        os.environ['LC_ALL'] = os.environ['LANG'] = 'C'
+        try:
+            result = read.run_tool(script)
+            self.assertEqual(result.out.decode().split(), ['en_US.UTF-8', 'en_US.UTF-8'])
+            read.track_programs(True)
+            try:
+                out = subprocess.run(script, capture_output=True, text=True).stdout
+            finally:
+                read.track_programs(False)
+            self.assertEqual(out.split(), ['en_US.UTF-8', 'en_US.UTF-8'])
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 if __name__ == '__main__':

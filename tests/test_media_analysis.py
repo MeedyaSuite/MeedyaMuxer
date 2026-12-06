@@ -193,3 +193,19 @@ class StructuredFacts(unittest.TestCase):
             self.assertIn(peak[0]['value'], texts[1])
             for stage in documents:
                 json.dumps(stage, allow_nan=False)
+
+
+    def test_a_loudness_summary_without_a_range_does_not_crash(self):
+        """float(None) used to stop the whole loudness stage when FFmpeg printed no LRA line."""
+        saved = analysis.run_tool, analysis.find
+        analysis.run_tool = lambda command: 'Summary:\n  Integrated loudness:\n    I:         -23.0 LUFS\n  True peak:\n    Peak:      -1.0 dBFS\n'
+        analysis.find = lambda name: name
+        try:
+            movie = {'format': {}, 'streams': [{'index': 1, 'codec_type': 'audio', 'codec_name': 'aac', 'channels': 2,
+                                                 'tags': {}}]}
+            text = analysis.loudness('x', movie, [])
+        finally:
+            analysis.run_tool, analysis.find = saved
+        self.assertIn('not measured', text)
+        self.assertNotIn('number', self.facts()['loudness.range'])
+        self.assertEqual(self.facts()['loudness.integrated']['number'], -23.0)

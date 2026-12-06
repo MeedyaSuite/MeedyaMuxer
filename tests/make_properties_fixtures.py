@@ -69,6 +69,11 @@ def make_media(folder):
         '-x265-params', 'colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc', '-c:a:0', 'aac',
         '-c:a:1', 'eac3', '-ac:a:1', '6', '-c:s', 'mov_text', '-metadata:s:a:0', 'language=eng',
         '-metadata:s:a:1', 'language=deu', '-metadata', 'title=Sample MP4', '-t', '6')
+    # Transport streams (MediaInfo numbers their streams '0-0', '0-1' and lists the programme as a Menu).
+    for extension in ('ts', 'm2ts'):
+        media[f'{extension}_av'] = clip(
+            folder, f'sample.{extension}', *picture, *tone, '-map', '0:v', '-map', '1:a', '-c:v', 'libx264',
+            '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', '-t', '3')
     return media
 
 
@@ -90,7 +95,10 @@ def main(arguments):
         raise SystemExit(f'Needed: {", ".join(missing)}')
     target = Path(arguments[0]) if arguments else ROOT / 'tests' / 'fixtures' / 'properties'
     with tempfile.TemporaryDirectory() as scratch:
+        only = set(arguments[1:])   # `make_properties_fixtures.py <folder> ts_av m2ts_av` stores just those cases
         for name, path in make_media(Path(scratch)).items():
+            if only and name not in only:
+                continue
             store(name, path, target / name)
             print('stored', name)
 
