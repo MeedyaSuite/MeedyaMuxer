@@ -587,5 +587,46 @@ class RetimeChapterTests(unittest.TestCase):
         self.assertEqual((child['start'], child['end']), (1 * 10 ** 9, 4 * 10 ** 9))
 
 
+APP = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+NAMES = (Path(__file__).resolve().parents[1] / 'src' / 'OutputName.swift').read_text(encoding='utf-8')
+
+
+class AppContractTests(unittest.TestCase):
+    """Package T7: what the app sends is what the worker reads. The app was not launched; these read its source."""
+
+    def swift_struct(self, name):
+        body = APP.split(f'private struct {name}', 1)[1].split('\n}\n', 1)[0]
+        return re.findall(r'^    let (\w+):', body, re.M)
+
+    def test_the_job_carries_an_optional_trim_with_the_keys_the_worker_reads(self):
+        self.assertIn('trim', self.swift_struct('RemuxJob'))
+        self.assertIn('let trim: TrimJob?', APP)
+        keys = self.swift_struct('TrimJob')
+        self.assertEqual(keys, ['start', 'end', 'unit', 'method', 'acceptedLosses', 'acceptedLossItems'])
+        for key in ('acceptedLosses', 'acceptedLossItems'):
+            self.assertIn(key, remux_trim.CARRIED_AGREEMENTS)
+
+    def test_a_trim_switches_off_replace_and_trash_and_names_the_file_trimmed(self):
+        self.assertIn('selected.overwrite = false\n                selected.trashSourceAfterExport = false\n'
+                      '                selected.package = false', APP)
+        self.assertIn('let replaces = !plain && !trimmed && chosen.overwrite', APP)
+        self.assertIn('trimmed ? .trim', APP)
+        self.assertIn('case .trim: return "{name}_trimmed"', NAMES)
+        self.assertIn('Trimming and Joining', APP)
+        self.assertIn('Button("Trim…")', APP)
+        self.assertIn('Button("Clear Trim")', APP)
+
+    @unittest.skipUnless(READY, 'FFmpeg with x264 and MKVToolNix are needed')
+    def test_a_job_made_exactly_as_the_app_makes_it_runs(self):
+        folder = Path(tempfile.mkdtemp(dir=tempfile.gettempdir()))
+        clip = media.make_clip(folder / 'app.mp4', media.H264, 0)
+        job = remux_job(clip, folder / 'app_trimmed.mp4', trim={'start': '0:00:01.200', 'end': '0:00:03.000',
+                                                                'unit': 'time', 'acceptedLosses': [],
+                                                                'acceptedLossItems': []})
+        printed, failed = run_job(job)
+        self.assertFalse(failed, printed[-2000:])
+        self.assertAlmostEqual(duration(folder / 'app_trimmed.mp4'), 2.0, delta=0.1)
+
+
 if __name__ == '__main__':
     unittest.main()
