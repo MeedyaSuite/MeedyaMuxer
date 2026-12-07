@@ -303,8 +303,8 @@ extension ChapterSession {
         let panel = NSOpenPanel()
         // Window title.
         panel.title = "Choose a chapter picture"
-        // Help text. NOTE: it says pictures over 2160 pixels are made smaller, which is the largest the chapter side can be; a person who lowered the chapter size in Settings, Pictures sees a smaller limit applied.
-        panel.message = "PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP pictures are accepted. Pictures larger than 2160 pixels on the longest side are made smaller."
+        // Help text: the size limit named is the chapter side now in force, which the person may have lowered in Settings, Pictures (#440).
+        panel.message = "PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP pictures are accepted. Pictures larger than \(PictureSettings.chapterSide) pixels on the longest side are made smaller."
         // Allow only the accepted picture kinds.
         panel.allowedContentTypes = ChapterSession.acceptedPictureTypes
         // One file only.
