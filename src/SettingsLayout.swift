@@ -4,6 +4,8 @@
 // `SettingsSection`, and uses `SettingNote` under individual settings. The fixed sizes live in `SettingsLayout` so the window
 // is the same whichever section is open (D-180). Views are SwiftUI (https://developer.apple.com/documentation/swiftui/view).
 
+// AppKit gives access to the window's title bar and to the translucent sidebar material, which SwiftUI cannot reach directly.
+import AppKit
 // SwiftUI provides every view, layout container and property wrapper used here (https://developer.apple.com/documentation/swiftui).
 import SwiftUI
 
@@ -81,6 +83,70 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     }
 }
 
+/// The translucent sidebar material (the same look as the Finder sidebar), drawn behind the whole sidebar column.
+private struct SidebarMaterial: NSViewRepresentable {
+    /// Creates the AppKit view that draws the material.
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        // A visual effect view blurs and tints what is behind the window.
+        let view = NSVisualEffectView()
+        // The sidebar material is the one the system uses for sidebars.
+        view.material = .sidebar
+        // Blend with the window's own background, as a sidebar does.
+        view.blendingMode = .behindWindow
+        // Follow the window's active state, as a normal sidebar does.
+        view.state = .followsWindowActiveState
+        return view // hand the configured view to SwiftUI
+    }
+
+    /// Nothing changes after creation, so there is nothing to update.
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
+/// Makes the title bar of the window this view is in see-through, so the sidebar and the page both reach the top edge and the
+/// title bar is not a separate white strip. The traffic-light buttons stay; the window title is hidden because each page shows
+/// its own title. It changes appearance only: the size, the resizing rules and the saved size are not touched (D-180, D-136).
+private struct TransparentTitleBar: NSViewRepresentable {
+    /// The invisible AppKit view that reaches the window.
+    final class Reader: NSView {
+        /// Called by AppKit when the view is added to or removed from a window; this is where the window is styled.
+        override func viewDidMoveToWindow() {
+            // Always call the superclass version.
+            super.viewDidMoveToWindow()
+            // Nothing to do when the view was removed from its window.
+            guard let window else { return }
+            // The height of the part below the title bar before the change, so the window can keep it.
+            let before = window.contentLayoutRect.height
+            // Let the content run up underneath the title bar.
+            window.styleMask.insert(.fullSizeContentView)
+            // The part below the title bar is now shorter by the title bar's height; give the window that height back so the
+            // visible part keeps its size (the window grows downwards, its top edge stays where it is).
+            let lost = before - window.contentLayoutRect.height
+            // Only when the window already has a real size (a window not yet sized reports about 0) and it really lost height.
+            if before > 1, lost > 0 {
+                // Taller by what was lost, with the top edge kept in place.
+                var frame = window.frame
+                frame.size.height += lost
+                frame.origin.y -= lost
+                window.setFrame(frame, display: false)
+            }
+            // Make the title bar background see-through.
+            window.titlebarAppearsTransparent = true
+            // Hide the title text (the Window menu still lists the window by its title).
+            window.titleVisibility = .hidden
+            // Drop the hairline under the title bar, which would otherwise cut across the sidebar.
+            window.titlebarSeparatorStyle = .none
+            // The window has already laid its content out under the old style, so lay it out again on the next turn of the run loop.
+            DispatchQueue.main.async { window.contentView?.needsLayout = true; window.layoutIfNeeded() }
+        }
+    }
+
+    /// Creates the invisible view.
+    func makeNSView(context: Context) -> Reader { Reader() }
+
+    /// Nothing changes after creation, so there is nothing to update.
+    func updateNSView(_ view: Reader, context: Context) {}
+}
+
 /// The whole Settings window: a sidebar of every section (no overflow menu) and the page of the chosen one. The frame is
 /// the same for every section.
 // Generic over the page content and the footer content, so each section's own view is built without type erasure.
@@ -131,13 +197,17 @@ struct SettingsShell<Page: View, Footer: View>: View {
                 }
                 // The sidebar look (translucent, with the system selection style).
                 .listStyle(.sidebar)
+                // Let the material behind the whole column show through the list instead of the list painting its own colour.
+                .scrollContentBackground(.hidden)
                 // The footer at the bottom, pushed to the trailing edge by the flexible Spacer.
                 HStack { Spacer(minLength: 0); footer }.padding(8)
             }
             // Fixed sidebar width.
             .frame(width: SettingsLayout.sidebarWidth)
+            // One translucent sidebar colour behind the whole column, including the footer, reaching up under the title bar.
+            .background(SidebarMaterial().ignoresSafeArea())
             // A thin line between sidebar and page.
-            Divider()
+            Divider().ignoresSafeArea() // the line runs the full height, up through the title bar area
             // The page for the chosen section.
             page(section)
                 // Give the page the section as its identity, so switching section replaces the page and a scroll position is not carried over.
@@ -145,6 +215,8 @@ struct SettingsShell<Page: View, Footer: View>: View {
                 // Fill the rest of the window, content aligned to the top left.
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        // A see-through title bar so the sidebar and the page both reach the top edge.
+        .background(TransparentTitleBar())
         // The shared sheet sizing (D-136): a resizable window, never smaller than the minimum or larger than the screen,
         // opening at the remembered size, and never resized by what a section holds.
         .resizableSheet(minWidth: SettingsLayout.minimumWidth, minHeight: SettingsLayout.minimumHeight,

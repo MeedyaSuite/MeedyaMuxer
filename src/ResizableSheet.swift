@@ -195,7 +195,7 @@ private struct SheetWindowConfigurator: NSViewRepresentable {
                 // Both the view and the window must still exist.
                 guard let self, let window = note.object as? NSWindow else { return }
                 // Save the content area's size (the frame without title bar and borders).
-                SheetSizing.remember(window.contentRect(forFrameRect: window.frame).size, as: self.name)
+                SheetSizing.remember(window.contentLayoutRect.size, as: self.name)
             })
             // The sheet is made to fit again when its size, its screen or the screens change.
             // The last pair has a nil object because the screen-parameters notification comes from the app, not the window.
@@ -208,15 +208,28 @@ private struct SheetWindowConfigurator: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in self?.settle() }
         }
 
+        /// How much of the window's content area the title bar covers when the content runs up under it (0 for an ordinary window).
+        /// The Settings window does this (see `SettingsLayout.swift`); the sizes in this file always mean the part below the title bar.
+        private func titleBarCover(of window: NSWindow) -> CGFloat {
+            // An ordinary window keeps its content below the title bar, so nothing is covered.
+            guard window.styleMask.contains(.fullSizeContentView) else { return 0 }
+            // The height of a title bar is what a titled window adds to an empty content area; this works even before the window has a size.
+            return NSWindow.frameRect(forContentRect: .zero, styleMask: window.styleMask.subtracting(.fullSizeContentView)).height
+        }
+
         /// The window may be neither smaller than the minimum nor larger than the screen, whatever the content asks for.
         /// - Parameter window: the sheet's window.
         private func apply(to window: NSWindow) {
             // Usable area of the window's screen.
             let area = SheetSizing.visibleArea(of: window)
-            // The smallest the person can drag it to.
-            window.contentMinSize = SheetSizing.minimum(minimum, on: area.size)
+            // The strip under the title bar, added so the sizes still mean the visible part.
+            let cover = titleBarCover(of: window)
+            // The smallest the person can drag it to (plus the title bar strip, if any).
+            let least = SheetSizing.minimum(minimum, on: area.size)
+            window.contentMinSize = CGSize(width: least.width, height: least.height + cover)
             // The largest it can reach, so it cannot be dragged off the screen.
-            window.contentMaxSize = SheetSizing.largest(on: area.size)
+            let most = SheetSizing.largest(on: area.size)
+            window.contentMaxSize = CGSize(width: most.width, height: most.height + cover)
         }
 
         /// Brings the window to the right size and position: opening size the first time, then the current size cut to
@@ -235,7 +248,7 @@ private struct SheetWindowConfigurator: NSViewRepresentable {
             // Tell the owner when the screen size changed, so it works out the sizes again.
             if area.size != lastScreen { lastScreen = area.size; screenChanged(area.size) }
             // The window's current content size.
-            let current = window.contentRect(forFrameRect: window.frame).size
+            let current = window.contentLayoutRect.size // the part below the title bar
             // The first time the sheet opens at its start size; after that it keeps the size it has, cut to the screen.
             let wanted = SheetSizing.fit(opened ? current : start, minimum: minimum, on: area.size)
             // From now on, keep the person's size.
@@ -245,7 +258,7 @@ private struct SheetWindowConfigurator: NSViewRepresentable {
             // Resize only when the difference is more than one point, which avoids loops caused by rounding.
             if abs(wanted.width - current.width) > 1 || abs(wanted.height - current.height) > 1 {
                 // Convert the wanted content size to a full frame size (adds the title bar and borders).
-                frame.size = window.frameRect(forContentRect: CGRect(origin: .zero, size: wanted)).size
+                frame.size = window.frameRect(forContentRect: CGRect(origin: .zero, size: CGSize(width: wanted.width, height: wanted.height + titleBarCover(of: window)))).size
                 // AppKit keeps the bottom-left corner when the size changes; the top-left corner is kept instead.
                 frame.origin.y = window.frame.maxY - frame.height
             }

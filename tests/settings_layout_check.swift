@@ -98,16 +98,18 @@ struct SamplePage: View {
                 .background(Color(nsColor: .windowBackgroundColor))))
         // Put the hosting view in the window.
         window.contentView = host
+        // The Settings content runs up under the title bar, so a content size here means the visible part plus the title bar's strip.
+        let strip = { [unowned window] in window.contentRect(forFrameRect: window.frame).height - window.contentLayoutRect.height }
         // Set the content size so layout starts from exactly this size.
-        window.setContentSize(size)
+        window.setContentSize(CGSize(width: size.width, height: size.height + strip()))
         // Six layout passes with short waits so sizes settle.
         for _ in 0..<6 { host.layoutSubtreeIfNeeded(); spin(0.05) }
         // A window that is resized by hand lets the sizing rules act (they run on every resize); do the same once.
-        window.setContentSize(CGSize(width: size.width + 1, height: size.height))
+        window.setContentSize(CGSize(width: size.width + 1, height: size.height + strip()))
         // Let the run loop run so the resize is seen.
         spin(0.2)
         // Return to the opening size.
-        window.setContentSize(size)
+        window.setContentSize(CGSize(width: size.width, height: size.height + strip()))
         // Another six layout passes.
         for _ in 0..<6 { host.layoutSubtreeIfNeeded(); spin(0.05) }
     }
@@ -162,24 +164,27 @@ struct SamplePage: View {
             let page = Offscreen(section: section, rows: rows, size: opening)
             // The size the shell asks for (fittingSize); must equal the opening size whether the page is short or very tall.
             let ideal = page.host.fittingSize
+            // The Settings content runs up under the title bar, so the hosting view is that strip taller than the part below it.
+            let cover = page.window.contentRect(forFrameRect: page.window.frame).height - page.window.contentLayoutRect.height
             // Remember the size this section asked for.
             shellSizes.insert(words(ideal))
             // Print the measurement for the Python test.
             print("MEASURED \(section.title) rows \(rows) window \(words(page.window.contentLayoutRect.size)) ideal \(words(ideal))")
             // The size asked for must equal the opening size, for a short page and a tall one.
-            expect(words(ideal) == words(opening), "\(section.title) with \(rows) rows asks for \(words(ideal)), not \(words(opening))")
+            expect(words(ideal) == words(CGSize(width: opening.width, height: opening.height + cover)),
+                   "\(section.title) with \(rows) rows asks for \(words(ideal)), not \(words(opening)) plus the title bar strip \(Int(cover))")
             // The window must not have changed size.
             expect(words(page.window.contentLayoutRect.size) == words(opening), "\(section.title): the window changed size")
             // The person must be able to resize the window.
             expect(page.window.styleMask.contains(.resizable), "\(section.title): the window cannot be resized by the person")
             // The window's minimum content size must not be below the layout's smallest size.
             expect(page.window.contentMinSize.width >= SettingsLayout.minimumWidth
-                   && page.window.contentMinSize.height >= SettingsLayout.minimumHeight,
+                   && page.window.contentMinSize.height - cover >= SettingsLayout.minimumHeight,
                    "\(section.title): the smallest size is \(words(page.window.contentMinSize))")
             // The largest size any sheet may have on this screen.
             let screen = SheetSizing.largest(on: SheetSizing.screenSize())
             // The largest size is bounded by the screen, not unlimited.
-            expect(page.window.contentMaxSize.width <= screen.width && page.window.contentMaxSize.height <= screen.height,
+            expect(page.window.contentMaxSize.width <= screen.width && page.window.contentMaxSize.height - cover <= screen.height,
                    "\(section.title): the largest size is not bounded: \(words(page.window.contentMaxSize))")
             // Save a screenshot for the first row count of every section and for both row counts of General.
             if let pictures, rows == 1 || section == .general {
