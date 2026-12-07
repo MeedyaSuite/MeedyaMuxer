@@ -9872,12 +9872,29 @@ def predicted_inventory_loss(path, errors, for_join=False):
                 if own == wrapper or chroma_written_back(stream.get('codec_name'), own):
                     continue
                 found.append(f'video track {stream["index"] + 1}: chroma location')
+        if matroska and extension in {'.mp4', '.mov'}:
+            found += track_note_losses(movie)
         found += timecode_losses(movie, extension)
         if extension == '.mkv':
             found += chapter_picture_losses(path)
         if found:
             result[container] = found
     return result
+
+
+# The per-track text notes the editor shows (Source, Description, Comment: `library.MKV_TRACK_TEXT_TAGS`) that an MKV
+# holds and an MP4 or MOV cannot (#368, D-221): one phrase for each note, 'audio track 2: track note Source (value)',
+# so that it is listed before the job with its value and agreed to, never dropped silently (D-082, D-113).
+def track_note_losses(movie):
+    shown = {name.casefold(): name.capitalize() for name in library.MKV_TRACK_TEXT_TAGS.values()}
+    found = []
+    for stream in plain_copy.media_tracks(movie):
+        for key, value in stream.get('tags', {}).items():
+            if key.casefold() in shown and str(value).strip():
+                # One line, no round brackets inside: the id of the item is the phrase without its last bracket.
+                text = ' '.join(str(value).split()).replace('(', '[').replace(')', ']')[:120]
+                found.append(f'{stream["codec_type"]} track {stream["index"] + 1}: track note {shown[key.casefold()]} ({text})')
+    return found
 
 
 # A remux of an MP4, M4A or MOV that has chapter pictures: the copy by FFmpeg leaves out the hidden picture track, so the
@@ -16736,7 +16753,7 @@ TRACK_PROPERTY_LABELS = {
     'transcribes': 'Transcribes dialogue', 'describes_sound': 'Describes music and sound',
     'forced_only': 'Forced subtitles only (media tag)', 'group': 'Alternate group',
     'volume': 'Track volume (dB)', 'fallback': 'Audio fallback', 'subtitles': 'Associated subtitles',
-    'track_description': 'Track description', 'track_comment': 'Track comment',
+    'track_description': 'Track description', 'track_comment': 'Track comment', 'track_source': 'Source',
 }
 
 

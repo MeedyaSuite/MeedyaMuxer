@@ -40,6 +40,9 @@ KINDS = {
                         'Not kept. Players will not know to add the film grain back when they show the picture.'),
     'track-flag': ('Track flag', PLAYBACK,
                    'Not kept. Players will not know this track is the default, forced or described one.'),
+    'track-text': ('Track note', COSMETIC,
+                   'Not kept in {c}. MP4 and MOV have no place for a per-track text note that players and tools read. '
+                   'The note stays in the original, and you can keep it by saving as MKV.'),
     'file-tag': ('Tag', COSMETIC,
                  'Not kept. Library apps will not show it. You can type it back in on the Metadata tab.'),
     'chapters': ('Chapters', PLAYBACK, 'Not kept. Players will show a different list of chapters.'),
@@ -113,6 +116,8 @@ PREDICTION = {
     'captions-flag': ('cannot be predicted', 'known only from the written file'),
     'film-grain-flag': ('cannot be predicted', 'known only from the written file'),
     'track-flag': ('cannot be predicted', 'known only from the written file'),
+    'track-text': ('predicted', 'an MKV source whose track holds a Source, Description or Comment note, going to MP4 or '
+                                'MOV (plain text tags the editor shows; MKV keeps them)'),
     'file-tag': ('cannot be predicted', 'which tags a muxer writes is known only from the written file'),
     'chapters': ('predicted', 'joins to MP4 or MOV with chapter structure; remuxes name it only after the copy'),
     'chapter-sets': ('predicted', 'chapters.losses_for: every chapter set after the first, for MP4, M4A, MOV, MP3, OGG, FLAC'),
@@ -178,7 +183,8 @@ def classify(phrase):
             return ('reel-name' if low.startswith('reel name') else 'timecode-tag'), 'time code', number, rest
         table = (('field order', 'field-order'), ('chroma location', 'chroma-location'),
                  ('start delay of the sound', 'sound-start-delay'), ('closed captions flag', 'captions-flag'),
-                 ('film grain flag', 'film-grain-flag'), ('language', 'language'), ('title', 'title'))
+                 ('film grain flag', 'film-grain-flag'), ('language', 'language'), ('title', 'title'),
+                 ('track note', 'track-text'))
         for start, kind in table:
             if low.startswith(start):
                 return kind, kind_of_track, number, rest
@@ -249,6 +255,8 @@ def _value(kind, rest, stream):
         return PRETTY.get(old, old)
     if kind == 'sound-start-delay':
         return held.replace(' became ', ', then ')
+    if kind == 'track-text':
+        return held
     if kind in ('title', 'language'):
         return held or (((stream or {}).get('tags') or {}).get(kind, ''))
     if kind == 'reel-name':
@@ -272,6 +280,8 @@ def make_item(phrase, movie=None, container='', file='', value=None, kind=None):
     named = predicted_name(phrase)
     if kind == 'file-tag' and shown:
         detail, shown = f'Tag "{shown}"', (((movie or {}).get('format') or {}).get('tags') or {}).get(shown, '')
+    elif kind == 'track-text':
+        detail = f'Track note "{rest.split("track note ", 1)[-1].split(" (", 1)[0].strip()}"'
     elif kind == 'timecode-tag' and shown:
         detail, shown = f'Time code detail "{shown}"', ''
     elif kind in ('chapter-sets', 'chapter-nesting', 'chapter-languages', 'chapter-language-detail', 'chapter-pictures',
