@@ -494,6 +494,7 @@ def album_candidates(releases):
                       'artists': [a for a in artists if a],
                       'year': _year_of(group.get('first_release_date')) or _year_of(first.get('date')),
                       'editions': editions, 'raw': first})
+    # The album candidates, in the order of the groups.
     return found
 
 
@@ -596,6 +597,7 @@ def music_score(kind, wanted, candidate):
     """Points for one sure music candidate, compared only with other sure ones (so that two recordings that both pass
     are told apart by the album the file names, the artist credit and a length that is nearly exact)."""
     # Candidate names; a blank one if none so index 0 exists.
+    # Title list with a blank so [0] always exists.
     names = candidate.get('names') or ['']
     # Full name points when the title equals the first name, otherwise alias points.
     points = SCORE_NAME_PRIMARY if identity(names[0]) == identity(wanted.get('title')) else SCORE_NAME_ALIAS
@@ -604,6 +606,7 @@ def music_score(kind, wanted, candidate):
         # Year bonus.
         points += SCORE_YEAR_EQUAL
     # Artist list (whole credit first).
+    # Same for artists.
     artists = candidate.get('artists') or ['']
     # Bonus when the file's artist equals the whole credit, not only the first artist.
     if identity(artists[0]) == identity(wanted.get('artist')):
@@ -620,10 +623,13 @@ def music_score(kind, wanted, candidate):
         theirs = _seconds(candidate.get('length_ms'))
         # Bonus when the lengths are nearly exact.
         if wanted.get('seconds') is not None and theirs is not None and abs(wanted['seconds'] - theirs) <= TRACK_LENGTH_CLOSE_SECONDS:
+            # Add the length bonus.
             points += SCORE_LENGTH_CLOSE
+    # The total, used only to rank the sure candidates against each other.
     return points
 
 
+# Pick the one edition (release) that edition-level facts may come from, or none. Pure. Returns (edition or None, note); the note says why no edition was picked, for the Run Log.
 def select_edition(kind, wanted, candidate):
     """Which edition (release) of a sure song or album the facts about an edition may come from (D-246, rule 9).
 
@@ -632,44 +638,69 @@ def select_edition(kind, wanted, candidate):
     exactly ONE edition fits: for an album, the editions that pass `edition_fits`; for a song, the releases whose title
     equals the file's album (or every release when the file names no album), narrowed by the file's track total and,
     when still several, by its barcode or catalogue number. Otherwise None and a note for the Run Log."""
+    # For an album the pool is the editions that fit the file's chapters and length.
     if kind == 'album':
+        # For an album, the editions that fit the file's chapters and length.
         pool = [e for e in candidate.get('editions') or [] if edition_fits(wanted, e)]
     else:
+        # For a song the pool is every release the recording is on.
         pool = list(candidate.get('releases') or [])
+        # If the file names an album, only releases with that title stay.
         if wanted.get('album'):
+            # identity() compares names without regard to case and punctuation.
             pool = [r for r in pool if identity(r.get('title')) == identity(wanted['album'])]
+    # Still several: prefer those whose track count equals the file's track total (keep the whole pool if none does).
     if len(pool) > 1 and wanted.get('track_total'):
+        # Releases whose track count matches.
         sized = [e for e in pool if (e.get('track_total') or e.get('track_count')) == wanted['track_total']]
+        # An empty list is falsy, so the pool is unchanged when none matched.
         pool = sized or pool
+    # Still several: narrow by the file's barcode or catalogue number, again keeping the pool if nothing matches (the trailing `or pool`).
     if len(pool) > 1 and (wanted.get('barcode') or wanted.get('catalog_number')):
+        # Keep releases with the same barcode, or one of whose labels has the same catalogue number.
         pool = [e for e in pool if (wanted.get('barcode') and e.get('barcode') == str(wanted['barcode']))
                 or (wanted.get('catalog_number') and identity(wanted['catalog_number']) in
                     {identity(label.get('catalog_number')) for label in e.get('labels') or []})] or pool
+    # Exactly one edition fits: use it, with no note.
     if len(pool) == 1:
+        # The single edition, no note.
         return pool[0], ''
+    # Zero or several fit: write no edition-level facts, and say how many fit.
     return None, (f'edition not certain: {len(pool)} releases of this album fit' if pool
                   else 'edition not certain: no release of this album fits')
 
 
+# Build the one-line description of a music candidate for a pick list. Pure.
 def music_label(kind, candidate):
     """One line for a list: Title · Artist · Album (year, country, format) · MusicBrainz."""
+    # Name list with a blank so [0] exists.
     names = candidate.get('names') or ['']
+    # Artist list with a blank so [0] exists.
     artists = candidate.get('artists') or ['']
+    # The first listed edition or release, or an empty one.
     first = (candidate.get('editions') or candidate.get('releases') or [{}])[0]
+    # That release's title.
     album = first.get('title') or ''
+    # Its first disc, for the format (CD, vinyl...).
     medium = (first.get('media') or [{}])[0]
+    # Year, country and format, leaving out the ones that are missing.
     detail = ', '.join(part for part in (_year_of(first.get('date')) or candidate.get('year') or '',
                                          first.get('country') or '', medium.get('format') or '') if part)
+    # Album with details in brackets, or just one of them.
     shown = f'{album} ({detail})' if album and detail else album or (f'({detail})' if detail else '')
+    # Join title, artist, album and the provider name with a middle dot, skipping blanks.
     return ' · '.join(part for part in (names[0], artists[0], shown, PROVIDER_LABELS['musicbrainz']) if part)
 
 
 # ---------------------------------------------------------------- putting the catalogs together (D-215)
 
+# Which series a candidate belongs to: its series id, else its own id. Used to tell rival shows apart. Returns text.
 def _series(candidate):
+    # str() so numbers and text compare alike.
     return str(candidate.get('series') or candidate.get('id'))
 
 
+# One catalog (Apple TV, TheTVDB, TMDB, IMDb, MusicBrainz) as the worker hands it to resolve(): functions to search and to apply a result. A plain holder, no logic.
 class Provider:
     """What the worker gives resolve() for one catalog.
 
@@ -677,44 +708,66 @@ class Provider:
     find_id(text)  optional: candidates for a catalog link or id the person typed; None when the catalog cannot
     apply(record, candidate)  merges one candidate into the record
     """
+    # key: the provider's short name (a key of PROVIDER_LABELS); find, apply, find_id: the functions described above.
     def __init__(self, key, find, apply, find_id=None):
+        # Store the parts.
         self.key, self.find, self.apply, self.find_id = key, find, apply, find_id
+        # The name shown to people, or the key when it has no label.
         self.name = PROVIDER_LABELS.get(key, key)
 
 
+# One-line text for any candidate in a pick list or the Run Log. Pure; music is delegated to music_label.
 def label(kind, candidate):
     """One line for a list: what it is called, its year and where it came from."""
+    # Name list with a blank so [0] exists.
     names = candidate.get('names') or ['']
+    # Music has its own layout.
     if kind in MUSIC_KINDS:
+        # Delegate.
         return music_label(kind, candidate)
+    # Episodes show the show name, year, season and episode numbers (S01E02 style, two digits), the episode title and the catalog.
     if kind == 'episode':
+        # The year in brackets, or nothing.
         year = f' ({candidate["year"]})' if candidate.get('year') else ''
+        # Season and episode default to 0 when unknown.
         return (f'{names[0]}{year} · S{candidate.get("season") or 0:02}E{candidate.get("episode") or 0:02}'
                 f' · {candidate.get("title") or ""} · {PROVIDER_LABELS.get(candidate["provider"])}')
+    # Films show the name, the year (or 'no year') and the catalog.
     return f'{names[0]} · {candidate.get("year") or "no year"} · {PROVIDER_LABELS.get(candidate["provider"])}'
 
 
+# The result of resolve(): what was applied and why a file was held or skipped; the caller reads these fields.
 class Outcome:
     """What resolve() did: which candidates it applied, and why a file was held or skipped."""
+    # Start with nothing applied, held or skipped.
     def __init__(self):
         self.applied = []      # [(provider key, candidate)]
         self.held = None       # a plain reason when the file waits for review at the end
         self.skipped = None    # a plain reason when the person or the setting skipped the lookup
         self.skip_all = False  # the person chose 'Skip all uncertain files in this run'
+        # Spare list for log lines; not written to in this file.
         self.log = []
 
 
+# Merge one chosen candidate into the file's record through the provider. Returns True when applied; any expected error is reported through `note` and gives False, so a catalog fault cannot fail the job.
 def _apply(provider, record, candidate, note):
     """Apply one entry; a failure (a network call to fetch details can fail) is logged and counts as not applied, so
     it never fails the job."""
+    # Applying may fetch more details over the network, which can fail.
     try:
+        # The provider changes `record` in place.
         provider.apply(record, candidate)
+        # Applied.
         return True
+    # Network, data-shape and lookup problems are expected here; anything else is a program fault and is allowed to stop the job.
     except (OSError, ValueError, TypeError, KeyError, LookupError) as error:
+        # Say what happened without detail that could leak.
         note(f'{provider.name}: the entry could not be applied ({type(error).__name__}); nothing from it was used.')
+        # Not applied.
         return False
 
 
+# The control flow of a catalog lookup (D-214, D-215, D-230). Steps: (1) search every provider and decide each one's answer with decide(); (2) if some catalog is unsure between different shows, do not apply a sure episode match from another silently; (3) apply the sure matches, the primary first in rank and applied last so its values win; (4) otherwise, according to `uncertain`, hold, skip, or ask the person up to `searches` times, who may pick, type a new name or id, skip, or skip all. Returns an Outcome. Never raises for catalog errors.
 def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
     """Look the wanted episode or film up in every provider, apply the sure matches, and deal with doubt.
 
@@ -724,101 +777,189 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
     note(text): one line for the Run Log.
     Every file is decided on its own (D-230): nothing is remembered from one file for another.
     Wrong data in a file is worse than a question, so nothing is applied unless it is sure or the person chose it."""
+    # What will be returned.
     outcome = Outcome()
+    # One (provider, status, chosen, options) per provider that answered.
     answers = []
+    # Search each catalog in turn.
     for provider in providers:
+        # A catalog lookup is a network call and may fail.
         try:
+            # Episodes are looked up by show name; films and music by title.
             candidates = provider.find(wanted.get('show') if kind == 'episode' else wanted.get('title'))
+        # The lookup failed: log it and carry on with the other catalogs.
         except (OSError, ValueError, TypeError, KeyError, LookupError) as error:
+            # Log that this catalog could not be searched.
             note(f'{provider.name}: lookup failed ({type(error).__name__}); continuing without it.')
+            # Skip to the next catalog.
             continue
+        # Sure, ask or none for this catalog (see decide()).
         status, chosen, options = decide(kind, wanted, candidates)
+        # Remember it for the steps below.
         answers.append((provider, status, chosen, options))
+        # Log the result in words, for the Run Log.
         if status == SURE:
+            # Say which entry is sure.
             note(f'{provider.name}: sure match {chosen.get("id")} ({label(kind, chosen)}).')
         elif status == 'ask':
+            # Several close matches, which will be offered: log the first three, with a mark when there are more.
             note(f'{provider.name}: {len(options)} close matches: ' +
                  '; '.join(label(kind, option) for option in options[:3]) + (' …' if len(options) > 3 else ''))
         else:
+            # No candidate at all from this catalog.
             note(f'{provider.name}: nothing found.')
+    # The providers that gave a sure candidate, with that candidate.
     sure = [(p, c) for p, status, c, _ in answers if status == SURE]
     # Another catalog unsure between different shows stops a sure match from another one being applied silently:
     # the sure entry may be the wrong show (D-214).
+    # Candidates from catalogs that are unsure between different series (more than one distinct series among their options).
     conflict = [c for _, status, _, opts in answers if status == 'ask' and len({_series(o) for o in opts}) > 1
                 for c in opts]
+    # A sure episode match is held back when another catalog doubts which show it is, because the sure one might be the wrong show.
     if sure and kind == 'episode' and conflict:
+        # Log why.
         note('Another catalog is unsure between different shows, so the sure match is not applied without asking.')
+        # Turn each sure answer into an 'ask' with that one candidate, and keep the other 'ask' and 'none' answers.
         answers = [(p, 'ask', None, [c]) for p, c in sure] + [a for a in answers if a[1] != SURE]
+        # Nothing is applied silently.
         sure = []
+    # There is at least one sure answer: apply.
     if sure:
+        # The first provider's answer leads.
         primary = sure[0]
+        # The entries that will be applied.
         keep = [primary]
+        # Check the other sure answers against the primary one.
         for provider, candidate in sure[1:]:
+            # For episodes, a different episode title means the catalogs disagree: leave that one out.
             if kind == 'episode' and identity(candidate.get('title')) != identity(primary[1].get('title')):
+                # Log the omission.
                 note(f'{provider.name}: its episode title differs from {primary[0].name}\'s, so it was left out.')
+                # Go on to the next sure answer.
                 continue
+            # Agreeing entries are kept.
             keep.append((provider, candidate))
+        # Apply in reverse so the primary is applied last and its values overwrite the others'.
         for provider, candidate in reversed(keep):    # the primary last, so its values win
+            # A failed apply is logged by _apply; skip recording it.
             if not _apply(provider, record, candidate, note):
+                # Skip this one, keep the others.
                 continue
+            # Record what was applied.
             outcome.applied.append((provider.key, candidate))
+        # Every apply failed: say so, so the file is reported as skipped.
         if not outcome.applied:
+            # The plain reason.
             outcome.skipped = 'the catalog entry could not be applied'
+        # Done: the sure matches that could be applied are in outcome.applied.
         return outcome
     # Nothing sure anywhere: this is the doubtful case.
+    # All the close matches from every catalog, to offer the person.
     options = [c for _, status, _, opts in answers if status == 'ask' for c in opts]
+    # The reason in words: close matches, nothing found, or no catalog could be searched (every lookup failed).
     reason = (f'{len(options)} close matches and none sure' if options
               else 'nothing found' if answers else 'no catalog could be searched')
+    # Log it.
     note(f'Not sure: {reason}.')
+    # No catalog answered at all: skip, nothing to ask about.
     if not answers:
+        # Record the reason.
         outcome.skipped = reason
+        # Nothing to ask the person about.
         return outcome
+    # The setting says to hold: record the reason so the file waits for review at the end of the run.
     if uncertain == 'hold':
+        # Held, not skipped.
         outcome.held = reason
+        # Held for review.
         return outcome
+    # The setting says to skip: record the reason and move on.
     if uncertain == 'skip':
+        # Skipped by the setting (reason as found above).
         outcome.skipped = reason
+        # Skipped by the setting.
         return outcome
+    # Names already searched, shown to the person by `ask`.
     tried = [wanted.get('show') if kind == 'episode' else wanted.get('title')]
+    # The person may search again up to `searches` times.
     for _ in range(searches):
+        # Pause and ask: the answer is a dictionary with an 'action'.
         reply = ask(options, reason, tried)
+        # No reply counts as skip.
         action = (reply or {}).get('action', 'skip')
+        # The person chose one of the candidates.
         if action == 'pick':
+            # The chosen candidate.
             picked = reply['candidate']
+            # The provider the candidate came from.
             owner = next(p for p in providers if p.key == picked['provider'])
+            # Apply it; a failure ends this file as skipped.
             if not _apply(owner, record, picked, note):
+                # The plain reason.
                 outcome.skipped = 'the chosen catalog entry could not be applied'
+                # The person's choice was applied.
                 return outcome
+            # Record the choice.
             outcome.applied.append((owner.key, picked))
+            # Log who decided.
             note(f'{owner.name}: chosen by the person: {picked.get("id")}.')
+            # Skipped by the person for the whole run.
             return outcome
+        # The person wants every later uncertain file in this run skipped too.
         if action == 'skip_all':
+            # The caller keeps this flag and stops asking.
             outcome.skip_all = True
+            # The plain reason.
             outcome.skipped = 'the person chose to skip all uncertain files in this run'
+            # Skipped by the person for this file.
             return outcome
+        # Anything other than a new name or id (including 'skip') skips this file.
         if action not in ('name', 'id'):
+            # The plain reason.
             outcome.skipped = 'the person skipped this file'
+            # No entry was chosen: the file is skipped.
             return outcome
+        # The name or id the person typed, without spaces.
         text = (reply.get('text') or '').strip()
+        # Start the new list of options.
         options = []
+        # Search every catalog again with the new text.
         for provider in providers:
+            # Again a network call that may fail.
             try:
+                # A typed id or link uses the catalog's own id search, where it has one.
                 if action == 'id':
+                    # Catalogs that cannot look up an id give None.
                     found = provider.find_id(text) if provider.find_id else None
                 else:
+                    # A typed name goes through the normal name search.
                     found = provider.find(text)
+            # A catalog failed: log it and go on.
             except (OSError, ValueError, TypeError, KeyError, LookupError) as error:
+                # Log and go on.
                 note(f'{provider.name}: lookup failed ({type(error).__name__}).')
+                # Next catalog.
                 continue
+            # Add what was found (None counts as nothing).
             options.extend(found or [])
+        # Remember the text, so the next question can list what was tried.
         tried.append(text)
+        # For a typed name, rank the results again against that name.
         if action == 'name':
             # Ranked against the name the person typed, not the file's: they know what it is really called.
+            # A copy of the wanted facts with the name replaced by the typed text.
             again = dict(wanted, **({'show': text} if kind == 'episode' else {'title': text}))
+            # Level of each result against the typed name.
             ranked = rank_candidates(kind, again, options)
+            # Sure ones first.
             winners = [c for c, level in ranked if level == SURE]
+            # If none is sure, offer every one that is not ruled out.
             options = winners or [c for c, level in ranked if level != NO]
+        # Log the search.
         note(f"Searched again with '{text}': {len(options)} entries.")
+        # Wording for the next question or the final note.
         reason = 'the entered name or id' if options else 'nothing found for the entered name or id'
+    # All searches used without a choice.
     outcome.skipped = 'no entry was chosen'
+    # The result of the whole lookup.
     return outcome
