@@ -2073,6 +2073,8 @@ private struct QueuedRemux: Identifiable {
     var alacOverride: [String: Int]? = nil
     /// The section chosen for this file (nil when none), so a stopped job comes back with its trim.
     var trimRange: ClipRange? = nil
+    /// The unit ("time" or "frames") that section was typed in, so a restore never reads it in another unit (#440).
+    var trimUnit = ""
     /// The name the job was queued with, and the one typed for it, if any.
     var outputName = ""
     var typedName: String? = nil
@@ -4528,6 +4530,48 @@ final class Workflow: ObservableObject {
         if let worker = stoppableWorker, worker.isRunning { worker.terminate() }
     }
 
+    /// How many trim sections (Remuxing and Joining together) hold typed text. A section with both ends blank is "no trim" and does not count.
+    fileprivate var typedTrimSections: Int {
+        // Counts the non-blank sections of both tabs.
+        let blank = { (text: String) in text.trimmingCharacters(in: .whitespaces).isEmpty }
+        // Remuxing sections, then Joining sections.
+        return remuxRanges.values.filter { !(blank($0.start) && blank($0.end)) }.count
+            + joinRanges.values.filter { !(blank($0.start) && blank($0.end)) }.count
+    }
+
+    /// The one place the shared Time/Frame unit changes (both tabs' pickers call it). When sections are typed it asks first ("This clears the trim sections you typed. Switch / Cancel"); Cancel leaves the unit and the sections as they were. When the unit does change, both tabs' sections are cleared together, so a number typed in one unit is never read in the other (#440).
+    fileprivate func changeTrimUnit(to unit: String) {
+        // What the shared rule says about this pick.
+        switch TrimUnitSwitch.decide(current: joinUnit, requested: unit, typedSections: typedTrimSections) {
+        // Same unit again: nothing to do.
+        case .nothing: return
+        // Nothing typed: switch, and drop any blank leftovers.
+        case .switchNow: break
+        // Typed text: ask first.
+        case .askFirst:
+            // The confirmation.
+            let alert = NSAlert()
+            // Headline.
+            alert.messageText = TrimUnitSwitch.title
+            // Body.
+            alert.informativeText = TrimUnitSwitch.message
+            // Warning icon.
+            alert.alertStyle = .warning
+            // First button is the default, so Return switches only when the person means it: Switch is first, Cancel second.
+            alert.addButton(withTitle: TrimUnitSwitch.switchButton)
+            // Cancel keeps everything.
+            alert.addButton(withTitle: TrimUnitSwitch.cancelButton)
+            // Cancel: the unit and sections stay; tell the picker to redraw with the old unit.
+            guard alert.runModal() == .alertFirstButtonReturn else { objectWillChange.send(); return }
+        }
+        // Both tabs' sections mean something else in the other unit, so both are cleared together.
+        remuxRanges = [:]
+        // Joining sections too.
+        joinRanges = [:]
+        // The new unit.
+        joinUnit = unit
+    }
+
     /// Put a stopped single remux back in the list, with the options it had.
     /// Used after a stop so the person can start the file again without adding it again. Does nothing when the file is already listed or has no kept inspection.
     private func restore(_ job: QueuedRemux) {
@@ -4544,8 +4588,20 @@ final class Workflow: ObservableObject {
         // The name the person typed.
         customNames[job.source] = job.typedName
         // The trim comes back too: without it the file would be queued whole, and a replace option could then replace the original.
-        // Trim range back as it was.
-        remuxRanges[job.source] = job.trimRange
+        // The section comes back only in the unit it was typed in (#440): the shared rule decides.
+        switch TrimUnitSwitch.restore(jobUnit: job.trimUnit, currentUnit: joinUnit, hasSection: job.trimRange != nil,
+                                      typedSections: typedTrimSections) {
+        // No section to put back.
+        case .noSection: break
+        // Same unit: as it was.
+        case .putBack: remuxRanges[job.source] = job.trimRange
+        // Different unit but nothing typed: the job's unit is adopted, so nothing is read in the wrong unit.
+        case .putBackInJobUnit: joinUnit = job.trimUnit; remuxRanges[job.source] = job.trimRange
+        // Different unit with other sections typed: left out, and said so.
+        case .leaveOut:
+            // Shown where the stop result is shown.
+            status = "The trim section of \(job.name) was typed in another unit (Time/Frame) than the one now chosen, so it was not put back. Trim it again."
+        }
         // Auro-3D check for files with lossless sound.
         if hasLosslessAudio(job.source) { detectAuro([job.source]) }
     }
@@ -5292,7 +5348,7 @@ final class Workflow: ObservableObject {
                                    .compactMap { $0 }.joined(separator: " · "),
                                arguments: ["--job", json], agreedCount: LossNotice.ids(agreed).count,
                                replacesOriginal: replacesOriginal, inspection: info, override: overrides[source],
-                               alacOverride: alacOverrides[source], trimRange: self.trimRange(source), outputName: filename,
+                               alacOverride: alacOverrides[source], trimRange: self.trimRange(source), trimUnit: joinUnit, outputName: filename,
                                typedName: customNames[source])
         }
         // The queued files leave the staging list.
@@ -8723,10 +8779,9 @@ struct MacRemuxHelperApp: App {
                     // Pushes the picker right.
                     Spacer()
                     // Shared with Joining. Changing it clears the typed sections, which mean something else in the other unit.
-                    // Time/Frame picker. The Binding wraps the shared joinUnit: its setter clears both the remux and join trim ranges when the unit really changes (a section typed in seconds is meaningless as frame numbers), then stores the new unit.
+                    // Time/Frame picker. The Binding wraps the shared joinUnit: its setter calls Workflow.changeTrimUnit, which asks first when sections are typed, then clears both tabs' sections and stores the unit.
                     Picker("Trim by", selection: Binding(get: { workflow.joinUnit },
-                                                         set: { if $0 != workflow.joinUnit { workflow.remuxRanges = [:]; workflow.joinRanges = [:] }
-                                                                workflow.joinUnit = $0 })) {
+                                                         set: { workflow.changeTrimUnit(to: $0) })) {
                         // Choice stored as 'time'.
                         Text("Time").tag("time")
                         // Choice stored as 'frames'.
@@ -9480,13 +9535,13 @@ struct MacRemuxHelperApp: App {
         }
     }
 
-    /// Changing between time and frame entry clears typed values, which would otherwise change meaning.
+    /// Changing between time and frame entry asks first, then clears typed values in both tabs, which would otherwise change meaning.
     /// Binding for the Time/Frame choice in Joining.
     private var joinUnitChoice: Binding<String> {
         // Getter returns the stored unit.
         Binding(get: { workflow.joinUnit },
-                // Setter: when the unit really changes, clears all typed trim ranges (a value typed as seconds would mean something else as frame numbers), then saves the new unit. The semicolon separates the two statements.
-                set: { if $0 != workflow.joinUnit { workflow.joinRanges = [:] }; workflow.joinUnit = $0 })
+                // Setter: the shared Workflow.changeTrimUnit asks first when sections are typed, then clears both tabs' sections and saves the unit.
+                set: { workflow.changeTrimUnit(to: $0) })
     }
 
     /// Scrolls as a whole when the window is shorter than its controls and the list's minimum need (D-185).
@@ -9702,7 +9757,7 @@ struct MacRemuxHelperApp: App {
             }
             // Row: unit choice on the left, trim buttons on the right.
             HStack {
-                // Segmented choice between times and frame numbers; joinUnitChoice clears typed values when changed.
+                // Segmented choice between times and frame numbers; joinUnitChoice asks, then clears typed values in both tabs when changed.
                 Picker("Start and end by", selection: joinUnitChoice) {
                     // Stored value 'time'.
                     Text("Time").tag("time")
