@@ -15,8 +15,6 @@
 
 The media tests use small generated files and are skipped without FFmpeg.
 """
-# NOTE: array is imported but not used in this file.
-from array import array
 # StringIO captures printed output.
 import io
 # json parses lines the worker prints.
@@ -650,16 +648,18 @@ class DecodedTrackTests(unittest.TestCase):
             data = bytearray(path.read_bytes())
             # 'chap' is the QuickTime track-reference type for chapters; the 4 bytes after it are the referenced track id.
             at = data.find(b'chap')
-            # NOTE: if FFmpeg stops writing a 'chap' reference, this branch is skipped and the test passes without checking anything.
-            if at > 0:
-                # Overwrite the 4 bytes after 'chap' with track number 99, written big-endian.
-                data[at + 4:at + 8] = (99).to_bytes(4, 'big')
-                # Path for the broken copy.
-                broken = self.folder / f'{name}-dangling.m4a'
-                # Write the changed bytes out as a new file.
-                broken.write_bytes(bytes(data))
-                # The verdict must not change because of the dangling chapter link.
-                self.assertEqual(self.check(broken), (expected, None), name + ' with a dangling link')
+            # If this FFmpeg writes no 'chap' reference there is nothing to point at a missing track, so say so by skipping
+            # (with the reason) rather than passing without having checked anything.
+            if at <= 0:
+                self.skipTest('this FFmpeg wrote no chapter reference (chap) into the M4A, so the dangling-link half cannot run')
+            # Overwrite the 4 bytes after 'chap' with track number 99, written big-endian.
+            data[at + 4:at + 8] = (99).to_bytes(4, 'big')
+            # Path for the broken copy.
+            broken = self.folder / f'{name}-dangling.m4a'
+            # Write the changed bytes out as a new file.
+            broken.write_bytes(bytes(data))
+            # The verdict must not change because of the dangling chapter link.
+            self.assertEqual(self.check(broken), (expected, None), name + ' with a dangling link')
 
     # Scenario: run remux_helper.py --auro-detect on a file with blocks, as the
     # app does. It must print JSON [{index 0, state detected}] and leave the
@@ -1140,9 +1140,8 @@ class ProtectionTests(unittest.TestCase):
 
     # Helper: run detect_auro for one FLAC track with a faked detector result
     # 'state' and optional 'shown' lists (what the app's track list already
-    # showed). Returns (the track's 'auro' mark, the log lines). NOTE: the
-    # **tracks argument is unused.
-    def examined(self, state, shown=(), **tracks):
+    # showed). Returns (the track's 'auro' mark, the log lines).
+    def examined(self, state, shown=()):
         # One FLAC stream at index 1 and an empty format section.
         movie = {'streams': [audio(1, 'flac')], 'format': {}}
         # Tell the worker what the list showed for this file, and clear that memory after the test.
