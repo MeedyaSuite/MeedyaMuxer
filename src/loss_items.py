@@ -432,93 +432,151 @@ def make_item(phrase, movie=None, container='', file='', value=None, kind=None, 
 
     With `sidecar=True` the text of a detail that the .meedyameta file keeps says where (D-256): the loss is still listed,
     approved and counted exactly as before, because what the output file itself holds has not changed."""
+    # Split the phrase into its kind, the track type word, the track number (None for a whole-file loss) and the rest of the wording.
     found, track_type, number, rest = classify(phrase)
+    # A kind given by the caller wins over the one read from the wording.
     kind = kind or found
+    # Look up the fixed wording for this kind: the detail name, how bad the loss is, and the effect sentence (a template with {c} for the container). A kind not in KINDS raises KeyError.
     detail, severity, effect = KINDS[kind]
+    # The probed stream the phrase is about, when it can be found.
     stream = None
+    # Only a track loss with a probe can be matched to a stream.
     if movie is not None and number is not None:
+        # Phrase track numbers count from 1, ffprobe stream indexes from 0, hence number - 1.
         stream = next((s for s in movie.get('streams', []) if s.get('index') == number - 1), None)
+    # The value to show: the caller's value if given, else worked out from the wording and the stream.
     shown = _value(kind, rest, stream) if value is None else value
+    # The phrase without its closing bracketed detail: this is the item's identity and, for some kinds, its name.
     named = predicted_name(phrase)
+    # A file-level tag: name it in the detail and show its value from the probe's format tags (empty if the tag is not there).
     if kind == 'file-tag' and shown:
+        # The detail names the tag; the value is looked up in the probe's format tags, '' when absent (the lookup is case-sensitive).
         detail, shown = f'Tag "{shown}"', (((movie or {}).get('format') or {}).get('tags') or {}).get(shown, '')
+    # A track note: the detail names the note, taken from between 'track note ' and the following ' ('.
     elif kind == 'track-text':
+        # The note's own words, found between 'track note ' and the opening bracket of its detail.
         detail = f'Track note "{rest.split("track note ", 1)[-1].split(" (", 1)[0].strip()}"'
+    # A time code tag: the tag name moves into the detail and there is no separate value.
     elif kind == 'timecode-tag' and shown:
+        # Move the tag name into the detail and clear the value.
         detail, shown = f'Time code detail "{shown}"', ''
+    # These kinds have no fixed detail wording: use the phrase itself, with its first letter in capitals (text is sliced, not title-cased, so the rest keeps its case).
     elif kind in ('chapter-sets', 'chapter-ordered', 'chapter-nesting', 'chapter-languages', 'chapter-language-detail', 'chapter-pictures',
                   'chapter-hidden', 'chapter-ids', 'chapter-parts', 'tag-frames',
                   'recording-detail', 'matroska-structure', 'video-units', 'video-track-count', 'other'):
+        # First letter in capitals.
         detail = named[:1].upper() + named[1:]
+    # Whether the loss is about one track or the whole file.
     scope = 'track' if number is not None else 'file'
+    # The heading shown for the item: the track label, or 'Whole file'. NOTE: the type argument is `track_type if track_type != 'time code' else 'time code'`, which always equals track_type, so the test does nothing.
     label = (track_label(stream, number, track_type if track_type != 'time code' else 'time code')
              if number is not None else 'Whole file')
+    # Fill the container name into the effect text and, with the sidecar on, add where the detail is kept.
     effect = effect.format(c=container or 'this format') + (SIDECAR_KEPT.get(kind, '') if sidecar else '')
+    # The item: id for matching against approvals, then what the person sees and the severity used for sorting.
     item = {'id': predicted_name(phrase), 'file': file, 'scope': scope, 'track': number, 'trackLabel': label,
             'kind': kind, 'detail': detail, 'value': shown, 'effect': effect, 'severity': severity}
+    # The full one-line text, used by Copy List and the run log.
     item['text'] = text_of(item)
+    # The finished item.
     return item
 
 
 # Characters that change which way text reads: they are dropped from anything printed or shown.
+# Unicode controls that change reading direction (Arabic letter mark, left-to-right and right-to-left marks, embeddings, overrides, isolates). Text with them can be made to display differently from how it is stored, so they are removed.
 BIDI_CONTROLS = set('\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069')
 
 
+# Makes text from a file's tags or names safe for one log line. Input: any value; output: text with no direction controls and no raw control characters.
 def clean(text):
     """Text from a file's own tags or names, made safe to print on one line of the run log. A line break or other
     control character is written as a visible escape (so a tag value cannot start a line of its own, such as a fake
     MEEDYA_UNAGREED_LOSSES line), and characters that reverse the reading direction are dropped."""
+    # The cleaned characters.
     out = []
+    # One character at a time.
     for character in str(text):
+        # Drop direction controls.
         if character in BIDI_CONTROLS:
+            # Next character.
             continue
+        # Category Cc is a control character (tab, line feed, ...); the line and paragraph separators U+2028 and U+2029 also start new lines in some viewers, so they are treated the same.
         if unicodedata.category(character) == 'Cc' or character in '\u2028\u2029':
+            # Write it as a visible escape such as \n, so it cannot start a new line in the log.
             out.append(character.encode('unicode_escape').decode('ascii'))
+        # An ordinary character.
         else:
+            # Keep it.
             out.append(character)
+    # Back to one string.
     return ''.join(out)
 
 
+# Builds the one-line text of an item: file name, track label, detail, value, effect and severity word, all cleaned. Input: an item dict from make_item.
 def text_of(item):
     """The full line, used by Copy List and the run log."""
+    # The value part, only when there is one.
     value = f': {clean(item["value"])}' if item.get('value') else ''
+    # The file name prefix, only when there is one (several files may be listed together).
     where = f'{clean(item["file"])}: ' if item.get('file') else ''
+    # Join the parts; the severity is shown in square brackets.
     return (f'{where}{clean(item["trackLabel"])} — {clean(item["detail"])}{value}. {item["effect"]} '
             f'[{SEVERITY_WORDS[item["severity"]]}]')
 
 
+# Orders the items: most serious first, then by file, track and id. Returns a new list.
 def sort_items(items):
     """Cannot be recovered first, then affects playback or quality, then cosmetic; by file and track within a level."""
+    # Local helper: the position of the item's severity in SEVERITY_ORDER (0 is the worst). NOTE: an unknown or missing severity also gives 0, so it is sorted as the most serious.
     def level(item):
+        # Position in the table.
         return SEVERITY_ORDER.index(item['severity']) if item.get('severity') in SEVERITY_ORDER else 0
 
+    # Sort by the tuple (severity level, file, track number, id); missing values become '' or 0 so they can be compared.
     return sorted(items, key=lambda item: (level(item), item.get('file') or '', item.get('track') or 0,
                                            item.get('id') or ''))
 
 
+# Turns loss phrases into items, one per distinct id, sorted. Input: the phrases and the optional context for make_item. Output: a sorted list.
 def items_from_phrases(phrases, movie=None, container='', file='', sidecar=False):
     """Items for phrases, one per distinct id, in the order of the severity table. `sidecar` adds where a kept detail is kept (see make_item)."""
+    # Ids already used, and the items so far.
     seen, items = set(), []
+    # Each phrase.
     for phrase in phrases:
+        # Build its item.
         item = make_item(phrase, movie, container, file, sidecar=sidecar)
+        # The same loss named twice is shown once.
         if item['id'] in seen:
+            # Next phrase.
             continue
+        # Remember the id.
         seen.add(item['id'])
+        # Keep the item.
         items.append(item)
+    # Most serious first.
     return sort_items(items)
 
 
+# The ids of the items, in the same order.
 def ids(items):
+    # List comprehension.
     return [item['id'] for item in items]
 
 
+# True for a kind of loss the person may never approve (video-units and video-track-count, see NEVER_APPROVED): those stop the job.
 def never_approved(phrase):
+    # Only the kind (first item) of the classification matters.
     return classify(phrase)[0] in NEVER_APPROVED
 
 
+# The run-log lines that record what the person agreed to lose before the copy began. Returns [] for no items.
 def block(items):
     """The run-log lines for the details agreed before a copy started (empty when none were)."""
+    # Nothing agreed, nothing to write.
     if not items:
+        # No lines.
         return []
+    # A heading with the count, then one '- ' line per item (the star unpacks the list into this list).
     return [f'Details this copy will not keep, agreed before it started ({len(items)}):',
             *[f'- {item["text"]}' for item in items]]
