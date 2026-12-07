@@ -2,7 +2,7 @@
 # placement. Generated clips, real FFmpeg and MKVToolNix, Apple's reader where swiftc is there.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # io.StringIO captures what the join job prints.
-import io
+import io  # StringIO captures what the join job prints
 # json decodes the MEEDYA_JOIN_CHECK result line.
 import json
 # Path: object-style file paths that work from any current folder.
@@ -108,7 +108,9 @@ class ShapeSoundTests(unittest.TestCase):
     # three picture shapes: 4:3, 16:9, 4:3.
     # Borrow the three helper methods as they are, so both join kinds are held to one standard.
     join = SoundPositionTests.join
+    # Second borrowed helper: the readings of the sound positions.
     readings = SoundPositionTests.readings
+    # Third borrowed helper: the check that compares them.
     check = SoundPositionTests.check
 
     # Make the scratch folder and compile the Apple shape checker once for the class.
@@ -130,6 +132,7 @@ class ShapeSoundTests(unittest.TestCase):
                                 str(cls.tool)], capture_output=True, text=True)
         # If the build failed, the Apple part of the test is skipped (tool = None).
         if built.returncode:
+            # No Apple reader was built, so the Apple part of the test is skipped.
             cls.tool = None
 
     # Return three clips (shapes 4:3, 16:9, 4:3) of the given picture kind and sound codec, making them on first use.
@@ -190,6 +193,7 @@ class ShapeSoundTests(unittest.TestCase):
                     self.assertEqual(sorted(set(described)), [1, 2])
                     # 4:3, 16:9, 4:3: the third section uses the first description again.
                     self.assertEqual(described[0], 1)
+                    # The last section uses the first description again.
                     self.assertEqual(described[-1], 1)
                     # Count where the description number changes: twice (1 to 2, then 2 to 1).
                     self.assertEqual(len([1 for a, b in zip(described, described[1:]) if a != b]), 2)
@@ -228,6 +232,7 @@ class ShapeSoundTests(unittest.TestCase):
 # A failure means a join that should work is refused, or a bad one is saved. Skipped without x264 and mkvmerge.
 @unittest.skipUnless(media.FFMPEG and media.has_encoder('libx264') and shutil.which('mkvmerge'),
                      'FFmpeg with x264 and MKVToolNix are needed')
+# Test class: joins that must be refused or saved for other shapes of clip.
 class ShapeJoinOtherTests(unittest.TestCase):
     # Make the shared clips once.
     @classmethod
@@ -253,6 +258,7 @@ class ShapeJoinOtherTests(unittest.TestCase):
         job = {'sources': [str(c) for c in clips], 'destination': str(self.folder / name)}
         # Add trims only when given.
         if trims:
+            # Add the trims.
             job['trims'] = trims
         # Capture buffer for printed text; failed stays None unless the job exits through report_failure.
         out, failed = io.StringIO(), None
@@ -262,7 +268,9 @@ class ShapeJoinOtherTests(unittest.TestCase):
                 patch.object(worker, 'report_failure') as report:
             # A failing job reports then raises SystemExit.
             try:
+                # Run the join job.
                 function(job)
+            # The failure is read from the mocked reporter below.
             except SystemExit:
                 # The failure text is the second argument of the reporter call.
                 failed = str(report.call_args.args[1])
@@ -284,6 +292,7 @@ class ShapeJoinOtherTests(unittest.TestCase):
         self.assertEqual(len(movie['chapters']), 4)
         # Two picture descriptions remain.
         _, _, described, entries = video_table(self.folder / 'text.mp4')
+        # Two picture descriptions are still present.
         self.assertEqual(sorted(set(described)), [1, 2])
 
     # Scenario: clips at 25 and 29.97 pictures a second and in different shapes. Failure: the join refuses or loses
@@ -383,6 +392,7 @@ class ShapeJoinOtherTests(unittest.TestCase):
         broken.write_bytes(bytes(data))
         # The check must refuse it with a message that also says nothing was joined.
         with self.assertRaisesRegex(ValueError, '(cannot be decoded|may be damaged).*Nothing was joined'):
+            # Run the decode check on the damaged clip; it must raise.
             worker.verify_every_picture_decodes(broken)
         # The undamaged clip must pass without raising.
         worker.verify_every_picture_decodes(self.mp4[0])

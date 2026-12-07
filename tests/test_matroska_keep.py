@@ -3,7 +3,7 @@
 
 """Tests with small generated files. Each is skipped when the media tools it needs are missing."""
 # bz2 compresses sample data the way a Matroska header-compression track can store it.
-import bz2
+import bz2  # compresses sample data as a Matroska header-compression track would
 # Path: object-style file paths that work from any current folder.
 from pathlib import Path
 # shutil copies files.
@@ -55,6 +55,7 @@ def packets(path):
 # FFmpeg, MKVToolNix, VP9 and Opus. A failure means a feature is silently lost on copy, or a loss is not reported.
 @unittest.skipIf(fixtures.MISSING or not fixtures.has_encoder('libvpx-vp9')
                  or not fixtures.has_encoder('libopus'), 'FFmpeg, MKVToolNix, VP9 or Opus is missing')
+# Test class: copies that must keep Matroska features.
 class MatroskaKeepTests(unittest.TestCase):
     # Build the feature-rich source file once for the whole class.
     @classmethod
@@ -159,6 +160,7 @@ class MatroskaKeepTests(unittest.TestCase):
         worker.detail_approval.update(accepted=set(), confirm=None)
         # The remux must refuse with the first unwritable detail named.
         with self.assertRaisesRegex(RuntimeError, 'would not keep: the codec setup data of track 2'):
+            # Run the remux; it must raise.
             self.remux()
         # No output file may exist.
         self.assertFalse((self.folder / 'out.mkv').exists())
@@ -786,6 +788,7 @@ class MatroskaPackingTests(unittest.TestCase):
         self.assertEqual(matroska_details._frames(head + b'\x80' + b'xxyy'), (1, [b'xxyy']))
         # Fixed-size lacing whose data cannot divide evenly must be refused.
         with self.assertRaises(ValueError):
+            # Fixed-size lacing with uneven data must raise.
             matroska_details._frames(head + b'\x84\x01' + b'xxy')
 
     # Build the element list of a track that has one content encoding with compression settings, in the form
@@ -819,6 +822,7 @@ class MatroskaPackingTests(unittest.TestCase):
         for damaged in (zlib.compress(data)[:-3], zlib.compress(data) + b'more', b'not compressed'):
             # A ValueError is the refusal.
             with self.assertRaises(ValueError):
+                # Each damaged value must be refused.
                 matroska_details.uncompressed(damaged, matroska_details.compression(self.track()), 1)
         # Another method, encryption, a scope this reader cannot undo, or no compression at all.
         for track in (self.track(ContentCompAlgo=2), self.track(('ContentEncodingType', 1)),

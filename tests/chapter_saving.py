@@ -5,10 +5,14 @@
 # generated files. The only part replaced is the step that moves the original file to the macOS Trash: tests move it into a
 # folder inside the test's own temporary folder instead, so a run never touches the real Trash and the test can look at
 # what would have been trashed.
-import hashlib
+import hashlib  # SHA-256 of whole files, to prove a save did or did not change one
+# Path wraps file names so they can be joined and read.
 from pathlib import Path
+# shutil.move relocates a file, even across disks, into the fake Trash.
 import shutil
+# sys.path is extended below so the worker modules can be imported.
 import sys
+# patch temporarily replaces a function; tests use it to swap the real Trash step.
 from unittest.mock import patch
 
 # Put src/ first on the import path so the real worker modules are imported, not copies.
@@ -26,6 +30,7 @@ import remux_helper as worker
 # SHA-256 of a file's whole contents, as hex text. Tests compare it before and after a save to prove a file was or was not
 # changed. Input: path. Output: 64-character string. Reads the whole file into memory (fine for test files).
 def sha(path):
+    # Hash the file's bytes and return the digest as 64 hex characters.
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
@@ -35,6 +40,7 @@ def sha(path):
 class Saver:
     """Saves through worker.save_chapters, moving the original into `trash` the way the app's helper would."""
 
+    # Constructor: creates the fake Trash folder and the private tool-path table for one test.
     def __init__(self, folder):
         # A fake Trash folder inside the test's own folder.
         self.trash = Path(folder) / 'Trash'
@@ -64,6 +70,7 @@ class Saver:
     # Reads a file's chapters into the document form the editor works on. Input: path. Output: (document, info) from
     # chapter_files.read_document, which also gives the revision used for the save.
     def read(self, path):
+        # Delegate to the real reader with this Saver's tool paths and picture folder.
         return chapter_files.read_document(path, self.tools, self.pictures)
 
     # Reads the file, lets the test change the document, then saves. Inputs: path, a function that edits the document,

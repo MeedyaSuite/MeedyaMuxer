@@ -2,7 +2,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Small and fast: no media files, no network, nothing written outside a temporary folder."""
 # Path: object-style file paths that work from any current folder.
-from pathlib import Path
+from pathlib import Path  # object-style file paths
 # sys: edits the import search path.
 import sys
 # ast parses Python source into a syntax tree, used to look for assert statements.
@@ -65,6 +65,7 @@ class SafeXmlTests(unittest.TestCase):
             with self.subTest(document=document[:20]):
                 # Each must raise ValueError.
                 with self.assertRaises(ValueError):
+                    # Parsing this hostile document must raise.
                     safe_xml.fromstring(document)
 
     # Scenario: the same two documents are read from files with parse(). Failure: the file path skips the safety
@@ -82,6 +83,7 @@ class SafeXmlTests(unittest.TestCase):
             self.assertEqual(safe_xml.parse(good).getroot().tag, 'Tags')
             # The bomb file must be refused.
             with self.assertRaises(ValueError):
+                # Parsing the bomb file must raise.
                 safe_xml.parse(bad)
 
     # Scenario: truncated XML. Failure: callers that catch ParseError for broken files would miss the error because
@@ -89,6 +91,7 @@ class SafeXmlTests(unittest.TestCase):
     def test_malformed_xml_still_reports_as_a_parse_error(self):
         # An unclosed element must raise the standard ParseError.
         with self.assertRaises(ElementTree.ParseError):
+            # Parse the broken text; ParseError is expected.
             safe_xml.fromstring(b'<Tags><Tag>')
 
 
@@ -118,12 +121,14 @@ class CatalogRedirectTests(unittest.TestCase):
     def test_a_redirect_to_another_server_is_refused(self):
         # Must raise HTTPError.
         with self.assertRaises(urllib.error.HTTPError):
+            # Follow the redirect to another host; it must raise.
             self.redirect('https://api.themoviedb.org/3/search', 'https://example.org/collect')
 
     # Scenario: redirect from https to http on the same host. Failure: the key would travel unencrypted.
     def test_a_redirect_to_plain_http_is_refused(self):
         # Must raise HTTPError.
         with self.assertRaises(urllib.error.HTTPError):
+            # Follow the redirect that downgrades to http; it must raise.
             self.redirect('https://api.themoviedb.org/3/search', 'http://api.themoviedb.org/3/search')
 
     # Scenario: the caller supplies an http root address. Failure: a request would be sent over plain http. The
@@ -131,6 +136,7 @@ class CatalogRedirectTests(unittest.TestCase):
     def test_a_request_to_a_plain_http_root_is_refused_before_anything_is_sent(self):
         # catalog_json must raise ValueError for a non-https root.
         with self.assertRaises(ValueError):
+            # Ask for a plain-http root; the request must be refused before it is sent.
             library_metadata.catalog_json('http://itunes.apple.com', '/search')
 
 
@@ -152,6 +158,7 @@ class NoAssertAsCheckTests(unittest.TestCase):
         flac_removal.require(True, 'fine')
         # A false one must raise RuntimeError with the prefixed message.
         with self.assertRaisesRegex(RuntimeError, 'FLAC track stopped: the size is wrong'):
+            # Call require with a false condition and the message.
             flac_removal.require(False, 'the size is wrong')
 
 

@@ -62,6 +62,7 @@ def command_of(pid):
 # program and run for real, but no window opens. Skipped without swiftc, ffmpeg and ffprobe.
 @unittest.skipUnless(FFMPEG and shutil.which('ffprobe') and shutil.which('swiftc'),
                      'swiftc, ffmpeg and ffprobe are needed')
+# Test class: the Trim player program.
 class TrimPlayerProcessTests(unittest.TestCase):
     @classmethod
     # Compiles the Swift check program once and makes three clips: two real files and a
@@ -320,4 +321,5 @@ class TrimPlayerStartTests(unittest.TestCase):
 
 # Allows running this file directly.
 if __name__ == '__main__':
+    # Run the tests.
     unittest.main()

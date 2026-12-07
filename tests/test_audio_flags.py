@@ -54,6 +54,7 @@ def encode(path, codec, layout, *options):
         except media.subprocess.CalledProcessError:
             # Retry only the DTS ('dca') encoder, and give up on the last attempt (7) by re-raising.
             if codec != 'dca' or attempt == 7:
+                # Re-raise the same error so the test fails with FFmpeg's own message.
                 raise
 
 
@@ -114,6 +115,7 @@ class FlagTests(unittest.TestCase):
         out = self.folder / f'{source.name}.{extension}'
         # -c copy keeps the compressed audio bit for bit, which is the thing being tested.
         media.run(media.FFMPEG, '-v', 'error', '-y', '-i', source, '-c', 'copy', out)
+        # Return the path of the new copy.
         return out
 
     # Scenario: five real Dolby encodes (AC-3 and E-AC-3 with Pro Logic, Surround
@@ -147,6 +149,7 @@ class FlagTests(unittest.TestCase):
     def test_plain_dolby_sound_has_no_flag(self):
         # No flag options passed.
         source = encode(self.folder / 'plain.ac3', 'ac3', 'stereo')
+        # Plain AC-3 must report only the 'no flag' wording, nothing else.
         self.assertEqual(set(self.flags(source, 'ac3')), {'no matrix or extension flag'})
 
     # Scenario: a real DTS 5.1 core stream, altered by hand into three
@@ -160,14 +163,19 @@ class FlagTests(unittest.TestCase):
         cases = {'es': (set_core_extension(base, 0), 'DTS extension XCh (DTS-ES discrete 6.1)'),
                  'x96': (set_core_extension(base, 2), 'DTS extension X96 (96/24)'),
                  'hd': (add_substream(base), 'DTS-HD extension substream')}
+        # Walk the three modified streams, each tested raw and inside each container.
         for name, (data, expected) in cases.items():
             # Write the modified stream to disk so FFmpeg can read it.
             source = self.folder / f'{name}.dts'
+            # Write the modified stream to disk so FFmpeg can read it.
             source.write_bytes(data)
             # Raw plus the three container copies.
             for extension in (None, 'mkv', 'mp4', 'mov'):
+                # subTest reports each stream and container pair separately.
                 with self.subTest(case=name, container=extension):
+                    # The raw file for None, otherwise a stream-copy of it into that container.
                     path = source if extension is None else self.copy_to(source, extension)
+                    # The flags read from this file must be exactly the one expected wording.
                     self.assertEqual(set(self.flags(path, 'dts')), {expected})
 
     # Scenario: compare() on hand-built flag tables. Same table: no problem.
@@ -183,14 +191,17 @@ class FlagTests(unittest.TestCase):
         self.assertEqual(audio_flags.compare(surround, surround), [])
         # Surround before, plain after: the flag was lost.
         problems = audio_flags.compare(surround, plain)
+        # The problem text must name the lost Dolby Surround flag.
         self.assertTrue(any('Dolby Surround (Pro Logic)' in line for line in problems), problems)
         # DTS-style tables: one with the extension substream, one without.
         with_substream = {(('amode', 9), ('extension', None), ('substream', True)): 5}
+        # The same stream with the substream missing.
         without = {(('amode', 9), ('extension', None), ('substream', False)): 5}
         # A lost substream must be reported.
         self.assertTrue(audio_flags.compare(with_substream, without))
         # A codec with no flags here is not compared, and a one-sided result is said, not passed.
         self.assertEqual(audio_flags.compare(None, None), [])
+        # A one-sided result (data before, none after) is reported as a problem.
         self.assertTrue(audio_flags.compare(surround, None))
 
     # Scenario: ask for the flags of a FLAC stream (a codec that has none).
@@ -217,6 +228,7 @@ class SyntheticAc3FrameTests(unittest.TestCase):
         if downmix:
             fields += [(1, 1), (1, 2), (3, 3), (4, 3), (5, 3), (6, 3)]   # xbsi1e and its 14 bits
         else:
+            # No downmix: a single 0 bit says the extra block is absent.
             fields += [(0, 1)]
         fields += [(1, 1), (2, 2), (1, 2), (0, 1), (0, 8), (0, 1)]       # xbsi2e, dsurexmod 2, dheadphonmod 1, ...
         # Turn each value into a fixed-width binary string and join into one bit string.
@@ -232,8 +244,11 @@ class SyntheticAc3FrameTests(unittest.TestCase):
     def test_surround_ex_is_read_after_a_stated_downmix(self):
         # Try both shapes of the header.
         for downmix in (False, True):
+            # subTest reports each header shape separately.
             with self.subTest(downmix=downmix):
+                # Parse the hand-made frame with the AC-3 flag reader.
                 flags = audio_flags.ac3_flags(self.frame(downmix))
+                # Surround EX mode 2 and headphone mode 1 must be found in both shapes.
                 self.assertEqual((flags['dsurexmod'], flags['dheadphonmod']), (2, 1))
 
 
@@ -260,16 +275,21 @@ class SyntheticEac3FrameTests(unittest.TestCase):
     # Scenario: fscod 3 with fscod2 1. The flags (dsurmod 2, dheadphonmod 1)
     # must still be found. A failure means low-sample-rate E-AC-3 flags are misread.
     def test_the_flags_are_read_after_fscod2_when_fscod_is_3(self):
+        # Read the E-AC-3 flags from a frame with fscod 3 and fscod2 1.
         flags = audio_flags.eac3_flags(self.frame(3, 1))
+        # Surround mode 2 and headphone mode 1 are expected.
         self.assertEqual((flags['dsurmod'], flags['dheadphonmod']), (2, 1))
 
     # Scenario: fscod 0 (normal rates) with the same flags. Guards against the
     # fscod2 fix breaking the common case.
     def test_the_normal_form_still_reads_the_same_flags(self):
+        # Read the E-AC-3 flags from a normal-rate frame (fscod 0).
         flags = audio_flags.eac3_flags(self.frame(0, 3))
+        # The same two values must come out.
         self.assertEqual((flags['dsurmod'], flags['dheadphonmod']), (2, 1))
 
 
 # Allow running this file directly.
 if __name__ == '__main__':
+    # unittest.main runs the classes above.
     unittest.main()

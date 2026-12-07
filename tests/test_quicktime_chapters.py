@@ -37,6 +37,7 @@ import remux_helper as worker
 # whole or trimmed, into any of the three containers. Skipped when FFmpeg with x264 or MKVToolNix is missing.
 @unittest.skipUnless(media.FFMPEG and worker.shutil.which('mkvmerge') and media.has_encoder('libx264'),
                      'FFmpeg with x264 and MKVToolNix are needed')
+# Test class: joins of clips that carry QuickTime chapters.
 class QuickTimeChapterJoinTests(unittest.TestCase):
     # Runs once: makes two clips per container, each with chapters a<n> (0 to 1.5 s) and b<n> (1.5 to 4 s).
     @classmethod
@@ -80,6 +81,7 @@ class QuickTimeChapterJoinTests(unittest.TestCase):
                'acceptDetailLoss': True}
         # Only add trims when given.
         if trims:
+            # Add the trims.
             job['trims'] = trims
         # Silence the run log and capture printed text. The backslash line needs the comment above.
         with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
@@ -90,6 +92,7 @@ class QuickTimeChapterJoinTests(unittest.TestCase):
                 worker.run_join_job(job)
             # Turn the exit into a test failure with the output.
             except SystemExit:
+                # Fail the test and show the end of what the job printed.
                 self.fail(printed.getvalue()[-3000:])
         # Hand back the result path.
         return output

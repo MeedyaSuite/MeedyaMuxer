@@ -156,10 +156,13 @@ class NewInputTests(unittest.TestCase):
         self.check({name: (OK, OK, OK) for name in
                     ('a.m2t', 'a.tp', 'a.trp', 'p.evob', 'p.mod', 'p.tod', 'p.vro')})
 
+    # Test method: F4V and DivX copy to every output.
     def test_f4v_and_divx_copy_to_every_output(self):
         # Scenario: F4V and DivX files copy everywhere. A failure means those formats were wrongly refused or fail the check.
+            # Check both file names.
             self.check({'x.f4v': (OK, OK, OK), 'x.divx': (OK, OK, OK)})
 
+    # Test method: DV, VP9 and AV1 go only to outputs that can hold them.
     def test_dv_and_vp9_and_av1_in_the_outputs_that_can_hold_them(self):
         # Scenario: DV only goes to MKV; VP9 and AV1 go to MKV and MP4 but not MOV. A failure means the container limits
         # (what MP4 and MOV can hold without re-encoding) were mis-detected.
@@ -169,6 +172,7 @@ class NewInputTests(unittest.TestCase):
     # Scenario: Wave64, RF64 and BWF go to MKV and MOV but not MP4, which cannot hold them. A failure means the refusal
     # rule for these sound formats changed.
     def test_wave_family_audio_copies_to_mkv_and_mov_and_is_refused_for_mp4(self):
+        # Check each wave-family name.
         self.check({name: (OK, NO, OK) for name in ('x.w64', 'x.rf64', 'x.bwf')})
 
     # Scenario: the NUT file with FLAC sound copies to MKV and MP4 with no sound lost, and is refused for MOV. A failure

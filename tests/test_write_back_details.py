@@ -61,6 +61,7 @@ def decoded(path):
 # A failure means one of those details is lost again. Skipped without FFmpeg x264 and MKVToolNix.
 @unittest.skipUnless(media.FFMPEG and worker.shutil.which('mkvmerge') and worker.shutil.which('mkvpropedit')
                      and media.has_encoder('libx264'), 'FFmpeg with x264 and MKVToolNix are needed')
+# Test class: details written back to files.
 class WriteBackTests(unittest.TestCase):
     @classmethod
     # Builds the shared source: an MKV with English audio set to en-GB, tags and an 'original' mark.
@@ -261,4 +262,5 @@ class WriteBackTests(unittest.TestCase):
 
 # Allows running this file directly.
 if __name__ == '__main__':
+    # Run the tests.
     unittest.main()

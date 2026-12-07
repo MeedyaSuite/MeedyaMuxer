@@ -83,6 +83,7 @@ class MajorSyncPlanTests(unittest.TestCase):
 # Skipped without FFmpeg with TrueHD and x264, and MKVToolNix.
 @unittest.skipUnless(media.FFMPEG and worker.shutil.which('mkvmerge') and media.has_encoder('truehd')
                      and media.has_encoder('libx264'), 'FFmpeg with TrueHD and x264, and MKVToolNix are needed')
+# Test class: joins of TrueHD sound.
 class TrueHdJoinTests(unittest.TestCase):
     @classmethod
     # Generates three short H.264 + TrueHD MKV clips once.
@@ -176,4 +177,5 @@ class TrueHdJoinTests(unittest.TestCase):
 
 # Allows running this file directly.
 if __name__ == '__main__':
+    # Run the tests when this file is run directly.
     unittest.main()

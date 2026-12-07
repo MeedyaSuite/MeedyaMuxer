@@ -3,7 +3,7 @@
 
 """Checks for the safe fields accepted by the metadata editor."""
 # Standard library: sys edits the import path so the src folder can be found.
-import sys
+import sys  # sys.path is extended below so the src folder can be found
 # tempfile gives each test a throw-away folder that is deleted afterwards.
 import tempfile
 # unittest is the test framework; every class below derives from TestCase.
@@ -84,6 +84,7 @@ class MetadataEditorTests(unittest.TestCase):
         self.source.write_bytes(b'changed')
         # The save must refuse with a 'source changed' error.
         with self.assertRaisesRegex(ValueError, 'source changed'):
+            # Run the save; the source file was changed, so it must be refused.
             worker.save_metadata_editor(self.source, self.record, self.document,
                                         dict(self.edits, tracks={'0': 'New Video'}), None, ('mkv',))
 
@@ -98,6 +99,7 @@ class MetadataEditorTests(unittest.TestCase):
         # Replace the real packager with a recording fake.
         with patch.object(worker.library, 'package', return_value=result) as package, \
                 patch.object(worker, 'confirm_completion'):
+            # Run the save with the fake packager installed.
             worker.save_metadata_editor(self.source, self.record, self.document, changes, None, ('mkv',))
         # Genres text was split on newlines into a list.
         self.assertEqual(package.call_args.args[2]['genres'], ['Comedy', 'Drama'])
@@ -147,6 +149,7 @@ class MetadataEditorTests(unittest.TestCase):
         changes = dict(self.edits, tracks={'0': 'New Video'}, replaceOriginal=True)
         # Install both fakes for the save.
         with patch.object(worker.library, 'package', side_effect=stage), patch.object(worker, 'trash_original', side_effect=trash):
+            # Run the save with both fakes installed.
             worker.save_metadata_editor(self.source, self.record, self.document, changes, None, ('mkv',))
         # The original path now holds the new media.
         self.assertEqual(self.source.read_bytes(), b'verified media')
@@ -165,6 +168,7 @@ class MetadataEditorTests(unittest.TestCase):
                 patch.object(worker, 'trash_original') as trash:
             # The error must reach the caller.
             with self.assertRaisesRegex(ValueError, 'verification failed'):
+                # Run the save; the verification error must reach the caller.
                 worker.save_metadata_editor(self.source, self.record, self.document, changes, None, ('mkv',))
             # The trash function must never have been called.
             trash.assert_not_called()
@@ -177,6 +181,7 @@ class MetadataEditorTests(unittest.TestCase):
 # fallback reference). Failure means invalid combinations such as loops or all-audio-disabled
 # could be written into a file.
 class TrackPropertyTests(unittest.TestCase):
+    # Prepare the shared document, state and helper used by the cases below.
     def setUp(self):
         # Helper building one fake audio track entry with the four editable options.
         def track(index, codec):
@@ -210,6 +215,7 @@ class TrackPropertyTests(unittest.TestCase):
         ]:
             # Report each case separately and require the matching error.
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, error):
+                # Run the preparation with these changes; it must raise the matching error.
                 worker.prepare_track_property_edits(self.document, changes, self.state)
 
     # Scenario: both audio tracks switched off. Failure means a file with no playable sound could be produced.
@@ -218,6 +224,7 @@ class TrackPropertyTests(unittest.TestCase):
         changes = {'0': {'enabled': '0'}, '1': {'enabled': '0'}}
         # Must be refused with the at-least-one rule.
         with self.assertRaisesRegex(ValueError, 'at least one audio track'):
+            # Run the preparation with both tracks turned off.
             worker.prepare_track_property_edits(self.document, changes, self.state)
 
     # Scenario: language codes are normalised. Failure means old three-letter bibliographic codes

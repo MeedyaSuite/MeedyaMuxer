@@ -6,20 +6,28 @@ FFmpeg 9.1's own AC-3 encoder now marks one at the end of every track, so this b
 source's edit list for such a track back into the copy and checks it, or says in the Run Log that it could not."""
 # contextlib.redirect_stdout captures what the worker prints; io.StringIO is the in-memory sink for it.
 import contextlib
+# io.StringIO is the in-memory buffer that holds what the worker prints.
 import io
+# Path builds the file names passed to the worker.
 from pathlib import Path
 # subprocess is imported but not used directly here (the helper module runs the tools).
 import subprocess
+# sys.path is extended below.
 import sys
+# tempfile makes scratch folders.
 import tempfile
+# unittest is the standard test framework.
 import unittest
+# patch replaces worker functions for the length of a with-block.
 from unittest.mock import patch
 
 # Put the tests folder and src/ first on the import path so the two modules below can be found without installing anything.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Also put src/ on the import path, so remux_helper is found.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 # media_fixtures makes small test clips with FFmpeg; remux_helper is the worker whose behaviour is tested.
 import media_fixtures as media
+# The worker whose end-trim behaviour is tested.
 import remux_helper as worker
 
 
@@ -86,6 +94,7 @@ class DecisionTests(unittest.TestCase):
             worker.restore_end_trims(Path('source.mp4'), Path('copy.mp4'), PLANNED, said.append)
         # Nothing is said and nothing is carried: codecs differ so the paddings are not comparable.
         self.assertEqual(said, [])
+        # The carry-over step must never have been called.
         carry.assert_not_called()
 
     # Scenario: the padding lookup itself raises (ffprobe failing). Failure means a probe problem would abort a whole remux.
@@ -144,6 +153,7 @@ class DecisionTests(unittest.TestCase):
                 patch.object(worker, 'verify_hidden_pictures', side_effect=RuntimeError('does not match')):
             # The RuntimeError must propagate out (the job stops) with its message intact.
             with self.assertRaisesRegex(RuntimeError, 'does not match'):
+                # Run the restore; the verification stub raises, and the error must come out unchanged.
                 worker.restore_end_trims(Path('source.mp4'), Path('copy.mp4'), PLANNED, lambda text: None)
 
 
@@ -173,6 +183,7 @@ class RemuxTests(unittest.TestCase):
                         said = io.StringIO()
                         # Redirect print output into the buffer while remuxing.
                         with contextlib.redirect_stdout(said):
+                            # Remux while print output goes into the buffer.
                             worker.remux(source, output, lambda text: print(text))
                         # Same number of played samples; the log text is shown if it differs.
                         self.assertEqual(played_samples(output), played_samples(source), said.getvalue())
@@ -186,5 +197,7 @@ class RemuxTests(unittest.TestCase):
                             media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-i', source, '-map', '0:a', '-f', 'md5', '-'))
 
 
+# Allow running this file directly with python3.
 if __name__ == '__main__':
+    # unittest.main runs the classes above.
     unittest.main()

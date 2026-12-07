@@ -6,7 +6,9 @@ that only the source can show: that the display always uses nine places and the 
 error text and note, and that Return on an untouched box does not turn the exact time into the rounded one."""
 # Path for file paths, re for the multi-line pattern that isolates one Swift function.
 from pathlib import Path
+# re builds the multi-line pattern that cuts out one Swift function.
 import re
+# unittest is the standard test framework.
 import unittest
 
 # Repository root.
@@ -14,8 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 # Source texts read once at import time: the chapter editor, the chapter model (ChapterClock), the app file with the
 # settings screen, and the user guide. Every test below searches these strings.
 EDITOR = (ROOT / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
+# The chapter model source, which holds the wording of the rounding note.
 MODEL = (ROOT / 'src' / 'ChapterModel.swift').read_text(encoding='utf-8')
+# The app source, where the settings screen lives.
 APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+# The user guide, searched for the precision section.
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 
 
@@ -75,6 +80,7 @@ class TimeDisplay(unittest.TestCase):
         self.assertNotIn('seconds.milliseconds', EDITOR)
         # The rounding note is requested for the start time and for the end time.
         self.assertIn('session.roundingNote(chapter.start)', EDITOR)
+        # The end-time field must ask for the rounding note too.
         self.assertIn('session.roundingNote(chapter.end)', EDITOR)
         # The note's wording itself lives in the model.
         self.assertIn('so this is saved as', MODEL)
@@ -96,8 +102,10 @@ class TimeDisplay(unittest.TestCase):
         self.assertNotIn('Always show chapter times to nine decimal places', GUIDE)
         # The section heading and the replacement sentence must exist.
         self.assertIn('### Chapter time precision', GUIDE)
+        # The guide's replacement sentence for the removed setting.
         self.assertIn('always shows it to nine decimal places', GUIDE)
 
 # Lets the file be run directly with python3 as well as through unittest discovery.
 if __name__ == '__main__':
+    # Run the tests when the file is executed directly.
     unittest.main()

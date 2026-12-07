@@ -22,7 +22,7 @@
 //   filterreply REPLY.json    what the app reads from a --generate-edition reply: the preview written back, and the set
 
 // Foundation: JSON encoding and decoding, URL, Data and exit().
-import Foundation
+import Foundation  // JSON, URL, Data and exit() come from here
 
 /// @main marks the struct as the program entry point; the modes are chosen by the first command-line word.
 @main
@@ -33,8 +33,11 @@ struct ChapterEditorCheck {
     /// Records one check: counts a failure and prints FAIL with the description when ok is false.
     /// - Parameters: ok is the condition that must be true; what says what was being checked.
     static func expect(_ ok: Bool, _ what: String) {
+        // Only a failed check does anything.
         if !ok {
+            // Count the failure so main can exit non-zero.
             failures += 1
+            // Print a line the Python test looks for.
             print("FAIL: \(what)")
         }
     }
@@ -58,6 +61,7 @@ struct ChapterEditorCheck {
         // The wrapped value.
         let value: Encodable
         // Store it.
+        /// Store the wrapped value so it can be encoded later.
         init(_ value: Encodable) { self.value = value }
         /// Encode by asking the wrapped value to encode itself.
         func encode(to encoder: Encoder) throws { try value.encode(to: encoder) }
@@ -395,6 +399,7 @@ struct ChapterEditorCheck {
             expect(ChapterClock.shown(ns) == ChapterClock.label(ns, places: 9), "\(name): the editor shows nine places")
             // The text the 'saved as' note would show: nine places if the case says so, otherwise the places that output keeps.
             let savedText = nine ? ChapterClock.label(ns, places: 9)
+                // Otherwise the places that output format keeps are used.
                 : ChapterClock.label(saved, places: ChapterClock.savedPlaces(for: output))
             // It must equal the expected text.
             expect(savedText == shown, "\(name): saved text \(savedText), wanted \(shown)")
@@ -462,7 +467,9 @@ struct ChapterEditorCheck {
         // Unknown fields travel
         // A document with fields this version does not know (future, newField, mystery, more, a country on a name) and a UID of the maximum 64-bit value.
         let text = "{\"origin\":\"mkv\",\"future\":[1,{\"a\":null}],\"editions\":[{\"uid\":18446744073709551615,\"newField\":true,"
+            // Second part of the JSON text: one chapter with unknown members and an extra XML piece.
             + "\"chapters\":[{\"uid\":5,\"start\":0,\"end\":null,\"extra\":[\"<X/>\"],\"mystery\":\"m\","
+            // Third part: the name with an unknown member, then the closing brackets.
             + "\"names\":[{\"name\":\"A\",\"language\":\"en\",\"country\":\"GB\",\"more\":1}],\"children\":[]}]}]}"
         // Decode it.
         let document = try! JSONDecoder().decode(ChapterDocument.self, from: Data(text.utf8))
@@ -848,11 +855,17 @@ struct ChapterEditorCheck {
         let reply = try! JSONDecoder().decode(EditionFilterReply.self, from: read(path))
         /// The facts to print.
         struct Seen: Encodable {
+            // The preview of the edition the worker made.
             var preview: EditionPreview
+            // How many chapters it holds.
             var chapters: Int
+            // Whether it is an ordered edition.
             var ordered: Bool
+            // Whether it carries the default flag.
             var isDefault: Bool
+            // The problems found, as text.
             var problems: [String]
+            // The unique id of its first chapter.
             var firstUID: UInt64
         }
         // Print the preview, chapter count (-1 if no set), ordered flag, default flag, problem codes and first chapter UID.

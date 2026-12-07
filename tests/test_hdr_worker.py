@@ -8,10 +8,14 @@
 
 """Tests for the HDR staging helpers in remux_helper that need no FFmpeg or HDR tools."""
 # Standard-library imports: path setup, temporary folders, unittest and exact fractions for time bases.
-import sys
+import sys  # sys.path is extended below so src/ can be imported
+# tempfile gives each test a scratch folder.
 import tempfile
+# unittest is the standard test framework.
 import unittest
+# Fraction holds exact time bases such as 1/90000 without float rounding.
 from fractions import Fraction
+# Path builds file paths in the scratch folder.
 from pathlib import Path
 
 # Make the project's src/ folder importable (this file sits in tests/, src/ is its sibling).
@@ -70,6 +74,7 @@ class SideDataTests(unittest.TestCase):
         self.assertNotEqual(worker.side_data_key(one), worker.side_data_key(one[:1]))
         # dict(one[0], x=9) copies the first item with x changed; a changed value must change the key.
         changed = [dict(one[0], x=9), one[1]]
+        # The changed value must give a different fingerprint.
         self.assertNotEqual(worker.side_data_key(one), worker.side_data_key(changed))
 
     # Scenario: staged-stream checks with and without a Dolby Vision record. Failure means a staged file
@@ -89,15 +94,19 @@ class SideDataTests(unittest.TestCase):
         worker.check_staged_stream('file', base, base, None)
         # Record expected but missing from the staged stream: must raise.
         with self.assertRaises(RuntimeError):
+            # Staged stream lacks the expected record: the check raises.
             worker.check_staged_stream('file', base, base, record)
         # Record present but none expected: must raise.
         with self.assertRaises(RuntimeError):
+            # Staged stream has a record nobody expected: the check raises.
             worker.check_staged_stream('file', base, with_record, None)
         # Record present but with a different level (9 instead of 6): must raise.
         with self.assertRaises(RuntimeError):
+            # Staged stream has level 9 where level 6 was expected: the check raises.
             worker.check_staged_stream('file', base, with_record, dict(record, dv_level=9))
         # Pixel format changed from 10-bit to 8-bit during staging: must raise.
         with self.assertRaises(RuntimeError):
+            # Staged stream is 8-bit where 10-bit was expected: the check raises.
             worker.check_staged_stream('file', base, dict(with_record, pix_fmt='yuv420p'), record)
 
     # Scenario: build a Dolby Vision record and expand it to fields, for a single-layer file and for a
@@ -124,6 +133,7 @@ class ConvertedSampleTests(unittest.TestCase):
     def setUp(self):
         # Temporary folder removed after each test.
         folder = tempfile.TemporaryDirectory()
+        # Delete the scratch folder after the test, pass or fail.
         self.addCleanup(folder.cleanup)
         # Path form of that folder.
         self.dir = Path(folder.name)
@@ -154,6 +164,7 @@ class ConvertedSampleTests(unittest.TestCase):
 
         # Rewrite the MP4 sample by sample (the last argument None = no progress callback).
         hdr.rewrite_mp4_samples(self.split, converted, change, None)
+        # Hand back the path of the rewritten file.
         return converted
 
     # Scenario: generate an RPU per sample and verify with the correct order. Failure means a correct
@@ -179,6 +190,7 @@ class ConvertedSampleTests(unittest.TestCase):
         converted = self.convert(ops, rpus)
         # Verifying with ranks [1, 0, ...] (first two swapped) must raise.
         with self.assertRaises(RuntimeError):
+            # Verification with the swapped order must raise RuntimeError.
             worker.verify_converted_samples(self.split, converted, ops, rpus, [1, 0, 2, 3, 4], 4)
 
     # Scenario: strip HDR10+ from every sample. Passing with the strip option and failing when the
@@ -192,6 +204,7 @@ class ConvertedSampleTests(unittest.TestCase):
         self.assertEqual(worker.verify_converted_samples(self.split, converted, ops, [], [], 4), 5)
         # The same output must fail when HDR10+ was supposed to be kept.
         with self.assertRaises(RuntimeError):
+            # Verifying against 'change nothing' must raise, as HDR10+ was removed unexpectedly.
             worker.verify_converted_samples(self.split, converted, self.OFF, [], [], 4)
 
     # Scenario: a conversion that secretly alters video data (five 0x02 bytes become 0x09). Failure means
@@ -206,9 +219,11 @@ class ConvertedSampleTests(unittest.TestCase):
                                 lambda k, s: s.replace(b'\x02' * 5, b'\x09' * 5), None)
         # The verifier must notice the changed video bytes.
         with self.assertRaises(RuntimeError):
+            # The tampered video bytes must make verification raise.
             worker.verify_converted_samples(self.split, converted, ops, [], [], 4)
 
 
 # Allows running this file directly with python3.
 if __name__ == '__main__':
+    # unittest.main runs the classes above.
     unittest.main()

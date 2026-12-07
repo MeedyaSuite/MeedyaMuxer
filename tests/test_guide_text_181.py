@@ -3,22 +3,33 @@
 
 """Real FFmpeg on generated recordings. The cases are those the independent review found (R7, #181)."""
 # Standard-library imports: dates, JSON parsing, paths, ffmpeg lookup, subprocesses, temp dirs, unittest, mocks.
-from datetime import datetime, timezone
+from datetime import datetime, timezone  # UTC times for the fake guide clock
+# json parses ffprobe's tag output.
 import json
+# Path builds file paths inside the temp folder.
 from pathlib import Path
+# shutil.which looks for ffmpeg and ffprobe on the PATH.
 import shutil
+# subprocess runs ffprobe to read the tags back.
 import subprocess
+# sys.path is extended below.
 import sys
+# tempfile makes the scratch folder for the generated recordings.
 import tempfile
+# unittest is the standard test framework.
 import unittest
+# patch replaces a function temporarily, used to simulate the guide reader failing.
 from unittest.mock import patch
 
 # Make the project's src/ folder and this tests/ folder importable without installing anything.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+# tests/ goes on the import path as well, so the fixture module is found.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # fixtures = test helpers that build fake broadcast recordings; guide = the module under test; worker = the copy pipeline.
 import broadcast_fixtures as fixtures
+# Test helpers that build fake broadcast recordings.
 import broadcast_guide as guide
+# The module under test.
 import remux_helper as worker
 
 # Truthy only when both ffmpeg and ffprobe are on PATH; used to skip the real-FFmpeg tests otherwise.
@@ -90,6 +101,7 @@ class CopyTests(unittest.TestCase):
     # Deletes the temp folder and everything generated in it.
     @classmethod
     def tearDownClass(cls):
+        # Remove the temp folder.
         cls.holder.cleanup()
 
     # Helper: returns the container-level tags of a file as a dict, read with ffprobe (JSON output).
@@ -151,6 +163,7 @@ class CopyTests(unittest.TestCase):
                         self.assertEqual(tags.get('title'), 'EvilName[31m\nX')
                     # No tag value may contain a control character other than the newline.
                     for value in tags.values():
+                        # No value may hold a control character below 32, except the newline.
                         self.assertFalse([char for char in value if ord(char) < 32 and char != '\n'], value)
         
     # Scenario: the guide reader raises an error part-way (simulated with a mock). A failure means a
@@ -174,4 +187,5 @@ class CopyTests(unittest.TestCase):
 
 # Allows running this file directly with python3.
 if __name__ == '__main__':
+    # Run the tests when the file is executed directly.
     unittest.main()

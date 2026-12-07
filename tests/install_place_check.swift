@@ -12,7 +12,7 @@
 // disk full style errors) through a fake InstallSystem, and checks that after every failure the files are exactly as
 // they were. It prints "FAIL ..." for each failed expectation and ends with a PASSED or FAILED style line by mode.
 // Import AppKit for the app types that InstallPlace touches (NSWorkspace and friends).
-import AppKit
+import AppKit  // NSWorkspace and the other app types come from here
 // Import Darwin for the raw system calls used here: lstat, stat, renamex_np, getxattr, setxattr.
 import Darwin
 
@@ -172,9 +172,11 @@ struct InstallPlaceCheck {
         var stages: [URL] = []
 
         // Store the world.
+        /// Keeps the World this fake system works on.
         init(_ world: World) { self.world = world }
 
         // The InstallSystem value: a set of closures InstallPlace calls instead of the real system.
+        /// The InstallSystem value: closures that InstallPlace calls instead of the real operating system.
         var system: InstallSystem {
             // Build the InstallSystem from closures.
             InstallSystem(
@@ -1088,14 +1090,17 @@ struct InstallPlaceCheck {
         go(declined: true) { _, s, _, open, here in expect(s.asked.isEmpty && open == nil && exists(here), "declined: \(s.asked)") }
         // Settings forced (asked: true) while declined: moves, without a tick option.
         go(asked: true, declined: true) { w, s, _, open, _ in
+            // The offer carried no tick option, the app opens from the target, and the target holds the new copy.
             expect(s.asked == ["offer without tick"] && open == w.target && mark(w.target) == "new", "Settings moves it: \(s.asked)")
         }
         // Keep Here: asked once, nothing moved or created, no setting stored.
         go(answers: { $0.move = false }) { w, s, store, open, here in
+            // Kept in place: one offer, nothing opened, no suite folder made and nothing stored.
             expect(s.asked == ["offer"] && open == nil && exists(here) && !exists(w.suite) && store.values.isEmpty, "Keep Here: \(s.asked)")
         }
         // Keep Here with Don't ask again: the decline is stored.
         go(answers: { $0.move = false; $0.stopAsking = true }) { _, _, store, _, _ in
+            // The declined flag is stored when the person ticks Do not ask again.
             expect(store.values[InstallPlace.declinedKey] as? Bool == true, "Don't ask again is kept")
         }
         // Plain yes: moved, opened, no problems.
@@ -1112,10 +1117,12 @@ struct InstallPlaceCheck {
         }
         // Choosing replace: new in place and old in the Trash.
         go({ w, _ in app(w.target, version: "0.21.0", build: "69", mark: "old") }, answers: { $0.older = .replace }) { w, s, _, open, _ in
+            // The new copy is at the target, and the old one is in the Trash.
             expect(open == w.target && mark(w.target) == "new" && mark(w.trash.appendingPathComponent("MeedyaMuxer.app")) == "old", "replace")
         }
         // Replace with a failing Trash: old copy left, and the person is told.
         go({ w, fake in app(w.target, version: "0.21.0", build: "69", mark: "old"); fake.trashFails = true }, answers: { $0.older = .replace }) { w, s, _, open, here in
+            // The app opens from the target, the person was told the old copy was left, and the file at the original place is still the old one.
             expect(open == w.target && s.asked.contains("left") && mark(here) == "old", "old copy left is said: \(s.asked)")
         }
         // A newer copy there, answer open or not.
@@ -1130,6 +1137,7 @@ struct InstallPlaceCheck {
         }
         // No permission: nothing opened, source stays, problem reported.
         go({ _, fake in fake.renameError = EACCES }) { _, s, _, open, here in
+            // Nothing opened, the source stays where it was, and the no-permission problem is reported.
             expect(open == nil && exists(here) && s.problems == [.noPermission], "no permission: \(s.problems)")
         }
         // For each combination of trashing others and moving...
@@ -1153,6 +1161,7 @@ struct InstallPlaceCheck {
         }
         // When work is running nothing moves and the problem "busy" is reported.
         go(answers: { $0.idle = false }) { w, s, _, open, here in
+            // Nothing opened or created, the source stays, and the busy problem is reported.
             expect(open == nil && exists(here) && !exists(w.suite) && s.problems == [.busy], "never moved while work runs: \(s.problems)")
         }
         // Declined: no offer and no old-copy question either.
@@ -1182,6 +1191,7 @@ struct InstallPlaceCheck {
         let resolved = URL(fileURLWithPath: arguments[1]).resolvingSymlinksInPath().path
         // Refuse a very shallow path, /Applications or anything under it, or the user's own Applications folder.
         guard resolved.split(separator: "/").count >= 3, resolved != "/Applications", !resolved.hasPrefix("/Applications/"),
+              // The second half of the guard: the path must also not be under the user home Applications folder.
               !resolved.hasPrefix(NSHomeDirectory() + "/Applications") else {
             // Report and exit with status 2 (a refusal, distinct from a test failure).
             print("FAIL refused scratch folder \(resolved)"); exit(2)

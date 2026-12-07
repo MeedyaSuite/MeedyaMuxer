@@ -82,6 +82,7 @@ class AppBuild(unittest.TestCase):
         listed = app_sources()
         # Each new chapter file must be named in the list.
         for name in NEW_FILES:
+            # The message names the missing file so the fix (add it to the list) is obvious.
             self.assertIn(name, listed, f'{name} is not in the BuildApp.command source list')
         # A scratch folder holds the compiler's module cache so nothing is written to the real home folder.
         with tempfile.TemporaryDirectory() as folder:
@@ -128,6 +129,7 @@ class LanguageCommands(unittest.TestCase):
         self.assertRegex(reply['fileDate'], r'^\d{4}-\d{2}-\d{2}$')
         # All four lists must be present and non-empty.
         for key in ('languages', 'scripts', 'regions', 'variants'):
+            # An empty list would fail here; the key name is the failure message.
             self.assertTrue(reply[key], key)
         # Find the English entry (subtag "en").
         english = next(item for item in reply['languages'] if item['subtag'] == 'en')
@@ -171,6 +173,7 @@ class FromTheWorker(unittest.TestCase):
     def setUpClass(cls):
         # A scratch folder for the build and all cases; removed when the class finishes.
         holder = tempfile.TemporaryDirectory()
+        # addClassCleanup removes the scratch folder when the class finishes, even if setup fails later.
         cls.addClassCleanup(holder.cleanup)
         # resolve() removes symlinks so paths compare equal later.
         cls.root = Path(holder.name).resolve()
@@ -184,6 +187,7 @@ class FromTheWorker(unittest.TestCase):
              '-o', str(cls.program)], capture_output=True, text=True, timeout=900)
         # A failed build aborts the whole class with the compiler's message.
         if built.returncode:
+            # Raise with the tail of the compiler output, which names the real error.
             raise RuntimeError(built.stderr[-3000:])
         # A six-second MP4 clip that tests copy into MKV files.
         cls.base = fx.clip(cls.root, 'base.mp4', seconds=6)
@@ -196,6 +200,7 @@ class FromTheWorker(unittest.TestCase):
         FromTheWorker.number += 1
         # The per-test folder.
         self.folder = self.root / f'case{self.number}'
+        # mkdir fails if the folder exists, which catches two tests sharing a case number.
         self.folder.mkdir()
         # The Saver provides tools, a fake Trash and a reader for saved files.
         self.saver = saving.Saver(self.folder)
@@ -217,6 +222,7 @@ class FromTheWorker(unittest.TestCase):
     # Scenario: run the Swift program's fixed-rules mode (rules that need no input file).
     # A failure means a built-in rule of ChapterModel.swift changed.
     def test_the_fixed_rules_of_the_model(self):
+        # The Swift program checks its fixed rules and exits non-zero on any failure.
         self.swift('rules')
 
     # Scenario: Swift and Python both read one JSON file of time cases.
@@ -239,6 +245,7 @@ class FromTheWorker(unittest.TestCase):
         presets = ef.builtin_presets()
         # Write them where the Swift program can read them.
         file = self.folder / 'presets.json'
+        # json.dumps turns the presets into text the Swift program can read.
         file.write_text(json.dumps(presets), encoding='utf-8')
         # The Swift program prints its own preset ("app") and the worker's list as it decoded and re-encoded it ("worker").
         both = json.loads(self.swift('presets', file))
@@ -255,9 +262,11 @@ class FromTheWorker(unittest.TestCase):
         document = tef.concert()
         # Apply the caller's edit (for example removing a chapter end).
         if change:
+            # Run the edit the caller passed in on the document.
             change(document)
         # Save the document so the Swift program can read it.
         document_file = self.folder / 'concert.json'
+        # Write the document as JSON for the Swift program.
         document_file.write_text(json.dumps(document), encoding='utf-8')
         # The Swift program builds the job JSON exactly as the app would.
         job = json.loads(self.swift('filterjob', document_file))
@@ -295,6 +304,7 @@ class FromTheWorker(unittest.TestCase):
         _job, result = self.generate_with_the_apps_job()
         # Save it as the app would receive it.
         file = self.folder / 'generate.reply.json'
+        # Write the generate reply as JSON, the way the app would receive it.
         file.write_text(json.dumps(result), encoding='utf-8')
         # The Swift program decodes it and prints what it saw.
         seen = json.loads(self.swift('filterreply', file))
@@ -316,6 +326,7 @@ class FromTheWorker(unittest.TestCase):
     def test_a_refusal_has_no_set_but_still_a_preview_the_app_can_read(self):
         # Edit function: remove the end time of the sixth chapter of the first edition.
         def no_end(document):
+            # Removing one chapter's end makes the generate request invalid, so the worker refuses it.
             document['editions'][0]['chapters'][5]['end'] = None
         # Run the job on the damaged document.
         _job, result = self.generate_with_the_apps_job(no_end)
@@ -323,7 +334,9 @@ class FromTheWorker(unittest.TestCase):
         self.assertIsNone(result['edition'])
         # Save the reply for the Swift program.
         file = self.folder / 'refused.reply.json'
+        # Write the refusal reply as JSON for the Swift program to decode.
         file.write_text(json.dumps(result), encoding='utf-8')
+        # The Swift program prints what it decoded; the next lines check it.
         seen = json.loads(self.swift('filterreply', file))
         # -1 means "no set was made".
         self.assertEqual(seen['chapters'], -1)
@@ -335,6 +348,7 @@ class FromTheWorker(unittest.TestCase):
     # Scenario: run the Swift picture-rule checks.
     # A failure means a chapter-picture rule in the Swift model changed.
     def test_the_chapter_picture_rules(self):
+        # The Swift program checks the picture rules and exits non-zero on any failure.
         self.swift('pictures')
 
     # Scenario: a kept picture description made by the worker goes through the Swift model and comes back identical.
@@ -354,7 +368,9 @@ class FromTheWorker(unittest.TestCase):
         # Shape the document as a --read-chapters reply.
         reply = {'document': document, 'info': {'format': 'mp4', 'hasVideo': True, 'notes': [], 'revision': [1, 2], 'readOnly': False},
                  'problems': [], 'losses': []}
+        # Where the reply file is written.
         file = self.folder / 'pic.read.json'
+        # Write the reply as JSON for the Swift program.
         file.write_text(json.dumps(reply), encoding='utf-8')
         # "echo" makes the Swift model decode the document and encode it again.
         echoed = json.loads(self.swift('echo', file))
@@ -371,9 +387,11 @@ class FromTheWorker(unittest.TestCase):
                                capture_output=True, text=True, timeout=120).stdout
         # Find the marker line.
         line = next(line for line in reply.splitlines() if line.startswith('MEEDYA_CHAPTERS='))
+        # Where the language lists are saved.
         file = self.folder / 'lists.json'
         # Save just the JSON part.
         file.write_text(line.removeprefix('MEEDYA_CHAPTERS='), encoding='utf-8')
+        # The Swift program checks the lists it reads from the file.
         self.swift('languages', file)
 
     # Helper: what --read-chapters prints for a file, and that reply saved to a JSON file.
@@ -384,7 +402,9 @@ class FromTheWorker(unittest.TestCase):
         reply = chapter_files.inspect_job(str(path), self.saver.tools)
         # The saved file is named after the media file so several can sit in one folder.
         file = self.folder / f'{Path(path).name}.read.json'
+        # Write the reply as JSON so the Swift program can read it.
         file.write_text(json.dumps(reply), encoding='utf-8')
+        # Return both the reply and the file it was saved to.
         return reply, file
 
     # Scenario: three files (a rich MKV, an MKV with an ordered set, a flat MP4) are read and passed through the Swift model.
@@ -396,38 +416,47 @@ class FromTheWorker(unittest.TestCase):
                  fx.flat_mp4(self.folder, 'flat.mp4')]
         # Check each file; subTest reports failures per file instead of stopping at the first.
         for path in cases:
+            # Each file is its own sub-test, named after the file.
             with self.subTest(path.name):
                 # Read through the worker.
                 reply, file = self.read_reply(path)
                 # The Swift round trip must give back exactly the document.
                 echoed = json.loads(self.swift('echo', file))
+                # The decoded and re-encoded document must equal the worker's document.
                 self.assertEqual(echoed, reply['document'])
                 # The Swift program's summary of the reply.
                 summary = json.loads(self.swift('summary', file))
                 # Counts must match the worker's own counting.
                 self.assertEqual(summary['chapters'], chapters.count_chapters(reply['document']))
+                # The edition count must match.
                 self.assertEqual(summary['editions'], len(reply['document']['editions']))
                 # The revision stamp (used to detect a changed file before saving) is kept.
                 self.assertEqual(summary['revision'], reply['info']['revision'])
                 # Problem codes and loss kinds are kept in order.
                 self.assertEqual(summary['problems'], [p['code'] for p in reply['problems']])
+                # The loss kinds must match, in order.
                 self.assertEqual(summary['losses'], [item['kind'] for item in reply['losses']])
         # The ordered MKV must report at least one set the app treats as read-only.
         ordered = json.loads(self.swift('summary', self.folder / 'ordered.mkv.read.json'))
+        # At least one set is read-only, so the app will not offer to edit it.
         self.assertGreaterEqual(ordered['readOnlySets'], 1)
 
     # Helper: read a file, let the Swift program make a scripted set of edits, and return the job it would send.
     # Input: path of the media file, output (the format name 'mkv' or 'mp4'). Output: (reply, read file, job dict).
     def edited_job(self, path, output):
+        # Read the media file through the worker and save the reply.
         reply, file = self.read_reply(path)
+        # Where the Swift program's job JSON is stored.
         job_file = self.folder / 'job.json'
         # The Swift "edit" mode prints the job JSON for the chosen output format.
         job_file.write_text(self.swift('edit', file, output), encoding='utf-8')
+        # Load the job back as a dict so fields can be added.
         job = json.loads(job_file.read_text(encoding='utf-8'))
         # The app adds the source path itself, so the test does the same.
         job['source'] = str(path)
         # Ask the worker to check times against real picture numbers.
         job['checkFrames'] = True
+        # Return the read reply, the read file and the finished job.
         return reply, file, job
 
     # Scenario: the whole MKV path: read, edit in Swift, check in the worker, hand back to Swift, save in the worker.
@@ -436,6 +465,7 @@ class FromTheWorker(unittest.TestCase):
     def test_the_jobs_the_app_makes_are_accepted_checked_and_saved_by_the_worker_in_mkv(self):
         # A sample MKV with the rich chapter list.
         path = fx.with_xml(self.folder, fx.RICH, 'rich.mkv', source=self.base)
+        # Read the file and let the Swift program make its scripted edits for MKV.
         reply, read_file, job = self.edited_job(path, 'mkv')
         # The job must include one chapter time given as a picture number ("frame")...
         self.assertTrue(any(isinstance(c['start'], dict) and 'frame' in c['start']
@@ -445,7 +475,9 @@ class FromTheWorker(unittest.TestCase):
                             for e in job['document']['editions'] for c in e['chapters']), 'the job sends milliseconds')
         # The worker checks the job (the --check-chapters step); a deep copy keeps the original job intact.
         checked = chapter_files.check_job(json.loads(json.dumps(job)), self.saver.tools)
+        # Where the check reply is saved.
         check_file = self.folder / 'checked.json'
+        # Write the check reply as JSON for the Swift program.
         check_file.write_text(json.dumps(checked), encoding='utf-8')
         # The Swift model reads the check reply.
         seen = json.loads(self.swift('checked', check_file))
@@ -454,9 +486,11 @@ class FromTheWorker(unittest.TestCase):
         self.assertIn(3_250_000_000, seen['times'])   # {"ms": 3250} became exactly this
         # A checksum of the original file, to prove later it was moved to the Trash untouched.
         before = saving.sha(path)
+        # Where the save job is written.
         save_file = self.folder / 'save.json'
         # The Swift program builds the save job from the check reply and the read reply.
         save_file.write_text(self.swift('savejob', check_file, path, read_file), encoding='utf-8')
+        # Load the save job back so its fields can be checked.
         save = json.loads(save_file.read_text(encoding='utf-8'))
         # The save job carries the revision stamp from the read, so a changed file would be refused.
         self.assertEqual(save['revision'], reply['info']['revision'])
@@ -464,6 +498,7 @@ class FromTheWorker(unittest.TestCase):
         self.assertTrue(save['replaceOriginal'])
         # Real Trash is replaced by a scratch folder, and print is silenced (the worker prints its reply).
         with patch.object(worker, 'trash_original', side_effect=self.saver.fake_trash), patch('builtins.print'):
+            # Save through the worker's real save routine, with the fake Trash and silenced printing.
             worker.save_chapters(save, self.saver.tools)
         # Read the saved file back; [0] is the document.
         saved = self.saver.read(path)[0]
@@ -471,7 +506,9 @@ class FromTheWorker(unittest.TestCase):
         names = [c['names'][0]['name'] for c in saved['editions'][0]['chapters']]
         # The scripted rename, the 3.25 s add and the picture-number add all landed.
         self.assertIn('Renamed in the app', names)
+        # The chapter added at 3.25 seconds exists.
         self.assertIn('Added at 3.25 s', names)
+        # The chapter added by picture number exists.
         self.assertIn('Added at picture 3', names)
         # The scripted edit also added one new set.
         self.assertEqual(len(saved['editions']), len(reply['document']['editions']) + 1)
@@ -486,13 +523,18 @@ class FromTheWorker(unittest.TestCase):
     def test_the_same_edit_for_an_mp4_is_checked_with_its_losses_listed(self):
         # A flat MP4 with chapters.
         path = fx.flat_mp4(self.folder, 'flat.mp4')
+        # Read the MP4 and let the Swift program make the same scripted edits for MP4.
         reply, read_file, job = self.edited_job(path, 'mp4')
         # Check only; this test does not save.
         checked = chapter_files.check_job(json.loads(json.dumps(job)), self.saver.tools)
+        # Where the check reply is saved.
         check_file = self.folder / 'checked.json'
+        # Write the check reply as JSON for the Swift program.
         check_file.write_text(json.dumps(checked), encoding='utf-8')
+        # The Swift program lists which losses the check reply names.
         seen = json.loads(self.swift('checked', check_file))
         self.assertIn('chapter-nesting', seen['losses'])   # the sub-chapter and the new set are not kept in MP4
+        # The extra set is a loss in MP4 as well.
         self.assertIn('chapter-sets', seen['losses'])
 
 

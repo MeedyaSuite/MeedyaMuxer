@@ -379,6 +379,7 @@ class LookupTests(Base):
         # The artist came from the file name.
         self.assertEqual(record['artist'], 'Pink Floyd')
 
+    # Helper: a case where the song is only possible.
     def unsure(self):
         # No length known in the file: the song is only possible, so the person must be asked.
         # A record and a probe result whose duration is the text 'None'.

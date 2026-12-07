@@ -9,7 +9,7 @@
 // AwakeKeeper hands out Hold objects; System is its seam to the operating system (begin and end of an assertion).
 // Built with src/SettingsStore.swift and tests/memory_settings.swift by test_completion_action.py.
 
-import Foundation
+import Foundation  // Foundation supplies the basic types
 
 /// Test program: a struct of static helpers and the main function. @main marks it as the entry point (Swift runs its static main()).
 @main
@@ -28,6 +28,7 @@ struct AwakeCheck {
         // Counters (begun, ended) and the list of reasons passed to begin.
         var begun = 0, ended = 0, reasons: [String] = []
         // The AwakeKeeper.System value built from this object: begin counts and returns a fresh token (the running begin count); end counts.
+        /// The System seam built from this recorder: begin counts and returns an id, end counts.
         var system: AwakeKeeper.System {
             // Closures that capture self; begin records the reason text ($0) and returns the count as the assertion id; end ignores its id.
             AwakeKeeper.System(begin: { self.begun += 1; self.reasons.append($0); return self.begun }, end: { _ in self.ended += 1 })

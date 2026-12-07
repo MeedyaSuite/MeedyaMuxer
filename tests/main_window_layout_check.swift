@@ -11,7 +11,7 @@
 // builds the column inside an AppKit window that is never shown, reads back the frames the column reports, and prints
 // "FAIL: ..." lines plus a final PASSED or FAILED. Exit status 0 only when every expectation held.
 // Import AppKit for NSWindow, NSHostingView and NSApplication (the host window machinery).
-import AppKit
+import AppKit  // NSWindow and NSHostingView come from here
 // Import SwiftUI for the views under test.
 import SwiftUI
 
@@ -48,6 +48,7 @@ struct SampleRow: View {
     // The row number, shown in the text so each row is distinct.
     let index: Int
     // SwiftUI view body: three text lines stacked vertically.
+    /// The three stacked text lines of one row.
     var body: some View {
         // Vertical stack, left aligned, 4 points between lines (the real row's spacing).
         VStack(alignment: .leading, spacing: 4) {
@@ -85,6 +86,7 @@ struct SampleRow: View {
     let probe = Probe()
 
     // Inputs: files = number of sample rows, size = the column's size, store = in-memory settings standing in for a remembered drag.
+    /// Builds the hidden window holding the column with the given number of rows, size and settings store.
     init(files: Int, size: CGSize, store: MemorySettings) {
         // Create the window with the requested content size and a titled style; defer: true delays creating the on-screen window server object.
         window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled],

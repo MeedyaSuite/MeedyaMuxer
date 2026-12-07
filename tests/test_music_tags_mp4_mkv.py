@@ -40,8 +40,11 @@ import media_fixtures as media
 
 # Fixed MusicBrainz ids (recording, release, release group, artist) used in the sample record. test_music_tags_mp3_flac imports REC, REL, GRP and ART from test_music_record, not from here.
 REC = 'b1a9c0e9-d987-4042-ae91-78d6a3267d69'
+# Release id.
 REL = '1e477f68-c407-4eae-ad01-518528cedc2c'
+# Release group id.
 GRP = 'f44f4f73-a714-31a1-a4b8-bfcaaf311f50'
+# Artist id.
 ART = '83d91898-7763-47d7-b03b-b92132375c47'
 # A fixed MusicBrainz release-track id for the sample record.
 RTK = '0f2d1c3a-7e0b-4c0e-9b1a-2f2f4d9d3a11'
@@ -72,6 +75,7 @@ def full_record():
                   track=2, track_total=10, disc=1, disc_total=2, date='1973-03-01', original_date='1973-03-01',
                   genres=['Rock', 'Progressive rock'], isrc='GBAYE7300030', label='Harvest', catalog_number='SHVL 804',
                   barcode='077774646421')
+    # Attach the MusicBrainz ids the writers store as tags.
     record['ids'] = {'musicbrainz_recording': REC, 'musicbrainz_release': REL, 'musicbrainz_release_group': GRP,
                      'musicbrainz_artist': ART, 'musicbrainz_album_artist': ART, 'musicbrainz_release_track': RTK}
     # Return the record.
@@ -91,6 +95,7 @@ class Base(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         # The folder as a Path.
         self.addCleanup(self.directory.cleanup)
+        # The same folder as a Path.
         self.dir = Path(self.directory.name)
 
 
@@ -189,6 +194,7 @@ class Mp4ItemsTests(Base):
 # Existing items: a comment, an old title and a free-form tag called Keep.
         before = [(b'\xa9cmt', library.data('keep me')), (b'\xa9nam', library.data('Old')),
                   (b'----', library.freeform('Keep', 'x', b'com.example'))]
+        # The full sample record.
         record = full_record()
         # The person emptied the label field.
         record['label'] = ''
@@ -255,6 +261,7 @@ class M4aTests(Base):
         again = library.music_from_file(path)
         # Each compared field matches.
         for field in COMPARED:
+            # Each compared field must come back equal; the field name is the failure message.
             self.assertEqual(again[field], record[field], field)
         # Read the raw Apple tags.
         tags = library.read_apple_tags(path)
@@ -355,7 +362,9 @@ class MatroskaTests(Base):
         # Call the writer with the paths of mkvpropedit and mkvextract (and no third tool).
         return library.write_matroska(path, record, scratch, (MKVPROPEDIT, MKVEXTRACT, None))
 
+    # Helper: the MD5 of the file's audio packets, copied without decoding, to prove the sound is unchanged.
     def packets(self, path):
+        # ffmpeg -c copy -f md5 prints one hash of all audio packets.
         return subprocess.run([media.FFMPEG, '-v', 'error', '-i', str(path), '-map', '0:a', '-c', 'copy', '-f', 'md5', '-'],
                               capture_output=True, text=True, check=True).stdout
 
@@ -363,6 +372,7 @@ class MatroskaTests(Base):
     def test_names_and_levels_are_the_pinned_ones(self):
         # Build the groups for the full record.
         groups = library.matroska_music_groups(full_record())
+        # Only the track and album levels (30 and 50) are used.
         self.assertEqual(sorted(groups), ['30', '50'])
         # For each level, its target type and its pairs of names and values.
         for level, (target, pairs) in groups.items():
@@ -375,6 +385,7 @@ class MatroskaTests(Base):
         self.assertEqual({name for name, _ in groups['30'][1]}, STANDARD['30'] | EXTENSION['30'])
         # And at album level.
         self.assertEqual({name for name, _ in groups['50'][1]}, STANDARD['50'] | EXTENSION['50'])
+        # Track level is TRACK and album level is ALBUM.
         self.assertEqual((groups['30'][0], groups['50'][0]), ('TRACK', 'ALBUM'))
         # TOTAL_PARTS is the track total, at the album level (the page defines it for the level above the tracks).
         # The total is 10.
@@ -414,6 +425,7 @@ class MatroskaTests(Base):
         path = self.sound()
         # Where the planted tag XML goes.
         xml = self.dir / 'old.xml'
+        # Plant a tag the writer must not remove.
         xml.write_text('<?xml version="1.0"?><Tags><Tag><Targets><TargetTypeValue>50</TargetTypeValue></Targets>'
                        '<Simple><Name>MY_OWN_TAG</Name><String>keep</String></Simple></Tag></Tags>')
         # Plant it with mkvpropedit.
@@ -441,6 +453,7 @@ class MatroskaTests(Base):
         self.assertEqual(found['30']['PART_NUMBER'], ['2'])
         # Audio unchanged.
         self.assertEqual(found['50']['TOTAL_PARTS'], ['10'])
+        # The audio packets must be unchanged.
         self.assertEqual(self.packets(path), before)
 
     # Scenario: a second write replaces the first, with one library-metadata blob. A failure means duplicates build up.

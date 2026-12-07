@@ -5,12 +5,13 @@
 // that file's audio track carries. Prints "FAIL ..." for each wrong answer and "DONE".
 
 // Foundation supplies Process, Pipe, URL, Data and CommandLine used below.
-import Foundation
+import Foundation  // Process, Pipe and Data come from here
 
 // @main marks this struct as the program entry point; the compiler calls its static main().
 // The struct is a single test harness: it holds a failure flag and the helpers that the checks in main() use.
 // A failure here means WorkerText (src/WorkerText.swift) decodes tool output wrongly, so the app would show
 // garbled or silently altered track titles. It is run by test_worker_text.py, not by hand.
+/// The check program: runs the worker text decoder on real tool output and reports wrong answers.
 @main
 struct WorkerTextCheck {
     // Set to true by the first failed expectation; main() prints FAILED instead of DONE when it is true.
@@ -19,6 +20,7 @@ struct WorkerTextCheck {
     // Records one check: when ok is false it marks the run failed and prints "FAIL <what>" for the Python test to find.
     // Parameters: ok is the condition that should hold; what names the check in plain words.
     // It does not stop the run, so every wrong answer is reported in one pass.
+    /// Records one check: marks the run failed and prints FAIL with the description when ok is false.
     static func expect(_ ok: Bool, _ what: String) {
         // Only a false condition does anything: remember the failure and print its description.
         if !ok { failed = true; print("FAIL \(what)") }
@@ -29,6 +31,7 @@ struct WorkerTextCheck {
     // variables the child gets (an empty one reproduces the #351 fault: no language setting).
     // Returns the decoded text; a program that cannot start gives an empty string because the error is ignored.
     // Side effect: launches a child process and waits for it to finish.
+    /// Runs a child program with the given environment and returns its output decoded as text; a program that cannot start gives an empty string.
     static func run(_ program: String, _ file: String, environment: [String: String]) -> String {
         // A Process describes the child program; a Pipe carries its output back to us.
         let process = Process(), pipe = Pipe()
@@ -52,6 +55,7 @@ struct WorkerTextCheck {
 
     // Runs every check in order and prints DONE (all passed) or FAILED. A failure points at WorkerText's decoding
     // rules or at the app's child-process environment. Expects arguments 1 to 3 as described in the file header.
+    /// Entry point: runs every check in order and prints DONE or FAILED.
     static func main() {
         // Index 0 is this program's own path; 1 is mediainfo, 2 the media file, 3 the expected audio title.
         let arguments = CommandLine.arguments

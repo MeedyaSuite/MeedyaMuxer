@@ -6,7 +6,7 @@
 // source and pass a MemorySettings instead, so a test run can never change the real preferences.
 
 // Import Foundation for the Any/dictionary types used here.
-import Foundation
+import Foundation  // Foundation supplies the dictionary and Any types used here
 
 /// An in-memory stand-in for the app's preference store. final: nothing subclasses it. Conforms to SettingsStore,
 /// so it must offer object(forKey:), set(_:forKey:) and removeObject(forKey:) exactly as UserDefaults does.

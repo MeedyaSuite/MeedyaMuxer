@@ -114,6 +114,7 @@ def heard(path):
 # or reject harmless files. Skipped unless FFmpeg with x264/x265, MKVToolNix and swiftc are present.
 @unittest.skipUnless(media.has_encoder('libx264') and media.has_encoder('libx265') and shutil.which('mkvmerge')
                      and apple_check.SWIFTC, 'FFmpeg with x264 and x265, MKVToolNix and swiftc are needed')
+# Test class: hidden pictures.
 class HiddenPictureTests(unittest.TestCase):
     # Generates every fixture once: the Trim program, joined files with hidden lead-ins, trimmed files and
     # a family of ordinary files. This is slow, so it runs once per class.

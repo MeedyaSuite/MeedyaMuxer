@@ -46,6 +46,7 @@ HELPER = unittest.skipUnless(fx.SWIFTC, 'the Swift compiler is needed')
 # Build a small SVG document as bytes. Inputs: the inner markup and the attributes of the svg element (default
 # 100 by 80). The namespace declarations are added so the file is a valid SVG.
 def svg(body, attributes='width="100" height="80"'):
+    # Wrap the markup in an svg element and encode it as UTF-8 bytes, which is what the cleaner takes.
     return f'<svg {NS} {attributes}>{body}</svg>'.encode()
 
 
@@ -76,6 +77,7 @@ class Refusals(unittest.TestCase):
     def refused(self, data, *words):
         # The cleaner must raise PictureRefused.
         with self.assertRaises(rules.PictureRefused) as caught:
+            # Run the cleaner; it is expected to raise.
             svg_clean.clean_bytes(data)
         # The message text.
         text = str(caught.exception)
@@ -83,6 +85,7 @@ class Refusals(unittest.TestCase):
         self.assertTrue(text.endswith('Nothing was changed.'), text)
         # Each expected word must be named in the message.
         for word in words:
+            # Each word is checked separately so a failure shows which word is missing.
             self.assertIn(word, text)
         # Hand back the text.
         return text
@@ -98,12 +101,15 @@ class Refusals(unittest.TestCase):
         cleaned, _ = svg_clean.clean_bytes(data)
         # None of the id, href or base attributes remain...
         self.assertNotIn(b'xml:id', cleaned)
+        # No xml:href may remain.
         self.assertNotIn(b'xml:href', cleaned)
+        # No xml:base may remain.
         self.assertNotIn(b'xml:base', cleaned)
         # ...nor the outside address.
         self.assertNotIn(b'http://x', cleaned)
         # The two harmless attributes are kept.
         self.assertIn(b'xml:space="preserve"', cleaned)
+        # xml:lang is harmless and stays.
         self.assertIn(b'xml:lang="en"', cleaned)
 
     # Scenario: a copy-bomb of use elements whose parts are named with xml:id instead of id. Failure: the xml:id names
@@ -113,6 +119,7 @@ class Refusals(unittest.TestCase):
         parts = ['<path xml:id="x0" d="M0 0L9 9"/>']
         # Seven more levels, each repeating the previous part ten times.
         for level in range(1, 8):
+            # Each level wraps ten references to the level below, so the expansion grows tenfold per level.
             parts.append(f'<g xml:id="x{level}">' + f'<use href="#x{level - 1}"/>' * 10 + '</g>')
         # Clean; it may refuse or pass, but the xml:id names must be gone either way.
         cleaned, _ = svg_clean.clean_bytes(svg('<defs>' + ''.join(parts) + '</defs><use href="#x7"/>'))
@@ -127,6 +134,7 @@ class Refusals(unittest.TestCase):
         parts = ['<mask id="m0"><rect width="9" height="9" fill="white"/></mask>']
         # Five more levels.
         for level in range(1, 6):
+            # Each mask uses ten rectangles that all refer to the mask below, so the work multiplies per level.
             parts.append(f'<mask id="m{level}">' + f'<rect width="9" height="9" fill="white" mask="url(#m{level - 1})"/>' * 10
                          + '</mask>')
         # Use the top mask once; the message says the picture is "too complicated".
@@ -138,6 +146,7 @@ class Refusals(unittest.TestCase):
         parts = ['<pattern id="p0" width="9" height="9"><rect width="9" height="9"/></pattern>']
         # Five more levels.
         for level in range(1, 6):
+            # Each pattern fills ten rectangles from the pattern below, so the work multiplies per level.
             parts.append(f'<pattern id="p{level}" width="9" height="9">'
                          + f'<rect width="9" height="9" fill="url(#p{level - 1})"/>' * 10 + '</pattern>')
         # Fill one rectangle with the top pattern.
@@ -191,6 +200,7 @@ class Refusals(unittest.TestCase):
     # ---- 3. slow text
     # Build an SVG with the given CSS in a style element and one rectangle.
     def style(self, css):
+        # Wrap the CSS in a style element beside one small rectangle.
         return svg(f'<style>{css}</style><rect width="5" height="5"/>')
 
     # Clean a document (a refusal is fine) and fail if it took longer than `limit` seconds, because a pattern that
@@ -200,9 +210,11 @@ class Refusals(unittest.TestCase):
         started = time.monotonic()
         # Run the cleaner.
         try:
+            # Run the cleaner; only the time it takes matters.
             svg_clean.clean_bytes(data)
         # Refusal is an acceptable outcome; only the time matters here.
         except rules.PictureRefused:
+            # Ignore the refusal.
             pass
         # Seconds spent.
         taken = time.monotonic() - started
@@ -215,6 +227,7 @@ class Refusals(unittest.TestCase):
 
     # Scenario: three hundred thousand unclosed 'url("' openers. Failure: the quoted form has a slow path.
     def test_a_long_run_of_open_quoted_url_is_quick(self):
+        # Time the cleaner on the long run of unclosed quoted url( openers.
         self.timed(self.style('url("' * 300_000))
 
     # Scenario: 140 thousand empty @keyframes rules, limit 1 second. Failure: removing them one at a time is slow.
@@ -224,11 +237,13 @@ class Refusals(unittest.TestCase):
     # Scenario: 990 thousand "/*" comment openers with no closer, limit 1 second. Failure: hunting for the comment
     # end from each opener is slow.
     def test_a_long_run_of_comment_openers_is_quick(self):
+        # Time the cleaner on the long run of comment openers, with a limit of one second.
         self.timed(self.style('/*' * 990_000), 1.0)
 
     # Scenario: a 2.5 million character CSS value. Failure: the cleaner tries to process it, or the refusal is not
     # plain ("too long").
     def test_a_value_that_is_far_too_long_is_refused_plainly(self):
+        # The 2.5 million character value must be refused with the word 'too long'.
         self.refused(self.style('a' * 2_500_000), 'too long')
 
     # Scenario: a drawing with 3000 rectangles in 40 nested groups, and the time limit set to a negative number so it
@@ -257,11 +272,13 @@ class Refusals(unittest.TestCase):
     # Scenario: the same trick using an animation declaration removed from the middle of "import". Failure: removal
     # of animation properties joins text that is not re-checked.
     def test_text_joined_by_taking_out_animation_is_checked_again(self):
+        # The joined text must be refused, not cleaned and kept.
         self.refused(self.style('@animation:x;import "http://x.example/a.css";'))
 
     # Scenario: "@key@keyframes a{}frames k{}", which becomes "@keyframes k{}" after one removal. Failure: a second
     # keyframes block survives the cleaning.
     def test_keyframes_built_from_pieces_are_refused_not_left_in(self):
+        # The piece-built keyframes block must be refused.
         self.refused(self.style('@key@keyframes a{}frames k{}'))
 
     # Scenario: an ordinary keyframes rule next to a normal rule. Failure: the extra checks refuse normal animations
@@ -279,6 +296,7 @@ class Refusals(unittest.TestCase):
     # Scenario: CSS image-set() with a plain quoted web address. Failure: the web address is missed because it has no
     # url() wrapper.
     def test_css_picture_functions_with_a_plain_address_are_refused(self):
+        # The plain quoted web address in image-set must be refused.
         self.refused(self.style('svg{background-image:image-set("http://x.example/a.png" 1x)}'))
 
     # Scenario: old SVG elements that name another file (tref, cursor, font-face-uri, color-profile) or hold script
@@ -330,6 +348,7 @@ class Refusals(unittest.TestCase):
                 data = f'<?xml version="1.0" encoding="{label}"?><svg xmlns="http://www.w3.org/2000/svg"/>'.encode()
                 # Cleaning bytes must refuse.
                 with self.assertRaises(rules.PictureRefused) as caught:
+                    # Cleaning the bytes must raise PictureRefused.
                     svg_clean.clean_bytes(data)
                 # With the standard "damaged" wording.
                 self.assertEqual(str(caught.exception), rules.DAMAGED)
@@ -337,9 +356,11 @@ class Refusals(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as folder:
                     # Save the same bytes as a file.
                     path = Path(folder) / 'a.svg'
+                    # Write the bytes to disk.
                     path.write_bytes(data)
                     # Cleaning the file must refuse too.
                     with self.assertRaises(rules.PictureRefused):
+                        # Cleaning the file must raise too.
                         svg_clean.clean_file(path, Path(folder) / 'out')
 
     # Scenario: sizes written as astronomically large or small numbers. Failure: they pass through and later cause an
@@ -398,6 +419,7 @@ class Launcher(unittest.TestCase):
         with mock.patch.object(rules, 'HELPER_MEMORY_MB', 100):
             # The launcher must raise a refusal.
             with self.assertRaises(rules.PictureRefused) as caught:
+                # Call the launcher with a path that need not exist; the memory limit trips first.
                 rules._call({'command': 'inspect', 'path': '/nonexistent'})
         # The message mentions memory.
         self.assertIn('more memory', str(caught.exception))
@@ -415,6 +437,7 @@ class Launcher(unittest.TestCase):
         with mock.patch.object(rules, 'SVG_TIMEOUT', 1):
             # The launcher must give up with a refusal.
             with self.assertRaises(rules.PictureRefused) as caught:
+                # Call the launcher; the one-second limit trips.
                 rules._call({'command': 'svg', 'path': '/nonexistent'})
         # The message says it took too long.
         self.assertIn('too long', str(caught.exception))
@@ -460,6 +483,7 @@ class Helper(unittest.TestCase):
     def draw(self, name, data, side=256):
         # Save the SVG.
         path = self.root / name
+        # Write the SVG to disk for the helper.
         path.write_bytes(data)
         # Send an svg command with a 2 MB output limit.
         return rules._call({'command': 'svg', 'path': str(path), 'maxSide': side, 'format': 'jpeg',
@@ -475,8 +499,11 @@ class Helper(unittest.TestCase):
             with self.subTest(attributes):
                 # A plain refusal or a successful drawing are both fine; the generic "damaged" text is not.
                 try:
+                    # Try drawing an SVG with this attribute set.
                     self.draw('size.svg', svg('<rect width="5" height="5"/>', attributes))
+                # A plain refusal is allowed.
                 except rules.PictureRefused as caught:
+                    # But it must not be the generic damaged text.
                     self.assertNotEqual(str(caught), rules.DAMAGED, 'the helper crashed instead of refusing plainly')
 
     # Scenario: ask for a 5000x5000 drawing with the helper's own memory limit set to 60 MB, calling the helper
@@ -487,12 +514,14 @@ class Helper(unittest.TestCase):
         data = svg('<rect width="5" height="5" fill="red"/>', 'width="5000" height="5000"')
         # Save it.
         path = self.root / 'big.svg'
+        # Write the large SVG to disk.
         path.write_bytes(data)
         # The request, with a 60 MB ceiling.
         request = {'command': 'svg', 'path': str(path), 'maxSide': 5000, 'format': 'jpeg', 'out': str(self.root / 'big.jpg'),
                    'maxBytes': 8_000_000, 'memoryMB': 60}
         # json encodes the request; subprocess runs the helper directly, bypassing the launcher.
         import json
+        # subprocess runs the helper program.
         import subprocess
         # Run the helper with the request on standard input; allow 2 minutes.
         done = subprocess.run([str(fx.helper())], input=json.dumps(request).encode(), capture_output=True, timeout=120)

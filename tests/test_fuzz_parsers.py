@@ -430,6 +430,7 @@ def _drain(value):
 
 # Adapter: writes the input to folder/name and calls function(path); drains generator results.
 def with_path(name, function):
+    # Inner function: writes the input and calls the target.
     def call(data, folder):
         # The file path.
         path = folder / name
@@ -443,6 +444,7 @@ def with_path(name, function):
 
 # Adapter: writes the input to folder/file.bin and calls function(open binary file); drains generator results.
 def with_file(function):
+    # Inner function: writes the input and calls the target.
     def call(data, folder):
         # The file path.
         path = folder / 'file.bin'
@@ -459,6 +461,7 @@ def with_file(function):
 # Adapter that turns a KeyError from the test's own walk down to a box into a ValueError, so it is treated as a plain refusal.
 def plain(function):
     """The harness's own walk down to a box may meet a missing box; that is the file's damage, not the target's."""
+    # Inner function: calls the function and turns KeyError into ValueError.
     def call(data, folder):
         try:
             # Call the target.
@@ -474,6 +477,7 @@ def plain(function):
 # Adapter: reads the movie with mp4_edits.read_movie and calls function(track boxes) for every track; KeyError becomes ValueError.
 def on_tracks(function):
     """function(track) for every track box dictionary of a movie read by mp4_edits.read_movie."""
+    # Inner function: calls the target for every track.
     def call(data, folder):
         # The file path.
         path = folder / 'movie.mp4'
@@ -828,6 +832,7 @@ class TransportParserTests(FuzzBase):
 
     # Scenario: damaged section bodies fed to descriptors. NOTE: the target label says 'descriptors' while the test name says section_bodies.
     def test_section_bodies(self):
+        # Helper: parse descriptors.
         def call(data):
             # Parse the descriptors.
             broadcast_guide.descriptors(data)
@@ -1013,6 +1018,7 @@ class ChapterParserTests(FuzzBase):
 
     # Scenario: damaged ID3 tags are read and chapter frames are built into them. A failure means a bad tag size crashes the MP3 chapter writer.
     def test_id3_tags_and_the_mp3_chapter_writer(self):
+        # Helper: read and write the tag.
         def both(data, folder):
             # Read the (damaged) tag: version, existing frames, and a third value that is not needed.
             version, frames, _ = chapter_sound.read_tag(data)
@@ -1027,6 +1033,7 @@ class ChapterParserTests(FuzzBase):
 
     # Scenario: damaged FLAC metadata is rewritten with one chapter. struct.error is accepted as a plain refusal. A failure means another crash.
     def test_flac_metadata_blocks_and_the_comment_writer(self):
+        # Helper: rewrite the FLAC metadata.
         def both(data, folder):
             # The input file.
             path = folder / 'a.flac'
@@ -1044,6 +1051,7 @@ class ChapterParserTests(FuzzBase):
     # Scenario: any chapter document the reader accepts is then written in every output format. A failure means the
     # writers are not as tolerant as the reader (the reader makes a document the writer cannot handle).
     def test_the_chapter_writers_accept_any_document_the_reader_can_make(self):
+        # Helper: write the document in every format.
         def write(data, folder):
             # Read the document, give every chapter a unique id, and write Matroska XML.
             document = chapters.from_matroska_xml(data)
@@ -1196,6 +1204,7 @@ class HarnessTests(unittest.TestCase):
 
     # Scenario: a target raising a plain ValueError. A failure means correct refusals are reported as faults.
     def test_a_plain_value_error_is_accepted(self):
+        # Target that refuses.
         def refuse(data, folder):
             # A plain refusal.
             raise ValueError('The file is damaged.')
@@ -1204,6 +1213,7 @@ class HarnessTests(unittest.TestCase):
 
     # Scenario: a target raising IndexError. A failure means unplanned crashes go unnoticed.
     def test_another_error_is_a_finding(self):
+        # Target that crashes.
         def crash(data, folder):
             # Raise an unplanned error.
             raise IndexError('x')
@@ -1216,6 +1226,7 @@ class HarnessTests(unittest.TestCase):
 
     # Scenario: a target that loops for ever, with the call limit lowered to 0.2 s. A failure means hangs go unnoticed.
     def test_a_hang_is_a_finding(self):
+        # Target that hangs.
         def hang(data, folder):
             # Loop for ever.
             while True:
@@ -1232,6 +1243,7 @@ class HarnessTests(unittest.TestCase):
 
     # Scenario: a target that allocates 100 MiB for a 1 byte input. A failure means memory hogs go unnoticed.
     def test_memory_use_is_a_finding(self):
+        # Target that allocates much memory.
         def hog(data, folder):
             # Stored on self so the memory stays allocated until after the peak is read.
             self.keep = bytearray(100 << 20)
@@ -1244,6 +1256,7 @@ class HarnessTests(unittest.TestCase):
 
     # Scenario: a target that tries to run the program "true". A failure means a parser could start programs unnoticed.
     def test_running_a_program_is_a_finding(self):
+        # Target that runs a program.
         def run(data, folder):
             # Try to run a program.
             subprocess.run(['true'])
@@ -1256,6 +1269,7 @@ class HarnessTests(unittest.TestCase):
 
     # Scenario: a target that raises UnicodeDecodeError (a subclass of ValueError). A failure means the Unicode exemption leaks back in.
     def test_a_unicode_error_is_a_finding(self):
+        # Target that raises a UnicodeDecodeError.
         def decode(data, folder):
             # Decoding 0xFF as UTF-8 raises UnicodeDecodeError.
             b'\xff'.decode('utf-8')

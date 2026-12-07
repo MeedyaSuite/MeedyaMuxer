@@ -104,10 +104,12 @@ def group(units):
         pictures_[-1].append(unit)
         # Remember once a slice has been seen.
         seen = seen or kind < 32
+    # Return the pictures, each a list of units.
     return pictures_
 
 # Helper: convert a file's first video track to Annex B with FFmpeg's bitstream filter and split it into units.
 
+# Helper: converts to Annex B and splits into units.
 def annex_b(path, extra=()):
     # Run ffmpeg copying the video to a raw HEVC stream on standard output; extra options may be added.
     return split(run(media.FFMPEG, '-v', 'error', '-nostdin', '-i', path, '-map', '0:v:0', '-c', 'copy', '-bsf:v',
@@ -186,6 +188,7 @@ class MetadataTests(unittest.TestCase):
         cls.addClassCleanup(folder.cleanup)
         # Number clips so each name is unique.
         cls.folder = Path(folder.name)
+        # Counter used to give every clip a unique name.
         cls.count = 0
 
     # Helper: make a 4 second HEVC clip with open GOPs and B-frames, and return its Annex B units.
@@ -286,6 +289,7 @@ class MetadataTests(unittest.TestCase):
         # Sort by time to get display order.
         return [found for _, found in sorted(shown, key=lambda item: item[0])]
 
+    # Helper: the output's pictures must decode like the chosen sections of the sources.
     def check_pictures(self, output, chosen):
         # Helper: check the output's pictures decode to the same pictures as the chosen sections of the sources.
         found = pictures(output, 'yuv420p')
@@ -333,6 +337,7 @@ class MetadataTests(unittest.TestCase):
         # Same messages.
         self.assertEqual(found, wanted)
 
+    # Helper: the re-compressed pictures matched exactly the given number of times.
     def exact(self, text, count):
         # Helper: the worker says the re-compressed pictures match exactly the given number of times and nothing was left unchecked.
         self.assertEqual(text.count('the re-compressed pictures match the original pictures exactly'), count,
@@ -340,6 +345,7 @@ class MetadataTests(unittest.TestCase):
         # Nothing could not be checked.
         self.assertNotIn('could not be checked', text)
 
+    # Test method: captions, time codes and HDR details are copied.
     def test_captions_time_codes_and_hdr_details_are_copied(self):
         # Scenario: captions, time codes, mastering display, light levels and orientation put into the source are copied into the re-compressed pictures, except timing hints. A failure means a join loses captions or HDR details.
         def extra(number, key):
@@ -351,6 +357,7 @@ class MetadataTests(unittest.TestCase):
             if key:
                 # Insert them first.
                 before.insert(0, sei(39, mastering(), lightlevels(), orientation()))
+            # Return the two lists.
             return before, after
         # Two clips with these.
         clips = [self.clip(f'details-{n}', decorated(self.plain(n), extra)) for n in range(2)]
@@ -376,6 +383,7 @@ class MetadataTests(unittest.TestCase):
         # Message types 1, 0 and 132 (timing hints and the picture hash) are not copied anywhere.
         self.assertFalse({1, 0, 132} & {kind for picture in self.messages(output) for _, kind, _ in picture})
 
+    # Test method: MP4 and MOV keep the data too.
     def test_mp4_and_mov_outputs_keep_the_data_too(self):
         # Scenario: MP4 and MOV keep the data too. A failure means the metadata copy only works for MKV.
         def extra(number, key):
@@ -398,6 +406,7 @@ class MetadataTests(unittest.TestCase):
                 # Messages equal.
                 self.check_messages(output, chosen)
 
+    # Test method: a message the first picture already has is not added twice.
     def test_a_message_the_first_picture_has_itself_is_not_doubled(self):
         # Scenario: a message the section's first picture already has is not added twice. A failure means doubled messages in the output.
         def extra(number, key):
@@ -458,6 +467,7 @@ class MetadataTests(unittest.TestCase):
     def test_hdr10_plus_is_equal_per_picture_as_hdr10plus_tool_reads_it(self):
         # Return the description.
         def scene(i, seed):
+            # Return the HDR10+ description for picture i.
             return {'BezierCurveData': {'Anchors': [100, 200, 300, 400, 500, 600, 700, 800, 900], 'KneePointX': 0,
                                         'KneePointY': 0},
                     'LuminanceParameters': {'AverageRGB': 1000 + i + seed * 5000, 'LuminanceDistributions': {
@@ -514,6 +524,7 @@ class MetadataTests(unittest.TestCase):
 
     # Scenario: data that cannot be copied (a second video layer, Dolby Vision, a message that changes partway) makes the section start at the keyframe 12 frames early and says why. A failure means unsupported data is silently lost or the output is not exact.
     def test_data_that_cannot_be_copied_starts_at_the_keyframe_and_says_why(self):
+        # Each case describes data that cannot be copied.
         cases = {
             # (A second video layer cannot be put in a file here: MKVToolNix drops it. carried_data is tested alone.)
             'unit type 48': lambda n, key: ([bytes([48 << 1, 1, 0x80])] if n == 14 else [], []),
@@ -617,6 +628,7 @@ class MetadataTests(unittest.TestCase):
             # Write 10-bit HDR10 pictures.
             write(plain, self.plain(seed, 'yuv420p10le', ':colorprim=bt2020:transfer=smpte2084:'
                                     'colormatrix=bt2020nc:hdr10=1'))
+            # Build the HDR10+ configuration for the test pictures.
             config = {'cm_version': 'V29', 'length': PICTURES, 'level6': {
                 'max_display_mastering_luminance': 1000, 'min_display_mastering_luminance': 1,
                 'max_content_light_level': 1000 + seed, 'max_frame_average_light_level': 400}, 'profile': profile}

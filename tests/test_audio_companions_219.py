@@ -71,6 +71,7 @@ def reader():
     """Build Apple's read-only reader once. None when swiftc is missing."""
     # No compiler: callers skip the Apple checks.
     if not SWIFTC:
+        # Without swiftc there is no reader to build, so callers get None and skip the Apple checks.
         return None
     # Build only on the first call.
     if not _reader:
@@ -103,11 +104,13 @@ def apple_reads(path, track):
                               timeout=120)
         # A non-zero exit means Apple could not read the file: report both streams.
         if said.returncode:
+            # Report both streams so the reason Apple refused the file is visible in the test failure.
             raise RuntimeError(f'Apple could not read {path}: {said.stdout} {said.stderr}')
         # 'i' is a signed C int (32 bits on this platform).
         samples = array('i')
         # Load the raw bytes into the array (must happen before the folder is deleted).
         samples.frombytes(out.read_bytes())
+    # Return the reader's text report and the decoded samples loaded above.
     return said.stdout, samples
 
 
@@ -132,12 +135,14 @@ def decoded(path, index, audio_filter=None):
     # pcm_s32le in a raw s32le file gives little-endian 32-bit samples on stdout ('-'); 32 bits holds 24-bit sound without loss.
     samples.frombytes(run(FFMPEG, '-v', 'error', '-nostdin', '-i', path, '-map', f'0:{index}', *filters,
                           '-c:a', 'pcm_s32le', '-f', 's32le', '-'))
+    # Return the decoded samples as a 32-bit integer array.
     return samples
 
 
 # Extract one channel from interleaved samples: every 'count'-th sample
 # starting at 'number' (extended slice). Returns an array.
 def channel(samples, number, count=8):
+    # Extended slice start:stop:step with step=count picks one channel out of interleaved samples (ch0 ch1 ... ch7 ch0 ch1 ...).
     return samples[number::count]
 
 
@@ -150,6 +155,7 @@ def make_wav(path, channels=8, layout='7.1', bits=24, seconds=2):
     inputs = []
     # One mono sine source per channel.
     for number in range(channels):
+        # Each channel gets a different frequency (300 Hz plus 170 Hz per channel), so a swapped channel shows up as different data.
         inputs += ['-f', 'lavfi', '-i', f'sine=frequency={300 + number * 170}:sample_rate=48000:duration={seconds}']
     # Filter-graph labels of every input, e.g. '[0:a][1:a]...'.
     joined = ''.join(f'[{number}:a]' for number in range(channels))
@@ -169,18 +175,22 @@ def make_clip(path, wav, codec, title=None, extra=(), second=None, video='libx26
                '-i', wav]
     # Optional input 2: a second audio file.
     if second:
+        # Add the second audio file as ffmpeg input number 2.
         command += ['-i', second]
     # Map picture and audio(s); yuv420p keeps the video playable everywhere; language is set so titles read 'English'.
     command += ['-map', '0:v', '-map', '1:a', *(('-map', '2:a') if second else ()), '-c:v', video,
                 '-pix_fmt', 'yuv420p', '-c:a:0', codec, '-metadata:s:a:0', 'language=eng']
     # FLAC must be told to keep 24 bits (it would otherwise pick 16 or 32 from the input format).
     if codec == 'flac':
+        # Keep 24 significant bits in the 32-bit sample format so FLAC stores the true 24-bit depth.
         command += ['-sample_fmt:a:0', 's32', '-bits_per_raw_sample:a:0', '24']
     # Encode the second track as AC-3 384 kbit/s, a typical lossy companion in the same file.
     if second:
+        # Second track: AC-3 at 384 kbit/s, labelled English, a lossy neighbour for the companion tests.
         command += ['-c:a:1', 'ac3', '-b:a:1', '384k', '-metadata:s:a:1', 'language=eng']
     # The title appears both as handler name and as the title tag, since containers differ in which one they keep.
     if title:
+        # Both the handler name and the title tag are set, since MP4 and MOV keep one and Matroska the other.
         command += ['-metadata:s:a:0', f'handler_name={title}', '-metadata:s:a:0', f'title={title}']
     # Extra arguments (if any) come after the standard ones, then the output path.
     run(*command, *extra, path)
@@ -188,6 +198,7 @@ def make_clip(path, wav, codec, title=None, extra=(), second=None, video='libx26
 
 # All streams of a file as the worker's probe reports them (list of dicts).
 def tracks(path):
+    # Return the list of stream dictionaries from the worker's own ffprobe wrapper.
     return worker.probe(path)['streams']
 
 
@@ -209,38 +220,49 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         cls.addClassCleanup(shutil.rmtree, cls.folder, True)
         # 24-bit 7.1 tones.
         wav = cls.folder / 'seven-one.wav'
+        # Write the 24-bit 7.1 tone file.
         make_wav(wav)
         # 32-bit 7.1 tones.
         wav32 = cls.folder / 'seven-one-32.wav'
+        # Write the 32-bit 7.1 tone file (for the deep-source tests).
         make_wav(wav32, bits=32)
         # 24-bit 5.1 tones.
         wav51 = cls.folder / 'five-one.wav'
+        # Write the 5.1 tone file (six channels).
         make_wav(wav51, channels=6, layout='5.1')
         # 24-bit stereo tones.
         stereo = cls.folder / 'two.wav'
+        # Write the stereo tone file (two channels).
         make_wav(stereo, channels=2, layout='stereo')
         # PCM 7.1 in MOV stands in for a lossless track whose speakers are known: FFmpeg's TrueHD encoder cannot
         # make 7.1 and Matroska does not keep PCM speaker names. The Atmos name is in the track's handler name.
         # Plain 24-bit 7.1 PCM in MOV.
         cls.plain = cls.folder / 'plain.mov'
+        # Plain PCM 7.1 clip with no special title.
         make_clip(cls.plain, wav, 'pcm_s24le')
         # Same, but titled as a Dolby Atmos TrueHD 7.1 track.
         cls.atmos = cls.folder / 'atmos.mov'
+        # Same sound titled as Dolby Atmos TrueHD, so title logic treats the track as an Atmos bed.
         make_clip(cls.atmos, wav, 'pcm_s24le', 'Dolby Atmos TrueHD 7.1')
         # 32-bit 7.1 PCM (must not go to Apple's 24-bit encoder).
         cls.deep = cls.folder / 'deep.mov'
+        # 32-bit PCM clip: Apple's ALAC encoder is 24-bit only, so this must not go to it.
         make_clip(cls.deep, wav32, 'pcm_s32le')
         # 5.1 PCM.
         cls.five = cls.folder / 'five.mov'
+        # 5.1 PCM clip.
         make_clip(cls.five, wav51, 'pcm_s24le')
         # Stereo PCM.
         cls.two = cls.folder / 'two.mov'
+        # Stereo PCM clip.
         make_clip(cls.two, stereo, 'pcm_s24le')
         # 7.1 FLAC in Matroska.
         cls.flac_mkv = cls.folder / 'flac.mkv'
+        # 7.1 FLAC clip in Matroska.
         make_clip(cls.flac_mkv, wav, 'flac')
         # 7.1 FLAC in MP4.
         cls.flac_mp4 = cls.folder / 'flac.mp4'
+        # 7.1 FLAC clip in MP4.
         make_clip(cls.flac_mp4, wav, 'flac')
         # Kept for tests that build further clips from the 7.1 sound.
         cls.wav = wav
@@ -259,6 +281,7 @@ class SevenPointOneCompanionTests(unittest.TestCase):
                'audio_changes': False, 'titles': [], 'lossless_codecs': codecs, **more}
         # Only set the setting when given, so 'no setting' (older app) can be tested.
         if fallback:
+            # Set the 7.1 setting on the job dictionary, as the app would.
             job['speaker_fallback'] = fallback
         # Both stdout and stderr go into one buffer.
         printed = io.StringIO()
@@ -269,14 +292,18 @@ class SevenPointOneCompanionTests(unittest.TestCase):
                 patch.object(worker, 'check_dependencies', return_value=True), \
                 patch.object(worker, 'stage_apple_alac', side_effect=AssertionError('Apple ALAC used')):
             try:
+                # Run the real worker in-process; batch=True keeps it non-interactive.
                 worker.run_native_job(job, batch=True)
             # The worker reports failure by exiting; keep its code instead of ending the test run.
             except SystemExit as stopped:
+                # Keep the exit code the worker asked for, so tests can assert success or refusal.
                 status = stopped.code
+        # Return the output path, everything the worker printed, and the exit status.
         return output, printed.getvalue(), status
 
     # Helper: the audio streams of a file, in file order.
     def audio(self, path):
+        # Keep only audio streams, in file order.
         return [track for track in tracks(path) if track['codec_type'] == 'audio']
 
     # The capability table, and the plan the parameters give.
@@ -315,6 +342,7 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         self.assertEqual(down, today)
         # FLAC can hold 7.1, so it needs no relabelling.
         exact, _ = worker.companion_parameters(track, 'flac', worker.encoder_layouts('flac'), 'flac-and-alac-wide')
+        # FLAC holds 7.1 exactly: eight channels, no changes text and no filter.
         self.assertEqual((exact['layout'], exact['channels'], exact['changes'], exact['filter']), ('7.1', 8, (), ''))
 
     # Scenario: for 24-bit and 32-bit 7.1 sources and every setting, no plan may
@@ -323,17 +351,23 @@ class SevenPointOneCompanionTests(unittest.TestCase):
     # uses Apple's encoder where this Mac has it. A failure means 7.1 could be
     # sent to an encoder that drops channels.
     def test_eight_channels_never_reach_an_apple_encoder_or_a_bare_alac(self):
+        # Layouts ALAC's FFmpeg encoder supports; companion_parameters needs them to choose a target.
         layouts = worker.encoder_layouts('alac')
         # 24-bit and 32-bit 7.1 sources.
         for source in (self.plain, self.deep):
+            # Stream 1 is the audio track; stream 0 is the picture.
             track = worker.probe(source)['streams'][1]
             # No setting, then every setting.
             for fallback in (None, *FALLBACKS):
+                # Plan an ALAC copy for this source and setting; reason is not None when the setting makes no ALAC copy.
                 target, reason = worker.companion_parameters(track, 'alac', layouts, fallback)
                 # Some settings make no ALAC copy; nothing to check then.
                 if reason:
+                    # Nothing to check for this combination, so go to the next setting.
                     continue
+                # Name the failing source and setting if an assertion below fails.
                 with self.subTest(source=source.name, fallback=fallback):
+                    # Apple's encoder must never be planned for more than six channels.
                     self.assertFalse(target['apple_encoder'] and target['channels'] > 6)
                     # Eight channels are written only through the relabelling, never as they stand.
                     self.assertTrue(target['channels'] < 8 or 'channelmap' in target['filter'])
@@ -344,9 +378,13 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         if worker.has_ffmpeg_decoder('alac_at') and worker.find_tool('afconvert', ('/usr/bin',)):
             # Make a 32-bit 5.1 clip on the spot.
             wav32 = self.folder / 'five-32.wav'
+            # Make a 32-bit 5.1 WAV (six channels) to check that six channels at 32 bits still use Apple's encoder.
             make_wav(wav32, channels=6, layout='5.1', bits=32)
+            # Where the 32-bit 5.1 clip will be written.
             clip = self.folder / 'five-32.mov'
+            # Wrap the WAV in a MOV with 32-bit PCM sound.
             make_clip(clip, wav32, 'pcm_s32le')
+            # Plan an ALAC copy of that clip's audio track.
             target, _ = worker.companion_parameters(worker.probe(clip)['streams'][1], 'alac', layouts, 'flac-and-alac-wide')
             # Six channels at 32 bits keep the Apple encoder.
             self.assertTrue(target['apple_encoder'])
@@ -357,17 +395,23 @@ class SevenPointOneCompanionTests(unittest.TestCase):
     # setting, has no 'changes' text and is never '7.1(wide)'. A failure means
     # the 7.1 setting leaks into files it should not touch.
     def test_five_one_and_stereo_plans_do_not_depend_on_the_setting(self):
+        # Layouts ALAC's FFmpeg encoder supports.
         layouts = worker.encoder_layouts('alac')
+        # One 5.1 and one stereo source.
         for source in (self.five, self.two):
+            # Stream 1 is the audio track.
             track = worker.probe(source)['streams'][1]
             # Plan with no setting is the reference.
             before = worker.companion_parameters(track, 'alac', layouts)
             # Every setting must give exactly the same result.
             for fallback in FALLBACKS:
+                # Name the failing source and setting if the assertion fails.
                 with self.subTest(source=source.name, fallback=fallback):
+                    # Every setting must give exactly the plan that no setting gives.
                     self.assertEqual(worker.companion_parameters(track, 'alac', layouts, fallback), before)
             # Nothing is relabelled or changed.
             self.assertEqual(before[0]['changes'], ())
+            # A 5.1 or stereo track is never relabelled as 7.1 wide.
             self.assertNotEqual(before[0]['layout'], '7.1(wide)')
 
     # Whole jobs on generated files.
@@ -380,7 +424,9 @@ class SevenPointOneCompanionTests(unittest.TestCase):
     def test_mp4_gets_flac_then_alac_wide_with_the_same_samples_and_apple_reads_both(self):
         # Run the job; status must be 0/None.
         output, text, status = self.job(self.atmos, 'mp4', ['alac'])
+        # The job must succeed (status 0 or None); on failure the worker's log is shown.
         self.assertFalse(status, text)
+        # Audio streams of the output, in file order.
         audio = self.audio(output)
         # Original first, then FLAC, then ALAC, in that order.
         self.assertEqual([t['codec_name'] for t in audio], ['pcm_s24le', 'flac', 'alac'])
@@ -397,25 +443,31 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         self.assertEqual(alac, source)
         # Redundant per-channel check that gives a clearer failure message than the whole-array one.
         for number in range(8):
+            # Compare one channel at a time so a swapped channel is reported by number.
             self.assertEqual(channel(alac, number), channel(source, number))
         # Only the original stays the default track; copies are never default.
         self.assertEqual([t['disposition']['default'] for t in audio], [1, 0, 0])
         # Titles shown in players; pinned exactly. The original was named Atmos TrueHD, which is why the bed wording appears.
         self.assertEqual(user_title(audio[1]), 'English · FLAC 7.1 · Atmos bed, no Atmos')
+        # The ALAC copy's title adds the wide wording to the bed wording.
         self.assertEqual(user_title(audio[2]), 'English · ALAC 7.1 wide · Atmos bed, no Atmos (side surrounds play '
                                                'from the front on Apple players)')
         # Log lines the user sees (track numbers count from 1).
         self.assertIn('Track 2 → FLAC companion, 7.1, 48 kHz, 24-bit. Encoder: FFmpeg FLAC.', text)
+        # The ALAC log line names the encoder and says the samples matched through the relabelling.
         self.assertIn('Track 2 → ALAC companion, 7.1 wide, 48 kHz, 24-bit. Encoder: FFmpeg ALAC. Decoded samples '
                       'match the source through the same relabelling.', text)
         # Without swiftc the rest cannot run, so the test is reported as skipped, not passed.
         if not reader():
+            # Reported as a skip, so a missing swiftc is visible rather than a silent pass.
             self.skipTest('swiftc is missing, so Apple was not asked')
         # Audio track 1 (from 0) is the FLAC copy.
         first = 1
+        # Ask Apple's reader what it sees in the FLAC copy and what samples it decodes.
         said, samples = apple_reads(output, first)
         # Apple sees FLAC, with the plain 7.1 layout tag, and the same number of frames.
         self.assertIn('format=flac', said)
+        # Compare the layout tag and the number of frames (eight samples per frame) with the source.
         self.assertEqual((layout_tag(said), len(samples) // 8), (WAVE_7_1, len(source) // 8))
         # And decodes it to the source samples.
         self.assertEqual(samples, source)
@@ -423,11 +475,14 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         said, samples = apple_reads(output, 2)
         # Apple sees ALAC with eight channels and the '7.1 wide' layout tag.
         self.assertIn('format=alac', said)
+        # Apple must see all eight channels.
         self.assertIn('channels=8', said)
+        # ALAC's 7.1 wide layout tag.
         self.assertEqual(layout_tag(said), MPEG_7_1_C)
         # Apple hands the samples back in ALAC's own order of places; each is still the tone sent to that place.
         # place = position in ALAC's order; number = the FFmpeg channel that tone came from.
         for place, number in enumerate(ALAC_ORDER):
+            # Each ALAC place must carry the tone that was sent to it.
             self.assertEqual(channel(samples, place), channel(source, number))
 
     # Scenario: the owner's example file has a 7.1 PCM, an AC-3 and a default
@@ -438,11 +493,13 @@ class SevenPointOneCompanionTests(unittest.TestCase):
     def test_the_two_copies_sit_right_after_their_original_and_never_become_the_default(self):
         # 7.1 PCM (titled TrueHD 7.1) plus a 5.1 AC-3 second track.
         plain = self.folder / 'owner-example.mov'
+        # Add a second audio file (a 5.1 WAV) as an AC-3 track after the 7.1 PCM.
         make_clip(plain, self.wav, 'pcm_s24le', 'TrueHD 7.1', second=self.folder / 'five-one.wav')
         # An E-AC-3 track named Atmos is the default, and an AC-3 track follows. FFmpeg's E-AC-3 encoder stops at
         # 5.1, so it stands in for the E-AC-3 Atmos 7.1 track of the owner's example.
         # Final file: video, the two tracks above, and a new E-AC-3 track set as default.
         owner = self.folder / 'owner.mov'
+        # Build the owner's example: copy both tracks and add a third, E-AC-3, track made from a 500 Hz test tone.
         run(FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', plain, '-f', 'lavfi', '-i',
             f'sine=frequency=500:sample_rate=48000:duration=2,aformat=channel_layouts=5.1(side)', '-map', '0:v',
             '-map', '0:a:0', '-map', '0:a:1', '-map', '1:a', '-c', 'copy', '-c:a:2', 'eac3', '-b:a:2', '448k',
@@ -450,9 +507,11 @@ class SevenPointOneCompanionTests(unittest.TestCase):
             '-disposition:a:0', '0', '-disposition:a:1', '0', '-disposition:a:2', 'default', owner)
         # Job without companions, as the baseline.
         before = self.job(owner, 'mp4', [])
+        # The baseline job must succeed.
         self.assertFalse(before[2], before[1])
         # Same job with ALAC companions on.
         after = self.job(owner, 'mp4', ['alac'])
+        # The job with companions must succeed too.
         self.assertFalse(after[2], after[1])
         # Audio tracks without and with companions.
         old, new = self.audio(before[0]), self.audio(after[0])
@@ -464,9 +523,11 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         self.assertEqual([t['codec_name'] for t in new], ['pcm_s24le', 'flac', 'alac', *names[1:]])
         # E-AC-3 is the default both with and without companions.
         self.assertEqual([t['codec_name'] for t in new if t['disposition']['default']], ['eac3'])
+        # Without companions the default track is also E-AC-3.
         self.assertEqual([t['codec_name'] for t in old if t['disposition']['default']], ['eac3'])
         # The two copies are positions 1 and 2.
         for companion in new[1:3]:
+            # A copy must never be the default track.
             self.assertEqual(companion['disposition']['default'], 0)
             # Copies must not claim to be the original-language track either.
             self.assertEqual(companion['disposition'].get('original', 0), 0)
@@ -480,11 +541,17 @@ class SevenPointOneCompanionTests(unittest.TestCase):
     # only is refused, and the 'flac' setting yields no copy with the reason
     # printed. A failure means MOV output is wrong or silently lacks a copy.
     def test_mov_gets_the_wide_alac_only_and_apple_reads_it(self):
+        # Remux the 7.1 PCM into MOV asking for ALAC companions.
         output, text, status = self.job(self.plain, 'mov', ['alac'])
+        # The job must succeed; on failure the worker's log is shown.
         self.assertFalse(status, text)
+        # Audio streams of the MOV output.
         audio = self.audio(output)
+        # Only ALAC is added, because MOV cannot hold FLAC.
         self.assertEqual([t['codec_name'] for t in audio], ['pcm_s24le', 'alac'])
+        # The copy is labelled 7.1 wide.
         self.assertEqual(audio[1]['channel_layout'], '7.1(wide)')
+        # The source samples are the reference for the copy.
         source = decoded(self.plain, 1)
         # Identical samples to the source.
         self.assertEqual(decoded(output, audio[1]['index']), source)
@@ -493,16 +560,22 @@ class SevenPointOneCompanionTests(unittest.TestCase):
                                                'players)')
         # Apple check runs only when swiftc built the reader (no skip here, so the rest still runs).
         if reader():
+            # Ask Apple's reader what it sees in the ALAC copy (audio track 1).
             said, samples = apple_reads(output, 1)
+            # Apple must report ALAC's 7.1 wide layout tag.
             self.assertEqual(layout_tag(said), MPEG_7_1_C)
+            # Walk ALAC's channel order: place is the position in ALAC's order, number is the FFmpeg channel it came from.
             for place, number in enumerate(ALAC_ORDER):
+                # The tone at each place must be the tone of the source channel that was sent there.
                 self.assertEqual(channel(samples, place), channel(source, number))
         # MOV cannot hold FLAC: asking for it is refused, and the setting "FLAC only" gives no copy and says why.
         # Asking for FLAC into MOV must exit non-zero (the text is not asserted here, hence the unused 'said').
         _, said, status = self.job(self.plain, 'mov', ['flac'])
+        # A non-zero exit status means the job was refused, as it must be for FLAC into MOV.
         self.assertTrue(status)
         # 'flac' as the 7.1 setting with ALAC requested: job succeeds without a copy.
         output, text, status = self.job(self.plain, 'mov', ['alac'], 'flac')
+        # The job must succeed, just without a copy.
         self.assertFalse(status, text)
         # Only the original remains.
         self.assertEqual([t['codec_name'] for t in self.audio(output)], ['pcm_s24le'])
@@ -514,35 +587,52 @@ class SevenPointOneCompanionTests(unittest.TestCase):
     # nothing, because a FLAC track needs no FLAC copy. A failure means
     # duplicate FLAC tracks or a damaged channel layout.
     def test_mkv_keeps_every_channel_in_the_wide_alac_and_never_adds_flac_to_a_flac_track(self):
+        # Remux the 7.1 FLAC Matroska file asking for ALAC companions.
         output, text, status = self.job(self.flac_mkv, 'mkv', ['alac'])
+        # The job must succeed; on failure the worker's log is shown.
         self.assertFalse(status, text)
+        # Audio streams of the output.
         audio = self.audio(output)
+        # The original FLAC plus one ALAC copy.
         self.assertEqual([t['codec_name'] for t in audio], ['flac', 'alac'])
         # The copy is labelled wide.
         self.assertEqual(audio[1]['channel_layout'], '7.1(wide)')
         # Samples identical to the FLAC source.
         source = decoded(self.flac_mkv, 1)
+        # The copy's decoded samples must equal the source.
         self.assertEqual(decoded(output, audio[1]['index']), source)
         # Original stays default.
         self.assertEqual([t['disposition']['default'] for t in audio], [1, 0])
         # Asking for FLAC as well adds nothing for a FLAC track.
         output, text, status = self.job(self.flac_mkv, 'mkv', ['alac', 'flac'])
+        # Adding FLAC to the request must still succeed.
         self.assertFalse(status, text)
+        # A FLAC source gets no FLAC copy, so the track list is unchanged.
         self.assertEqual([t['codec_name'] for t in self.audio(output)], ['flac', 'alac'])
 
     # Scenario: a 7.1 FLAC in MP4 gets the wide ALAC; Apple's reader (if
     # available) must see the wide layout tag and the right channel order. A
     # failure means MP4 output from FLAC sources is mislabelled.
     def test_mp4_from_a_flac_source_gets_the_wide_alac_and_apple_reads_it(self):
+        # Remux the 7.1 FLAC MP4 file asking for ALAC companions.
         output, text, status = self.job(self.flac_mp4, 'mp4', ['alac'])
+        # The job must succeed; on failure the worker's log is shown.
         self.assertFalse(status, text)
+        # Audio streams of the output.
         audio = self.audio(output)
+        # The original FLAC plus one ALAC copy.
         self.assertEqual([t['codec_name'] for t in audio], ['flac', 'alac'])
+        # Only when swiftc built the reader, so the Apple checks are optional here.
         if reader():
+            # Ask Apple's reader what it sees in the ALAC copy (audio track 1).
             said, samples = apple_reads(output, 1)
+            # Apple must report the 7.1 wide layout tag.
             self.assertEqual(layout_tag(said), MPEG_7_1_C)
+            # Samples of the source FLAC are the reference.
             source = decoded(self.flac_mp4, 1)
+            # Walk ALAC's channel order (place in ALAC's order, number in FFmpeg's order).
             for place, number in enumerate(ALAC_ORDER):
+                # Each place must carry the tone sent to it.
                 self.assertEqual(channel(samples, place), channel(source, number))
 
     # Scenario: run the 7.1 PCM through every setting. Each must produce exactly
@@ -555,21 +645,32 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         expected = {'flac-and-alac-wide': ['pcm_s24le', 'flac', 'alac'], 'flac': ['pcm_s24le', 'flac'],
                     'alac-wide': ['pcm_s24le', 'alac'], 'alac-downmix': ['pcm_s24le', 'alac'],
                     'skip': ['pcm_s24le']}
+        # Run the job once per accepted setting value.
         for fallback in FALLBACKS:
+            # Name the setting in the report if a case fails.
             with self.subTest(fallback=fallback):
+                # Remux the 7.1 PCM into MP4 asking for ALAC, with this setting.
                 output, text, status = self.job(self.plain, 'mp4', ['alac'], fallback)
+                # The job must succeed; on failure the worker's log is shown.
                 self.assertFalse(status, text)
+                # Audio streams of the output.
                 audio = self.audio(output)
+                # The codecs must be exactly the list this setting promises.
                 self.assertEqual([t['codec_name'] for t in audio], expected[fallback])
+                # Copies have eight channels, except six for 'alac-downmix' (the only setting allowed to mix down).
                 self.assertEqual([t['channels'] for t in audio[1:]], [6 if fallback == 'alac-downmix' else 8] * (
                     len(audio) - 1))
+                # Only the downmix setting changes the layout.
                 if fallback == 'alac-downmix':
+                    # The user must be told: the copy's title says Downmix.
                     self.assertIn('Downmix', user_title(audio[1]))
         # A job from an older app names no setting and gets the default.
         output, text, status = self.job(self.plain, 'mp4', ['alac'])
+        # With no setting the result equals the default setting's.
         self.assertEqual([t['codec_name'] for t in self.audio(output)], expected['flac-and-alac-wide'])
         # An unrecognised setting must fail rather than guess.
         _, text, status = self.job(self.plain, 'mp4', ['alac'], 'something-else')
+        # A non-zero status means the unknown setting was refused.
         self.assertTrue(status)
 
     # Scenario: 32-bit 7.1 PCM with the 'alac-wide' setting. Apple's encoder
@@ -577,11 +678,15 @@ class SevenPointOneCompanionTests(unittest.TestCase):
     # says the depth would drop from 32 to 24 bits. A failure means bit depth
     # is reduced silently.
     def test_a_32_bit_7_1_source_is_never_sent_to_an_apple_encoder(self):
+        # Probe the 32-bit track.
         track = worker.probe(self.deep)['streams'][1]
+        # Plan an ALAC copy with the wide setting.
         target, _ = worker.companion_parameters(track, 'alac', worker.encoder_layouts('alac'), 'alac-wide')
         # None means Apple's encoder is not used.
         self.assertIsNone(target['apple_encoder'])
+        # Run the real job with the 'alac-wide' setting.
         output, text, status = self.job(self.deep, 'mp4', ['alac'], 'alac-wide')
+        # The job must succeed (it just adds no copy).
         self.assertFalse(status, text)
         # The depth would drop from 32 to 24 bits, which no speaker setting agrees to.
         self.assertEqual([t['codec_name'] for t in self.audio(output)], ['pcm_s32le'])
@@ -599,10 +704,15 @@ class SevenPointOneCompanionTests(unittest.TestCase):
                                                 (self.two, 'stereo', 2, (['alac'], ['flac']))):
             # Each codec request for that source.
             for codecs in kinds:
+                # Name the source and codec list in the report if a case fails.
                 with self.subTest(source=source.name, codecs=codecs):
+                    # Run the job for this source and codec list.
                     output, text, status = self.job(source, 'mp4', codecs)
+                    # The job must succeed; on failure the worker's log is shown.
                     self.assertFalse(status, text)
+                    # Audio streams of the output.
                     audio = self.audio(output)
+                    # The original plus the one requested copy.
                     self.assertEqual([t['codec_name'] for t in audio], ['pcm_s24le', codecs[0]])
                     # Same layout and channels as the source.
                     self.assertEqual((audio[1]['channel_layout'], audio[1]['channels']), (layout, channels))
@@ -619,10 +729,15 @@ class SevenPointOneCompanionTests(unittest.TestCase):
     def test_an_auro_protected_7_1_track_gets_the_exact_flac_only(self):
         # auro_detected lists the audio track numbers found to be Auro-3D.
         output, text, status = self.job(self.plain, 'mp4', ['alac'], auro_detected=[1])
+        # The job must succeed; on failure the worker's log is shown.
         self.assertFalse(status, text)
+        # Only the exact FLAC copy is made; the relabelled ALAC copy is withheld.
         self.assertEqual([t['codec_name'] for t in self.audio(output)], ['pcm_s24le', 'flac'])
+        # The log must name Auro-3D.
         self.assertIn('Auro-3D', text)
+        # The log must mention the speaker layout, which is why the ALAC relabelling was withheld.
         self.assertIn('speaker layout', text)
+        # The FLAC copy is lossless, so its samples equal the source.
         self.assertEqual(decoded(output, self.audio(output)[1]['index']), decoded(self.plain, 1))
         # The exact copy is allowed, a relabelled one is not.
         # The probed track marked as Auro-3D.
@@ -645,11 +760,13 @@ class SevenPointOneCompanionTests(unittest.TestCase):
     def test_inspection_lists_the_companions_for_mkv_mp4_and_mov_sources(self):
         # Three kinds of source container.
         for source in (self.plain, self.flac_mkv, self.flac_mp4):
+            # Name the source in the report if a case fails.
             with self.subTest(source=source.name):
                 # Plans per destination container.
                 plans = worker.queue_inspection(worker.probe(source), str(source))['companionPlans']
                 # Every destination container is covered.
                 self.assertEqual(set(plans), {'MKV', 'MP4', 'MOV'})
+                # Check every destination container.
                 for container in plans.values():
                     # One ALAC plan per setting.
                     self.assertEqual(set(container['alac']), set(FALLBACKS))
@@ -657,6 +774,7 @@ class SevenPointOneCompanionTests(unittest.TestCase):
                     self.assertIsInstance(container['flac'], list)
                 # The 'skip' setting must never add anything.
                 for outcome in (item for container in plans.values() for item in container['alac']['skip']):
+                    # With the 'skip' setting nothing is added, whatever the container.
                     self.assertEqual(outcome['adds'], [])
         # Detailed look at the Atmos-titled file.
         plans = worker.queue_inspection(worker.probe(self.atmos), str(self.atmos))['companionPlans']
@@ -664,26 +782,38 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         default = plans['MP4']['alac']['flac-and-alac-wide'][0]
         # Track numbers count from 1 in what the user sees.
         self.assertEqual((default['track'], default['source']), (2, 'PCM_S24LE 7.1'))
+        # FLAC first, then ALAC, in the order the user sees.
         self.assertEqual([item['codec'] for item in default['adds']], ['flac', 'alac'])
+        # FLAC keeps plain 7.1; ALAC is 7.1 wide.
         self.assertEqual([item['layout'] for item in default['adds']], ['7.1', '7.1(wide)'])
+        # Both copies are made by FFmpeg's own encoders.
         self.assertEqual([item['encoder'] for item in default['adds']], ['FFmpeg FLAC', 'FFmpeg ALAC'])
         # Size ceiling per copy: 2 s x 48000 Hz x 8 channels x 3 bytes (24-bit), for each of the two copies.
         self.assertEqual([item['upToBytes'] for item in default['adds']], [2 * 48000 * 8 * 3] * 2)
+        # Titles shown in the preview match the titles written.
         self.assertEqual(default['adds'][0]['title'], 'English · FLAC 7.1 · Atmos bed, no Atmos')
+        # Nothing is skipped for MP4.
         self.assertEqual(default['skipped'], [])
         # MOV: only ALAC is added; FLAC is listed as skipped with the reason.
         mov = plans['MOV']['alac']['flac-and-alac-wide'][0]
+        # MOV gets only ALAC.
         self.assertEqual([item['codec'] for item in mov['adds']], ['alac'])
+        # The skip reason is the same sentence the job prints.
         self.assertEqual(mov['skipped'][0]['reason'], 'MOV cannot hold FLAC. Choose MP4 or MKV, or change the setting.')
+        # MKV with the FLAC request adds a FLAC copy.
         self.assertEqual([item['codec'] for item in plans['MKV']['flac'][0]['adds']], ['flac'])
+        # MOV with a FLAC-only request adds nothing.
         self.assertEqual(plans['MOV']['flac'][0]['adds'], [])
         # 'alac-wide' adds only ALAC.
         wide = plans['MP4']['alac']['alac-wide'][0]
+        # The 'alac-wide' setting adds only the ALAC copy.
         self.assertEqual([item['codec'] for item in wide['adds']], ['alac'])
         # 'alac-downmix' adds a 5.1 ALAC.
         down = plans['MP4']['alac']['alac-downmix'][0]
+        # The downmix copy has the 5.1 layout.
         self.assertEqual(down['adds'][0]['layout'], '5.1')
         # The file with no lossless sound to copy has an empty plan.
+        # Inspect the FLAC-in-Matroska file: a FLAC track needs no FLAC copy, so the plan list is empty ('[]').
         self.assertEqual(json.dumps(worker.queue_inspection(worker.probe(self.flac_mkv))['companionPlans']['MKV'][
             'flac']), '[]')
 
@@ -697,6 +827,7 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         free = shutil.disk_usage(self.folder)._replace(free=1_000_000)
         # Make every disk_usage call report the tiny free space.
         with patch('shutil.disk_usage', return_value=free):
+            # Run an ALAC-companion job while the disk reports only 1 MB free.
             output, text, status = self.job(self.plain, 'mp4', ['alac'])
         # Refused.
         self.assertTrue(status)
@@ -707,7 +838,9 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         self.assertFalse(output.exists())
         # Files with no lossless copy are not checked at all.
         with patch('shutil.disk_usage', return_value=free):
+            # A job with no companions is not space-checked, so it must not print the warning.
             _, text, status = self.job(self.plain, 'mp4', [])
+        # The space-check message must be absent.
         self.assertNotIn('Not enough free space', text)
 
     # Scenario: pure unit test of sort_planned_audio with a 7.1 TrueHD, a 5.1
@@ -718,6 +851,7 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         # Hand-made probe entries (no media files needed).
         original = {'index': 1, 'codec_type': 'audio', 'codec_name': 'truehd', 'channels': 8, 'channel_layout': '7.1',
                     'tags': {'language': 'eng'}}
+        # A 5.1 AC-3 track listed second, which must stay behind the copies of the 7.1 track.
         other = {'index': 2, 'codec_type': 'audio', 'codec_name': 'ac3', 'channels': 6, 'channel_layout': '5.1',
                  'tags': {'language': 'eng'}}
         # Minimal stand-in for a copy's parameters.
@@ -737,16 +871,20 @@ class SevenPointOneCompanionTests(unittest.TestCase):
     # copies are named misleadingly, for example hiding that Atmos or DTS:X
     # object audio is not kept.
     def test_titles_say_the_format_the_speakers_and_the_bed(self):
+        # Probe the 7.1 PCM track.
         plain = worker.probe(self.plain)['streams'][1]
         # Parameter stand-ins for the exact and the wide copies.
         flac = {'channels': 8, 'layout': '7.1'}
+        # Stand-in parameters for the wide copy.
         wide = {'channels': 8, 'layout': '7.1(wide)'}
         # Plain track: 'language · format layout'.
         self.assertEqual(worker.companion_title(plain, 'flac', flac), 'English · FLAC 7.1')
+        # The wide copy's title explains the side-surround relabelling.
         self.assertEqual(worker.companion_title(plain, 'alac', wide), 'English · ALAC 7.1 wide (side surrounds play '
                                                                       'from the front on Apple players)')
         # Same track relabelled as DTS-HD MA with DTS:X.
         dts = dict(plain, codec_name='dts', profile='DTS-HD MA + DTS:X')
+        # A DTS:X source gets the bed wording.
         self.assertEqual(worker.companion_title(dts, 'flac', flac), 'English · FLAC 7.1 · DTS:X bed, no DTS:X')
         # Anything but a 7.1 track keeps its ordinary name.
         self.assertIsNone(worker.companion_title(dict(plain, channel_layout='5.1'), 'flac', {'channels': 6,
@@ -756,7 +894,9 @@ class SevenPointOneCompanionTests(unittest.TestCase):
     # names (D-109). A failure means a setting was renamed or reordered, which
     # would break saved preferences and the app's menu.
     def test_the_decision_names_the_setting(self):
+        # The default setting keeps both copies.
         self.assertEqual(worker.DEFAULT_SPEAKER_FALLBACK, 'flac-and-alac-wide')
+        # The full list in this exact order (the app menu and saved preferences depend on it).
         self.assertEqual(FALLBACKS, ('flac-and-alac-wide', 'flac', 'alac-wide', 'alac-downmix', 'skip'))
 
 
@@ -766,9 +906,11 @@ class SevenPointOneCompanionTests(unittest.TestCase):
 def user_title(stream):
     # worker.user_tags collects the tags a user can see for the stream.
     tags = worker.user_tags(stream)
+    # Return the first tag that is set; 'or' falls through empty values to the next, and None when none is set.
     return tags.get('title') or tags.get('name') or tags.get('handler_name')
 
 
 # Allow running this file directly.
 if __name__ == '__main__':
+    # Run the tests in this file when it is started directly.
     unittest.main()

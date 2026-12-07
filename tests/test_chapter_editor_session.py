@@ -42,7 +42,9 @@ class Sessions(unittest.TestCase):
     def setUpClass(cls):
         # A scratch folder for the build; removed when the class finishes.
         holder = tempfile.TemporaryDirectory()
+        # Delete the scratch build folder when the whole class finishes, not after each test.
         cls.addClassCleanup(holder.cleanup)
+        # Resolve symlinks so the compiler sees one stable folder path.
         root = Path(holder.name).resolve()
         # Copy the check source as main.swift: swiftc treats a file with that name as the program's entry point.
         (root / 'main.swift').write_text((ROOT / 'tests' / 'chapter_session_check.swift').read_text(encoding='utf-8'),
@@ -56,11 +58,13 @@ class Sessions(unittest.TestCase):
              str(root / 'main.swift'), '-o', str(cls.program)], capture_output=True, text=True, timeout=900)
         # A failed build aborts the class with the compiler's message.
         if built.returncode:
+            # Show the end of the compiler output; the full text can be very long.
             raise RuntimeError(built.stderr[-3000:])
 
     # Runs the check program in one mode and asserts it exited 0 and printed PASSED as its last line.
     # Input: mode name. Fails the test with the program's output if either check fails; times out after 120 seconds.
     def run_mode(self, mode):
+        # Run the compiled check program with the mode word as its only argument.
         done = subprocess.run([str(self.program), mode], capture_output=True, text=True, timeout=120)
         # Non-zero exit means a Swift assertion failed or the program crashed.
         self.assertEqual(done.returncode, 0, f'exit {done.returncode}\n{done.stdout}{done.stderr}')
@@ -69,23 +73,28 @@ class Sessions(unittest.TestCase):
 
     # Scenario: mode "undo". A failure means Undo leaks between tabs or leaves a step behind after a close.
     def test_undo_is_per_tab_and_closing_leaves_no_step_behind(self):
+        # undo mode: per-tab undo history.
         self.run_mode('undo')
 
     # Scenario: mode "generate". A failure means making an edition takes more than one Undo or the default flag is not moved.
     def test_a_generated_edition_is_one_undo_step_and_a_new_default_takes_the_flag(self):
+        # generate mode: creating an edition counts as one undo step.
         self.run_mode('generate')
 
     # Scenario: mode "locked". A failure means the list can change mid-save or a reread throws away newer edits.
     def test_a_list_cannot_change_while_locked_and_a_reread_keeps_newer_edits(self):
+        # locked mode: edits are refused while a save is running.
         self.run_mode('locked')
 
     # Scenario: mode "stop". A failure means closing or quitting is blocked by something other than a save,
     # or a stuck read cannot be stopped.
     def test_closing_and_quitting_are_blocked_only_by_a_save_and_a_hung_read_can_be_stopped(self):
+        # stop mode: close and quit are blocked only by a save, and a hung read can be stopped.
         self.run_mode('stop')
 
     # Scenario: mode "sweep". A failure means old picture folders are cleaned including one an open tab still uses.
     def test_the_sweep_of_old_picture_folders_leaves_the_folder_of_an_open_tab(self):
+        # sweep mode: the old picture folder clean-up spares a folder in use.
         self.run_mode('sweep')
 
 

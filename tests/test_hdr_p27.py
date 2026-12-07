@@ -12,20 +12,30 @@
 details are inside the video only. Nothing is played; Apple's players are not tried with the written boxes."""
 # Standard-library imports: exact fractions, JSON, paths, subprocess, temp dirs, unittest and its mock module.
 from fractions import Fraction
+# json reads ffprobe's output.
 import json
+# Path builds the scratch-folder file paths.
 from pathlib import Path
+# subprocess runs the external tools.
 import subprocess
+# sys.path is extended below.
 import sys
+# tempfile makes the scratch folder.
 import tempfile
+# unittest is the standard test framework.
 import unittest
+# unittest.mock replaces functions temporarily.
 import unittest.mock
 
 # Make the project's src/ folder and this tests/ folder importable without installing anything.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+# Also put tests/ on the import path, for the shared fixture module.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # hdr = HDR metadata code under test; media = helpers that run FFmpeg; worker = the remux pipeline.
 import hdr_metadata as hdr
+# Helpers that run FFmpeg and build media files.
 import media_fixtures as media
+# The remux pipeline under test.
 import remux_helper as worker
 
 # x265 master-display string: G, B, R primaries and white point in 0.00002 units, then max,min luminance
@@ -89,6 +99,7 @@ class InStreamHdr(unittest.TestCase):
     def setUpClass(cls):
         # Temp folder, deleted automatically at the end of the class run.
         folder = tempfile.TemporaryDirectory()
+        # Delete the temp folder when the whole class finishes.
         cls.addClassCleanup(folder.cleanup)
         # Keep the folder path for every test.
         cls.folder = Path(folder.name)
@@ -116,6 +127,7 @@ class InStreamHdr(unittest.TestCase):
         output = self.folder / name
         # The lambda discards progress messages.
         worker.remux(self.source, output, lambda _: None, **arguments)
+        # Return the path of the remuxed file.
         return output
 
     # Scenario: probe the source. Failure means the fixture is wrong (container already holds the boxes) or
@@ -125,6 +137,7 @@ class InStreamHdr(unittest.TestCase):
         held, _ = container_side_data(self.source)
         # Neither box may exist at container level yet.
         self.assertNotIn('Mastering display metadata', held)
+        # Likewise the content light level box must not exist yet.
         self.assertNotIn('Content light level metadata', held)
         # Look inside the video stream's own messages.
         found = worker.in_stream_hdr(self.source, worker.probe(self.source)['streams'][0])
@@ -140,6 +153,7 @@ class InStreamHdr(unittest.TestCase):
             with self.subTest(extension=extension):
                 # Remux and re-probe the result.
                 output = self.remux(f'out.{extension}')
+                # Read the output's container-level and video-stream side data.
                 held, video = container_side_data(output)
                 # Pick out the two boxes (KeyError here means a box is missing).
                 mastering, light = held['Mastering display metadata'], held['Content light level metadata']
@@ -172,9 +186,11 @@ class InStreamHdr(unittest.TestCase):
                   '-tag:v', 'hvc1', mp4)
         # Wrap it as MKV like the main fixture.
         source = self.folder / 'unknown.mkv'
+        # mkvmerge wraps the MP4 into Matroska.
         media.run('mkvmerge', '-o', source, mp4)
         # Only the mastering message may be reported; the zero light level is ignored.
         found = worker.in_stream_hdr(source, worker.probe(source)['streams'][0])
+        # Exactly the mastering message is reported.
         self.assertEqual([item['side_data_type'] for item in found], ['Mastering display metadata'])
         # Check every output container.
         for extension in ('mkv', 'mp4', 'mov'):
@@ -184,6 +200,7 @@ class InStreamHdr(unittest.TestCase):
                 output = self.folder / f'unknown-out.{extension}'
                 # The copy must complete without raising.
                 worker.remux(source, output, lambda _: None)
+                # Read the side data of the finished copy.
                 held, _ = container_side_data(output)
                 # Mastering box present.
                 self.assertIn('Mastering display metadata', held)
@@ -233,6 +250,7 @@ class InStreamHdr(unittest.TestCase):
         first = self.remux('again-source.mkv')
         # Second copy goes to MP4.
         again = self.folder / 'again.mp4'
+        # Copy the Matroska output into MP4.
         worker.remux(first, again, lambda _: None)
         # Nothing more is found in the stream because the container already states it.
         self.assertEqual(worker.in_stream_hdr(first, worker.probe(first)['streams'][0]), [])
@@ -242,8 +260,10 @@ class InStreamHdr(unittest.TestCase):
     # Scenario: convert a file with mastering details to Dolby Vision generated from HDR10. Failure means
     # the staging-precision check wrongly rejects the conversion (F8: Matroska decimals versus MP4 steps of
     # 1/50000). Skipped unless both helper tools exist.
+    # Scenario in the body: a conversion of a file with mastering details completes (F8). Needs dovi_tool and hdr10plus_tool.
     @unittest.skipUnless(worker.shutil.which('dovi_tool') and worker.shutil.which('hdr10plus_tool'),
                          'dovi_tool and hdr10plus_tool are needed')
+    # Test method: the conversion keeps the mastering details (see the scenario above).
     def test_a_conversion_of_a_file_with_mastering_details_completes(self):
         # F8: Matroska states mastering values as decimals, the staging MP4 in steps of 1/50000.
         # MKV that already states the mastering details.
@@ -257,6 +277,7 @@ class InStreamHdr(unittest.TestCase):
                 # Ask for Dolby Vision to be generated from the HDR10 stream (stream 0).
                 worker.remux(stated, output, lambda _: None,
                              hdr_conversions={0: hdr.normalize_ops({'generate_dolby_vision': 'hdr10'})})
+                # Read back the converted file's side data.
                 held, video = container_side_data(output)
                 # Mastering box survived the conversion.
                 self.assertIn('Mastering display metadata', held)
@@ -266,4 +287,5 @@ class InStreamHdr(unittest.TestCase):
 
 # Allows running this file directly with python3.
 if __name__ == '__main__':
+    # unittest.main runs the classes above.
     unittest.main()

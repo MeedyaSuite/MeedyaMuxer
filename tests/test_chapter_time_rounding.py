@@ -4,14 +4,20 @@
 the Swift editor checks later (package WP3)."""
 # json reads the shared cases; random.Random(seed) gives repeatable pseudo-random times so a failure can be reproduced.
 import json
+# Path locates the shared case file and the src folder.
 from pathlib import Path
+# random.Random(seed) gives repeatable pseudo-random numbers.
 import random
+# sys.path is edited below so the imports can be found.
 import sys
+# unittest is the standard test framework.
 import unittest
 
 # src/ for the chapters module under test, tests/ for the shared case file's folder.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+# Put tests/ on the import path as well, so the case file's folder is known.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# The module under test: parsing, rounding, checking and exporting of chapter times.
 import chapters
 
 # Nanoseconds in one second (1,000,000,000), taken from the module so the tests use the same constant.
@@ -26,6 +32,7 @@ def document(*starts, ends=None):
     rows = [chapters.new_chapter(start, [{'name': f'Part {number}', 'language': 'en'}], uid=number,
                                  end=(ends[number - 1] if ends else None))
             for number, start in enumerate(starts, 1)]
+    # A single Matroska-origin document with one default set holding all the chapters.
     return {'origin': 'mkv', 'editions': [chapters.new_edition(rows, default=True, uid=99)]}
 
 
@@ -35,6 +42,7 @@ class SharedCaseTests(unittest.TestCase):
     # Scenario: for each case, parse the typed text, round it for the output format, and format it for display. Failure
     # means the worker's reading, rounding or display of times has drifted from the recorded cases (and so from Swift).
     def test_every_shared_case_parses_rounds_and_shows_as_recorded(self):
+        # Run every recorded case; each gets its own sub-test below.
         for case in CASES:
             # subTest names the failing case instead of stopping at the first.
             with self.subTest(case=case['name']):
@@ -43,12 +51,14 @@ class SharedCaseTests(unittest.TestCase):
                 # The file holds the recorded time.
                 # saved_time rounds a nanosecond value to what the output format can store.
                 saved = chapters.saved_time(case['ns'], case['output'])
+                # The saved nanoseconds must equal what the case file records for this output.
                 self.assertEqual(saved, case['savedNs'])
                 # The editor shows the saved time, or the exact one when the setting is on.
                 # Number of decimal places the display uses for this output and setting.
                 places = chapters.places_for(case['output'], case['alwaysNine'])
                 # Text the editor would show: the exact time with the setting on, otherwise the saved time.
                 shown = chapters.format_time(case['ns'] if case['alwaysNine'] else saved, places)
+                # The display text must equal the recorded text, character for character.
                 self.assertEqual(shown, case['shown'])
 
 
@@ -67,17 +77,23 @@ class RoundingTests(unittest.TestCase):
         self.assertEqual(chapters.units(0, 1000), 0)
         # MP4: 50,000 ns is exactly 4.5 ticks of 1/90,000 s and gives 5; 55,556 ns gives 5.
         self.assertEqual(chapters.units(50_000, 90_000), 5)
+        # 55,556 ns is just over 5 ticks, so it rounds to 5 as well.
         self.assertEqual(chapters.units(55_556, 90_000), 5)
 
     # Scenario: ask for decimal places by output name. Matroska and M4B keep nine, Ogg keeps three unless the nine-place
     # option is on, and an unknown output must raise ValueError. Failure means a format would round at the wrong precision.
     def test_the_output_names_and_unknown_ones(self):
+        # Matroska stores full nanoseconds, so nine places are shown.
         self.assertEqual(chapters.places_for('mkv'), 9)
+        # M4B (audiobook MP4) also keeps nine places.
         self.assertEqual(chapters.places_for('m4b'), 9)
+        # Ogg chapter text holds thousandths, so three places.
         self.assertEqual(chapters.places_for('ogg'), 3)
+        # With the always-nine setting on, Ogg is shown with nine places as well.
         self.assertEqual(chapters.places_for('ogg', always_nine=True), 9)
         # 'avi' is not a chapter output, so it must be refused rather than guessed.
         with self.assertRaises(ValueError):
+            # Asking for the saved time in an unknown output must raise ValueError.
             chapters.saved_time(1, 'avi')
 
     # Scenario: 600 random times (seeded, so repeatable) saved for the three Matroska-family outputs must come back
@@ -85,10 +101,13 @@ class RoundingTests(unittest.TestCase):
     def test_nothing_is_rounded_for_matroska(self):
         # Fixed seed 390 (the work package number) makes the test repeatable.
         rng = random.Random(390)
+        # Test each Matroska-family output type.
         for output in ('mkv', 'webm', 'mka'):
+            # 200 random times per output type.
             for _ in range(200):
                 # A random time up to 40,000 seconds, in nanoseconds.
                 value = rng.randrange(0, 40_000 * NS)
+                # The saved time must be exactly the input: Matroska never rounds.
                 self.assertEqual(chapters.saved_time(value, output), value)
         # Nothing moves, so there is no note to show.
         self.assertIsNone(chapters.rounding_note([1, 2, 3], 'mkv'))
@@ -99,9 +118,11 @@ class RoundingTests(unittest.TestCase):
     def test_rounding_never_reorders_and_never_merges_times_one_unit_or_more_apart(self):
         # Fixed seed (7 December 2026) for repeatability.
         rng = random.Random(7_12_2026)
+        # The six formats that do round, each with its own unit size.
         for output in ('mp3', 'flac', 'ogg', 'mp4', 'm4a', 'mov'):
             # How many units of this format fit in one second (1000 for MP3, 90,000 for MP4 and so on).
             per_sec = chapters.per_second(output)
+            # 3000 random pairs per format.
             for _ in range(3000):
                 # A random first time up to 20,000 seconds.
                 first = rng.randrange(0, 20_000 * NS)
@@ -113,6 +134,7 @@ class RoundingTests(unittest.TestCase):
                 self.assertLessEqual(chapters.units(first, per_sec), chapters.units(second, per_sec))
                 # Two times at least one whole unit apart (second - first >= NS / per_sec) stay different.
                 if gap * per_sec >= NS:
+                    # A whole unit or more apart: the units must differ; the tuple is the failure message.
                     self.assertLess(chapters.units(first, per_sec), chapters.units(second, per_sec), (output, first, gap))
                 # The saved time is never further from the stored time than half a unit (plus 1 ns of conversion).
                 self.assertLessEqual(abs(chapters.saved_time(first, output) - first) * per_sec * 2, NS + 2 * per_sec)
@@ -129,6 +151,7 @@ class RoundingTests(unittest.TestCase):
         self.assertEqual(chapters.rounding_note([1_000_000], 'mp3'), None)
         # One time that moves in MP4 (ticks of 1/90,000 s): the singular wording and microseconds are used.
         one = chapters.rounding_note([50_000], 'mp4')
+        # The singular wording is used for exactly one time, and the size is shown in microseconds.
         self.assertEqual(one, '1 chapter time is rounded to the nearest 1/90,000 of a second, which is what MP4 files '
                               'keep (largest change 5.6 microseconds).')
 
@@ -138,6 +161,7 @@ class RoundingTests(unittest.TestCase):
 class CollisionTests(unittest.TestCase):
     # Helper (not a test): run the full document check for an output and keep only the rounding-collision problems.
     def codes(self, doc, output):
+        # Keep only the problems that mean two starts collide after rounding.
         return [p for p in chapters.check(doc, output) if p['code'] == 'same-start-after-rounding']
 
     # Scenario: chapters at 41.174000 s and 41.174400 s collide at MP3's thousandth-of-a-second precision. Expect one
@@ -160,6 +184,7 @@ class CollisionTests(unittest.TestCase):
         self.assertTrue(chapters.blocking(chapters.check(doc, 'mp3')))
         # The same list is fine in MKV (nothing rounds) and in MP4 (they are 4 ticks apart).
         self.assertEqual(self.codes(doc, 'mkv'), [])
+        # In MP4 the two starts are 4 ticks apart, so there is no collision.
         self.assertEqual(self.codes(doc, 'mp4'), [])
 
     # Scenario: two times exactly one thousandth apart are fine in MP3, and two identical times are reported only by
@@ -181,6 +206,7 @@ class CollisionTests(unittest.TestCase):
         # The first chapter starts at 0 in MP4 files (D-090), so a second one within half a tick of 0 collides with it.
         # Chapters at 0 and 2 microseconds: both save at tick 0.
         found = self.codes(document(0, 2_000), 'mp4')
+        # Exactly one collision problem is reported for the pair.
         self.assertEqual(len(found), 1)
         # The message quotes the time at full nine-place precision.
         self.assertIn('0:00:00.000000000', found[0]['message'])
@@ -193,6 +219,7 @@ class CollisionTests(unittest.TestCase):
         doc = document(1 * NS, 1 * NS + 100, 9 * NS)
         # The hidden chapter is not written, so it cannot collide with the first.
         doc['editions'][0]['chapters'][1]['hidden'] = True
+        # The hidden chapter is skipped, so no collision is reported.
         self.assertEqual(self.codes(doc, 'mp3'), [])
         # A second set and nested chapters are not written either.
         doc = document(1 * NS, 9 * NS)
@@ -231,6 +258,7 @@ class NoteAndExportTests(unittest.TestCase):
         doc = document(1_000_000, 2_000_500_000, 3_000_400_000)
         # Second element of the result (notes: Run Log lines), filtered below to rounding lines.
         notes = chapters.losses_for(doc, 'mp3')[1]
+        # Keep only the rounding notes; other notes may be present.
         self.assertEqual([n for n in notes if 'rounded to the nearest' in n],
                          ['2 chapter times are rounded to the nearest thousandth of a second, which is what MP3 files '
                           'keep (largest change 0.5 ms).'])
@@ -239,7 +267,9 @@ class NoteAndExportTests(unittest.TestCase):
         # MP4: the first chapter is at 0 (told by its own note) and is not counted here.
         # Rounding notes only, for an MP4 list where only the second time moves.
         mp4 = [n for n in chapters.losses_for(document(1_000_000, 2_000_000_050), 'mp4')[1] if 'rounded' in n]
+        # Exactly one rounding note for MP4.
         self.assertEqual(len(mp4), 1)
+        # The note uses the singular wording and the 1/90,000 unit.
         self.assertIn('1 chapter time is rounded to the nearest 1/90,000 of a second', mp4[0])
 
     # Scenario: parse text that is not a time. The ValueError text must tell the user nine decimal places are allowed.
@@ -247,7 +277,9 @@ class NoteAndExportTests(unittest.TestCase):
     def test_the_parser_error_names_nine_decimal_places(self):
         # 'soon' is not a time, so parse_time must raise.
         with self.assertRaises(ValueError) as caught:
+            # Parsing 'soon' raises, which the with-block above expects.
             chapters.parse_time('soon')
+        # The message must tell the user that nine decimal places are accepted.
         self.assertIn('up to nine decimal places', str(caught.exception))
 
     # Scenario: OGM chapter text files only hold thousandths. 1.1745 s must be written as 1.175 (half rounds up) and
@@ -275,6 +307,7 @@ class NoteAndExportTests(unittest.TestCase):
         self.assertEqual(chapters.export_plain(document(1_500_000_000, 2 * NS)), '0:00:01.500 Part 1\n0:00:02.000 Part 2\n')
         # 123 ns beyond a thousandth forces the nine-place form for every line.
         text = chapters.export_plain(document(1_500_000_123, 2 * NS))
+        # The nine-place form is used for every line and keeps the 123 ns.
         self.assertEqual(text, '0:00:01.500000123 Part 1\n0:00:02.000000000 Part 2\n')
         # What it wrote reads back exactly.
         # Parse the exported text back into a document.
@@ -285,4 +318,5 @@ class NoteAndExportTests(unittest.TestCase):
 
 # Lets the file be run directly with python3 as well as through unittest discovery.
 if __name__ == '__main__':
+    # Run the tests when the file is executed directly.
     unittest.main()

@@ -10,7 +10,7 @@
 // With a fourth argument, "quit", it quits in the middle of playing and reading.
 
 // AppKit provides Process, Pipe and the main-thread types the trim player model needs; no window is created.
-import AppKit
+import AppKit  // AppKit also supplies the main-thread types; no window is made
 
 // Marks the type below as the program's entry point (its static async main() is run).
 @main
@@ -19,6 +19,7 @@ import AppKit
 /// program is left running. A leftover means the player leaks processes.
 struct TrimPlayerCheck {
     /// Set to true by fail(_:) so the final exit code reports any failure, while still running later steps.
+    // Starts false; fail(_:) sets it so the exit code reports any failure.
     static var failed = false
 
     /// FFmpeg and ffprobe processes that are children of this check, and no others.
@@ -48,6 +49,7 @@ struct TrimPlayerCheck {
             let fields = line.split(separator: " ", maxSplits: 2)
             // Keep a line only if it has three parts and its parent pid equals this program's pid (getpid())...
             guard fields.count == 3, Int32(fields[1]) == getpid(),
+                  // ...and the program is ffmpeg or ffprobe; anything else is not a helper this check started.
                   fields[2].hasSuffix("ffmpeg") || fields[2].hasSuffix("ffprobe") else { return nil }
             // Return the process id as a number.
             return Int32(fields[0])
@@ -100,6 +102,7 @@ struct TrimPlayerCheck {
         // The trim player's model under test, created without a window.
         let model = TrimModel()
         // Local helper: waits up to 10 seconds (200 times 50 ms) for the model to have a picture, and fails the step if none appears.
+        /// Waits for the model to show a picture and fails the step if none appears in time.
         func shown(_ step: String) async {
             // Poll every 50 ms while there is no picture.
             for _ in 0..<200 where model.picture == nil { await wait(0.05) }

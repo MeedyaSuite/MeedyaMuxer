@@ -37,6 +37,7 @@ def needed(start='remux_helper'):
         name = todo.pop()
         # Skip modules already read, which also stops import cycles looping forever.
         if name in seen:
+            # Already read: go back to the loop and take the next name.
             continue
         # Mark as visited before reading.
         seen.add(name)
@@ -46,11 +47,13 @@ def needed(start='remux_helper'):
         for found in re.findall(r'^\s*(?:from|import)\s+([A-Za-z_]\w*)', text, re.M):
             # Only our own modules matter.
             if found in modules:
+                # Queue the module so its own imports are read too.
                 todo.append(found)
         # Modules loaded lazily by name are also needed at run time.
         for found in re.findall(r"import_module\(['\"](\w+)", text):
             # Same filter: only modules that exist in src/.
             if found in modules:
+                # Queue the lazily loaded module as well.
                 todo.append(found)
     # Every module the worker can reach.
     return seen
@@ -70,6 +73,7 @@ class BuildListTests(unittest.TestCase):
         listed = set(re.search(r'cp "\$sources"/\{([^}]*)\}', build).group(1).split(','))
         # Needed modules whose file name is not in the list, sorted for a readable message.
         missing = sorted(name for name in needed() if f'{name}.py' not in listed)
+        # Fails with the list of missing module files.
         self.assertEqual(missing, [], f'not copied by BuildApp.command: {missing}')
 
     # Scenario: find the swiftc line that builds MacRemuxHelperApp, and check
@@ -85,11 +89,15 @@ class BuildListTests(unittest.TestCase):
         listed = re.findall(r'"\$sources/([A-Za-z_]+\.swift)"', line)
         # The sheet is compiled with the app, and every file named there exists.
         self.assertIn('EditionFilterSheet.swift', listed)
+        # Every Swift file named in the compile line must exist in src/.
         self.assertEqual([name for name in listed if not (SRC / name).is_file()], [])
         # The worker side of the sheet is copied too (the sheet calls --generate-edition).
         copied = set(re.search(r'cp "\$sources"/\{([^}]*)\}', build).group(1).split(','))
+        # The three Python helpers must be in the cp list of the build script.
         self.assertLessEqual({'edition_filter.py', 'ordered_editions.py', 'chapter_files.py'}, copied)
 
 
+# Run the tests when the file is executed directly.
 if __name__ == '__main__':
+    # unittest.main finds and runs the class above.
     unittest.main()

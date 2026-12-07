@@ -33,6 +33,7 @@ import remux_helper as worker
 # Skipped without FFmpeg with x264 and mkvmerge.
 @unittest.skipUnless(media.FFMPEG and worker.shutil.which('mkvmerge') and media.has_encoder('libx264'),
                      'FFmpeg with x264 and MKVToolNix are needed')
+# Test class: the join of two MOV or MP4 clips that have timed-text subtitles.
 class MovTextJoinTests(unittest.TestCase):
     # Make two MP4 clips and two MOV clips, each with two subtitle cues, once for the class.
     @classmethod
@@ -78,9 +79,11 @@ class MovTextJoinTests(unittest.TestCase):
         job = {'sources': list(map(str, self.clips[extension])), 'destination': str(output)}
         # Only when accepted does the job carry the approval flag.
         if accept:
+            # Set the approval flag.
             job['acceptDetailLoss'] = True
         # Add trims only when given.
         if trims:
+            # Add the trims.
             job['trims'] = trims
         # Hand back both.
         return job, output
@@ -95,7 +98,9 @@ class MovTextJoinTests(unittest.TestCase):
                 patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO) as printed:
             # A failing job exits with SystemExit.
             try:
+                # Run the job.
                 worker.run_join_job(job)
+            # A failing job ends with SystemExit.
             except SystemExit:
                 # Report the failure with the end of the log.
                 self.fail(printed.getvalue()[-3000:])
@@ -165,6 +170,7 @@ class MovTextJoinTests(unittest.TestCase):
         with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
                 patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO), \
                 patch.object(worker, 'report_failure') as failed, self.assertRaises(SystemExit):
+            # Run the join; it must exit.
             worker.run_join_job(job)
         # The failure text.
         reason = str(failed.call_args.args[1])

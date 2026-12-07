@@ -565,6 +565,7 @@ class AuroTrackJoinTests(unittest.TestCase):
                   '-f', 'lavfi', '-i', 'sine=frequency=500:sample_rate=48000:duration=3',
                   '-map', '0', '-map', '1', '-map', '2', '-c:v', 'libx264', '-bf', 0, '-g', 25, '-pix_fmt', 'yuv420p',
                   *sound, '-ac', 2, '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=fre', path)
+        # Return the path.
         return path
 
     # Test helper: positions of streams that carry the auro mark.
@@ -2345,6 +2346,7 @@ class GeneratedJoinTests(unittest.TestCase):
                         self.assertRegex(text, r'At each join the last picture of the section before stays on screen '
                                                r'for up to \d+ ms')
 
+    # Helper: checks the sound of a cut.
     def check_cut_sound(self, clip, staged, quicktime, before):
         # Packet tables of the source and of the cut section.
         source, part = worker.read_clip_packets(clip), worker.read_clip_packets(staged)

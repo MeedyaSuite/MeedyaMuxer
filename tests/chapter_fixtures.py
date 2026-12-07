@@ -5,9 +5,12 @@
 # media tools (TOOLS, HAVE_MKV) and helpers that build real small MKV and MP4 files with those chapters (with_xml, flat_mp4).
 # The sound and pictures come from media_fixtures (FFmpeg test patterns), so no real recording is involved. Matroska chapter
 # format: https://www.matroska.org/technical/chapters.html
-from pathlib import Path
+from pathlib import Path  # builds the fixture file paths
+# shutil finds tools on the PATH and copies files.
 import shutil
+# subprocess runs mkvmerge and FFmpeg.
 import subprocess
+# sys.path is extended below so the shared fixtures can be imported.
 import sys
 
 # Put src/ on the import path so tests can import the app's own modules; parents[1] is the project root.
@@ -156,6 +159,7 @@ def with_xml(folder, xml, name='rich.mkv', source=None, seconds=4):
     # mkvmerge: -o output, --chapters reads the XML file; the clip is the input. capture_output keeps its messages out of the test log.
     subprocess.run([MKVMERGE, '-o', str(target), '--chapters', str(document), str(source)], check=True,
                    capture_output=True)
+    # Return the path of the new file.
     return target
 
 

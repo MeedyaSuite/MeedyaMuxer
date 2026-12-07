@@ -306,6 +306,7 @@ class BuildScriptTests(unittest.TestCase):
                         BUILD.index('"${sign[@]}" --force "$mkv_file"'))
 # Scenario: a release build refuses to run when MEEDYA_TOOL_DIR (the stand-in tool folder) is set (#206). A failure means a release could be built with fake tools and not really be notarised.
 
+    # Test method: a release build refuses stand-in tools.
     def test_a_release_build_refuses_to_run_with_stand_in_tools_set_206(self):
         # Read from the script, not run: running a release build is never done in a test.
         # The guard line as it is written in the script.

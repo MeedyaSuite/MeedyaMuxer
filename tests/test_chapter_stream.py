@@ -6,10 +6,15 @@ Skipped without swiftc."""
 # Standard-library imports: Path for file paths, re for counting text matches, shutil.which to find swiftc,
 # subprocess to run the compiler and the built program, tempfile for a scratch build folder.
 from pathlib import Path
+# re is used to count how many times waitUntilExit() appears.
 import re
+# shutil.which finds swiftc on the PATH so the build test can be skipped without it.
 import shutil
+# subprocess runs uname, the Swift compiler and the built program.
 import subprocess
+# tempfile gives a scratch build folder that is deleted afterwards.
 import tempfile
+# unittest is the standard test framework.
 import unittest
 
 # Repository root: this file is tests/<name>.py, so parents[1] is the folder above tests/.
@@ -59,6 +64,7 @@ class Wiring(unittest.TestCase):
         build = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
         # The first line that both names the app's main source file and has -o (the swiftc compile command).
         line = next(line for line in build.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
+        # The compile line must list the new Swift file, in quotes, as written in the script.
         self.assertIn('"$sources/ChapterWorkerStream.swift"', line)
 
     # Scenario: take the text of ChapterWorker.stream and check it names the batcher, the reply reader, the line splitter,
@@ -69,10 +75,12 @@ class Wiring(unittest.TestCase):
         text = (ROOT / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
         # Cut from the start of the stream function to the end of the file, then stop at the next documented function.
         body = text[text.index('static func stream('):]
+        # Cut the text again at the next documented function so only the stream function's own body is searched.
         body = body[:body.index('\n    /// Run a command with a JSON job')]
         # Each name is a piece of the design: batching, reply reading, line splitting, cancel registration, stop flag.
         for needed in ('OutputBatcher', 'ChapterReplyReader', 'ChapterLineSplitter', 'registry.add(running)',
                        'registry.remove(running)', 'running.stopped'):
+            # Fail if this piece of the design is missing from the function body.
             self.assertIn(needed, body)
         # Exactly one waitUntilExit call: a second blocking wait could deadlock or hide the real exit status.
         self.assertEqual(len(re.findall(r'waitUntilExit\(\)', body)), 1)
@@ -80,4 +88,5 @@ class Wiring(unittest.TestCase):
 
 # Lets the file be run directly with python3 as well as through unittest discovery.
 if __name__ == '__main__':
+    # Run the tests when the file is executed directly.
     unittest.main()

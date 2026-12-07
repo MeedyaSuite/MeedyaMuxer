@@ -10,7 +10,7 @@
 
 """Unit tests on sections built by hand, and real FFmpeg runs on a generated recording with those sections added."""
 # datetime/timezone build the UTC times that guide clocks are compared with.
-from datetime import datetime, timezone
+from datetime import datetime, timezone  # builds the UTC times the guide clock is compared with
 # json parses ffprobe's tag output.
 import json
 # Path for file locations.
@@ -59,6 +59,7 @@ def event(start=START, minutes=60, running=4, name='The Evening News', text='Hea
     parts += [fixtures.extended_event(number, len(long) - 1, part) for number, part in enumerate(long)]
     # Tag 0x54 is the DVB content descriptor (genre).
     if genre:
+        # Add the genre descriptor: the first byte is the genre code, the second a user nibble set to 0.
         parts.append(fixtures.descriptor(0x54, bytes([genre, 0])))
     # Tuple handed to the section builder.
     return start, minutes, running, parts
@@ -71,6 +72,7 @@ def event(start=START, minutes=60, running=4, name='The Evening News', text='Hea
 class SectionTests(unittest.TestCase):
     # Helper: copy (pid, data) pairs into a list. NOTE: unused by any test in this file.
     def sections(self, *items):
+        # Return the pairs unchanged as a new list.
         return [(pid, data) for pid, data in items]
 
     # Scenario: encode times the DVB way (Modified Julian Date for the day plus
@@ -82,6 +84,7 @@ class SectionTests(unittest.TestCase):
         self.assertEqual(guide.utc_time(fixtures.mjd_time(START)), START)
         # 23:59:58 on 31 Jan tests BCD digits and month ends.
         later = datetime(2027, 1, 31, 23, 59, 58, tzinfo=timezone.utc)
+        # Round trip of the month-end time gives the same value back.
         self.assertEqual(guide.utc_time(fixtures.mjd_time(later)), later)
         # Midnight on 28 Feb tests the day boundary of the date arithmetic.
         self.assertEqual(guide.utc_time(fixtures.mjd_time(datetime(2026, 2, 28, 0, 0, 0, tzinfo=timezone.utc))),
@@ -111,6 +114,7 @@ class SectionTests(unittest.TestCase):
     def test_the_channel_and_provider_come_from_the_service_table(self):
         # (PID, section bytes) pairs, the shape the reader takes.
         found = [(0x11, fixtures.sdt_section(5, 'Provider', 'Channel Five'))]
+        # The service table must give provider and channel name for service 5.
         self.assertEqual(guide.read_services(found), {5: ('Provider', 'Channel Five')})
 
     # Scenario: a guide with an earlier programme (19:30, one hour) and the
@@ -174,6 +178,7 @@ class SectionTests(unittest.TestCase):
     # Scenario: an empty stream. tags_of must return an empty dict, not raise.
     # A failure means plain recordings could crash tag building.
     def test_no_guide_gives_no_tags(self):
+        # An empty stream has no packets, so the answer is an empty dict, not an error.
         self.assertEqual(guide.tags_of(b'', 188, 0), {})
 
 
@@ -199,6 +204,7 @@ class RecordingTests(unittest.TestCase):
     # Remove the scratch folder after the last test.
     @classmethod
     def tearDownClass(cls):
+        # Remove the scratch folder and everything the tests made in it.
         cls.holder.cleanup()
 
     # Helper: remux a fixture into a new file of the given extension (using a fresh sub-folder) and return (path, log lines).
@@ -207,7 +213,9 @@ class RecordingTests(unittest.TestCase):
         out = Path(tempfile.mkdtemp(dir=self.folder)) / f'result{extension}'
         # Collects the worker's progress messages (list.append is the log callback).
         lines = []
+        # Run the real remux of the fixture into the new file; messages go into the lines list.
         worker.copy_plain(self.folder / name, out, lines.append)
+        # Give the caller the output path and the log lines.
         return out, lines
 
     # Helper: read the container-level tags of a file with ffprobe, with keys lower-cased (containers differ in case).
@@ -215,12 +223,14 @@ class RecordingTests(unittest.TestCase):
         # ffprobe prints format_tags as JSON; capture_output/text=True give a str.
         data = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format_tags', '-of', 'json',
                                           str(path)], capture_output=True, text=True).stdout)
+        # Return all tags with lower-case keys, or an empty dict when the file has no tags.
         return {key.lower(): value for key, value in data['format'].get('tags', {}).items()}
 
     # Scenario: read the guide file directly. Title must come out; this shows
     # the guide-bearing recording is still parseable. A failure means
     # add_guide or read_file broke.
     def test_the_source_still_plays_with_a_guide_in_front(self):
+        # The guide title is read straight from the recording with the guide in front.
         self.assertEqual(guide.read_file(self.folder / 'guide.ts')['title'], 'The Evening News')
 
     # Scenario: remux the guide recording to MKV, MP4 and MOV and read the tags
@@ -230,14 +240,17 @@ class RecordingTests(unittest.TestCase):
     def test_the_tags_are_written_to_every_output(self):
         # Each output container is checked on its own.
         for extension in ('.mkv', '.mp4', '.mov'):
+            # subTest reports each container separately.
             with self.subTest(extension=extension):
                 # Output file and the worker's log.
                 out, lines = self.copy('guide.ts', extension)
                 # Tags as ffprobe sees them.
                 tags = self.tags(out)
+                # The title comes from the guide event's short-event descriptor.
                 self.assertEqual(tags['title'], 'The Evening News')
                 # The two long-description parts are joined without a gap.
                 self.assertEqual(tags['description'], 'A long description. It goes on.')
+                # The genre code in the content descriptor is shown as its text.
                 self.assertEqual(tags['genre'], 'News / Current affairs')
                 # The programme date comes from the event start (2026-05-06).
                 self.assertTrue(tags['date'].startswith('2026-05-06'), tags)
@@ -250,8 +263,11 @@ class RecordingTests(unittest.TestCase):
     # line mentioning the broadcast guide. A failure means tags or messages
     # are invented where there is no guide.
     def test_a_recording_with_no_guide_gets_no_guide_tags(self):
+        # Remux the plain recording to MKV.
         out, lines = self.copy('plain.ts', '.mkv')
+        # A recording with no guide must not gain a title.
         self.assertNotIn('title', self.tags(out))
+        # And no log line may claim the tags came from a broadcast guide.
         self.assertFalse([line for line in lines if 'broadcast guide' in line])
 
     # Scenario: pretend the file already states a title and ask for guide tags.
@@ -260,6 +276,7 @@ class RecordingTests(unittest.TestCase):
     def test_a_title_the_file_already_states_is_never_overwritten(self):
         # A transport stream cannot hold a file title of its own, so what the file states is faked here.
         with unittest.mock.patch.object(recording_details, 'text_tags', return_value={'title': {'My own title'}}):
+            # Ask for guide tags while text_tags is faked to say the title already exists.
             added = recording_details.guide_tags(self.folder / 'guide.ts')
         # No title offered, because one exists.
         self.assertNotIn('title', added)
@@ -269,7 +286,9 @@ class RecordingTests(unittest.TestCase):
     # Scenario: the caller already supplies service_name. guide_tags must not
     # return it again. A failure means duplicate or conflicting channel tags.
     def test_what_the_channel_names_already_give_is_not_repeated(self):
+        # Pass in service_name as already known; guide_tags must leave it out.
         added = recording_details.guide_tags(self.folder / 'guide.ts', {'service_name': 'Service01'})
+        # service_name is not returned a second time.
         self.assertNotIn('service_name', added)
 
 
@@ -294,12 +313,15 @@ class OtherTablesAndSeveralChannelsTests(unittest.TestCase):
     # Delete the scratch folder.
     @classmethod
     def tearDownClass(cls):
+        # Remove the scratch folder.
         cls.holder.cleanup()
 
     # Helper: same as RecordingTests.tags (container tags via ffprobe, lower-cased keys).
     def tags(self, path):
+        # Run ffprobe quietly (-v error) and parse its JSON of format-level tags.
         data = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format_tags', '-of', 'json',
                                           str(path)], capture_output=True, text=True).stdout)
+        # Lower-case the keys; a file without tags gives an empty dict.
         return {key.lower(): value for key, value in data['format'].get('tags', {}).items()}
 
     # Scenario: guide events stored in EIT table ids 0x4F (present/following,
@@ -310,14 +332,18 @@ class OtherTablesAndSeveralChannelsTests(unittest.TestCase):
     def test_event_tables_for_other_streams_and_their_service_table_are_read(self):
         # One run per EIT table id.
         for table in (0x4F, 0x60, 0x6F):
+            # subTest reports each table id separately.
             with self.subTest(table=table):
                 # Output file named after the table.
                 name = f'other-{table}.ts'
+                # Build a recording with events in this table and a service table for another stream (table 0x46).
                 fixtures.add_guide(self.folder / 'plain.ts', self.folder / name, service=7, events=[event()], table=table,
                                    services=dict(service=7, provider='Other Provider', name='Other Channel', table=0x46))
                 # Second argument 7 is the programme (service) number being asked for.
                 found = guide.read_file(self.folder / name, 7)
+                # The event title is found whichever table carried it.
                 self.assertEqual(found['title'], 'The Evening News')
+                # The channel name comes from the other-stream service table.
                 self.assertEqual(found['service_name'], 'Other Channel')
 
     # Scenario: a recording of one programme whose service table lists two
@@ -337,6 +363,7 @@ class OtherTablesAndSeveralChannelsTests(unittest.TestCase):
         # The worker still found the guide title.
         self.assertEqual(self.tags(out).get('title'), 'The Evening News')
 
+    # Scenario in the body: a numbered programme with no entry in a one-channel service table uses that channel (#218 item 8).
     def test_a_numbered_programme_with_no_entry_uses_the_only_listed_channel(self):  # #218 item 8
         # Scenario: the file asks for programme 3 but the service table lists only
         # one channel (service 7). That single channel is used. With two channels
@@ -346,11 +373,17 @@ class OtherTablesAndSeveralChannelsTests(unittest.TestCase):
                            services=dict(service=7, provider='P', name='Only'))
         # The generated recording lists a channel of its own as well; here the table lists one channel only.
         with unittest.mock.patch.object(guide, 'read_services', return_value={7: ('P', 'Only')}):
+            # With a one-channel table the single channel is used for programme 3.
             found = guide.read_file(self.folder / 'only.ts', 3)
+            # Both title and channel name must come out.
             self.assertEqual((found.get('title'), found.get('service_name')), ('The Evening News', 'Only'))
+        # Now a two-channel table with no entry for 3: the choice would be a guess.
         with unittest.mock.patch.object(guide, 'read_services', return_value={7: ('P', 'Only'), 8: ('P', 'Two')}):
+            # The reader declines and returns an empty dict.
             self.assertEqual(guide.read_file(self.folder / 'only.ts', 3), {})
 
 
+# Run the tests when the file is executed directly.
 if __name__ == '__main__':
+    # unittest.main finds and runs the classes above.
     unittest.main()

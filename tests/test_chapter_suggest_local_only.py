@@ -7,18 +7,25 @@ been made to fail loudly, still analyses a file and suggests chapters.
 HOME and TMPDIR must be scratch folders when this runs. The run needs FFmpeg and FFprobe."""
 # ast parses Python source into a tree so imports and calls can be inspected without running the code; re for the Swift
 # pattern; subprocess and sys to run a separate Python process for the offline run.
-import ast
+import ast  # parses source without running it
+# Path gives file paths as objects, used to find the repository root.
 from pathlib import Path
+# re compiles the Swift network-type pattern below.
 import re
+# subprocess starts the separate offline Python process.
 import subprocess
+# sys gives the import path and the interpreter to re-run.
 import sys
+# unittest supplies TestCase, skipUnless and the runner.
 import unittest
 
 # Repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # src/ for the product modules and tests/ for the shared fixture module.
 sys.path.insert(0, str(ROOT / 'src'))
+# Put the tests folder on the import path so the shared fixture module can be imported by name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# The shared fixtures build the small FFmpeg test clips and say whether FFmpeg is available.
 import chapter_suggest_fixtures as fx
 
 # The Python files that make up Suggest Chapters (and the test fixtures); each must stay free of network code.
@@ -53,16 +60,21 @@ class NoNetworkInTheCode(unittest.TestCase):
                 modules = []
                 # "import a, b" form: take each name.
                 if isinstance(node, ast.Import):
+                    # Take the name of every module in the import statement.
                     modules = [alias.name for alias in node.names]
                 # "from a import b" form: take the module (None for a bare relative import, so use '').
                 elif isinstance(node, ast.ImportFrom):
+                    # A bare relative import has no module name, so use an empty string to keep the list valid.
                     modules = [node.module or '']
                 # Compare only the first part of a dotted name, so urllib.request is caught as urllib.
                 for module in modules:
+                    # Fail naming the file and module, so the offender is easy to find.
                     self.assertNotIn(module.split('.')[0], NETWORK_MODULES, f'{name} imports {module}')
                 # A function call: find its name, either a plain name or the attribute after a dot.
                 if isinstance(node, ast.Call):
+                    # Plain calls (eval) have func.id; method calls (importlib.import_module) have func.attr; anything else gives an empty name.
                     target = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, 'attr', '')
+                    # Fail if the call is one of the run-time import or code-running calls.
                     self.assertNotIn(target, DYNAMIC, f'{name} calls {target}')
 
     # Scenario: scan the two product modules (not the fixtures) for words that would start another program or a shell.
@@ -71,18 +83,23 @@ class NoNetworkInTheCode(unittest.TestCase):
     def test_the_only_programs_started_are_ffmpeg_and_ffprobe(self):
         # The first two entries are chapter_signals.py and chapter_suggest.py.
         for name in PYTHON_FILES[:2]:
+            # Read the whole product source file as text.
             text = (ROOT / name).read_text(encoding='utf-8')
             # Words for download tools, remote shells and ways of running a shell command.
             for word in ('curl', 'wget', 'nc ', 'ssh', 'scp', 'osascript', 'shell=True', 'os.system', 'os.popen'):
+                # Fail showing which file holds which forbidden word.
                 self.assertNotIn(word, text, f'{name} mentions {word}')
 
     # Scenario: search the Swift streaming helper for network type names. Failure means that helper started to use the
     # network. The file is optional so the test passes if it has been renamed or removed (a weak point).
     def test_no_new_swift_helper_uses_a_network_type(self):
+        # Check each optional Swift helper in turn.
         for name in SWIFT_FILES:
+            # Build the path from the repository root.
             path = ROOT / name
             # Only check a file that exists.
             if path.exists():
+                # Search the source for any network type name; search() returns None when there is no match, which is what we require.
                 self.assertIsNone(SWIFT_NETWORK.search(path.read_text(encoding='utf-8')), name)
 
 
@@ -96,6 +113,7 @@ class NoNetworkInARun(unittest.TestCase):
     def test_a_whole_run_works_with_every_connection_made_to_fail(self):
         # The shared set of generated test clips (built once per run); the FLAC sound clip is the input.
         clips = fx.shared()
+        # Index 0 of the clip entry is the clip file path.
         path = clips['sound-flac'][0]
         # Analysis cache folder beside the clip, named so it cannot clash with other tests.
         cache = path.parent / 'cache-offline'
@@ -123,4 +141,5 @@ class NoNetworkInARun(unittest.TestCase):
 
 # Lets the file be run directly with python3 as well as through unittest discovery.
 if __name__ == '__main__':
+    # Run the tests in this file when it is started directly.
     unittest.main()

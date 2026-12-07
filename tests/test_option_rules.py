@@ -95,11 +95,13 @@ class RulesProgram(unittest.TestCase):
             capture_output=True, text=True, timeout=600)
 # A non-zero exit raises, so every test in the class errors and shows the last 3000 characters of the compiler output.
         if built.returncode:
+            # Fail every test in the class with the compiler's own message.
             raise RuntimeError(built.stderr[-3000:])
 
     # Helper: run the compiled program with the given arguments and return the finished process (2 minute cap).
     def run_check(self, *arguments):
         """Runs the check program and returns the finished process."""
+        # Run the compiled check program and give back the finished process.
         return subprocess.run([str(self.program), *arguments], capture_output=True, text=True, timeout=120)
 
     # Scenario: the program's built-in fixed cases for every option row, the batch rule and effective choices all pass. A failure means a rule changed against its documented case; the program output says which.
@@ -159,6 +161,7 @@ class RulesProgram(unittest.TestCase):
         self.assertEqual(answers['hdr:strip-dv']['state'], 'doesNotApply')
 # No Dolby Vision to strip in an SDR video.
 
+    # Test method: an old worker's reply leaves every option it cannot judge enabled.
     def test_an_older_worker_inspection_leaves_everything_enabled_that_it_cannot_judge(self):
         # Scenario: an old worker that omits the newer plan fields. Options it cannot judge must stay enabled, not greyed. A failure means an app with an old worker could grey out useful choices.
         older = {'capabilities': ['video', 'audio', 'subtitle', 'cea-source'], 'container': 'MP4'}
@@ -170,6 +173,7 @@ class RulesProgram(unittest.TestCase):
             self.assertNotEqual(answers[name]['state'], 'doesNotApply', name)
 # Each named option row.
 
+    # Test method: a reply of the wrong shape is read as absent, not as a failure.
     def test_an_inspection_of_an_unexpected_shape_is_read_as_absent_not_as_a_failure(self):
         # Scenario: an inspection with wrong types (strings and numbers where objects or lists are expected). It must be read as absent, giving unknown, not a crash. A failure means a bad worker reply could break the panel.
         odd = {'capabilities': ['audio'], 'ceaPlans': 'nonsense', 'aacPlan': [1], 'companionPlans': 7, 'programmes': 'x'}
@@ -182,6 +186,7 @@ class RulesProgram(unittest.TestCase):
     def real_inspection(self, name, *inputs_and_options):
         # Helper: make a short clip with ffmpeg and return the worker's real inspection of it as plain JSON data.
         """Makes a clip with ffmpeg and returns the worker's own inspection of it, as the app would receive it."""
+        # Where the clip is made.
         path = self.folder / name
         # Where the clip is written.
         subprocess.run([FFMPEG, '-v', 'error', '-y', *inputs_and_options, str(path)], check=True)
@@ -189,6 +194,7 @@ class RulesProgram(unittest.TestCase):
         return json.loads(json.dumps(worker.queue_inspection(worker.probe(path), str(path))))
 # Probe the clip, build the queue inspection, then dump to JSON text and load it back so only JSON types remain, as the app receives it.
 
+    # Helper: tells whether an AAC encoder is available to the worker.
     def encoder_found(self):
         # Helper: true when an AAC encoder exists for the worker.
         try:
@@ -198,6 +204,7 @@ class RulesProgram(unittest.TestCase):
         except RuntimeError:
             # No encoder.
             return False
+        # An encoder was found.
         return True
 # An encoder was found.
 
@@ -236,6 +243,7 @@ class RulesProgram(unittest.TestCase):
     def test_aac_companions_follow_the_persons_own_parameter_choice(self):
         # Skip when no AAC encoder is available.
         """S2: the review's latent.mkv (FLAC 5.1 96 kHz, AAC 5.1, AC-3 stereo): withChanges [], withoutChanges [3]."""
+        # Skip when no AAC encoder is available.
         if not self.encoder_found():
             # Say the encoder is needed.
             self.skipTest('an AAC encoder is needed')
@@ -265,6 +273,7 @@ class RulesProgram(unittest.TestCase):
         """S3: the worker names no container for .m4v, so the job writes a new file and Replace must not apply."""
         # ffmpeg writes a one second H.264 plus AAC clip with an .m4v name in the MP4 container.
         path = self.folder / 'movie.m4v'
+        # Make the one-second clip with ffmpeg; check=True raises if it fails.
         subprocess.run([FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=d=1:s=64x64:r=25', '-f', 'lavfi',
                         '-i', 'sine=d=1:r=48000', '-c:v', 'libx264', '-c:a', 'aac', '-f', 'mp4', str(path)], check=True)
         # The worker's inspection as plain JSON.
@@ -331,6 +340,7 @@ class WiringRules(unittest.TestCase):
         self.assertNotIn('hasSameFormat', APP)
         self.assertNotIn("HDR conversion can't be combined", APP)  # the words live in OptionRules.hdrWithCEA only
 
+    # Test method: a greyed option is unticked but the stored choice is never written.
     def test_a_greyed_option_is_unticked_but_the_stored_choice_is_never_written(self):
         # The panel text.
         panel = body_of('private struct QueueOptionControls')
@@ -338,6 +348,7 @@ class WiringRules(unittest.TestCase):
         # The only writes are the person's own click (the binding setter); nothing assigns false.
 # No code in the panel may assign false to a stored option, by either spelling.
         self.assertNotRegex(panel, r'options\.[A-Za-z0-9]+\s*=\s*false')
+        # The same must hold for the key-path spelling.
         self.assertNotRegex(panel, r'options\[keyPath: key\]\s*=\s*false')
 
     # Scenario: a note is shown only when the rules produce text. A failure means an empty or invented caption could appear.

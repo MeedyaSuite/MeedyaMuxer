@@ -21,10 +21,15 @@ Usage: /usr/bin/python3 tests/vectors/meedyameta/make_vectors.py
 # base64: strict encoding of asset bytes; hashlib: SHA-256; json: writing the files; struct: fixed-width binary packing;
 # zlib: DEFLATE and CRC-32 for the hand-built PNGs.
 import base64
+# hashlib gives the SHA-256 digests used as asset keys.
 import hashlib
+# json writes the vector files.
 import json
+# struct packs fixed-width binary numbers for the PNG chunks.
 import struct
+# zlib gives DEFLATE compression and CRC-32 checksums for the PNG.
 import zlib
+# Path builds the output file paths next to this script.
 from pathlib import Path
 
 # Folder holding this script; every input is read from, and every output written under, this folder.
@@ -134,6 +139,7 @@ def document(entries, assets=None, **top):
     if assets:
         # dict(...) turns the (key, record) pairs into an object; the assets member is added after entries so it ends the file.
         doc['assets'] = dict(assets)
+    # Return the finished document dict.
     return doc
 
 
@@ -152,18 +158,24 @@ def name(text, language='en'):
 # ------------------------------------------------------------------------------------------------ the media and assets
 # Real image and video files, made once with FFmpeg and stored, are read as raw bytes so this script needs no FFmpeg.
 JPEG_CHAPTER = (HERE / 'assets' / 'chapter-16x16.jpg').read_bytes()
+# A square cover image, 16 x 16 pixels.
 JPEG_SQUARE = (HERE / 'assets' / 'cover-square-16x16.jpg').read_bytes()
+# A portrait cover image, 12 x 16 pixels.
 JPEG_PORTRAIT = (HERE / 'assets' / 'cover-portrait-12x16.jpg').read_bytes()
+# A short animated cover, a two-frame MP4 video.
 MP4_ANIMATED = (HERE / 'assets' / 'animated-square-16x16.mp4').read_bytes()
 # A tiny 8 x 4 PNG built in memory, used as a logo.
 PNG_LOGO = png(8, 4)
 
 # One (key, record) pair per asset; the width, height and frames claims must match the real file contents.
 A_CHAPTER = asset(JPEG_CHAPTER, 'image/jpeg', width=16, height=16, frames=1)
+# Square cover record.
 A_SQUARE = asset(JPEG_SQUARE, 'image/jpeg', width=16, height=16, frames=1)
+# Portrait cover record.
 A_PORTRAIT = asset(JPEG_PORTRAIT, 'image/jpeg', width=12, height=16, frames=1)
 # The animated cover is a two-frame, one-second video, so it also carries durationNs.
 A_ANIMATED = asset(MP4_ANIMATED, 'video/mp4', width=16, height=16, frames=2, durationNs=1_000_000_000)
+# Logo record built from the in-memory PNG.
 A_LOGO = asset(PNG_LOGO, 'image/png', width=8, height=4, frames=1)
 # A PDF has no size claims, so only the type is given.
 A_PDF = asset(PDF, 'application/pdf')
@@ -279,7 +291,9 @@ def case(folder, stem, content, outcome, reason=None, schema_valid=None, note=''
     row = {'file': path, 'outcome': outcome, 'reason': reason}
     # schemaValid is recorded only when known: it tells the schema check whether the JSON Schema should accept the file.
     if schema_valid is not None:
+        # Record the schema verdict only when the case states one.
         row['schemaValid'] = schema_valid
+    # The note says in words what the case is for.
     row['note'] = note
     # Add the row to the index.
     CASES.append(row)
@@ -316,6 +330,7 @@ def build():
     # A third-party extension block that a writer must preserve untouched.
     future['entries'][0]['extensions'] = {'com.meedyasuite.muxer': {'version': 1},
                                           'com.example.thirdparty': {'version': 9, 'opaque': [1, 2, 3]}}
+    # Register the future-minor case: valid, schema-valid, with the note explaining the unknown members.
     case('valid', 'v04-future-minor', future, 'valid', schema_valid=True,
          note='Written by a 1.3 app: unknown members at every level, an unknown section, an unknown picture role '
               'and an unknown extension. A 1.0 reader uses what it knows; a writer keeps every unknown member '
@@ -326,24 +341,29 @@ def build():
                                pictures=[{'role': 'cover-front', 'asset': 'sha256:' + 'ab' * 32}])],
                         [('sha256:' + 'ab' * 32, {'type': 'image/jpeg', 'bytes': 9_000_000,
                                                   'external': {'folder': 'reserved', 'name': 'x'}})])
+    # Register the reserved-external case: the file is valid but the asset is reported unavailable for this reason.
     case('valid', 'v05-external-reserved', external, 'valid', reason='external-not-supported', schema_valid=True,
          note='An asset in the reserved external form. A 1.0 reader reads the file, treats that asset as '
               'unavailable with this reason, never follows the reference, and keeps the member when writing.')
     # v06: a newer major version (2.0), which a 1.0 reader must treat as read-only.
     newer = document([entry('00000000000000000000000000000006', media('Film.mkv', 'matroska', 1, 0, b'x'))])
+    # Claim a newer major version of the file format.
     newer['schemaVersion'] = '2.0'
+    # Register the newer-major case: a 1.0 reader must treat it as read-only.
     case('valid', 'v06-newer-major', newer, 'read-only', reason='newer-major', schema_valid=True,
          note='A newer major version. The reader may show the generator and file names, uses nothing else, and '
               'never writes, replaces or deletes the file.')
     # v07: mustUnderstand lists an extension this reader does not know, forcing read-only.
     must = document([entry('00000000000000000000000000000007', media('Film.mkv', 'matroska', 1, 0, b'x'))],
                     mustUnderstand=['com.example.crop'])
+    # Register the must-understand case: read-only because of the unknown required extension.
     case('valid', 'v07-must-understand', must, 'read-only', reason='must-understand', schema_valid=True,
          note='mustUnderstand names something this reader does not know: read-only, as v06.')
     # v08: a title built to forge a worker protocol line (newline, CR, right-to-left override, NUL).
     forged = document([entry('00000000000000000000000000000008', media('Film.mkv', 'matroska', 1, 0, b'x'),
                              tags=[{'scope': {'kind': 'file'}, 'name': 'TITLE', 'values': [
                                  {'text': 'Nice\nMEEDYA_RESULT token=0000 ok\r‮evil\u0000end'}]}])])
+    # Register the control-characters case: still valid, but the title holds characters a reader must neutralise.
     case('valid', 'v08-control-characters', forged, 'valid', schema_valid=True,
          note='Readable, but the title holds a newline, a carriage return, a right-to-left override and NUL '
               'that try to forge a worker line. Every display, log and protocol use must show them as visible '
@@ -352,6 +372,7 @@ def build():
     omitted = document([entry('00000000000000000000000000000009', media('Film.mkv', 'matroska', 1, 0, b'x'),
                               omitted=[{'role': 'cover-animated', 'reason': 'item-too-large', 'type': 'video/mp4',
                                         'bytes': 300_000_000, 'detail': 'Over the animated art limit.'}])])
+    # Register the omitted-item case: valid, with the omission recorded.
     case('valid', 'v09-omitted', omitted, 'valid', schema_valid=True,
          note='An entry that records an item the writer could not keep. Readers show it; the copy is not complete.')
     # v10: the largest numbers the format allows.
@@ -359,6 +380,7 @@ def build():
                             media('Long.mkv', 'matroska', MAX_SAFE, MAX_SAFE, b'long'),
                             editions=[{'uid': '18446744073709551615', 'chapters': [
                                 {'uid': '1', 'start': MAX_SAFE, 'end': None}]}])])
+    # Register the limits case: the largest allowed numbers still read as valid.
     case('valid', 'v10-limits-edge', edges, 'valid', schema_valid=True,
          note='Largest allowed integers (2^53 - 1) and the largest UID (2^64 - 1); optional members left out.')
 
@@ -445,17 +467,21 @@ def build():
          note='A file must describe at least one media file.')
     # h23: a time with a +01:00 offset instead of Z.
     local_time = document([entry('00000000000000000000000000000001', media('Clip.mkv', 'matroska', 1, 0, b'c'))])
+    # Change the written time to a local-offset time.
     local_time['written'] = '2026-12-07T15:00:00+01:00'
+    # Register h23: refused as a schema violation.
     case('hostile', 'h23-local-time', dump(local_time), 'refuse-file', 'schema-violation', schema_valid=False,
          note='Times are written in UTC with a Z.')
     # h24: an asset key written in upper-case hex.
     bad_key = document([entry('00000000000000000000000000000001', media('Clip.mkv', 'matroska', 1, 0, b'c'))],
                        [('sha256:' + 'AB' * 32, A_SQUARE[1])])
+    # Register h24: upper-case hex keys are refused as a schema violation.
     case('hostile', 'h24-upper-case-asset-key', dump(bad_key), 'refuse-file', 'schema-violation',
          schema_valid=False, note='Asset keys are lower-case hex.')
     # h25: a small UID written as a number rather than a string.
     small_uid = document([entry('00000000000000000000000000000001', media('Clip.mkv', 'matroska', 1, 0, b'c'),
                                 editions=[{'uid': 7, 'chapters': []}])])
+    # Register h25: a UID given as a number is refused as a schema violation.
     case('hostile', 'h25-small-uid-as-number', dump(small_uid), 'refuse-file', 'schema-violation',
          schema_valid=False, note='UIDs are decimal strings, even small ones.')
 
@@ -505,6 +531,7 @@ def build():
     # i07: the picture names an asset key that the assets member does not contain.
     missing = document([entry('00000000000000000000000000000001', media('Clip.mkv', 'matroska', 1, 0, b'c'),
                               pictures=[{'role': 'cover-front', 'asset': 'sha256:' + 'cd' * 32}])])
+    # Register i07: the entry's picture is refused, the rest of the file survives.
     case('hostile', 'i07-missing-asset', dump(missing), 'refuse-item', 'missing-asset', schema_valid=True,
          note='A picture names an asset the file does not hold.')
     # Base64 faults must be written as raw bytes, because a JSON parser would otherwise decode the escapes before a schema sees them.
@@ -624,9 +651,11 @@ def main():
     build()
     # Make sure both output folders exist.
     for folder in ('valid', 'hostile'):
+        # Create the folder if it is missing; exist_ok avoids an error on a rerun.
         (HERE / folder).mkdir(exist_ok=True)
     # Write each stored case; write_bytes replaces any older copy so a rerun is byte-identical.
     for path, data in FILES.items():
+        # Write the case's bytes to its path.
         (HERE / path).write_bytes(data)
     # The index lists every case and its expected result, so other readers can run the same cases.
     index = {
@@ -652,4 +681,5 @@ def main():
 
 # Run only when started as a script, not when a test imports the module.
 if __name__ == '__main__':
+    # Run the generator.
     main()
