@@ -14,12 +14,11 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 7 Decem
   `src/MacRemuxHelperApp.swift`, `src/remux_helper.py`, `docs/USER_GUIDE.md`, `docs/decisions/README.md` and
   `tests/test_resizable_sheets.py` (three popovers now); FFmpeg version reporting catches every exception so it can
   never stop a job (`src/ffmpeg_choice.py`, `report_ffmpeg_choice`).
-- **Known failing check:** `tools/audit-checks/check_decisions_recorded.py` fails with "D-170 supersedes D-145, but D-145
-  does not say so". The D-170 file says "Supersedes: nothing" but names D-145 on that line, which the check reads as a
-  supersession. It fails on `fix/dmg-window-text` itself. Fix by rewording the D-170 line (owner call: decision files
-  are never edited).
-- **Not yet done:** the full test suite on this branch, an Opus review of the merged result, and a build of build 72
-  (set the version and build number at release time).
+- **Decisions check:** `tools/audit-checks/check_decisions_recorded.py` now passes (the D-170 wording was fixed).
+- **Full suite on this branch:** ran, 2089 tests; the 2 failures were `join_speed` aud (#364) and a `picture_bars` label
+  test, and the `picture_bars` test is now fixed. #364 is the one known failure left.
+- **Not yet done:** an Opus review of the merged result. Build 72 (v0.24.0) is being built from this branch, not
+  published (version set in `a2a1a2d`).
 - **Waits on the owner:** the click-throughs and deletions listed in the tracker (#299, #302, #303, #295, #253, #275,
   #286, #196, #283); whether FFmpeg should later be bundled; any PR, merge, tag or release.
 - **Settled, not open:** every decision in [decisions/README.md](decisions/README.md); search it before asking the owner.
