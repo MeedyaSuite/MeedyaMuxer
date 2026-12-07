@@ -19,6 +19,7 @@ STATES = ('done', 'failed', 'timedOut', 'notRun', 'missing', 'running')
 LEVELS = ('key', 'standard', 'everything')
 RANK = {name: number for number, name in enumerate(LEVELS)}
 TEXT_CAP = 2000
+RAW_NAMES = {'mediainfoText': 'MediaInfo', 'mediainfoFullText': 'MediaInfo (full)', 'ffprobeText': 'FFprobe'}
 RAW_CAP = 4_000_000
 MAX_FACTS = 50_000
 MAX_ROWS = 5000
@@ -101,8 +102,11 @@ def clean(value, cap=TEXT_CAP, keep_lines=False):
         if keep_lines and char in '\n\t':
             out.append(char)
         elif char in BIDI or code < 32 or 127 <= code < 160 or code in (0x2028, 0x2029):
-            out.append(f'\\u{code:04x}' if code > 255 else f'\\x{code:02x}' if char not in '\n\t\r' else
-                       {'\n': '\\n', '\t': '\\t', '\r': '\\r'}[char])
+            if keep_lines:   # a whole tool output, which may be JSON: \\uXXXX is a valid JSON escape, \\x85 is not
+                out.append(f'\\u{code:04x}')
+            else:
+                out.append(f'\\u{code:04x}' if code > 255 else f'\\x{code:02x}' if char not in '\n\t\r' else
+                           {'\n': '\\n', '\t': '\\t', '\r': '\\r'}[char])
         else:
             out.append(char)
     text = ''.join(out)
@@ -1355,9 +1359,15 @@ def build_model(file=None, ffprobe=None, mediainfo=None, ours=None, scan=None, s
     raw = raw if isinstance(raw, dict) else {}
     kept = {key: (clean(value, RAW_CAP, keep_lines=True) if isinstance(value, str) else value) for key, value in raw.items()
             if key in ('mediainfoText', 'mediainfoFullText', 'ffprobeText')}
+    cut = [RAW_NAMES[key] for key, value in raw.items() if key in RAW_NAMES and isinstance(value, str) and len(value) > RAW_CAP]
     kept['mediainfoJSON'] = scrub(mediainfo)
     kept['ffprobeJSON'] = scrub(ffprobe)
     kept['scanText'] = [clean(t, RAW_CAP, keep_lines=True) for t in raw.get('scanText', []) if isinstance(t, str)][:20]
+    for name_ in cut:   # said plainly: a cut tool output is not the whole output, and cut JSON is not valid JSON
+        notices.append({'id': f'notice-{len(notices) + 1}', 'severity': 'worth knowing', 'sources': [],
+                        'text': f'The {name_} output is longer than {RAW_CAP:,} characters, so its raw view and a saved raw '
+                                f'file end with a note saying how much was left out. A saved FFprobe file cut this way is '
+                                f'not complete JSON.'})
     return {'schema': SCHEMA, 'revision': revision, 'file': dict(file) if isinstance(file, dict) else {},
             'readAt': now, 'sources': sources, 'summary': {'line': clean(line.strip(' -,') or (name or 'Unreadable file'), 600),
                                                            'badges': summary_badges},

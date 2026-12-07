@@ -337,11 +337,29 @@ class ReviewFixes(unittest.TestCase):
 
     def test_raw_text_still_escapes_other_control_and_direction_characters(self):
         built = model.build_model(file={}, raw={'mediainfoText': 'a\x07b\u202ec\n'})
-        self.assertEqual(built['raw']['mediainfoText'], 'a\\x07b\\u202ec\n')
+        self.assertEqual(built['raw']['mediainfoText'], 'a\\u0007b\\u202ec\n')
 
     def test_invisible_marks_are_shown_not_hidden(self):
         for mark in ('\u200e', '\u200f', '\u061c', '\u200b', '\ufeff'):
             self.assertIn(f'\\u{ord(mark):04x}', model.clean(f'a{mark}b'), hex(ord(mark)))
+
+    def test_a_raw_json_text_with_a_control_character_stays_valid_json(self):
+        probe = json.dumps({'tags': {'title': 'a\x85b'}}, ensure_ascii=False)   # a raw U+0085, which JSON allows
+        built = model.build_model(file={}, raw={'ffprobeText': probe})
+        self.assertEqual(json.loads(built['raw']['ffprobeText']), {'tags': {'title': 'a\x85b'}})
+        self.assertIn('\\u0085', built['raw']['ffprobeText'])
+
+    def test_a_raw_text_cut_at_the_cap_is_said_in_a_notice(self):
+        saved = model.RAW_CAP
+        model.RAW_CAP = 500
+        try:
+            built = model.build_model(file={}, raw={'ffprobeText': '{' + ' ' * 2000 + '}', 'mediainfoText': 'short\n'})
+        finally:
+            model.RAW_CAP = saved
+        texts = [n['text'] for n in built['notices']]
+        self.assertTrue(any('FFprobe output is longer than' in x for x in texts), texts)
+        self.assertFalse(any('MediaInfo output is longer' in x for x in texts), texts)
+        self.assertIn('more characters', built['raw']['ffprobeText'])
 
     def transport(self, case):
         return build(case)

@@ -367,7 +367,9 @@ def first_line(*command):
 
 
 def read_chapter_document(path):
-    return chapter_files.read_document(path, chapter_tools())
+    """The chapters of a file for the Properties read, whose programs have a time limit and an output cap."""
+    with chapter_files.bounded():
+        return chapter_files.read_document(path, chapter_tools())
 
 
 def properties_plan(path):
@@ -415,11 +417,14 @@ def run_properties(path):
     except (AttributeError, ValueError):
         pass
     signal.signal(signal.SIGTERM, lambda *_: (properties_read.stop_all(), os._exit(properties_read.STOPPED)))
+    properties_read.worker_mode()
     properties_read.read_properties(
         path, properties_plan(path), lambda name: print(f'MEEDYA_PROPERTIES_FILE={name}', flush=True),
         lambda text: print(f'MEEDYA_PROPERTIES_STATUS={text}', flush=True))
     sys.stdout.flush()
-    # A check that was stopped may still be running in a thread; the program ends here whatever it is doing.
+    # A check that was stopped may still be running in a thread; the program ends here whatever it is doing, after any
+    # program such a thread started in the meantime has been stopped too.
+    properties_read.stop_all()
     os._exit(0)
 
 

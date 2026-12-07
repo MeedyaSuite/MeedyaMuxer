@@ -369,6 +369,42 @@ class ReviewFixes(Base):
             time.sleep(0.1)
         self.assertFalse(pids_alive(pid), 'the check\'s own program was left running')
 
+    def test_the_chapter_reader_has_no_limit_outside_a_properties_read(self):
+        """Listing the packet times of a very large file (frame_times and the chapter picture jobs) may take as long as it takes."""
+        self.assertEqual(chapter_files._run.__defaults__, (None, None))
+        slow = self.root / 'slow2.py'
+        slow.write_text('import time\ntime.sleep(2)\nprint("late")\n')
+        with chapter_files.bounded(limit=1, cap=1024):
+            with self.assertRaises(ValueError):
+                chapter_files._run([PYTHON, str(slow)])
+        self.assertEqual(chapter_files._run([PYTHON, str(slow)]).strip(), b'late')   # not bounded again afterwards
+        seen = []
+        saved = chapter_files.read_document
+        chapter_files.read_document = lambda path, tools: seen.append(getattr(chapter_files._bounds, 'values', None)) or ({}, {})
+        try:
+            worker.read_chapter_document('/x')
+        finally:
+            chapter_files.read_document = saved
+        self.assertEqual(seen, [(chapter_files.RUN_LIMIT, chapter_files.RUN_CAP)])   # the Properties read is bounded
+
+    def test_no_program_is_started_after_the_read_has_stopped(self):
+        pidfile = self.root / 'second.txt'
+        second = self.root / 'second.py'
+        second.write_text(f"import os, time\nopen({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(47)\n")
+        first = self.root / 'first.py'
+        first.write_text('import time\ntime.sleep(47)\n')
+
+        def check():
+            subprocess.run([PYTHON, str(first)])          # stopped by the read's end
+            time.sleep(0.5)                                # a check that wakes up late...
+            subprocess.run([PYTHON, str(second)])          # ...and tries to start another program
+            return {}
+        self.addCleanup(lambda: (read._tracking.update(worker=False, stopping=False, count=0), setattr(subprocess, 'Popen', read._real_popen)))
+        read.worker_mode()
+        read.read_properties(str(self.media), self.plan_with(check, 1), lambda name: None, limits={'overall': 2})
+        time.sleep(2)
+        self.assertFalse(pidfile.exists(), 'a program was started after the read stopped')
+
     def test_the_chapter_reader_stops_a_program_that_runs_on_or_prints_too_much(self):
         script = self.root / 'loud.py'
         script.write_text("import sys\nwhile True:\n    sys.stdout.write('x' * 65536)\n    sys.stdout.flush()\n")

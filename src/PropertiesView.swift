@@ -67,7 +67,6 @@ struct PropertiesMeasureKey: PreferenceKey {
 /// Sizes the view uses, kept apart so that a check can read them.
 enum PropertiesLayout {
     static let labelPadding: CGFloat = 12
-    static let valueLimit = 2000   // the model's own cap on a value: nothing is hidden behind a button
     static let noticeLimit = 3
 
     /// The width of the label column: the longest label in the model, as drawn, within 120 to 280 points.
@@ -384,9 +383,6 @@ struct FactRow: View {
     let level: PropertiesLevel
     let showSources: Bool
     @State private var comparing = false
-    @State private var everything = false
-
-    private var long: Bool { fact.value.count > PropertiesLayout.valueLimit }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -394,15 +390,8 @@ struct FactRow: View {
                 .foregroundStyle(.secondary).lineLimit(1)
                 .frame(width: labelWidth, alignment: .trailing)
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: long ? String(fact.value.prefix(PropertiesLayout.valueLimit)) + "…" : fact.value)
+                Text(verbatim: fact.value)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                if long {
-                    Button("Show all") { everything = true }.buttonStyle(.link)
-                        .popover(isPresented: $everything) {
-                            ScrollView { Text(verbatim: fact.value).textSelection(.enabled).padding(12).frame(width: 480, alignment: .leading) }
-                                .frame(width: 500, height: 280)
-                        }
-                }
                 if level == .everything, let exact = fact.exact {
                     Text(verbatim: exact).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }

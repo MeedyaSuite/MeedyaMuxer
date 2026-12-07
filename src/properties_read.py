@@ -60,7 +60,7 @@ def tool_env(base=None):
 
 
 _real_popen = subprocess.Popen
-_tracking = {'count': 0}
+_tracking = {'count': 0, 'stopping': False, 'worker': False}
 
 
 class TrackedPopen(_real_popen):
@@ -68,6 +68,8 @@ class TrackedPopen(_real_popen):
     and written in `children`, so stopping the read stops it too."""
 
     def __init__(self, args, *more, **options):
+        if _tracking['stopping']:   # the read is over or was stopped: a check that wakes up late starts nothing
+            raise OSError('The read has stopped, so no new program is started.')
         options.setdefault('start_new_session', True)
         if options.get('env') is None:
             options['env'] = tool_env()
@@ -77,8 +79,19 @@ class TrackedPopen(_real_popen):
             children.append(self)
 
 
+def worker_mode():
+    """The `--properties` command is a program that ends by itself with os._exit: from here on every program is tracked
+    until it ends, and none is started once stopping has begun."""
+    _tracking['worker'] = True
+    track_programs(True)
+
+
 def track_programs(on):
     with children_lock:
+        if on and _tracking['count'] == 0:
+            _tracking['stopping'] = False
+        if not on and _tracking['worker']:
+            return
         _tracking['count'] += 1 if on else -1
         subprocess.Popen = TrackedPopen if _tracking['count'] > 0 else _real_popen
 
@@ -98,6 +111,7 @@ def stop_group(process):
 
 
 def stop_all():
+    _tracking['stopping'] = True
     got = children_lock.acquire(timeout=1)   # never wait for ever: this runs inside a signal handler
     try:
         running = list(children)
@@ -113,6 +127,8 @@ def run_tool(argv, limit=TOOL_LIMIT, cap=OUTPUT_CAP, env=None, name='The program
     """Run a program with a time limit and an output cap. Never raises for a program's own failure: the result says
     done, failed, timedOut or missing, and (for failed) what the program said."""
     started = time.monotonic()
+    if _tracking['stopping'] and _tracking['count'] > 0:
+        return ToolResult('failed', message=f'{name} was not started: the read has stopped.')
     try:
         process = _real_popen([str(a) for a in argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, start_new_session=True, env=tool_env(env) if env is not None else tool_env())

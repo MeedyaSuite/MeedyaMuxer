@@ -19,6 +19,7 @@ import re
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 
 import chapter_mp4
@@ -64,23 +65,44 @@ def revision(path):
 
 RUN_LIMIT = 120
 RUN_CAP = 64 * 1024 * 1024
+_bounds = threading.local()
 
 
-def _run(arguments, limit=RUN_LIMIT, cap=RUN_CAP):
-    """Run a program for its output, with a time limit and a cap: the output goes to a file while it runs (so memory holds
-    at most `cap` bytes at the end) and the program is stopped if it runs on or prints more than the cap."""
+class bounded:
+    """`with chapter_files.bounded(limit, cap):` gives every `_run` in this thread a time limit and an output cap (the
+    Properties read uses it). Everywhere else `_run` has none: listing the packet times of an 80 GB file takes as long as
+    it takes, and nothing here may fail it for being slow."""
+
+    def __init__(self, limit=RUN_LIMIT, cap=RUN_CAP):
+        self.values = (limit, cap)
+
+    def __enter__(self):
+        self.before = getattr(_bounds, 'values', None)
+        _bounds.values = self.values
+
+    def __exit__(self, *unused):
+        _bounds.values = self.before
+
+
+def _run(arguments, limit=None, cap=None):
+    """Run a program for its output. Inside `bounded(...)` (or with `limit` and `cap` given) it is stopped when it runs on
+    or prints more than the cap; the output goes to a file while it runs, so memory holds at most `cap` bytes."""
+    default = getattr(_bounds, 'values', None) or (None, None)
+    limit = default[0] if limit is None else limit
+    cap = default[1] if cap is None else cap
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         process = subprocess.Popen(list(map(str, arguments)), stdin=subprocess.DEVNULL, stdout=out, stderr=err)
         name = Path(str(arguments[0])).name
-        deadline = time.monotonic() + limit
+        deadline = time.monotonic() + limit if limit else None
         while process.poll() is None:
-            if time.monotonic() > deadline or os.fstat(out.fileno()).st_size > cap:
+            if (deadline is not None and time.monotonic() > deadline) or (cap and os.fstat(out.fileno()).st_size > cap):
                 process.kill()
                 process.wait()
-                raise ValueError(f'{name} did not finish within {int(limit)} s or printed more than {cap // (1024 * 1024)} MB.')
+                raise ValueError(f'{name} did not finish within {int(limit or 0)} s or printed more than '
+                                 f'{(cap or 0) // (1024 * 1024)} MB.')
             time.sleep(0.02)
         out.seek(0)
-        stdout = out.read(cap + 1)
+        stdout = out.read(cap + 1 if cap else -1)
         err.seek(0)
         stderr = err.read(4096 * 16)
     if process.returncode:

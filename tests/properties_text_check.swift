@@ -42,6 +42,9 @@ setvbuf(stdout, nil, _IONBF, 0)
     let folder = URL(fileURLWithPath: CommandLine.arguments[1])
     var text = try String(contentsOf: folder.appendingPathComponent("mkv_hdr10/mediainfo-full.txt"), encoding: .utf8)
     let title = "Title                                    : " + String(repeating: "A very long film title that goes on and on ", count: 6)
+    // Emoji and decomposed accents take two UTF-16 units for one character: two hundred such lines before the long ones must not
+    // move any indent onto the wrong line.
+    for number in 1...200 { text += "\nTitle                                    : \u{1F3AC}\u{1F3AC}\u{1F3AC}\u{1F3AC}\u{1F3AC}\u{1F3AC} film \(number) cafe\u{301} with some words" }
     // The line from the owner's screenshot of the old Properties tab.
     text += "\nHDR format                               : Dolby Vision, Version 1.0, Profile 8.1, dvhe.08.06, BL+RPU, no metadata compression, HDR10 compatible / SMPTE ST 2086, HDR10 compatible"
     text += "\n" + title + "\n" + "    \"encoder\": \"" + String(repeating: "x", count: 400) + "\"\n"

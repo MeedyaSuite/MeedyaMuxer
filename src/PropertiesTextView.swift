@@ -43,14 +43,13 @@ enum PropertiesText {
         let result = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
         guard wrap else { return result }
         let glyph = characterWidth(font)
-        var position = 0
+        // NSString ranges (UTF-16), the units NSAttributedString uses, so that emoji and accents cannot move an indent
+        // onto the wrong line.
+        let whole = text as NSString
         var cache: [Int: NSParagraphStyle] = [:]
-        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: [.byParagraphs, .substringNotRequired]) { _, range, enclosing, _ in
-            let length = text.distance(from: range.lowerBound, to: range.upperBound)
-            let whole = text.distance(from: enclosing.lowerBound, to: enclosing.upperBound)
-            defer { position += whole }
-            guard length > 24 else { return }
-            let columns = hangingColumns(text[range])
+        whole.enumerateSubstrings(in: NSRange(location: 0, length: whole.length), options: .byParagraphs) { line, range, enclosing, _ in
+            guard let line, range.length > 24 else { return }
+            let columns = hangingColumns(Substring(line))
             guard columns > 0 else { return }
             let style: NSParagraphStyle
             if let known = cache[columns] { style = known } else {
@@ -60,7 +59,7 @@ enum PropertiesText {
                 cache[columns] = made
                 style = made
             }
-            result.addAttribute(.paragraphStyle, value: style, range: NSRange(location: position, length: whole))
+            result.addAttribute(.paragraphStyle, value: style, range: enclosing)
         }
         return result
     }

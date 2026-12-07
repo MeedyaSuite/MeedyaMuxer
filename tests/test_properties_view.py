@@ -97,7 +97,8 @@ class WrappedText(unittest.TestCase):
 
     def test_values_in_the_grouped_view_are_never_clipped(self):
         view = (SRC / 'PropertiesView.swift').read_text(encoding='utf-8')
-        self.assertIn('static let valueLimit = 2000', view)
+        self.assertNotIn('Button("Show all")', view)       # D-197: no button hides the end of a value; the cap's own note stays
+        self.assertNotIn('valueLimit', view)
         self.assertNotIn('.lineLimit(2).textSelection', view)
         self.assertIn('.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)', view)
 
@@ -128,7 +129,7 @@ class Source(unittest.TestCase):
 
     def test_values_are_drawn_as_plain_text_never_as_markdown(self):
         self.assertIn('Text(verbatim: fact.label)', self.view)
-        self.assertIn('Text(verbatim: long ?', self.view)
+        self.assertIn('Text(verbatim: fact.value)', self.view)
         for line in self.view.splitlines():
             if 'Text(' in line and 'fact.value' in line:
                 self.assertIn('verbatim', line, line)
