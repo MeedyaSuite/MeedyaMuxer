@@ -515,12 +515,12 @@ Lookup runs on its own wherever a file is tagged from a catalog: a single **Remu
 
 ### Music lookup (MusicBrainz)
 
-An audio export (M4A, MP3, OGG or FLAC) can be looked up in **MusicBrainz**, a free, open music database. It is switched on for each audio file with **Look Up Music (MusicBrainz)**, which is off until you tick it, in the queue options for that file (or the Batch Defaults). It is shown for audio formats only: a video is never searched in MusicBrainz by accident.
+An audio export (M4A, MP3 or FLAC) can be looked up in **MusicBrainz**, a free, open music database. Each audio file has its own **Look Up Music (MusicBrainz)** tick, in the queue options for that file (or the Batch Defaults). It starts ticked, and is there only so you can turn it off for a file. It is greyed out when MusicBrainz is unticked in Settings, Catalogs, and for OGG files, because tagging OGG is not built yet (#395). It is shown for audio formats only: a video is never searched in MusicBrainz by accident.
 
-- **What is sent.** Only the artist, title and album names the file already carries or its file name suggests, and its length, ISRC code or MusicBrainz ID when it has them. The file itself, its name and its folder are never sent. No key or account is needed.
-- **Limits.** The app makes at most one request a second, and MusicBrainz is used here for non-commercial use. Nothing is looked up in the background.
-- **Settings.** **Settings**, under **Catalogs**, in **Automatic Lookup**, has a **MusicBrainz (music)** tick box, ticked by default. Unticking it stops every music lookup.
-- **Credit.** Music data comes from MusicBrainz (https://musicbrainz.org) and is public domain (CC0). Cover pictures come from the Cover Art Archive, and each picture has its own licence. The credit is a link in **Settings** and **Credits**, and the Run Log says "Music data from MusicBrainz".
+- **What is sent.** Only the artist, title and album taken from the file's tags or its name, with its length, ISRC (a recording's international code) or MusicBrainz ID when it has them. The file itself and its folder are never sent. No key or account is needed.
+- **Limits.** The app makes at most one request a second, and MusicBrainz is free for non-commercial apps such as this one. Nothing is looked up in the background.
+- **Settings.** **Settings**, under **Catalogs**, in **Automatic Lookup**, has a **MusicBrainz (music)** tick box, ticked by default. It is the global switch: unticking it stops every music lookup, whatever the per-file ticks say.
+- **Credit.** Music data comes from MusicBrainz (https://musicbrainz.org) and is public domain (CC0). Cover pictures come from the Cover Art Archive, and each picture has its own licence. The credit is a link in **Settings** and **Credits**, and the Run Log says "Wrote the MusicBrainz tags into the file. The sound is unchanged."
 - **When it is not sure.** The same rules as other lookups apply (see above). A song or album that is not a clear match is left as it is, and a lookup that fails never stops the export.
 
 ### A track's language

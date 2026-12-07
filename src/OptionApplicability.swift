@@ -136,6 +136,8 @@ struct OptionFacts: Decodable {
     var programmeCount = 0
     /// True when the file is trimmed in the queue (app state, not worker data).
     var trimmed = false
+    /// True unless MusicBrainz is unticked in Settings, Catalogs (app state, not worker data; D-243).
+    var musicBrainzOn = true
 
     /// The names in a worker inspection that this struct reads.
     private enum CodingKeys: String, CodingKey {
@@ -233,8 +235,9 @@ struct OptionChoice: Equatable {
     var lookup = true
     /// Download Catalog Artwork.
     var catalogArtwork = true
-    /// Look Up Music (MusicBrainz). Off by default: a person asks for it on the files they want tagged (#391, D-245).
-    var musicLookup = false
+    /// Look Up Music (MusicBrainz). Ticked by default; the per-file tick is only there to turn it off, and the Settings tick
+    /// is the global switch (#391, D-217, D-243, D-246).
+    var musicLookup = true
     /// Generate Jellyfin Trickplay.
     var trickplay = true
 }
@@ -360,9 +363,12 @@ enum OptionRules {
     /// Artwork: lookup off or package off.
     static let artworkNeedsLookup = "Turn on Look Up Catalog Metadata to download artwork."
     /// Music lookup: not an audio export.
-    static let musicLookupAudioOnly = "Music lookup is for audio exports (M4A, MP3, OGG, FLAC). Videos are not searched in MusicBrainz here."
+    static let musicLookupOff = "MusicBrainz is unticked in Settings, Catalogs"
+    /// Music lookup: OGG tagging is not built yet.
+    static let musicLookupNoOGG = "Tagging OGG files is not built yet (#395), so they are not looked up."
+    static let musicLookupAudioOnly = "Music lookup is for audio exports (M4A, MP3, FLAC). Videos are not searched in MusicBrainz here."
     /// The audio output formats a music lookup applies to (the same four as `MediaTypes.audioOutputs` in the app).
-    static let musicFormats: Set<String> = ["M4A", "MP3", "OGG", "FLAC"]
+    static let musicFormats: Set<String> = ["M4A", "MP3", "FLAC"]
     /// Trickplay: package off or trimmed.
     static let trickplayNeedsPackage = "Turn on Save Tagged Media and Sidecars to make previews."
     /// Picture shape for MP4 and MOV.
@@ -446,7 +452,9 @@ enum OptionRules {
             if facts.trimmed || !choice.package || !choice.lookup { return .doesNotApply(artworkNeedsLookup) } // chain
             return .applies
         case .musicLookup:
-            // Only an audio output is looked up as music; a video is never searched in MusicBrainz by accident (D-245).
+            // Only an audio output is looked up as music; a video is never searched in MusicBrainz by accident (D-246).
+            if choice.format == "OGG" { return .doesNotApply(musicLookupNoOGG) } // OGG tagging is #395
+            if !facts.musicBrainzOn { return .doesNotApply(musicLookupOff) } // the Settings tick is the global switch
             return OptionRules.musicFormats.contains(choice.format) ? .applies : .doesNotApply(musicLookupAudioOnly)
         case .trickplay:
             if !facts.hasMotionVideo { return .doesNotApply(noVideoForPreviews) } // needs a moving video

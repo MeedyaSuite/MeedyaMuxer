@@ -273,10 +273,10 @@ enum CatalogCredit {
     /// MusicBrainz's home page.
     static let musicBrainzURL = URL(string: "https://musicbrainz.org/")!
     /// What the music lookup sends and under what terms, in plain words.
-    static let musicCaption = "Looks up songs and albums in MusicBrainz, a free service that needs no key. Only the artist, title and album names "
-        + "are sent, with the length, ISRC code or MusicBrainz ID when the file has them; never the file, its name or its folder. "
-        + "The app makes at most one request a second, and MusicBrainz is used here for non-commercial use. Cover pictures come from the Cover Art Archive. "
-        + "MusicBrainz data is public domain (CC0); cover art has its own licences. A music lookup is switched on for each audio export in the queue."
+    static let musicCaption = "Looks up songs and albums in MusicBrainz, a free service that needs no key. Only the artist, title and album, taken from the file's tags or its name, "
+        + "are sent, with the length, ISRC (a recording's international code) or MusicBrainz ID when the file has them; never the file or its folder. "
+        + "The app makes at most one request a second. MusicBrainz is free for non-commercial apps such as this one. Cover pictures come from the Cover Art Archive. "
+        + "MusicBrainz data is public domain (CC0); cover art has its own licences. Each audio file has its own Look Up Music tick, which starts ticked."
 }
 
 /// The Automatic Lookup choices of the Catalogs page: how a lookup starts, which catalogs it searches for episodes and for

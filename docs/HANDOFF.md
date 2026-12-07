@@ -19,8 +19,8 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 7 Decem
   output's rounding shows only in the "saved as" note. Not yet done: an Opus review (WP8); the app has not been launched.
 - **MusicBrainz music lookup (#391, D-242 to D-246):** the worker side is built (client, matching, record, tag writers,
   cover art, job wiring). The app side (WP7) is built: the **MusicBrainz (music)** tick in Settings, Catalogs (ticked by
-  default, sent as `music`), the per-file **Look Up Music (MusicBrainz)** tick for audio exports (off by default, sent as
-  `lookup`), the credit links, and the User Guide section. Not yet done: the Metadata tab "Look Up & Tag…" for music,
+  default, sent as `music`), the per-file **Look Up Music (MusicBrainz)** tick for audio exports (ticked by default, to turn it off; greyed when
+  Settings is unticked and for OGG, #395; sent as `lookup`), the credit links, and the User Guide section. Not yet done: the Metadata tab "Look Up & Tag…" for music,
   concert-video tagging in joins (both listed in #435), an Opus review, and launching the app.
 - **Known failing test:** `join_speed` aud (#364).
 - **Waits on the owner:** the click-throughs and deletions listed in the tracker (#299, #302, #303, #295, #253, #275,

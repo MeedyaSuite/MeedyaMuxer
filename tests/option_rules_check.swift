@@ -262,10 +262,19 @@ struct OptionRulesCheck {
         noLookup.lookup = false
         expect(judge(.catalogArtwork, sameMP4, noLookup) == .doesNotApply(OptionRules.artworkNeedsLookup), "artwork needs lookup on")
         expect(judge(.catalogArtwork, sameMP4) == .applies, "artwork applies")
-        // Music lookup: only for an audio output, and off until ticked (#391).
+        // Music lookup: only for an audio output, ticked by default, off when MusicBrainz is unticked in Settings or the format is OGG (#391, D-246).
         var audioChoice = OptionChoice()
         audioChoice.format = "M4A"
-        expect(OptionChoice().musicLookup == false, "music lookup is off by default")
+        expect(OptionChoice().musicLookup == true, "music lookup starts ticked")
+        var oggChoice = audioChoice
+        oggChoice.format = "OGG"
+        expect(OptionRules.applicability(of: .musicLookup, facts: sameMP4, choice: oggChoice) == .doesNotApply(OptionRules.musicLookupNoOGG),
+               "music lookup is greyed for OGG")
+        var settingsOff = sameMP4
+        settingsOff.musicBrainzOn = false
+        expect(OptionRules.applicability(of: .musicLookup, facts: settingsOff, choice: audioChoice) == .doesNotApply(OptionRules.musicLookupOff),
+               "music lookup is greyed when MusicBrainz is unticked in Settings")
+        expect(!OptionRules.effective(audioChoice, facts: settingsOff).musicLookup, "and is not sent")
         expect(OptionRules.applicability(of: .musicLookup, facts: sameMP4, choice: audioChoice) == .applies, "music lookup applies to M4A")
         expect(OptionRules.applicability(of: .musicLookup, facts: sameMP4, choice: OptionChoice()) == .doesNotApply(OptionRules.musicLookupAudioOnly),
                "music lookup does not apply to MP4")

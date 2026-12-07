@@ -544,8 +544,8 @@ private struct QueueOptions {
     var lookup = true
     var trickplay = true
     var catalogArtwork = true
-    /// Look Up Music (MusicBrainz) for an audio export. Off unless the person ticks it (#391).
-    var musicLookup = false
+    /// Look Up Music (MusicBrainz) for an audio export. Ticked by default; the tick is only there to turn it off (#391, D-246).
+    var musicLookup = true
     var renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
     var renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
     var renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
@@ -945,6 +945,7 @@ private struct QueueInspection: Decodable {
         // When the second decoding failed, fall back to the few fields the app already holds.
         var found = facts ?? OptionFacts(capabilities: capabilities, container: container)
         found.trimmed = trimmed // the trim is not in the worker's data
+        found.musicBrainzOn = CatalogChoices.musicBrainzOn(in: UserDefaults.standard) // the Settings tick, not worker data
         return found
     }
 
@@ -1131,7 +1132,7 @@ private struct QueueOptionControls: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 option("Look Up Music (MusicBrainz)", \.musicLookup, .musicLookup,
-                       help: "Search MusicBrainz for this song or album and add its tags and cover picture. Only the artist, title and album names are sent. A song that is not a clear match is left as it is.")
+                       help: "Search MusicBrainz for this song or album and add its tags and cover picture. Only the artist, title and album from the file's tags or its name are sent. A song that is not a clear match is left as it is.")
                 Text("The original file is always kept.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -2121,7 +2122,7 @@ final class Workflow: ObservableObject {
             if let left = info.leftOut?[selected.format], !left.isEmpty {
                 choices.append("Leaves out " + left.joined(separator: ", "))
             }
-            if selected.musicLookup { choices.append("Music lookup") }
+            if selected.musicLookup && CatalogChoices.musicBrainzOn(in: UserDefaults.standard) { choices.append("Music lookup") }
             choices.append("Original kept")
             return choices.joined(separator: " · ")
         }
