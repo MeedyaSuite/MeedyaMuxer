@@ -676,7 +676,7 @@ def web_optimised_facts(path):
 def chapter_lists(document, info):
     """The chapter reader's document as lists of rows: each edition one list, nested chapters indented.
 
-    Each list is {'title', 'rows': [[start, name, length], ...], 'note'}. Rows are capped at
+    Each list is {'title', 'rows': [[start, name, length], ...], 'note', 'more'}. Rows are capped at
     properties_model.MAX_ROWS per edition. `info` is passed by the caller but is not used here."""
     # One entry per edition (a Matroska edition is one complete chapter list; a file can hold several).
     lists = []
@@ -738,10 +738,8 @@ def chapter_lists(document, info):
         if edition.get('readOnly'):
             # Note shown beside the edition.
             notes.append('read-only')
-        # Add this edition to the result.
-        lists.append({'title': title, 'rows': rows, 'note': ', '.join(notes)})
-        # NOTE: `extra` (the number of chapters left out by the row cap) is counted above but never shown or
-        # returned, so the user is not told when chapters were cut off.
+        # Add this edition to the result; 'more' is how many chapters the row cap left out, so the viewer can say so (issue #440 A15).
+        lists.append({'title': title, 'rows': rows, 'note': ', '.join(notes), 'more': extra})
     # All editions.
     return lists
 

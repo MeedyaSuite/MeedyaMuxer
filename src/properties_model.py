@@ -1771,7 +1771,7 @@ def chapters_section(ffprobe, menus, chapter_tracks, ours):
         groups.append({'id': f'list-ours-{lists}', 'title': clean(item.get('title') or f'Chapter list {lists}', 200),
                        'level': S, 'columns': ['Start', 'Name', 'Length'], 'rows': rows, 'source': 'ours',
                        'note': clean(item.get('note') or '', 400), 'facts': [],
-                       'more': max(len(item['rows']) - MAX_ROWS, 0)})
+                       'more': max(len(item['rows']) - MAX_ROWS, 0) + (item['more'] if isinstance(item.get('more'), int) and item['more'] > 0 else 0)})
     # If our reader gave no list, fall back to FFprobe's.
     if not groups:
         # FFprobe's rows and overflow count.
