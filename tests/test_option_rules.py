@@ -36,30 +36,28 @@ SWIFTC = shutil.which('swiftc')
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 # Text of src/OptionApplicability.swift, searched by the source-rule tests at the end.
 RULES = (ROOT / 'src' / 'OptionApplicability.swift').read_text(encoding='utf-8')
-# The files the check program needs besides its own: Lenient (LossNotice), companion plans and their settings protocol.
 # The four Swift files the check program is built from, in addition to its own main file.
 FILES = ('LossNotice.swift', 'CompanionPlans.swift', 'SettingsStore.swift', 'OptionApplicability.swift')
 
-# An inspection as the worker sends it for an MP4 with an English subtitle and an English CEA-608 caption track.
-# An inspection as the new worker is meant to send it: an English subtitle (stream 3) and an English CEA-608 track.
+# An inspection as the worker is meant to send it for an MP4 with an English subtitle (stream 3) and an English CEA-608 caption track.
 INSPECTION = {
-# Which kinds of stream the file has, plus a flag meaning captions can be made from a subtitle.
+    # Which kinds of stream the file has, plus a flag meaning captions can be made from a subtitle.
     'capabilities': ['video', 'motion-video', 'audio', 'subtitle', 'cea-source'],
-# The container the file is in.
+    # The container the file is in.
     'container': 'MP4',
-# Plans for making CEA-608 and CEA-708 caption tracks from the subtitles.
+    # Plans for making CEA-608 and CEA-708 caption tracks from the subtitles.
     'ceaPlans': {
-# No captions are embedded in the video already.
+    # No captions are embedded in the video already.
         'embedded': 'absent',
-# 608 plan: no stream is used because stream 3 is skipped (the file already has an English 608 track).
+    # 608 plan: no stream is used because stream 3 is skipped (the file already has an English 608 track).
         '608': {'from': [], 'skipped': {'3': 'already has a CEA-608 track in its language'},
                 'kinds': {'3': 'text'}, 'covered': ['English']},
-# 708 plan: stream 3 is converted and nothing is skipped.
+    # 708 plan: stream 3 is converted and nothing is skipped.
         '708': {'from': [3], 'skipped': {}, 'kinds': {'3': 'text'}},
     },
-# The AAC plan: stream 1 is copied the same with or without audio changes, and no changes are planned.
+    # The AAC plan: stream 1 is copied the same with or without audio changes, and no changes are planned.
     'aacPlan': {'withChanges': [1], 'withoutChanges': [1], 'changing': [], 'notes': []},
-# One video stream whose HDR summary is SDR, so no HDR conversion is eligible.
+    # One video stream whose HDR summary is SDR, so no HDR conversion is eligible.
     'videoHdr': [{'stream': 0, 'track': 1, 'summary': 'SDR', 'eligible': [], 'reasons': {}}],
 }
 
@@ -93,7 +91,7 @@ class RulesProgram(unittest.TestCase):
              '-module-cache-path', str(cls.folder / 'cache'), *[str(ROOT / 'src' / name) for name in FILES],
              str(ROOT / 'tests' / 'option_rules_check.swift'), '-o', str(cls.program)],
             capture_output=True, text=True, timeout=600)
-# A non-zero exit raises, so every test in the class errors and shows the last 3000 characters of the compiler output.
+        # A non-zero exit raises, so every test in the class errors and shows the last 3000 characters of the compiler output.
         if built.returncode:
             # Fail every test in the class with the compiler's own message.
             raise RuntimeError(built.stderr[-3000:])

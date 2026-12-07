@@ -165,7 +165,7 @@ class CopyTests(unittest.TestCase):
                     for value in tags.values():
                         # No value may hold a control character below 32, except the newline.
                         self.assertFalse([char for char in value if ord(char) < 32 and char != '\n'], value)
-        
+
     # Scenario: the guide reader raises an error part-way (simulated with a mock). A failure means a
     # guide fault would abort the whole copy, or the guide title would still appear.
     def test_a_failure_in_the_guide_drops_only_the_guide_tags(self):

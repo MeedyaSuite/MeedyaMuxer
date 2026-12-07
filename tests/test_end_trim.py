@@ -10,8 +10,6 @@ import contextlib
 import io
 # Path builds the file names passed to the worker.
 from pathlib import Path
-# subprocess is imported but not used directly here (the helper module runs the tools).
-import subprocess
 # sys.path is extended below.
 import sys
 # tempfile makes scratch folders.
@@ -79,8 +77,9 @@ class DecisionTests(unittest.TestCase):
         said, carry, verify = self.run_it('source.mp4', 1280, 1280)
         # No Run Log line.
         self.assertEqual(said, [])
-        # And no edit list was rewritten.
+        # And no edit list was rewritten, so nothing was checked afterwards either.
         carry.assert_not_called()
+        verify.assert_not_called()
 
     # Scenario: source track is AC-3 but the copy's track is AAC. Failure means the fix is applied to a track it does not suit.
     def test_a_track_of_another_codec_in_the_copy_is_left_alone(self):
@@ -129,8 +128,9 @@ class DecisionTests(unittest.TestCase):
         said, carry, verify = self.run_it('source.mkv', 1280, 0)
         # Nothing said.
         self.assertEqual(said, [])
-        # Nothing carried.
+        # Nothing carried, and nothing checked afterwards.
         carry.assert_not_called()
+        verify.assert_not_called()
 
     # Scenario: the carry step raises NotCarried. Failure means a hard refusal, or silence, instead of an honest warning.
     def test_an_edit_list_that_cannot_be_carried_is_reported_not_refused(self):

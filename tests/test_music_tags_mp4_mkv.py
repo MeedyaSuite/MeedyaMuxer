@@ -6,10 +6,6 @@
 
 The Matroska names are pinned here against the vetted Matroska tagging page (https://www.matroska.org/technical/tagging.html,
 checked 7 December 2026): STANDARD holds the names that page defines, EXTENSION the Vorbis-style names Matroska has no word for."""
-# copy is imported but not used in this file (NOTE: unused import).
-import copy
-# json is imported but not used in this file (NOTE: unused import).
-import json
 # shutil.which finds the MKVToolNix tools.
 import shutil
 # struct.pack builds the expected track and disc atom bytes.

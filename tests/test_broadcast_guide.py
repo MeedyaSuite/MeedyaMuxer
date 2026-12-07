@@ -70,11 +70,6 @@ def event(start=START, minutes=60, running=4, name='The Evening News', text='Hea
 # means recordings would be tagged with a wrong time, a garbled title, the
 # wrong programme, or no guide at all.
 class SectionTests(unittest.TestCase):
-    # Helper: copy (pid, data) pairs into a list. NOTE: unused by any test in this file.
-    def sections(self, *items):
-        # Return the pairs unchanged as a new list.
-        return [(pid, data) for pid, data in items]
-
     # Scenario: encode times the DVB way (Modified Julian Date for the day plus
     # a BCD clock for hh:mm:ss) and read them back, including a year-end-ish
     # date and a leap-sensitive Feb 28; all-0xFF bytes mean 'no time' (None).
