@@ -280,6 +280,10 @@ def command_failure(executable, status, stderr):
 RUN_TOKEN = None
 
 
+# (number, total) of the job this worker is running, when the app says so; None means not known (#433).
+JOB_POSITION = None
+
+
 # Text that came from a file (a channel name, a tag, a file name) must not be able to pose as one of the worker's
 # own lines to the app. Control characters other than line breaks and tabs are written as visible escapes, direction
 # controls are dropped, and a line that starts with the worker's protocol prefix is stopped from doing so. U+2028 and
@@ -12398,6 +12402,32 @@ def report_old_job_folders(parent, report, now=None, age=24 * 3600):
     return found
 
 
+# True when this worker may put a window on the owner's screen (#433). Rule: the app started it for a real run (it passed
+# a run token, D-216), or it is a Terminal launch the owner is watching; never under a test run. Pure: reads RUN_TOKEN,
+# the environment and sys.modules.
+def dialogs_allowed():
+    # The run token is only ever passed by the app (settings on standard input).
+    if RUN_TOKEN:
+        return True
+    # A Terminal launch on a real terminal is an owner-watched run; a test run is never one.
+    return (os.environ.get('TERM_PROGRAM') == 'Apple_Terminal' and sys.stdout.isatty()
+            and 'unittest' not in sys.modules)
+
+
+# Set after the one Run Log line saying why a dialog was not shown has been written.
+dialog_refusal_logged = False
+
+
+# Writes one Run Log line (the first time only) saying that a question was not shown because the app did not start this run.
+def dialog_refused_note():
+    # global lets this function set the module-level flag.
+    global dialog_refusal_logged
+    # Say it once per run, not once per question.
+    if not dialog_refusal_logged:
+        dialog_refusal_logged = True
+        progress('A question was not shown on screen because the app did not start this run; the safe answer was used instead.')
+
+
 # Pass dialog text as arguments so filenames and metadata are never interpolated into AppleScript.
 # Shows one macOS dialog by running AppleScript through /usr/bin/osascript and returns what the owner chose.
 # Inputs: script is AppleScript source that reads its text from argv (item 1 of argv ...); values are the texts passed as
@@ -12405,6 +12435,14 @@ def report_old_job_folders(parent, report, now=None, age=24 * 3600):
 # Returns the button text, or None when the owner pressed Cancel (osascript reports error -128). Raises RuntimeError with
 # osascript's message for any other failure. Side effect: a dialog appears on screen.
 def dialog(script, *values):
+    # Guard (D-216, #433): a dialog may only appear for a run the app started, or a Terminal launch the owner is watching.
+    # Under a test run any attempt fails loudly, even with a run token set, so a test can never put a window on the screen.
+    if 'unittest' in sys.modules:
+        raise RuntimeError('A test tried to show a real dialog; patch worker.dialog in the test (#433).')
+    # Not started by the app and not in a watched Terminal: show nothing, say so once in the Run Log, and answer as Cancel.
+    if not dialogs_allowed():
+        dialog_refused_note()
+        return None
     # '--' ends osascript's own options: without it a first value that starts with -e (a file name can) is read as more
     # script and runs (R9). The values then arrive only as `item N of argv`.
     # Build the argument list: 'on run argv' and 'end run' wrap the script, each -e adds one script line.
@@ -14288,16 +14326,39 @@ def catalog_skip_all_set(raw):
 NAME_ROW, ID_ROW, ALL_ROW = 'Search another name…', 'Enter a catalog ID or link…', 'Skip all uncertain files in this run'
 
 
+# Plain-English lines saying which job a question is about (#433): the full path, 'file N of M' when the app said so, and
+# the title and year the lookup read from the file's tags or name. Input: job, a dictionary with 'path', 'position' (a
+# (number, total) pair or None) and 'wanted' (the lookup's search values), or None. Returns text ending in a newline, or ''.
+def job_lines(job):
+    # Nothing known about the job: add nothing.
+    if not job:
+        return ''
+    lines = []
+    # The full path, so two files with the same name in different folders can be told apart.
+    if job.get('path'):
+        lines.append(f'Full path: {job["path"]}')
+    # Position in the queue, when the app told the worker.
+    if job.get('position'):
+        lines.append('This is file {} of {}.'.format(*job['position']))
+    # What the lookup read from the file, so the owner can choose a good search term.
+    wanted = job.get('wanted') or {}
+    read = [f'{label} {wanted[key]}' for label, key in (('show', 'show'), ('title', 'title'), ('year', 'year'),
+                                                        ('season', 'season'), ('episode', 'episode')) if wanted.get(key)]
+    if read:
+        lines.append('Read from the file: ' + ', '.join(read) + '.')
+    return '\n'.join(lines) + '\n'
+
+
 # Asks the owner which catalog entry a file is when the lookup is not sure (D-215). Inputs: file name; kind ('episode' or
 # 'movie'); options, candidate dictionaries; why, the reason the lookup is unsure; tried, the names searched.
 # Returns a dictionary with 'action' set to pick (and the candidate), skip_all, name or id (and the typed text), or skip.
 # Side effect: a dialog.
-def ask_uncertain(file_name, kind, options, why, tried):
+def ask_uncertain(file_name, kind, options, why, tried, job=None):
     # Number each of the first 15 options, using the catalog label with spaces squashed to single spaces.
     rows = [f'{index + 1}. {" ".join(catalog_lookup.label(kind, option).split())}'
             for index, option in enumerate(options[:15])]
     # Build the prompt text: file name, reason and the names tried.
-    prompt = (f'Which catalog entry is this file?\n\n{file_name}\n\nNot sure: {why}. '
+    prompt = (f'Which catalog entry is this file?\n\n{file_name}\n{job_lines(job)}\nNot sure: {why}. '
               # List the searched names, ignoring empty ones.
               f'Searched for: {", ".join(repr(name) for name in tried if name)}.\n'
               'Choose an entry, search another name, enter a catalog ID or link, or skip.')
@@ -14669,10 +14730,17 @@ def lookup_automatic(record, source, episode_hint=None, destination=None):
     # Tell the owner.
     progress(f'Automatic metadata: checking {source.name}.')
     # Run the shared decision logic with the skip, ask or hold setting.
+    uncertain = 'skip' if catalog_skip_all else catalog_settings['uncertain']
+    # A worker the app did not start cannot ask: an unsure file is skipped, with one Run Log line saying why (#433).
+    if uncertain == 'ask' and not dialogs_allowed():
+        uncertain = 'skip'
+        catalog_note(f'{source.name}: not asking which entry it is, because the app did not start this run; skipped.')
+    # What the question needs to name the job: the full path, the position when known, and what was read from the file.
+    job = {'path': str(destination or source), 'position': JOB_POSITION, 'wanted': wanted}
     outcome = catalog_lookup.resolve(
-        kind, wanted, providers, 'skip' if catalog_skip_all else catalog_settings['uncertain'],
+        kind, wanted, providers, uncertain,
         # Callback that asks the owner when unsure.
-        lambda options, why, tried: ask_uncertain(source.name, kind, options, why, tried),
+        lambda options, why, tried: ask_uncertain(source.name, kind, options, why, tried, job),
         # Notes and the record to update.
         catalog_note, record)
     # The owner chose skip all.
@@ -29770,7 +29838,7 @@ def save_chapters(job, tools):
 # Read worker settings from standard input and route the requested operation.
 def dispatch():
     # These module-level names are rebound below, so global is needed.
-    global tvdb_credentials, tmdb_credential, imdb_directory, RUN_TOKEN
+    global tvdb_credentials, tmdb_credential, imdb_directory, RUN_TOKEN, JOB_POSITION
     # Settings sent by the app (none unless --settings-input is given).
     settings = {}
     # The app may pass settings as JSON on standard input.
@@ -29787,6 +29855,9 @@ def dispatch():
         imdb_directory = settings.get('imdbDirectory', '').strip()
         # A token that identifies this run, or None.
         RUN_TOKEN = str(settings.get('runToken') or '') or None
+        # Optional 'file N of M' for the question text; the app need not send it.
+        position = settings.get('jobPosition')
+        JOB_POSITION = tuple(position) if isinstance(position, list) and len(position) == 2 else None
         # The app sends these as JSON text, like the metadata edits.
         def structured(value):
             try:
