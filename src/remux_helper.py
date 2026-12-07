@@ -8202,6 +8202,12 @@ def _loose(wanted):
     return lambda names: catalog_lookup.name_matches(wanted, names, loose=True)
 
 
+# The shows worth fetching an episode of: those whose name equals the wanted one first, then the rest, at most six.
+def _nearest(name, rows, names):
+    exact = [r for r in rows if catalog_lookup.name_matches(name, names(r))]
+    return (exact + [r for r in rows if r not in exact])[:6]
+
+
 def episode_providers(show, season, number):
     providers = []
 
@@ -8211,7 +8217,8 @@ def episode_providers(show, season, number):
             usable=lambda found: any(_loose(name)([e.get('showName')]) for e in found), note=catalog_note)
         return [{'provider': 'apple', 'id': str(e.get('trackId') or e.get('appleTVId')), 'names': [e.get('showName') or ''],
                  'year': '', 'season': library.apple_episode_numbers(e)[0], 'episode': library.apple_episode_numbers(e)[1],
-                 'title': e.get('trackName'), 'series': None, 'raw': e} for e in rows
+                 'title': e.get('trackName'), 'series': str(e.get('artistId') or e.get('collectionId') or '') or None,
+                 'raw': e} for e in rows
                 if library.apple_episode_numbers(e) is not None]
 
     def apple_id(text):
@@ -8227,7 +8234,8 @@ def episode_providers(show, season, number):
             usable=lambda found: any(_loose(name)([r['name'], *(r.get('aliases') or [])]) for r in found),
             note=catalog_note)
         found = []
-        for row in [r for r in rows if _loose(name)([r['name'], *(r.get('aliases') or [])])][:3]:
+        for row in _nearest(name, [r for r in rows if _loose(name)([r['name'], *(r.get('aliases') or [])])],
+                            lambda r: [r['name'], *(r.get('aliases') or [])]):
             for entry in library.tvdb_episodes(token, row['tvdb_id'], season, number):
                 found.append({'provider': 'tvdb', 'id': str(entry['id']),
                               'names': [row['name'], *[a for a in (row.get('aliases') or []) if isinstance(a, str)]],
@@ -8243,7 +8251,8 @@ def episode_providers(show, season, number):
             usable=lambda found: any(_loose(name)([r.get('name'), r.get('original_name')]) for r in found),
             note=catalog_note)
         found = []
-        for row in [r for r in rows if _loose(name)([r.get('name'), r.get('original_name')])][:3]:
+        for row in _nearest(name, [r for r in rows if _loose(name)([r.get('name'), r.get('original_name')])],
+                            lambda r: [r.get('name'), r.get('original_name')]):
             try:
                 entry = library.tmdb_episode(token, row['id'], season, number)
             except (OSError, ValueError, KeyError):
@@ -8355,9 +8364,6 @@ def ticked_providers(kind, providers):
 def lookup_automatic(record, source, episode_hint=None, destination=None):
     global catalog_skip_all
     kind = 'episode' if record['type'] == 'episode' else 'movie'
-    if catalog_skip_all:
-        catalog_note(f'{source.name}: skipped (you chose to skip all uncertain files in this run).')
-        return 'skipped'
     if kind == 'episode':
         show, season, number = (record.get(key) for key in ('show', 'season', 'episode'))
         if not catalog_identity(show) or type(season) is not int or type(number) is not int:
@@ -8384,7 +8390,7 @@ def lookup_automatic(record, source, episode_hint=None, destination=None):
         memory_key = None
     progress(f'Automatic metadata: checking {source.name}.')
     outcome = catalog_lookup.resolve(
-        kind, wanted, providers, catalog_settings['uncertain'],
+        kind, wanted, providers, 'skip' if catalog_skip_all else catalog_settings['uncertain'],
         lambda options, why, tried: ask_uncertain(source.name, kind, options, why, tried),
         catalog_note, record, memory=catalog_shows.get(memory_key) if memory_key else None)
     if memory_key and outcome.remember:
@@ -8413,6 +8419,17 @@ def lookup_for_job(record, source, episode_hint, destination, batch):
     if catalog_settings['mode'] == 'ask' and not batch:
         return lookup_library_metadata(record, source=source, remember=True)
     return lookup_automatic(record, source, episode_hint, destination)
+
+
+# A catalog problem never fails a remux that has finished its work. A request to stop (job_control.Cancelled is not an
+# Exception) and a quit pass straight through.
+def lookup_for_job_safely(record, source, episode_hint, destination, batch):
+    try:
+        return lookup_for_job(record, source, episode_hint, destination, batch)
+    except Exception as error:      # noqa: BLE001 - anything a catalog or a dialog can raise
+        LOG.warning('Catalog lookup failed', exc_info=True)
+        progress(f'Catalog lookup failed ({type(error).__name__}). Continuing with the metadata the file has.')
+        return None
 
 
 # Kept for callers that look up a queued file (the same automatic lookup).
@@ -10640,9 +10657,9 @@ def run_native_job(job, batch=False):
                     apply_filename_episode(record, episode_hint)
                     if job.get('lookup'):
                         if batch:
-                            lookup_for_job(record, source, episode_hint, destination, True)
+                            lookup_for_job_safely(record, source, episode_hint, destination, True)
                         else:
-                            lookup_for_job(record, source, episode_hint, destination, False)
+                            lookup_for_job_safely(record, source, episode_hint, destination, False)
                     else:
                         progress('Catalog lookup is off for this job. Packaging with existing and filename metadata.')
                 if overwrite:

@@ -362,6 +362,96 @@ class BatchTests(Base):
         self.assertEqual(ask.call_count, 2)       # the new name still leaves two close matches, so it asks again
 
 
+class ReviewFixTests(Base):
+    """The faults an independent review found (S1 to S4)."""
+    def cand(self, provider, identifier, names, series, title='Pilot', year=''):
+        return {'provider': provider, 'id': identifier, 'names': names, 'year': year, 'season': 2, 'episode': 1,
+                'title': title, 'series': series}
+
+    def fake(self, key, candidates, applied=None, fail=False):
+        def apply(record, candidate):
+            if fail:
+                raise ValueError('details could not be fetched')
+            record.setdefault('ids', {})[key] = candidate['id']
+            (applied if applied is not None else []).append(candidate['id'])
+        return rules.Provider(key, lambda name: candidates, apply)
+
+    WANTED = {'show': 'The Office', 'season': 2, 'episode': 1, 'title': None, 'year': ''}
+
+    def test_s1_a_sure_show_with_a_different_show_of_nearly_the_same_name_asks(self):
+        uk = self.cand('tvdb', '1', ['The Office'], 'uk')
+        us = self.cand('tvdb', '2', ['The Office (US)'], 'us')
+        status, chosen, options = rules.decide('episode', self.WANTED, [uk, us])
+        self.assertEqual((status, chosen, len(options)), ('ask', None, 2))
+        # the same show written two ways is not a rival
+        self.assertEqual(rules.decide('episode', self.WANTED, [uk, dict(uk, names=['The Office (UK)'])])[0], 'sure')
+
+    def test_s1_another_catalog_unsure_between_shows_stops_a_silent_apply(self):
+        record, applied, asked = {}, [], []
+        providers = [self.fake('tvdb', [self.cand('tvdb', '1', ['The Office'], 'uk')], applied),
+                     self.fake('tmdb', [self.cand('tmdb', '3', ['The Office (US)'], 'us'),
+                                        self.cand('tmdb', '4', ['The Office (UK)'], 'uk2')], applied)]
+        notes = []
+        outcome = rules.resolve('episode', self.WANTED, providers, 'hold', None, notes.append, record)
+        self.assertEqual((outcome.held is not None, applied, outcome.remember, record), (True, [], {}, {}))
+        outcome = rules.resolve('episode', self.WANTED, providers, 'ask',
+                                lambda options, why, tried: asked.append(options) or {'action': 'skip'}, notes.append, record)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(len(asked[0]), 3)       # the sure one and the two close ones are all shown
+        self.assertEqual((applied, outcome.remember), ([], {}))
+
+    def test_s1_more_than_three_shows_do_not_hide_the_exact_one(self):
+        rows = [{'name': f'Show {i} The Office'} for i in range(5)] + [{'name': 'The Office'}]
+        picked = worker._nearest('The Office', rows, lambda r: [r['name']])
+        self.assertEqual(picked[0], {'name': 'The Office'})
+        self.assertEqual(len(picked), 6)
+
+    def test_s2_skip_all_does_not_skip_a_sure_file_that_comes_later(self):
+        worker.tmdb_credential = 'token'
+        worker.catalog_settings['episode'] = ['tmdb', 'apple']
+        self.answer = lambda script, prompt, ok, *rows: worker.ALL_ROW
+        first, _ = self.run_quiet(worker.lookup_automatic, self.episode('Ghosts', 1, 1), Path('Ghosts S01E01.mkv'), None)
+        self.assertEqual((first, worker.catalog_skip_all), ('skipped', True))
+        record = self.episode('The Chosen', 6, 4)
+        second, _ = self.run_quiet(worker.lookup_automatic, record, Path('The Chosen S06E04.mkv'), {'title': 'S06E04'})
+        self.assertEqual((second, record['ids'].get('apple')), ('applied', '9004'))
+        self.assertEqual(len(self.dialogs), 1)
+
+    def test_s3_a_failed_apply_is_logged_and_does_not_raise(self):
+        record, notes = {}, []
+        providers = [self.fake('tmdb', [self.cand('tmdb', '3', ['The Office'], 'x')], fail=True)]
+        outcome = rules.resolve('episode', self.WANTED, providers, 'hold', None, notes.append, record)
+        self.assertEqual((outcome.applied, outcome.remember, outcome.skipped is not None), ([], {}, True))
+        self.assertTrue(any('could not be applied' in note for note in notes))
+
+    def test_s3_a_lookup_failure_never_fails_a_finished_remux_but_a_stop_passes(self):
+        with patch.object(worker, 'lookup_for_job', side_effect=ValueError('boom')):
+            self.assertIsNone(worker.lookup_for_job_safely({}, Path('a.mkv'), None, None, False))
+        with patch.object(worker, 'lookup_for_job', side_effect=worker.job_control.Cancelled()):
+            with self.assertRaises(worker.job_control.Cancelled):
+                worker.lookup_for_job_safely({}, Path('a.mkv'), None, None, False)
+
+    def test_s4_a_remembered_show_is_sure_even_with_a_loose_catalog_name(self):
+        entry = self.cand('tmdb', '9', ['Ghosts (US)'], '200')
+        wanted = dict(self.WANTED, show='Ghosts')
+        self.assertEqual(rules.decide('episode', wanted, [entry])[0], 'ask')
+        record, applied = {}, []
+        outcome = rules.resolve('episode', wanted, [self.fake('tmdb', [entry], applied)], 'hold', None, lambda t: None,
+                                record, memory={'tmdb': '200'})
+        self.assertEqual((applied, outcome.held), (['9'], None))
+        # a remembered show still needs the right season and episode
+        self.assertEqual(rules.decide('episode', wanted, [dict(entry, season=3, remembered=True)])[0], 'none')
+
+    def test_s4_an_apple_episode_carries_a_show_to_remember(self):
+        worker.catalog_settings['episode'] = ['apple']
+        entry = dict(stored('itunes_lookup_tvepisode_chosen')['results'][1], artistId=777, showName='The Chosen',
+                     season=6, episode=4)
+        with patch.object(library, 'search_apple_episode', return_value=[entry]):
+            record = self.episode('The Chosen', 6, 4)
+            self.run_quiet(worker.lookup_automatic, record, Path('The Chosen S06E04.mkv'), {'title': 'S06E04'})
+        self.assertEqual(worker.catalog_shows['thechosen:']['apple'], '777')
+
+
 class AlwaysUseTests(Base):
     def test_remember_message_carries_the_run_token_and_batches_never_ask_which_catalogs(self):
         worker.catalog_settings['mode'] = 'ask'

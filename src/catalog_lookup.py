@@ -159,7 +159,9 @@ def rank_candidates(kind, wanted, candidates):
             same_name = name_matches(wanted.get('show'), names)
             title_ok = not wanted.get('title') or identity(wanted['title']) == identity(candidate.get('title'))
             year_ok = not wanted.get('year') or str(candidate.get('year') or '') == str(wanted['year'])
-            if numbers and same_name and title_ok and year_ok:
+            if numbers and title_ok and candidate.get('remembered'):
+                level = SURE      # a show already matched confidently: its other episodes need no new name test
+            elif numbers and same_name and title_ok and year_ok:
                 level = SURE
             elif numbers and name_matches(wanted.get('show'), names, loose=True):
                 level = POSSIBLE
@@ -217,12 +219,25 @@ def decide(kind, wanted, candidates):
     ranked = rank_candidates(kind, wanted, candidates)
     sure = [c for c, level in ranked if level == SURE]
     if sure:
+        if kind == 'episode' and not sure[0].get('remembered'):
+            # A close entry of a DIFFERENT series whose words equal the wanted name once "(year)" or "(country)" is
+            # taken off ("The Office" and "The Office (US)") makes the sure one doubtful: both are shown (D-214).
+            mine = words(wanted.get('show'))
+            rivals = [c for c, level in ranked if level == POSSIBLE and _series(c) != _series(sure[0])
+                      and not name_matches(wanted.get('show'), c.get('names') or [])
+                      and any(words(name) == mine for name in c.get('names') or [])]
+            if rivals:
+                return 'ask', None, sure[:1] + rivals
         return SURE, sure[0], []
     options = [c for c, level in ranked if level == POSSIBLE]
     return ('ask', None, options) if options else ('none', None, [])
 
 
 # ---------------------------------------------------------------- putting the catalogs together (D-215)
+
+def _series(candidate):
+    return str(candidate.get('series') or candidate.get('id'))
+
 
 class Provider:
     """What the worker gives resolve() for one catalog.
@@ -257,6 +272,17 @@ class Outcome:
         self.log = []
 
 
+def _apply(provider, record, candidate, note):
+    """Apply one entry; a failure (a network call to fetch details can fail) is logged and counts as not applied, so
+    it never fails the job."""
+    try:
+        provider.apply(record, candidate)
+        return True
+    except (OSError, ValueError, TypeError, KeyError, LookupError) as error:
+        note(f'{provider.name}: the entry could not be applied ({type(error).__name__}); nothing from it was used.')
+        return False
+
+
 def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3, memory=None):
     """Look the wanted episode or film up in every provider, apply the sure matches, and deal with doubt.
 
@@ -277,7 +303,8 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3, m
             continue
         known = (memory or {}).get(provider.key)
         if kind == 'episode' and known:
-            candidates = [c for c in candidates if not c.get('series') or str(c['series']) == str(known)]
+            candidates = [dict(c, remembered=True) if c.get('series') and str(c['series']) == str(known) else c
+                          for c in candidates if not c.get('series') or str(c['series']) == str(known)]
         status, chosen, options = decide(kind, wanted, candidates)
         answers.append((provider, status, chosen, options))
         if status == SURE:
@@ -288,6 +315,14 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3, m
         else:
             note(f'{provider.name}: nothing found.')
     sure = [(p, c) for p, status, c, _ in answers if status == SURE]
+    # Another catalog unsure between different shows stops a sure match from another one being applied silently:
+    # the sure entry may be the wrong show (D-214).
+    conflict = [c for _, status, _, opts in answers if status == 'ask' and len({_series(o) for o in opts}) > 1
+                for c in opts]
+    if sure and kind == 'episode' and conflict:
+        note('Another catalog is unsure between different shows, so the sure match is not applied without asking.')
+        answers = [(p, 'ask', None, [c]) for p, c in sure] + [a for a in answers if a[1] != SURE]
+        sure = []
     if sure:
         primary = sure[0]
         keep = [primary]
@@ -297,10 +332,13 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3, m
                 continue
             keep.append((provider, candidate))
         for provider, candidate in reversed(keep):    # the primary last, so its values win
-            provider.apply(record, candidate)
+            if not _apply(provider, record, candidate, note):
+                continue
             outcome.applied.append((provider.key, candidate))
             if kind == 'episode' and candidate.get('series'):
                 outcome.remember[provider.key] = str(candidate['series'])
+        if not outcome.applied:
+            outcome.skipped = 'the catalog entry could not be applied'
         return outcome
     # Nothing sure anywhere: this is the doubtful case.
     options = [c for _, status, _, opts in answers if status == 'ask' for c in opts]
@@ -323,7 +361,9 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3, m
         if action == 'pick':
             picked = reply['candidate']
             owner = next(p for p in providers if p.key == picked['provider'])
-            owner.apply(record, picked)
+            if not _apply(owner, record, picked, note):
+                outcome.skipped = 'the chosen catalog entry could not be applied'
+                return outcome
             outcome.applied.append((owner.key, picked))
             if kind == 'episode' and picked.get('series'):
                 outcome.remember[owner.key] = str(picked['series'])
