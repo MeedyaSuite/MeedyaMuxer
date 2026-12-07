@@ -589,7 +589,7 @@ class NumberTests(unittest.TestCase):
         self.assertEqual((plus['profile'], plus['cm_version'], plus['length']), ('8.1', 'V40', 240))
         # In HDR10+ mode the per-shot data comes from the HDR10+ file, so no shots are listed here.
         self.assertNotIn('shots', plus)
-        # Dolby Vision with static HDR10 only.
+        # Config for static HDR10 mode.
         static = hdr.generator_config(a, 240, 'hdr10')
         # Static mode: one shot covering the whole clip with a Level 1 block.
         block = static['shots'][0]['metadata_blocks'][0]['Level1']
