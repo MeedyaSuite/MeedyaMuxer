@@ -4,7 +4,7 @@
 # How this file fits: src/chapter_files.py (reading chapters and planning a save) and src/chapter_save.py (the save and its
 # before-and-after check) call these functions when the chapter editor reads or saves chapters in an MP3 or FLAC file;
 # src/library_metadata.py reuses `read_tag`, `tag_head` and two small decoders, and src/remux_helper.py calls the music writers.
-# FFmpeg would otherwise rewrite the whole file FFmpeg would rewrite the whole file and drop tags it cannot carry, so this module
+# FFmpeg would rewrite the whole file and drop tags it cannot carry, so this module
 # edits the tag bytes itself: it reads the ID3v2 tag (MP3) or the metadata blocks (FLAC), swaps only the chapter frames or
 # chapter comments, and copies every other byte unchanged. Each writer is paired with an inventory function that lets the
 # caller prove, after the write, that nothing but the chapters changed. The last section (#391, D-246) writes music tags
