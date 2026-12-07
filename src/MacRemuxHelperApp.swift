@@ -2716,1544 +2716,2577 @@ final class Workflow: ObservableObject {
     // Working copy of options being edited in the editor, applied on confirmation.
     @Published fileprivate var draft = QueueOptions()
 
+    /// The union of what every inspected file contains (for example "video", "audio", "subtitle"); decides which option groups are worth showing.
     var mediaTypes: Set<String> {
+        // flatMap flattens each file's capability list into one sequence; Set removes duplicates.
         Set(inspections.values.flatMap(\.capabilities))
     }
     /// What the Batch Defaults panel shows for each option (#388): every inspected file that follows the defaults is judged
     /// with the batch choices and format, and the option stays enabled when it applies to at least one of them. A file
     /// with its own options is judged on its own sheet, so it is left out unless every file has its own.
+    /// Returns a closure rather than a value so the panel can ask about one option at a time while the file facts stay frozen at this moment.
     fileprivate func batchJudge() -> (RemuxOption) -> BatchApplicability {
         // One entry per listed file; a file still being inspected has no facts and is left out of the count by the rules.
+        // Build one BatchFile per listed source so the pure rules in OptionRules need no access to the model.
         let files = sources.map { source in
+            // usesDefaults is true when the file has no override; facts is nil while inspection is still running (Optional.map keeps nil as nil).
             BatchFile(name: source.lastPathComponent, usesDefaults: overrides[source] == nil,
+                      // optionFacts summarises what the file contains; trimmed tells it a trim is set, which turns off options that need a whole-file copy.
                       facts: inspections[source].map { $0.optionFacts(trimmed: trimRange(source) != nil) })
         }
+        // Snapshot the batch choices as a plain value so the returned closure does not keep reading live state.
         let choice = options.choice() // the batch choices, read once
         // Each option is judged when the panel asks for it, with the files and choices captured above.
+        // $0 is the option being asked about; the rules say whether it applies to none, some or all of the files.
         return { OptionRules.batchApplicability(of: $0, files: files, choice: choice) }
     }
     /// Formats at least one listed file can have.
+    /// Output formats that at least one listed file can have, in the order of MediaTypes.outputs; all formats when no file is inspected yet.
     fileprivate var batchFormats: [String] {
+        // Union of the formats each inspected file can produce under the current batch options.
         let usable = Set(inspections.values.flatMap { $0.formats(for: options) })
+        // With nothing inspected there is nothing to restrict, so show every format; otherwise keep only the usable ones, in canonical order.
         return inspections.isEmpty ? MediaTypes.outputs : MediaTypes.outputs.filter(usable.contains)
     }
 
     /// Give newly added files a format they can have. When every file is audio, change the batch.
+    /// Called after files are added so a file the current format cannot hold is moved to one it can, instead of being left blocked.
     private func chooseUsableFormats(for added: [URL]) {
+        // Look at each newly added file in turn.
         for url in added {
+            // Judge audio by extension, lowercased because Finder names can be .FLAC or .Flac.
             let isAudio = MediaTypes.audio.contains(url.pathExtension.lowercased())
             // Video prefers MKV, which holds the most; audio prefers an audio format.
+            // Candidate formats in preference order: audio files try audio formats first and fall back to MKV; video tries only MKV.
             let preferred = isAudio ? MediaTypes.audioOutputs + ["MKV"] : ["MKV"]
+            // guard-else-continue skips files that need no change: video files are never switched to audio, files without facts or with their own sheet are left alone, and files the batch format already suits.
             guard !MediaTypes.video.contains(url.pathExtension.lowercased()),
+                  // inspection facts; absent while inspection runs.
                   let info = inspections[url], overrides[url] == nil, info.blocker(for: options) != nil,
+                  // Pick the first preferred format this file can have, else any format it can have; if none, the guard fails and the file stays blocked with its reason.
                   let format = preferred.first(where: info.formats(for: options).contains)
+                    // Fallback: first format of any kind the file allows.
                     ?? info.formats(for: options).first else { continue }
+            // Copy of the batch options with the new format, used to test whether every file could follow it.
             var choice = options
+            // Try the candidate format on the copy.
             choice.format = format
             // The batch changes only when every listed file is audio. Videos are never switched to audio.
+            // Change the whole batch only when every listed file is audio and each can take the new format.
             if sources.allSatisfy({ MediaTypes.audio.contains($0.pathExtension.lowercased())
                     && inspections[$0]?.formats(for: choice).contains(format) ?? false }) {
+                // All files are audio and can use it, so switch the batch itself.
                 options.format = format
             } else {
+                // Otherwise give just this file its own options with the usable format, leaving the batch (and other files) alone.
                 overrides[url] = choice
             }
         }
     }
     /// The size in bytes of an input file (0 when unknown), read once and remembered.
+    /// Memoised so progress and time-left maths do not hit the disk on every refresh.
     private func sourceSize(_ url: URL) -> Double {
+        // Return the remembered size when we already read it.
         if let known = sourceSizes[url] { return known }
+        // Ask the file system for the size in bytes; try? turns a failure into nil, and ?? 0 makes unknown files count as zero bytes.
         let size = Double((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        // Remember it, including 0 for unreadable files (so a failed read is not retried every refresh).
         sourceSizes[url] = size
+        // Return the freshly read size.
         return size
     }
     /// The sizes of the running job's source and of those waiting, for the whole queue's time left.
+    /// Bytes of the running job's source and the total of those waiting; nil unless a multi-job queue run is under way, so the whole-queue estimate is only shown when it makes sense.
     fileprivate var queueBytes: (current: Double, waiting: Double)? {
+        // Needs a running job, at least one waiting job, and a queue run that counts the waiting ones.
         guard let activeJob, !pendingJobs.isEmpty, queueProgress?.includesWaitingJobs == true else { return nil }
+        // current = running job's source size; waiting = sum over pending jobs (reduce adds each size onto a running total starting at 0).
         return (sourceSize(activeJob.source), pendingJobs.reduce(0) { $0 + sourceSize($1.source) })
     }
 
     /// "3 of 7 · file" for the job running in a queue run, or nil when no queue run is going.
+    /// Text for the "job n of m" line in the progress area.
     fileprivate var queuePosition: String? {
+        // Only queue runs that include waiting jobs have a position to show.
         guard let progress = queueProgress, progress.includesWaitingJobs, let job = activeJob else { return nil }
+        // position() formats "n of m" from finished and waiting counts; the running file's name follows the middle dot.
         return QueueProgressMath.position(finished: progress.completed, waiting: pendingJobs.count) + " · " + job.name
     }
 
     /// Forget the finished jobs listed in the Queue tab.
+    /// Empties the finished list; running and waiting jobs are untouched.
     func clearFinished() { finishedJobs = [] }
 
+    /// Parse the worker's MEEDYA_LEFTOVERS=<json> line and queue the folders it names for the person to decide on; folders already known (same path) are not added twice.
     fileprivate func noteLeftovers(_ line: String) {
+        // Decode the JSON array after the "MEEDYA_LEFTOVERS=" prefix (dropFirst removes the prefix characters); a malformed line is ignored, not fatal.
         guard let found = try? JSONDecoder().decode([Leftover].self,
+                                                    // The remainder of the line as UTF-8 bytes for the decoder.
                                                     from: Data(line.dropFirst("MEEDYA_LEFTOVERS=".count).utf8)) else { return }
+        // where-clause filters out paths already waiting, so a second scan cannot duplicate alerts.
         for item in found where !leftovers.contains(where: { $0.path == item.path }) { leftovers.append(item) }
+        // Start (or continue) the one presenter that asks about them.
         offerLeftoversSoon()
     }
 
     /// Ask about them once nothing is running and nothing else is being asked, one at a time, through one presenter, so that
     /// the questions cannot stack. Keeping is the default, and only the person's own click on "Move to Trash" trashes.
     private func offerLeftoversSoon() {
+        // A presenter loop already runs; it will pick up the new items itself.
         guard !presentingLeftovers else { return }
+        // Claim the presenter role before the Task starts so a second caller cannot slip in.
         presentingLeftovers = true
+        // Run on the main actor (needed for NSAlert) without blocking the caller; the loop below waits politely.
         Task { @MainActor in
+            // defer releases the claim however the loop ends, so a later scan can start a new presenter.
             defer { presentingLeftovers = false }
+            // Handle items one at a time until none remain (items may be appended while we wait).
             while !leftovers.isEmpty {
+                // Wait while any job runs or another alert holds the shared gate, polling once a second (1_000_000_000 ns); this is what keeps questions from stacking on top of each other.
                 while running || !CompletionAlerts.gate.begin("leftover") { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+                // Take the oldest waiting folder.
                 let item = leftovers.removeFirst()
+                // NSAlert is AppKit's modal dialog.
                 let alert = NSAlert()
+                // Headline of the dialog.
                 alert.messageText = "A working folder was left by an interrupted job"
+                // Body: what the folder is, a size warning, and how to see hidden folders in Finder. Keep is the safe default (first button).
                 alert.informativeText = item.description + "\n\nIt may be large. Keep it if you are not sure; you can "
+                    // Second half of the body text (string concatenation).
                     + "also look at it in the Finder (it is hidden: press Command-Shift-Period)."
+                // First button is the default one: pressing Return keeps the folder.
                 alert.addButton(withTitle: "Keep")
+                // Second button; hasDestructiveAction draws it in the destructive style so it is not hit by habit.
                 alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
+                // Show the dialog and wait; true only when the person clicked the second button.
                 let moves = alert.runModal() == .alertSecondButtonReturn
+                // Release the shared gate so other alerts may be shown.
                 CompletionAlerts.gate.end("leftover")
+                // Keep (or no worker script available) means do nothing more for this folder.
                 guard moves, let script = engine else { continue }
+                // Ask the worker to trash that exact path (--leftover-trash); only the person's click gets here.
                 let said = await Self.quietWorker(script, ["--leftover-trash", item.path])
+                // Record the worker's reply in the log so there is a trace of what was trashed.
                 transcript.append(said)
             }
         }
     }
 
     /// Look, as the app starts, for folders it recorded as in progress. Those that held only copies are cleared.
+    /// Called once at launch; the worker itself clears folders that held only copies, and reports the rest.
     func findLeftovers() {
+        // No worker script found means nothing to scan with.
         guard let script = engine else { return }
+        // Run the scan off the caller's turn; the work is awaited so the window never freezes.
         Task { @MainActor in
+            // Run the worker with --leftovers and collect everything it printed.
             let said = await Self.quietWorker(script, ["--leftovers"])
+            // Look at each output line.
             for line in said.split(separator: "\n") {
+                // Lines with this tag carry the JSON list of folders to ask about; any other line is ordinary log text.
                 if line.hasPrefix("MEEDYA_LEFTOVERS=") { noteLeftovers(String(line)) } else { transcript.append(line + "\n") }
             }
         }
     }
 
+    /// Run the worker script once with the given arguments and return everything it printed (stdout and stderr together). Used for short side tasks (scan, trash) that need no progress display. Returns "" when the process cannot start.
     private nonisolated static func quietWorker(_ script: URL, _ arguments: [String]) async -> String {
+        // Detached task at .utility priority so the blocking read below never runs on the main actor.
         await Task.detached(priority: .utility) {
+            // Foundation Process launches an external program; Pipe carries its output back.
             let worker = Process(), pipe = Pipe()
+            // The system Python 3 (see the macOS Python note in the docs); not the user's PATH, so behaviour is the same on every Mac.
             worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            // -B stops Python writing .pyc cache files into the app bundle; then the script and its own arguments.
             worker.arguments = ["-B", script.path] + arguments
+            // Run beside the script so its relative imports of sibling modules work.
             worker.currentDirectoryURL = script.deletingLastPathComponent()
+            // Send normal output to the pipe.
             worker.standardOutput = pipe
+            // Send error output to the same pipe so nothing is lost and order is kept.
             worker.standardError = pipe
+            // No input: the worker must never wait for typing.
             worker.standardInput = FileHandle.nullDevice
+            // run() throws if the program cannot start; try? turns that into nil and we return an empty string.
             guard (try? worker.run()) != nil else { return "" }
+            // Read until the worker closes its output, i.e. until it ends.
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            // Reap the process so it does not linger as a zombie.
             worker.waitUntilExit()
+            // Decode as UTF-8, replacing any invalid bytes instead of failing.
             return String(decoding: data, as: UTF8.self)
+        // .value waits for the detached task and returns its string result.
         }.value
     }
 
     /// Stop the running remux or join and let the app quit when it has ended, with its working folders removed.
+    /// Used when the person quits while work runs: stop first, then let the termination proceed.
     func stopThenQuit() {
+        // Ask the running job to stop; its working folders are removed as part of stopping.
         stopRunningJob()
+        // Wait without blocking the main thread.
         Task { @MainActor in
+            // Poll every 0.2 s (200_000_000 ns) until the job has really ended.
             while running { try? await Task.sleep(nanoseconds: 200_000_000) }
+            // Tell AppKit the delayed quit may now complete (answers applicationShouldTerminate that returned .terminateLater).
             NSApp.reply(toApplicationShouldTerminate: true)
         }
     }
 
+    /// The listed files that can be queued now: inspected, not blocked under their effective options, and with no unusable trim.
     var runnable: [URL] {
         sources.filter { source in
+            // Not inspected yet: not runnable.
             guard let inspection = inspections[source] else { return false }
+            // nil blocker = can run; own sheet wins.
             return inspection.blocker(for: overrides[source] ?? options) == nil && trimBlocker(source) == nil
         }
     }
 
+    // Heading shown above the progress bar; read-only outside this class.
     @Published private(set) var progressLabel = "Queue Progress"
 
+    /// True when the single-file Remux Now action is allowed: idle, exactly one file listed, and that file is runnable.
     var canRemuxNow: Bool {
+        // Every condition must hold, so Remux Now never starts while a queue run or inspection is in progress.
         !running && !inspecting && sources.count == 1 && runnable.count == 1
     }
 
     /// Return alternate ALAC donors only when the current options can use them.
+    /// Groups are the alternative audio sources the person can pick from for the ALAC output.
     fileprivate func alacGroups(for source: URL) -> [ALACSourceGroup] {
+        // The file's own options if it has any, else the batch options.
         let selected = overrides[source] ?? options
+        // ALAC extras apply only when asked for, only to MP4-family outputs (MKV keeps tracks natively), and only for a file that can run at all.
         guard selected.addALAC, selected.format != "MKV",
               let inspection = inspections[source], inspection.blocker(for: selected) == nil else { return [] }
+        // The groups found during inspection; ?? [] when inspection found none.
         return inspection.alacSourceGroups ?? []
     }
 
     /// Describe one file’s effective choices and compatibility limits before queueing.
     /// The section chosen for a file, or nil when Start and End are both blank (no trim, D-011).
+    /// NOTE: the doc line above ("Describe one file's effective choices...") looks like it belongs to queueSummary, not here.
     fileprivate func trimRange(_ source: URL) -> ClipRange? {
+        // No range entry for this file means no trim.
         guard let range = remuxRanges[source] else { return nil }
+        // Local closure: true when the text is empty or only spaces.
         let blank = { (text: String) in text.trimmingCharacters(in: .whitespaces).isEmpty }
+        // Both ends blank is treated as "no trim" so an emptied field cannot leave a stale trim behind.
         return blank(range.start) && blank(range.end) ? nil : range
     }
 
     /// Why a trim that is set cannot be used with the file's current choices, or nil when it can. A trim is never
     /// dropped quietly: a whole-file copy or a sound-only output has no section to cut, so the file is not queued
     /// until the trim is cleared or the format is changed.
+    /// Returns the message to show, or nil when the trim is usable.
     fileprivate func trimBlocker(_ source: URL) -> String? {
+        // No trim set, or no inspection facts yet, so nothing can be blocking.
         guard trimRange(source) != nil, let info = inspections[source] else { return nil }
+        // The options this file will really use.
         let selected = overrides[source] ?? options
+        // Audio outputs have no picture to cut a section from.
         if selected.isAudio {
+            // The message tells the person both ways out.
             return "A trim needs a video format as the output. Choose MKV, MP4 or MOV, or clear the trim."
         }
+        // Whole-file copy outputs (Apple spatial audio, timed data) are not re-muxed track by track, so no section can be taken.
         if info.copiesWhole(selected.format) {
+            // The message names the format and both ways out.
             return "This file is copied whole to \(selected.format) (Apple spatial audio or timed data), which cannot be trimmed here. Clear the trim or choose another format."
         }
+        // Trim is usable.
         return nil
     }
 
     /// What the row says about a trim: the section, and that the file is always a new one.
+    /// Row text for the list. Frame numbers are used when the join unit setting is "frames".
     fileprivate func trimLine(_ source: URL) -> String? {
+        // No trim, no line.
         guard let range = trimRange(source) else { return nil }
+        // A trim that cannot be used is shown as a warning, never dropped quietly.
         if let why = trimBlocker(source) { return "Trim set but cannot be used: \(why)" }
+        // The unit setting (frames or time) decides how the start and end are worded.
         let frames = joinUnit == "frames"
+        // Blank start reads "the start" (or "frame 1"); a typed value gets "frame " in front when in frames mode.
         let start = range.start.isEmpty ? (frames ? "frame 1" : "the start") : (frames ? "frame " : "") + range.start
+        // Blank end reads "the end" (or "the last frame").
         let end = range.end.isEmpty ? (frames ? "the last frame" : "the end") : (frames ? "frame " : "") + range.end
+        // Final text; says a new file is always made and the sound is copied unchanged.
         return "Trim: \(start) to \(end) · a new file, sound copied exactly"
     }
 
+    /// One-line description of what will happen to a file, shown in its list row: its blocker if it has one, else the format plus each choice that really applies, joined by " · ". Choices that do not apply to this file are left out (#388).
     func queueSummary(for source: URL) -> String {
+        // No facts yet: say inspecting, or that inspection failed.
         guard let info = inspections[source] else {
+            // Failed files are tracked separately so the message differs.
             return inspectionFailures.contains(source) ? "Inspection failed" : "Inspecting…"
         }
+        // Stored choices for the file (own sheet or batch).
         let stored = overrides[source] ?? options
+        // A blocked file shows only the reason it cannot run.
         if let blocker = info.blocker(for: stored) { return blocker }
+        // An unusable trim is also shown as the reason.
         if let why = trimBlocker(source) { return why }
         // The summary says what will happen, so a choice that does not apply to this file is left out of it (#388).
+        // Drop choices that do not apply to this file; audio and whole-file copies are shown as stored.
         let selected = stored.isAudio || info.copiesWhole(stored.format) ? stored
+            // effective() switches off options (captions, HDR...) the file cannot use.
             : stored.effective(for: info, trimmed: trimRange(source) != nil)
+        // Whole-file copy path (Apple spatial audio or timed data): tracks are copied as they are.
         if info.copiesWhole(selected.format) {
+            // Start the list of phrases to join with middle dots.
             var choices = [selected.format, "Tracks copied as they are"]
+            // leftOut lists track kinds this output cannot hold; say so when any exist.
             if let left = info.leftOut?[selected.format], !left.isEmpty {
+                // Name what is dropped, so nothing is lost silently.
                 choices.append("Leaves out " + left.joined(separator: ", "))
             }
+            // Final phrases: other options are ignored here and the original is kept.
             return (choices + ["Other options do not apply", "Original kept"]).joined(separator: " · ")
         }
+        // Audio-only output path.
         if selected.isAudio {
+            // Audio is copied without re-encoding where the format allows.
             var choices = [selected.format, "Audio copied without re-encoding"]
+            // Same left-out note for audio outputs.
             if let left = info.leftOut?[selected.format], !left.isEmpty {
+                // Name what is dropped.
                 choices.append("Leaves out " + left.joined(separator: ", "))
             }
+            // Music lookup is shown only when asked for on this file and the MusicBrainz tick in Settings is on.
             if selected.musicLookup && CatalogChoices.musicBrainzOn(in: UserDefaults.standard) { choices.append("Music lookup") }
+            // Audio exports never replace the source.
             choices.append("Original kept")
+            // Join with middle dots.
             return choices.joined(separator: " · ")
         }
+        // Video path: start with the output format.
         var choices = [selected.format]
+        // Say when closed captions hidden inside the video stream were detected.
         if info.capabilities.contains("embedded-cea") { choices.append("Embedded CEA detected") }
+        // Subtitles are listed only when asked for and the file has some.
         if selected.includeSubtitles && info.capabilities.contains("subtitle") {
+            // Subtitles are carried across.
             choices.append("Keep subtitles")
             // `selected` already has the captions that do not apply switched off (OptionRules.effective, #388).
+            // Name the caption kinds that will be extracted.
             if selected.cea608 { choices.append("CEA-608") }
+            // Same for CEA-708.
             if selected.cea708 { choices.append("CEA-708") }
         }
+        // Collect HDR labels of the video tracks, ignoring plain SDR.
         let hdrSummary = info.videoHdr.map(\.summary).filter { $0 != "SDR" }
+        // Show them joined by slashes when any exist.
         if !hdrSummary.isEmpty { choices.append(hdrSummary.joined(separator: " / ")) }
+        // MKV with caption extraction already carries those facts, so the HDR generation labels are skipped to avoid repeating them.
         if !(selected.format == "MKV" && selected.includeSubtitles && (selected.cea608 || selected.cea708)) {
+            // Add the labels for HDR conversions chosen for this file.
             choices.append(contentsOf: selected.hdrLabels(for: info))
         }
+        // AAC fallback is shown only when chosen and the file has audio.
         if selected.aac && info.capabilities.contains("audio") { choices.append("AAC if needed") }
+        // Lossless companion outputs (extra tracks made alongside) get one summary phrase when there are any.
         if let line = CompanionRows.rowLine(info.companionOutcomes(for: selected)) {
+            // Add that phrase.
             choices.append(line)
         } else {
+            // Otherwise list each lossless codec that may be produced.
             for codec in selected.losslessCodecs(for: info.capabilities) {
+                // For example "FLAC if needed".
                 choices.append(codec.uppercased() + " if needed")
             }
         }
+        // A trim always makes a new file.
         if trimRange(source) != nil {
+            // Say so.
             choices.append("Trimmed: new file only")
+        // Overwrite is only meaningful when the output format equals the source container; the old file goes to the Trash, never deleted.
         } else if selected.overwrite && info.container == selected.format {
+            // Say the original is replaced via Trash.
             choices.append("Replace original via Trash")
+        // Separate option: move the source to the Trash after a successful export.
         } else if selected.trashSourceAfterExport {
+            // Say so.
             choices.append("Trash source after export")
         }
+        // Packaging adds tags and sidecar files.
         if selected.package {
+            // Say so.
             choices.append("Tags and sidecars")
+            // Catalog lookup is a package extra.
             if selected.lookup { choices.append("Catalog lookup") }
+            // Trickplay (scrub preview images) is a package extra, made only where supported.
             if selected.trickplay { choices.append("Trickplay if supported") }
         }
+        // Final text.
         return choices.joined(separator: " · ")
     }
 
     /// Identify an inapplicable per-file HDR generation choice.
+    /// Returns a note when Dolby Vision generation was requested but will be skipped for this file, else nil.
     func hdrApplicability(for source: URL) -> String? {
+        // No facts yet means no note.
         guard let inspection = inspections[source] else { return nil }
+        // Ask the options using the file's effective choices.
         return (overrides[source] ?? options).skippedDolbyVisionNote(for: inspection)
     }
 
     /// Open a native picker and remember the last directory containing an accepted file.
+    /// Returns the chosen files that pass the supported-type filter (empty when cancelled).
     private func selectMedia(multiple: Bool, types: [String] = MediaTypes.fileTabs) -> [URL] {
+        // NSOpenPanel is the standard file-chooser.
         let picker = NSOpenPanel()
+        // Title names the formats allowed for the calling tab.
         picker.title = types == MediaTypes.video ? "Choose MKV, MP4, M4V or MOV files"
             : types == MediaTypes.fileTabs ? "Choose MKV, MP4, M4V, MOV or television recording files"
             : types == MediaTypes.joinTypes ? "Choose MKV, MP4, M4V, MOV, television recording or DVD and camcorder (VOB, MPG, MOD, TOD) files"
             : "Choose video or audio files"
+        // Files only; folders cannot be chosen.
         picker.canChooseDirectories = false
+        // Multiple files only where the caller asked for it.
         picker.allowsMultipleSelection = multiple
+        // Settings store used to remember the last folder.
         let defaults = UserDefaults.standard
+        // Key under which that folder path is kept.
         let key = "lastMediaDirectory"
+        // Open the panel in the last used folder, but only if it still exists and is a directory.
         if let path = defaults.string(forKey: key),
            (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            // Start the panel there.
             picker.directoryURL = URL(fileURLWithPath: path, isDirectory: true)
         }
+        // Show the panel and wait; Cancel returns an empty list.
         guard picker.runModal() == .OK else { return [] }
+        // Keep only files of the allowed types (the panel can return others if the person typed a path).
         let files = picker.urls.filter { isSupportedMedia($0, types) }
+        // Remember where the last accepted file lives for next time.
         if let last = files.last {
+            // Store its folder path.
             defaults.set(last.deletingLastPathComponent().path, forKey: key)
         }
+        // Return the accepted files in the order chosen.
         return files
     }
 
     /// Stage picker selections for inspection before allowing them into the queue.
+    /// Entry point for the Add Files button and menu.
     func addFiles() {
+        // Ignore while a drop is still being read, so the same files cannot be added twice.
         guard !loadingDrop else { return }
+        // Pick files of all supported kinds and hand them to enqueue, which inspects them before they join the list.
         enqueue(selectMedia(multiple: true, types: MediaTypes.all))
     }
 
     /// Load Finder item providers in order and route the results to the active workflow.
+    /// Returns true when the drop is accepted. Providers may finish loading out of order, so results are stored by index and applied in order.
     func dropFiles(_ providers: [NSItemProvider]) -> Bool {
+        // Capture the tab now; the person may switch tabs before the async loading ends.
         let target = tab
+        // One drop at a time.
         guard !loadingDrop else { return false }
+        // Refuse when the target tab is busy: Properties reads one file, Joining must not be mid-join, other tabs must not be inspecting.
         guard target == .properties || (target == .joining ? !joining : !inspecting) else { return false }
+        // Properties tab takes exactly one file.
         if target == .properties {
+            // Already reading a file.
             guard !readingProperties else { return false }
+            // More than one dropped item is refused with an explanation.
             guard providers.count == 1 else {
+                // Message shown on the tab.
                 propertiesStatus = "Drop one file at a time."
+                // Reject the drop.
                 return false
             }
         }
+        // Metadata tab also takes exactly one file, and not while editing or running.
         if target == .metadata {
+            // Editing a file's tags while jobs run could conflict.
             guard !running, !joining, !metadataDraft.editing else { return false }
+            // Same single-file rule.
             guard providers.count == 1 else {
+                // Message on the Metadata tab.
                 metadataStatus = "Drop one media file at a time."
+                // Reject.
                 return false
             }
         }
+        // Keep only providers that offer a file URL (not text or images).
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        // Nothing usable dropped.
         guard !fileProviders.isEmpty else { return false }
+        // Block new drops until these are read.
         loadingDrop = true
+        // DispatchGroup lets us wait for all the asynchronous loads to finish.
         let group = DispatchGroup()
+        // Loaded URLs keyed by drop position so order can be restored.
         var files: [Int: URL] = [:]
+        // Visit each provider with its position.
         for (index, provider) in fileProviders.enumerated() {
+            // Count one load as outstanding.
             group.enter()
+            // Ask for the file URL; the callback may run on any thread and the item may arrive as a URL or as URL bytes.
             provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                // Accept either a URL object or its data form (Finder sends both styles).
                 let url = (item as? URL)
+                    // Data case: rebuild the URL from its bytes.
                     ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                // Touch shared state only on the main thread.
                 DispatchQueue.main.async {
+                    // Store at its original position.
                     if let url { files[index] = url }
+                    // Mark this load done.
                     group.leave()
                 }
             }
         }
         // Apply the loaded URLs in their received order even if the providers finish out of order.
+        // Runs on the main thread once every load has finished.
         group.notify(queue: .main) {
+            // Allow new drops again.
             self.loadingDrop = false
+            // On every exit path, show any file that was waiting to be shown.
             defer { self.showPendingFileSoon() }
+            // Sort the positions and read the URLs back in drop order.
             let dropped = files.keys.sorted().compactMap { files[$0] }
+            // Route to the tab that was in view when the drop happened.
             if target == .properties {
+                // No URL arrived.
                 guard let source = dropped.first else {
+                    // Tell the person.
                     self.propertiesStatus = "Could not read the dropped file."
                     return
                 }
+                // Forget any file queued earlier so this one wins.
                 self.pendingProperties = nil
+                // Read its properties.
                 self.inspectProperties(source)
+            // Metadata tab route.
             } else if target == .metadata {
+                // State may have changed while loading; check again.
                 guard !self.running, !self.inspecting, !self.joining, !self.metadataDraft.editing else { return }
+                // One supported media file is needed.
                 guard let source = dropped.first, self.isSupportedMedia(source) else {
+                    // Explain what is accepted.
                     self.metadataStatus = "Drop a single MKV, MP4, M4V, MOV or television recording (TS, M2TS, MTS) file."
                     return
                 }
+                // Load the file's tags for editing.
                 self.setMetadataSource(source)
+            // Joining tab route.
             } else if target == .joining {
+                // A join already running cannot take more clips.
                 guard !self.joining else { return }
+                // Add the clips in dropped order.
                 self.appendJoinClips(dropped)
             } else {
+                // Remux tab: add and inspect the files; fromDrop true marks how they arrived.
                 self.enqueue(dropped, fromDrop: true)
             }
         }
+        // Accepted; the work completes asynchronously.
         return true
     }
 
     /// Add files opened from Finder or dropped on the Dock icon to the tab in view.
+    /// Called by the app delegate for Finder Open With, Dock drops and command-line opens.
     fileprivate func openFiles(_ urls: [URL]) {
+        // Keep only supported media of any kind.
         let files = urls.filter { isSupportedMedia($0, MediaTypes.all) }
+        // Nothing usable.
         guard !files.isEmpty else { return }
+        // True when every file is video (the Metadata tab handles video only).
         let allVideo = files.allSatisfy { isSupportedMedia($0) }
+        // Joining tab in view and idle: add as clips, but only if every file is a joinable type.
         if tab == .joining && !joining && files.allSatisfy({ isSupportedMedia($0, MediaTypes.joinTypes) }) {
+            // Add as clips.
             appendJoinClips(files)
+        // Properties tab shows one file.
         } else if tab == .properties && files.count == 1 {
+            // Show it.
             showProperties(of: files[0])
+        // Metadata tab edits one video file, if not already editing.
         } else if tab == .metadata && files.count == 1 && allVideo && !metadataDraft.editing {
+            // Open it for editing.
             showMetadata(of: files[0])
         } else {
+            // Anything else goes to the Remux tab, switching to it.
             tab = .remuxing
+            // Park the files first, because inspecting may already be running.
             openedWhileBusy.append(contentsOf: files)
+            // Add them now if idle; otherwise they wait.
             addOpenedFiles()
         }
     }
 
+    /// Adds files that arrived while the app was busy, once it is idle.
     private func addOpenedFiles() {
+        // Wait while an inspection runs, and stop when nothing is parked.
         guard !inspecting, !openedWhileBusy.isEmpty else { return }
+        // Take the parked files.
         let files = openedWhileBusy
+        // Empty the parking list so they are not added twice.
         openedWhileBusy = []
+        // Add and inspect them.
         enqueue(files, fromDrop: true)
     }
 
     /// Command-O chooses files for whichever tab is in view.
+    /// Backs the File > Open menu item.
     fileprivate func openForCurrentTab() {
+        // Each tab has its own way of choosing a file.
         switch tab {
+        // Remux and Queue tabs: add files, unless an inspection runs.
         case .remuxing, .queue: if !inspecting { addFiles() }
+        // Joining tab: choose clips.
         case .joining: addJoinClips()
+        // Properties tab: choose the one file to read.
         case .properties: choosePropertiesSource()
+        // Metadata tab: choose a file unless one is being edited.
         case .metadata: if !metadataDraft.editing { chooseMetadataSource() }
         }
     }
 
     /// Reorder join clips by dragging.
+    /// Reorder the clips of a join after a drag in the list.
+    /// - Parameter offsets: positions of the dragged rows. - Parameter destination: the row they are dropped before (SwiftUI onMove semantics).
     func moveJoinClips(from offsets: IndexSet, to destination: Int) {
+        // The order is fixed once a join runs; moving rows then would not change what is joined.
         guard !joining else { return }
+        // Array.move(fromOffsets:toOffset:) is the standard SwiftUI helper for onMove; it handles the index shift when moving downward.
         joinList.move(fromOffsets: offsets, toOffset: destination)
     }
 
     /// Files that Properties can switch between.
+    /// Order: Properties history first, then Remux sources, then join sources; the list is the picker's choices.
     fileprivate var knownFiles: [URL] {
+        // Tracks files already included, compared by standardized URL so ./a and a count as one.
         var seen = Set<URL>()
+        // Set.insert returns (inserted: Bool, ...); using .inserted as the filter condition keeps only the first occurrence of each file.
         return (propertiesHistory + sources + joinSources).filter { seen.insert($0.standardizedFileURL).inserted }
     }
 
     /// The model with the whole-file measurements put in; changed whenever either one changes.
+    /// Combines the quick tool report (propertiesBase) with the whole-file measurements (scanDocuments); the result is nil while there is no base report.
     fileprivate func refreshPropertiesModel() {
+        // Optional chaining: nil base stays nil; applying(scan:) returns a new model value with the measurements merged in.
         propertiesModel = propertiesBase?.applying(scan: scanDocuments)
     }
 
     /// True once there is a report to copy, save or search.
+    /// Drives whether the Copy, Save and Search controls are enabled.
     var hasPropertiesReport: Bool { propertiesModel != nil }
 
     /// What Copy Report and the raw views work on: the grouped report, or the tool's own report on screen.
+    /// Returns "" when there is no report. The text depends on the view mode the person chose.
     var propertiesText: String {
+        // No report yet.
         guard let model = propertiesModel else { return "" }
+        // One case per view mode; the compiler checks every mode is handled.
         switch propertiesMode {
+        // Grouped report, filtered by level, search words and which groups are shown.
         case .grouped:
+            // appVersion and date go in the report footer so a saved report says which build made it.
             return model.reportText(level: propertiesLevel, search: propertiesSearch, show: propertiesShow, appVersion: appVersionDetail,
+                                    // Today's date, formatted by the exporter.
                                     date: PropertiesExport.dateText(Date()))
+        // MediaInfo's own text; the longer "everything" form is used only at that level and when it exists.
         case .mediaInfo: return propertiesLevel == .everything && !model.mediaInfoFullText.isEmpty ? model.mediaInfoFullText : model.mediaInfoText
+        // ffprobe's JSON as returned.
         case .ffprobe: return model.ffprobeText
+        // The whole-file analysis sections, separated by blank lines.
         case .measurements: return analysisSections.joined(separator: "\n\n")
         }
     }
 
     /// Save the report on screen: grouped text or JSON, or the raw text of the tool being shown.
+    /// Writes via PropertiesExport, which shows its own save panel; any error message is put in propertiesStatus. Nothing is saved when no report exists.
     func saveReport() {
+        // Needs a file and its report.
         guard let source = propertiesSource, let model = propertiesModel else { return }
+        // nil means success; otherwise holds the message to show.
         var failure: String?
+        // Base name for the saved file.
         let name = source.deletingPathExtension().lastPathComponent
+        // Grouped view saves the structured report; raw views save the tool's own text.
         if propertiesMode == .grouped {
+            // Copy so adding the scan text does not change the model on screen.
             var whole = model
+            // Put the measurement sections into the raw data so JSON output includes them.
             whole.raw["scanText"] = .array(analysisSections.map { .string($0) })
+            // save returns an error text or nil; unfinished warns inside the report when analysis is still running.
             failure = PropertiesExport.save(model: whole, level: propertiesLevel, search: propertiesSearch, show: propertiesShow,
                                             appVersion: appVersionDetail, name: name, directory: source.deletingLastPathComponent(),
+                                            // true while whole-file analysis is still running.
                                             unfinished: analysing)
         } else {
+            // ffprobe output is JSON, so it is saved as .json; the rest as .txt.
             let json = propertiesMode == .ffprobe
+            // A note is appended when the analysis had not finished, so a partial report cannot be mistaken for a full one.
             failure = PropertiesExport.saveRaw(propertiesText + (analysing ? "\n\nThe whole-file analysis was still running when this report was saved." : ""),
+                                               // File name carries the view name (for example "clip mediainfo").
                                                name: name + " " + propertiesMode.rawValue.lowercased(), suffix: json ? "json" : "txt",
+                                               // Save next to the source file by default.
                                                directory: source.deletingLastPathComponent())
         }
+        // Show the failure message on the Properties tab.
         if let failure { propertiesStatus = failure }
     }
 
     /// Accept a regular file of one of these types. Remuxing takes video and audio; other tabs take video.
+    /// - Parameters: url the item; types allowed lowercase extensions (default: all tab types). Returns true for a file URL (not a web address) whose extension is allowed and that is not a folder named like a file.
     private func isSupportedMedia(_ url: URL, _ types: [String] = MediaTypes.fileTabs) -> Bool {
+        // Extension check is lowercase on both sides; a folder named "x.mkv" is rejected by the isDirectory test.
         url.isFileURL && types.contains(url.pathExtension.lowercased()) &&
+            // != true means a failed read counts as "not a directory" so unreadable items are judged by extension alone.
             (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true
     }
 
     /// Deduplicate source selections and apply saved defaults only when starting an empty batch.
+    /// - Parameters: files the dropped or chosen URLs; fromDrop true when they came from a drop or Open With. Defaults (renaming, subtitles, trash) are re-read from Settings only when the batch is empty, so a batch in progress keeps the person's sheet choices.
     private func enqueue(_ files: [URL], fromDrop: Bool = false) {
+        // One inspection round at a time; new files wait (open-while-busy handles that case).
         guard !inspecting else { return }
+        // Drop anything that is not media of a known type.
         let supported = files.filter { isSupportedMedia($0, MediaTypes.all) }
+        // A single file is also offered to the Properties and Metadata tabs.
         if supported.count == 1 { offerToFileTabs(supported[0]) }
+        // Already listed files, standardized so the same file is never added twice.
         var queued = Set(sources.map { $0.standardizedFileURL })
+        // Set.insert's .inserted is true only the first time, so duplicates within the drop are also removed.
         let added = supported.filter { queued.insert($0.standardizedFileURL).inserted }
+        // Remember the dropped folder for the next Add Files panel.
         if fromDrop, let last = added.last {
+            // Store the folder path under the shared key.
             UserDefaults.standard.set(last.deletingLastPathComponent().path, forKey: "lastMediaDirectory")
         }
+        // Tell the person nothing usable was dropped (not while running, where status shows progress).
         if fromDrop && supported.isEmpty && !running {
+            // The message shown.
             status = "Drop video or audio files to add them."
         }
+        // Nothing new: stop.
         guard !added.isEmpty else { return }
+        // Starting a fresh batch: reset options from Settings.
         if sources.isEmpty && pendingJobs.isEmpty && activeJob == nil {
             // An audio format chosen for an earlier batch does not carry over to new files.
+            // An audio format chosen earlier is not carried to new files.
             if options.isAudio { options.format = QueueOptions().format }
+            // Track-title renaming flags come from Settings defaults.
             options.renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
+            // Same for audio.
             options.renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
+            // Same for subtitles.
             options.renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
+            // Whether subtitles are kept by default.
             options.includeSubtitles = SubtitleDefaults.keepsSubtitles
+            // Which closed-caption standards (608, 709...) Settings extracts by default.
             let captionFormats = SubtitleDefaults.captionFormats
+            // CEA-608 on when listed in Settings.
             options.cea608 = captionFormats.contains(608)
+            // CEA-708 on when listed in Settings.
             options.cea708 = captionFormats.contains(708)
+            // Trash-the-source default from Settings.
             options.trashSourceAfterExport = UserDefaults.standard.bool(forKey: RemuxSettings.trashSourceKey)
         }
+        // List the new files now so rows appear while inspecting.
         sources.append(contentsOf: added)
+        // Start inspecting just the new files.
         inspect(added)
     }
 
     /// Retry the sources whose initial inspection failed.
+    /// Used by the Retry button; inspectionFailures is cleared inside inspect for the files retried.
     func retryInspection() {
+        // Pass the failed list; inspect removes them from the failures first, then adds back any that fail again.
         inspect(inspectionFailures)
     }
 
     /// Probe source files off the main actor and retain diagnostics for unrecognized files.
+    /// Runs the worker once per file (`--queue-inspect`) on a background thread, decodes its JSON (track facts and option facts), and stores results or failure diagnostics. Sets `inspecting` while it works; never throws.
     private func inspect(_ files: [URL]) {
+        // No worker script in the app bundle: record the failure for every file instead of crashing.
         guard let script = engine else {
+            // Only add files not already listed as failed.
             inspectionFailures.append(contentsOf: files.filter { !inspectionFailures.contains($0) })
+            // Message for the person.
             status = "The app bundle is missing its remux engine."
+            // Put a formatted diagnostic in the log.
             transcript.append(WorkerDiagnostics.record("Inspecting files", reason: status) + "\n")
             return
         }
+        // Disables Add Files and similar while the work runs.
         inspecting = true
+        // Files being retried are no longer failed until proven otherwise.
         inspectionFailures.removeAll { files.contains($0) }
+        // Start asynchronous work on the main actor; awaits below do not block the interface.
         Task {
+            // Check that the helper tools (ffmpeg and others) exist; skipped when a job runs, because tools were checked to start it.
             if !running, !(await checkTools(script)) {
+                // If setup did not finish, all these files count as failed so Retry is offered.
                 inspectionFailures.append(contentsOf: files)
+                // Release the flag.
                 inspecting = false
+                // Tell the person what to do.
                 status = "Tool setup did not complete. Retry inspection when ready."
                 return
             }
             // The person's picture settings reach this worker too, so the cover size it predicts follows a lowered setting.
+            // Picture settings (cover size) travel to the worker as environment variables.
             let pictureEnvironment = PictureSettings.environment
+            // Run the whole loop on a background thread; returns the found facts and the failures together.
             let (results, failures) = await Task.detached {
+                // Successful results by source file.
                 var found: [URL: QueueInspection] = [:]
+                // Failed files with the text to show.
                 var failures: [(URL, String)] = []
+                // One worker process per file, one after another, so the load stays low.
                 for url in files {
+                    // The worker is a Python script run by the system Python 3.
                     let worker = Process()
+                    // Output channel: both stdout and stderr go here.
                     let pipe = Pipe()
+                    // System Python 3 location.
                     worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                    // -B no .pyc files; -X faulthandler prints a traceback if Python itself crashes, which helps diagnose failures.
                     worker.arguments = ["-B", "-X", "faulthandler", script.path, "--queue-inspect", url.path]
+                    // Start from the app's environment so PATH and HOME are inherited.
                     var environment = ProcessInfo.processInfo.environment
+                    // Lets the worker include the app version in tags and logs.
                     environment["MEEDYA_APP_VERSION"] = appVersionDetail
+                    // Merge picture settings; the closure keeps the new value if a key exists in both.
                     environment.merge(pictureEnvironment) { _, new in new }
+                    // Use the combined environment.
                     worker.environment = environment
+                    // Collect output.
                     worker.standardOutput = pipe
+                    // Collect errors in the same pipe.
                     worker.standardError = pipe
+                    // do-catch handles a launch failure (for example the program cannot be started).
                     do {
+                        // Start the process.
                         try worker.run()
+                        // Close our copy of the write end so reading sees end-of-file when the worker exits; without this the read below would never finish.
                         try? pipe.fileHandleForWriting.close()
+                        // Read all output to the end.
                         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                        // Wait for the exit status.
                         worker.waitUntilExit()
+                        // Success needs exit 0, parsable JSON and at least one capability (a file with nothing usable counts as failed).
                         if worker.terminationStatus == 0,
+                           // Decode the track facts.
                            var result = try? JSONDecoder().decode(QueueInspection.self, from: data), !result.capabilities.isEmpty {
                             // The same JSON read again for the option rules (#388); a failure leaves `facts` nil.
+                            // Decode the same JSON a second time as OptionFacts; failure leaves facts nil and the rules treat the file as unknown (#388).
                             result.facts = try? JSONDecoder().decode(OptionFacts.self, from: data)
+                            // Keep it.
                             found[url] = result
                         } else {
+                            // Failure branch: the worker's text output.
                             let detail = String(decoding: data, as: UTF8.self)
+                                // Remove leading and trailing blanks and newlines.
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
+                            // Say whether the worker ran but returned nothing useful, or died (signal or code).
                             let reason = worker.terminationStatus == 0
+                                // Message when exit status was 0.
                                 ? "The worker returned no usable track information."
+                                // Describe the exit code or signal.
                                 : WorkerDiagnostics.termination(worker)
+                            // Format a log entry with title, reason and output.
                             let diagnostic = WorkerDiagnostics.record("Inspecting \(url.lastPathComponent)",
+                                                                      // the worker's output is stored with the record.
                                                                       reason: reason, output: detail)
+                            // Remember the failure; if the worker said nothing, show only the diagnostic.
                             failures.append((url, detail.isEmpty ? diagnostic : "\(diagnostic)\n\(detail)"))
                         }
+                    // The launch itself threw.
                     } catch {
+                        // Record the launch problem.
                         let diagnostic = WorkerDiagnostics.record("Launching inspection for \(url.lastPathComponent)",
+                                                                  // converts the thrown error to text.
                                                                   reason: WorkerDiagnostics.reason(error))
+                        // Remember it.
                         failures.append((url, diagnostic))
                     }
                 }
+                // Result of the background closure.
                 return (found, failures)
+            // Wait for the detached task.
             }.value
+            // Add new results, replacing older ones for the same file.
             inspections.merge(results) { _, latest in latest }
+            // Look for Auro-3D immersive audio, only in sources that still are listed and have lossless sound.
             detectAuro(files.filter { hasLosslessAudio($0) && sources.contains($0) })
+            // Move files the current format cannot hold to a usable one.
             chooseUsableFormats(for: files)
+            // Record each failure on the main actor.
             for (url, detail) in failures {
+                // Mark the file failed so its row shows "Inspection failed".
                 inspectionFailures.append(url)
+                // Put the details in the log.
                 transcript.append("Could not inspect \(url.lastPathComponent):\n\(detail)\n")
             }
+            // Inspection finished.
             inspecting = false
+            // Do not overwrite the status of a running job.
             if !running {
+                // Summary line for the person.
                 status = inspectionFailures.isEmpty ? "Ready to add to queue." : "Could not inspect \(inspectionFailures.count) file(s)."
             }
         }
     }
 
     /// Clear staged inputs and overrides while keeping jobs already queued.
+    /// Does not touch pendingJobs or the running job. Resets per-file options and edited chapters of the cleared files.
     func clear() {
+        // Remember which files go so related checks can be released.
         let removed = Set(sources)
+        // Empty the file list.
         sources.removeAll()
+        // Cancel Auro-3D checks that were running for these files.
         releaseAuroChecks(removed)
+        // Forget facts.
         inspections.removeAll()
+        // Forget per-file sheets.
         overrides.removeAll()
+        // Forget per-file ALAC choices.
         alacOverrides.removeAll()
+        // Forget chapter edits.
         editedChapters.removeAll()
+        // Forget failures.
         inspectionFailures.removeAll()
+        // Do not overwrite a running job's status.
         if !running {
+            // Say what to do next.
             status = pendingJobs.isEmpty ? "Add video or audio files to begin." : "Queue ready."
         }
     }
 
     /// Remove one staged file without discarding options for other files.
+    /// Refused while an inspection runs, because results arriving for a removed file would confuse the list. Updates the status line to match what is left.
     func removeSource(_ source: URL) {
+        // Wait for inspection to finish.
         guard !inspecting else { return }
+        // Do the removal.
         removeSources([source])
+        // Status only when idle.
         if !running {
+            // List empty.
             if sources.isEmpty {
+                // Next-step message.
                 status = pendingJobs.isEmpty ? "Add video or audio files to begin." : "Queue ready."
+            // Some left, none failed.
             } else if inspectionFailures.isEmpty {
+                // Message.
                 status = "Ready to add to queue."
             } else {
+                // Some left, some failed.
                 status = "Could not inspect \(inspectionFailures.count) file(s)."
             }
         }
     }
 
     /// Only a file with lossless sound can hold Auro-3D.
+    /// A "companion-..." capability means the file has lossless audio that companion outputs are made from; used to decide which files to check for Auro-3D.
     private func hasLosslessAudio(_ source: URL) -> Bool {
+        // Optional chaining; ?? false when there are no facts yet.
         inspections[source]?.capabilities.contains { $0.hasPrefix("companion-") } ?? false
     }
 
     /// Discard staging and inspection data belonging to removed inputs.
+    /// Shared by single removal and clearing; each dictionary is keyed by source URL.
     private func removeSources(_ removed: Set<URL>) {
+        // removeAll(where:) with a closure.
         sources.removeAll { removed.contains($0) }
+        // Withdraw them from other tabs' hand-offs (pending Properties and Metadata).
         withdraw(removed)
+        // Forget their failures.
         inspectionFailures.removeAll { removed.contains($0) }
+        // Drop per-file state for each removed file.
         for source in removed {
+            // Facts.
             inspections.removeValue(forKey: source)
+            // Own sheet.
             overrides.removeValue(forKey: source)
+            // ALAC choice.
             alacOverrides.removeValue(forKey: source)
+            // Typed output name.
             customNames.removeValue(forKey: source)
+            // Trim range.
             remuxRanges.removeValue(forKey: source)
         }
+        // Stop Auro-3D checks.
         releaseAuroChecks(removed)
     }
 
     /// Remove a waiting job and release the reserved destination path.
+    /// - Parameter id: the job's identifier. Ignored while a queue runs, because the queue then owns the list.
     func removePendingJob(_ id: UUID) {
+        // No edits to the list while it runs.
         guard !running else { return }
+        // Find the job; ignore if gone.
         guard let index = pendingJobs.firstIndex(where: { $0.id == id }) else { return }
+        // remove(at:) returns the job; its destination key is freed so another job may use that output name.
         reservedDestinations.remove(pendingJobs.remove(at: index).destinationKey)
+        // Nothing left to do: reset the hint.
         if pendingJobs.isEmpty && sources.isEmpty { status = "Add video or audio files to begin." }
     }
 
     /// Look at a job that stopped for a detail that was not on the agreed list. The person can run it again with those
     /// details added to what it may leave out, or close the review. Nothing was saved by the stopped job.
+    /// - Parameter stopped: id of the stopped-job record. Shows a dialog; on "run again" the job is re-queued at the front with those details added to what it may leave out (so the person has agreed to them).
     func review(_ stopped: UUID) {
+        // Find the record.
         guard let review = stoppedReviews.first(where: { $0.id == stopped }) else { return }
+        // Output format from the destination file's extension.
         let format = URL(fileURLWithPath: review.job.destinationKey).pathExtension.uppercased()
+        // Items that can be agreed; some losses cannot be (the dialog then offers no Run Again).
         let agreeable = review.items.allSatisfy(\.canBeAgreed)
+        // Build the dialog text, including whether the original will be moved or replaced.
         let message = LossNotice.reviewMessage(
             name: review.job.name, format: format, items: review.items,
+            // true if the job trashes or replaces the source after export.
             movesOriginal: review.job.trashesSourceAfterExport || review.job.replacesOriginal,
             replaces: review.job.replacesOriginal)
+        // Show the dialog; true when the person chose to run again.
         let runAgain = LossDialog.stoppedJob(message: message, items: review.items, canRunAgain: agreeable,
+                                             // lets the dialog open the log folder.
                                              onOpenLog: openLogs)
+        // Stop when declined or when something started meanwhile; jobAdding returns nil if the arguments cannot be extended.
         guard runAgain, !running,
               let arguments = LossNotice.jobAdding(review.items, to: review.job.arguments) else { return }
+        // Copy of the stopped job to change.
         var job = review.job
+        // New worker arguments with the details added to the leave-out list.
         job.arguments = arguments
+        // Running total of agreed details, shown in messages.
         job.agreedCount = LossNotice.ids(review.items).count + review.job.agreedCount
         // The job goes back to the front of the queue, and its output name is reserved again.
+        // Reserve the output name again.
         reservedDestinations.insert(job.destinationKey)
+        // Put it first in the queue.
         pendingJobs.insert(job, at: 0)
+        // The record is finished.
         stoppedReviews.removeAll { $0.id == stopped }
+        // Tell the person.
         status = "\(job.name) is back at the front of the queue without those details."
     }
 
     /// Remove a stopped job from the list without running it again.
+    /// Removes the record; nothing runs.
     func dismissReview(_ stopped: UUID) {
+        // Filter out the matching record.
         stoppedReviews.removeAll { $0.id == stopped }
     }
 
     /// Open a file whose lookup was held in the Metadata tab and start the manual lookup, where a match can be
     /// picked, another name searched or an ID entered.
+    /// - Parameter held: the held lookup record (file path and name). Refuses while busy; if the file moved, an error shows in queueResult.
     func resolveHeld(_ held: HeldLookup) {
+        // Do nothing while other work runs.
         guard !running, !inspecting, !joining, !loadingDrop else { return }
+        // The held file's location.
         let url = URL(fileURLWithPath: held.path)
+        // The file may have been moved since.
         guard FileManager.default.fileExists(atPath: url.path) else {
+            // Show why nothing happened.
             queueResult = "The file \(held.file) is no longer at \(url.path)."
             return
         }
+        // Switch to the tab where a match can be picked.
         tab = .metadata
+        // Load the file; this starts a read that sets `running`.
         setMetadataSource(url)
+        // Take it off the held list.
         heldLookups.removeAll { $0.id == held.id }
+        // Wait for the read, off the caller's turn.
         Task { @MainActor in
             // Wait for the reading of the file to finish, then start the lookup the person asked for.
+            // Poll every 0.1 s (100_000_000 ns).
             while running { try? await Task.sleep(nanoseconds: 100_000_000) }
+            // Start the lookup the person asked for.
             searchAndTag()
         }
     }
 
+    /// Remove a held lookup from the list without opening it.
     func dismissHeld(_ held: UUID) {
+        // Filter out by identifier.
         heldLookups.removeAll { $0.id == held }
     }
 
     /// Reveal the folder containing worker and diagnostic logs.
+    /// Errors (such as no permission) are shown in the status line.
     func openLogs() {
+        // Where logs are kept.
         let folder = WorkerDiagnostics.folder
+        // Folder creation can fail.
         do {
+            // Create it if missing, so Finder has something to open; intermediate folders too.
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            // NSWorkspace opens the folder in Finder.
             NSWorkspace.shared.open(folder)
+        // Report failure.
         } catch {
+            // Human-readable message.
             status = error.localizedDescription
         }
     }
 
     /// Reveal the folders where successful output files were published.
+    /// Opens each folder once per call; no folder is opened when no job has finished.
     func openOutput() {
+        // Folders of the last successful outputs.
         for folder in lastOutputFolders {
+            // Show in Finder.
             NSWorkspace.shared.open(folder)
         }
     }
 
+    /// The remux worker script (remux_helper.py) inside the app bundle, or nil if the bundle lacks it.
     private var engine: URL? {
+        // Look up by resource name inside the running app's bundle.
         Bundle.main.url(forResource: "remux_helper", withExtension: "py")
     }
 
     /// Open the interactive worker for one selected input.
+    /// Starts the interactive worker for one file; used by the Advanced button.
     func advanced() {
+        // Not while busy, and the worker must exist.
         guard !running, let script = engine else { return }
+        // If exactly one file is listed use it; otherwise ask for one video file.
         let selected = sources.count == 1 ? sources : selectMedia(multiple: false, types: MediaTypes.video)
+        // Cancelled.
         guard let source = selected.first else { return }
+        // Advanced handles MKV, MP4 and MOV only.
         guard isSupportedMedia(source, MediaTypes.video) else {
+            // Say so.
             status = "Advanced works with MKV, MP4 and MOV files."
             return
         }
+        // Lock the interface.
         running = true
+        // Reset the bar.
         progressValue = 0
+        // Start a clean log.
         transcript = ""
+        // Show the file name.
         status = source.lastPathComponent
+        // Run asynchronously.
         Task {
+            // Run the worker; the closure ignores line-by-line output.
             let success = await run(script, arguments: [source.path], name: source.lastPathComponent) { _ in }
+            // Result message.
             status = success ? "Ready for another file." : "The operation failed. See the log."
+            // Unlock.
             running = false
         }
     }
 
     /// Let the user select one local file for MediaInfo inspection.
+    /// Opens a file chooser for the Properties tab.
     func choosePropertiesSource() {
+        // Not while a read or a drop is in progress.
         guard !readingProperties, !loadingDrop else { return }
+        // Standard chooser.
         let picker = NSOpenPanel()
+        // Title.
         picker.title = "Choose a file to inspect"
+        // Files only.
         picker.canChooseDirectories = false
+        // One file.
         picker.allowsMultipleSelection = false
+        // Start in the folder of the file shown now (nil starts in the default place).
         picker.directoryURL = propertiesSource?.deletingLastPathComponent()
+        // Cancel returns.
         guard picker.runModal() == .OK, let source = picker.url else { return }
+        // Cancel any older waiting file.
         pendingProperties = nil
+        // Read it.
         inspectProperties(source)
     }
 
     /// A single file added to Remuxing or Joining is also the file Properties and Metadata show next.
+    /// Stores a pending file for each tab that can show it; they read it when opened (see showPendingFile).
     private func offerToFileTabs(_ source: URL) {
+        // Properties accepts any supported media.
         pendingProperties = source
+        // Metadata accepts video only (default types).
         if isSupportedMedia(source) { pendingMetadata = source }
     }
 
     /// Read the waiting file when its tab is open. Waiting until then avoids work nobody looks at.
+    /// Decides, per tab, whether a file waiting from another tab can be shown now. Properties reads it at once unless a read runs; Metadata is more careful so unsaved edits and running jobs are never disturbed.
     private func showPendingFile() {
+        // Properties tab is in view, idle, and a file is waiting.
         if tab == .properties, !readingProperties, let source = pendingProperties {
+            // Take the file off the waiting slot so it is read once.
             pendingProperties = nil
+            // Start reading it.
             inspectProperties(source)
+        // Metadata tab in view with a waiting file.
         } else if tab == .metadata, let source = pendingMetadata {
             // Unsaved edits are never replaced.
+            // Unsaved edits are never replaced, so the waiting file is dropped instead.
             if metadataDraft.editing {
+                // Forget the waiting file.
                 pendingMetadata = nil
+            // The same file is already open; nothing to do.
             } else if source == metadataSource && metadataDocument != nil {
+                // Forget it.
                 pendingMetadata = nil
+            // Idle: safe to load the file now.
             } else if !running, !inspecting, !joining, !loadingDrop {
                 // Keep the Run Log, which may describe the job that just finished.
+                // Load it, keeping the log text of the job that just ended.
                 setMetadataSource(source, keepingLog: true)
             } else {
+                // Busy: leave the file waiting and tell the person it will be read later.
                 metadataStatus = "\(source.lastPathComponent) will be read when the current task finishes."
             }
         }
     }
 
     /// Wait until the current change has finished, so a job about to start keeps priority.
+    /// Runs showPendingFile after the caller finishes its own change, so a job about to start keeps priority.
     private func showPendingFileSoon() {
+        // An unstructured Task schedules the call for the next turn of the main actor instead of running it inline.
         Task { showPendingFile() }
     }
 
     /// Open a listed file on the Properties tab.
+    /// - Parameter source: the file to show. The Properties tab reads it when it appears (see showPendingFile).
     fileprivate func showProperties(of source: URL) {
+        // Put the file in the waiting slot.
         pendingProperties = source
+        // Switch tabs.
         tab = .properties
     }
 
     /// Open a listed file on the Metadata tab.
     /// Open the chapter editor on a file: to edit its own chapters (Metadata) or the chapters its remux will write.
+    /// NOTE: the doc line above ("Open a listed file on the Metadata tab.") is stale or misplaced; it belongs to showMetadata(of:) below.
+    /// - Parameters: source the file; forRemux true to edit the chapters the next remux will write, false to edit the file's own chapters in place. Does nothing while busy or when the worker is missing.
     fileprivate func showChapters(of source: URL, forRemux: Bool) {
+        // The chapter editor runs the worker, so it needs the script and an idle app.
         guard let script = engine, !running, !inspecting, !joining else { return }
+        // Remux mode: edits are kept with the file and applied to the new output.
         if forRemux {
+            // The output format decides which chapter kinds can be written.
             let format = (overrides[source] ?? options).format
+            // Setting this value opens the editor sheet; existing carries chapters edited earlier for this file.
             chapterTarget = ChapterTarget(source: source, purpose: .newOutput(format), script: script,
+                                          // earlier edits, if any.
                                           existing: editedChapters[source])
         } else {
+            // In-place mode: saving rewrites the file itself (the original goes to Trash).
             chapterTarget = ChapterTarget(source: source, purpose: .replaceFile, script: script, existing: nil)
         }
     }
 
     /// What the editor decided. Chapters for a remux are kept with the file; a saved file is read again.
+    /// Called when the chapter editor closes.
     fileprivate func finishChapters(_ target: ChapterTarget, _ outcome: ChapterOutcome) {
+        // Close the sheet.
         chapterTarget = nil
+        // closed: nothing to do; saved: the files changed on disk; use: chapters kept for the next remux.
         switch outcome {
+        // Cancelled.
         case .closed:
+            // Swift needs a statement in each case.
             break
+        // Files were rewritten.
         case .saved(let files):
+            // Re-read the file on screen if it was one of those changed.
             if let shown = metadataSource, files.contains(shown) { viewMetadata(afterSave: "Chapters saved. The previous file is in Trash.") }
+        // The person chose to use these chapters for a remux.
         case .use(let document):
+            // Pattern match on the enum; store only for remux editing.
             if case .newOutput = target.purpose { editedChapters[target.source] = document }
         }
     }
 
+    /// Open a listed file on the Metadata tab.
     fileprivate func showMetadata(of source: URL) {
+        // Waiting slot for the Metadata tab.
         pendingMetadata = source
+        // Switch tabs.
         tab = .metadata
     }
 
     /// Measure the whole file in the background, replacing any earlier measurement.
+    /// - Parameters: source the file; again true to force a new measurement even when the same one was made. Runs `media_analysis.py` in the background; its output lines are tagged MEEDYA_ANALYSIS_STATUS=, MEEDYA_ANALYSIS= (text section as JSON string) and MEEDYA_ANALYSIS_FACTS= (JSON facts), and exit code 3 means some measurements failed.
     fileprivate func analyseProperties(_ source: URL, again: Bool = false) {
+        // Which measurement stages the person chose, as the argument string for the script.
         let stages = analysisChoices.stages
         // Size and modification date tell a rewritten file from the one already measured.
+        // File size and modification date, to notice a file that changed since it was measured.
         let attributes = try? FileManager.default.attributesOfItem(atPath: source.path)
+        // Modification time as a number; 0 when unknown.
         let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        // Text combining size and time as the file's version stamp.
         let version = "\(attributes?[.size] ?? "") \(modified)"
+        // Identifies this measurement: file, version and stages.
         let key = [source.path, version, stages].joined(separator: "\n")
         // Switching the report detail must not repeat a measurement already made.
+        // The same measurement is not repeated unless forced.
         guard again || key != analysisKey else { return }
+        // Stop any earlier measurement first.
         stopAnalysis()
+        // Remember what is being measured.
         analysisKey = key
+        // Not finished yet.
         analysisFinished = false
+        // Clear old results.
         analysisSections = []
+        // Clear old facts.
         scanDocuments = []
+        // Redraw the report without measurements.
         refreshPropertiesModel()
+        // No stages chosen means nothing to run.
         guard !stages.isEmpty else { return }
+        // The analysis script sits beside the main worker.
         guard let script = engine?.deletingLastPathComponent().appendingPathComponent("media_analysis.py") else {
+            // Say it is missing.
             analysisStatus = "The app bundle is missing the file analysis."
             return
         }
+        // New run number; output from older runs is ignored by comparing it.
         analysisRun += 1
+        // This run's number.
         let current = analysisRun
+        // The analysis process.
         let process = Process()
+        // Its output channel.
         let output = Pipe()
+        // System Python 3.
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        // -u turns off output buffering so progress lines arrive at once.
         process.arguments = ["-B", "-u", script.path, source.path, stages]
+        // Collect output.
         process.standardOutput = output
+        // Collect errors too.
         process.standardError = output
+        // Initial status.
         analysisStatus = "Starting the whole-file analysis…"
+        // Starting may fail.
         do {
+            // Launch.
             try process.run()
+        // Launch failed.
         } catch {
+            // Report it.
             analysisStatus = "The analysis could not start: \(error.localizedDescription)"
             return
         }
+        // Close our copy of the write end so reading ends when the process does.
         try? output.fileHandleForWriting.close()
+        // Keep it so it can be stopped.
         analysisProcess = process
+        // Read the output asynchronously.
         Task {
+            // Last unrecognised output line, shown if the analysis fails.
             var problem = ""
+            // Reading lines can throw.
             do {
+                // AsyncSequence of lines from the pipe (async iteration).
                 for try await line in output.fileHandleForReading.bytes.lines {
                     // Output from a replaced or stopped measurement is ignored.
+                    // A newer or stopped run owns the state now; stop reading.
                     guard current == analysisRun else { return }
+                    // Progress text for the person.
                     if line.hasPrefix("MEEDYA_ANALYSIS_STATUS=") {
+                        // Everything after the tag.
                         analysisStatus = String(line.dropFirst("MEEDYA_ANALYSIS_STATUS=".count))
+                    // A finished section of text, JSON-encoded as a string.
                     } else if line.hasPrefix("MEEDYA_ANALYSIS="),
+                              // Decode the JSON string.
                               let text = try? JSONDecoder().decode(
+                                // decode a plain string from the bytes after the tag.
                                 String.self, from: Data(line.dropFirst("MEEDYA_ANALYSIS=".count).utf8)) {
+                        // Keep the section.
                         analysisSections.append(text)
+                    // Structured figures for the grouped view.
                     } else if line.hasPrefix("MEEDYA_ANALYSIS_FACTS="),
+                              // Decode them.
                               let document = try? JSONDecoder().decode(PropScanDocument.self, from: Data(line.dropFirst("MEEDYA_ANALYSIS_FACTS=".count).utf8)) {
                         // The same figures as the text, put into each track's section of the grouped view.
+                        // Keep them.
                         scanDocuments.append(document)
+                        // Rebuild the report with them.
                         refreshPropertiesModel()
+                    // Anything else is an unexpected line.
                     } else {
+                        // Keep it as the likely cause of a failure.
                         problem = line
                     }
                 }
+            // The pipe read failed.
             } catch {
+                // Keep the message.
                 problem = error.localizedDescription
             }
             // Waiting off the main actor stops a newer measurement from starting underneath this one.
+            // Wait for exit on a background thread so the main actor is not blocked.
             await Task.detached { process.waitUntilExit() }.value
+            // Ignore if replaced meanwhile.
             guard current == analysisRun else { return }
+            // Finished means exit status 0.
             analysisFinished = process.terminationStatus == 0
+            // Map the exit code to a message.
             switch process.terminationStatus {
+            // Success: no message.
             case 0: analysisStatus = ""
             // The report names what failed. Choosing the file again measures it again.
+            // The script's code for partial failure; the report lists what failed.
             case 3: analysisStatus = "Some measurements failed. See the report below."
+            // Any other code is a failure; include the last odd line.
             default: analysisStatus = "The analysis failed. \(problem)"
             }
+            // Release the process.
             analysisProcess = nil
         }
     }
 
     /// Stop the current measurement and the tool it is running.
+    /// by user true shows "Analysis stopped." (a deliberate stop); false clears the message (a silent restart).
     fileprivate func stopAnalysis(by user: Bool = false) {
+        // Invalidates output still arriving from the old run.
         analysisRun += 1
+        // Send the process a terminate signal if one exists.
         analysisProcess?.terminate()
+        // Forget it.
         analysisProcess = nil
+        // Message only for a deliberate stop.
         analysisStatus = user ? "Analysis stopped." : ""
     }
 
+    /// True while a measurement process exists.
     var analysing: Bool { analysisProcess != nil }
 
     /// Let the app delegate end a measurement before quitting.
+    /// Also stops a Properties read, not only the measurement.
     func stopMeasuring() {
+        // Stop the measurement.
         stopAnalysis()
+        // Invalidate the reader's output.
         propertiesRun += 1
+        // Stop the reader process.
         propertiesProcess?.terminate()
+        // Forget it.
         propertiesProcess = nil
     }
 
     /// Read the file with the worker's --properties command (FFprobe, MediaInfo and our own checks, D-192) and show each
     /// revision as it arrives. A file already read and unchanged is shown again without reading it.
+    /// - Parameters: source the file; changingDetail true when only the report detail level changed (then the measurement is not restarted). Results: propertiesBase (quick report, revisions 1, 2...), propertiesProgress and propertiesStatus. The cached report is reused when file size and modification time are unchanged.
     fileprivate func inspectProperties(_ source: URL, changingDetail: Bool = false) {
+        // One read at a time.
         guard !readingProperties else { return }
+        // Only a regular file (not a folder or device) can be read.
         guard source.isFileURL, (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            // Say so.
             propertiesStatus = "Choose a regular media file."
             return
         }
+        // This is the file shown.
         propertiesSource = source
+        // Put it first in the history of recent files, drop duplicates and keep 20.
         propertiesHistory = Array(([source] + propertiesHistory.filter { $0 != source }).prefix(20))
+        // Clear any old message.
         propertiesStatus = ""
         // Choosing a file again retries a measurement that was stopped or failed.
+        // Start the whole-file measurement; it is retried when it did not finish and only the file (not the detail) changed.
         analyseProperties(source, again: !changingDetail && !analysisFinished && !analysing)
+        // Size and modification date.
         let values = try? source.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        // Text stamp used to tell whether the file changed.
         let stamp = "\(values?.fileSize ?? -1) \(values?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)"
+        // A report kept from before is shown again if the stamp matches.
         if let kept = propertiesKept[source], kept.stamp == stamp {
+            // Use it.
             propertiesBase = kept.model
+            // Redraw.
             refreshPropertiesModel()
+            // Maybe another file is waiting.
             showPendingFile()
+            // Nothing to read.
             return
         }
+        // Clear the old report.
         propertiesBase = nil
+        // Redraw as empty.
         refreshPropertiesModel()
+        // The worker is needed.
         guard let script = engine else {
+            // Say it is missing.
             propertiesStatus = "The app bundle is missing its worker."
             return
         }
+        // Initial progress text.
         propertiesProgress = "Starting…"
+        // Block other reads.
         readingProperties = true
+        // New run number.
         propertiesRun += 1
+        // This run's number; stale output is ignored by comparing it.
         let current = propertiesRun
+        // Path of the MediaInfo tool bundled in the app.
         let mediaInfo = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mediainfo")
+        // Read asynchronously.
         Task {
+            // Failure message, empty if none.
             var failure = ""
+            // Launching can throw.
             do {
+                // Start the worker with the file, MediaInfo and the build text.
                 let (process, output) = try PropertiesWorker.launch(script: script, source: source, mediaInfo: mediaInfo, build: appVersionDetail)
+                // Keep it so it can be stopped.
                 propertiesProcess = process
+                // Read the worker's lines as they arrive.
                 for try await line in PropertiesWorker.lines(output.fileHandleForReading) {
+                    // Stale run: leave the loop.
                     guard current == propertiesRun else { break }
+                    // Classify each line.
                     switch PropertiesLine.parse(line) {
+                    // The worker wrote a report revision to a file at this path.
                     case .file(let path):
+                        // Load it on a background thread at user-initiated priority.
                         if let model = await Task.detached(priority: .userInitiated, operation: { PropertiesWorker.load(path) }).value {
+                            // Check again after the wait.
                             guard current == propertiesRun else { break }
+                            // Show this revision.
                             propertiesBase = model
+                            // Redraw.
                             refreshPropertiesModel()
                         }
+                    // Progress text.
                     case .status(let text): propertiesProgress = text
+                    // An error line.
                     case .error(let text): failure = text
+                    // Other text counts as a failure only if not empty.
                     case .other(let text): if !text.isEmpty { failure = text }
                     }
                 }
+                // Wait for the process to end.
                 await Task.detached { process.waitUntilExit() }.value
+                // A non-zero exit with no report and no message gets a general one.
                 if failure.isEmpty, process.terminationStatus != 0, propertiesBase == nil { failure = "The file could not be read." }
+            // Launch or read failed.
             } catch {
+                // Keep the message.
                 failure = error.localizedDescription
             }
+            // Stale: do nothing further.
             guard current == propertiesRun else { return }
+            // Release.
             propertiesProcess = nil
+            // Clear progress.
             propertiesProgress = ""
+            // Show the failure only when no report arrived.
             propertiesStatus = propertiesBase == nil ? failure : ""
+            // Keep the report (revision 2 or later is the complete one) for reuse.
             if let model = propertiesBase, model.revision >= 2 {
+                // Store with the stamp.
                 propertiesKept[source] = (stamp, model)
+                // Drop kept reports for files no longer in the history.
                 for old in propertiesKept.keys where !propertiesHistory.contains(old) { propertiesKept[old] = nil }
             }
+            // Allow reads again.
             readingProperties = false
             // A newer file may have been added while this one was being read.
+            // Show a file that arrived meanwhile.
             showPendingFile()
         }
     }
 
     /// Select one eligible Metadata input through the native picker.
+    /// Opens the file chooser for the Metadata tab; not while busy.
     func chooseMetadataSource() {
+        // Busy or cancelled: stop. The first selected file is used.
         guard !running, !inspecting, !joining, !loadingDrop,
               let source = selectMedia(multiple: false).first else { return }
+        // Load it.
         setMetadataSource(source)
     }
 
     /// Set the selected file and immediately start reading its embedded metadata.
+    /// keepingLog true leaves the Run Log text as it is.
     private func setMetadataSource(_ source: URL, keepingLog: Bool = false) {
+        // Clear any waiting file.
         pendingMetadata = nil
+        // This is the file.
         metadataSource = source
+        // Read its tags.
         viewMetadata(keepingLog: keepingLog)
     }
 
     /// Read local file and track tags without loading catalog credentials.
+    /// - Parameters: message text to show on success (for example after a save); keepingLog true keeps the Run Log. Runs the worker with --metadata-inspect, which reads tags only and does not use catalog credentials.
     func viewMetadata(afterSave message: String = "", keepingLog: Bool = false) {
+        // Only when idle and a file is chosen.
         guard !running, !inspecting, !joining, !loadingDrop, let source = metadataSource else { return }
+        // Clear the old tags so stale values are not shown.
         metadataDocument = nil
+        // The worker is needed.
         guard let script = engine else {
+            // Say it is missing.
             metadataStatus = "Could not read metadata. The app bundle is missing its worker."
             return
         }
+        // Lock the interface while reading.
         running = true
+        // Start a new log unless a message follows a save or the log is kept.
         if message.isEmpty && !keepingLog { transcript = "" }
+        // Progress message.
         metadataStatus = "Reading metadata…"
+        // Run asynchronously.
         Task {
+            // Filled by the worker callback.
             var document: MetadataDocument?
+            // Run the worker; metadata: receives the parsed tags and the last closure ignores progress.
             let success = await run(script, arguments: ["--metadata-inspect", source.path],
+                                    // names the log entry and stores the tags.
                                     name: source.lastPathComponent, metadata: { document = $0 }) { _ in }
+            // On success show the message, otherwise point to the log.
             metadataStatus = success && document != nil ? message : "Could not read metadata. See the Run Log."
+            // A failed read after a save keeps the save message in front.
             if !message.isEmpty && (!success || document == nil) { metadataStatus = message + " " + metadataStatus }
+            // Fresh edit state for the file just read.
             metadataDraft = MetadataDraft()
+            // Keep the tags only on success.
             metadataDocument = success ? document : nil
+            // Unlock.
             running = false
         }
     }
 
     /// Confirm same-path replacement or choose a package destination before invoking the verified editor.
+    /// Two modes. replaceOriginal true: after a confirmation, the verified edits are written at the current path and the original goes to the Trash. Otherwise: a new library package folder is written where the person picks and the original is untouched. The worker is run with --metadata-edit and the edits as JSON.
     fileprivate func saveMetadata(_ document: MetadataDocument, fields: [String: String], tracks: [String: String],
                                   trackProperties: [String: [String: String]], replaceOriginal: Bool) {
+        // Only when idle with a file and the worker.
         guard !running, !inspecting, !joining, let script = engine, let source = metadataSource else { return }
+        // Folder for the package, or nil when replacing the original.
         let destination: String?
+        // Replace mode.
         if replaceOriginal {
+            // Some files cannot be replaced safely.
             guard document.replaceAllowed else { return }
+            // Ask first because the original is moved.
             let confirmation = NSAlert()
+            // Headline.
             confirmation.messageText = "Replace the original file?"
+            // Body: where it is saved, where the original goes, what stays.
             confirmation.informativeText = "Save the verified edits at the current path for \(source.lastPathComponent). The original will move to the system Trash. Existing sidecars will stay as they are."
+            // Warning icon.
             confirmation.alertStyle = .warning
+            // First button is the default, so Return cancels.
             confirmation.addButton(withTitle: "Cancel")
+            // Destructive-style second button.
             confirmation.addButton(withTitle: "Replace Original").hasDestructiveAction = true
+            // Stop unless the second button was chosen.
             guard confirmation.runModal() == .alertSecondButtonReturn else { return }
+            // No folder needed.
             destination = nil
+        // Package mode.
         } else {
+            // Folder chooser.
             let picker = NSOpenPanel()
+            // Title.
             picker.title = "Choose where to save the tagged copy"
+            // Explains the name of the new folder.
             picker.message = "The package is saved in a new folder named “\(source.deletingPathExtension().lastPathComponent) - library package”."
+            // Folders only.
             picker.canChooseFiles = false
+            // Folders only.
             picker.canChooseDirectories = true
+            // Allow making one.
             picker.canCreateDirectories = true
+            // Start next to the file.
             picker.directoryURL = source.deletingLastPathComponent()
+            // Cancel returns.
             guard picker.runModal() == .OK, let folder = picker.url else { return }
+            // The chosen folder.
             destination = folder.path
         }
+        // The changes as one value: the document revision protects against editing stale tags.
         let edits = MetadataEdits(revision: document.revision, fields: fields, tracks: tracks,
+                                  // per-track properties, destination and mode.
                                   trackProperties: trackProperties, destination: destination, replaceOriginal: replaceOriginal)
+        // Encode as JSON for the worker.
         guard let data = try? JSONEncoder().encode(edits) else {
+            // Say so.
             metadataStatus = "Could not prepare the metadata changes."
             return
         }
+        // Lock the interface.
         running = true
+        // New log.
         transcript = ""
+        // Message names the mode.
         metadataStatus = replaceOriginal ? "Verifying edits before replacing the original…" : "Exporting a verified library package…"
+        // Run asynchronously.
         Task {
+            // Run the worker with the edits JSON as its input.
             let success = await run(script, arguments: ["--metadata-edit", source.path],
+                                    // the JSON text.
                                     name: source.lastPathComponent, metadataEdits: String(decoding: data, as: UTF8.self)) { _ in }
+            // Unlock.
             running = false
+            // Replaced: read the file again to show the saved tags.
             if success && replaceOriginal {
+                // Re-read with a message.
                 viewMetadata(afterSave: "Edits saved at the original path. The previous file is in Trash.")
+            // Package exported.
             } else if success {
+                // Clear the edit state; the source file did not change.
                 metadataDraft.resetEdits()
+                // Say so.
                 metadataStatus = "Library package exported. The original file is unchanged."
+            // Failure.
             } else {
+                // Point to the log.
                 metadataStatus = "Could not save the edits. See the Run Log below."
             }
         }
     }
 
     /// Run standalone catalog lookup and report whether its package was saved.
+    /// Runs the worker with --metadata; success clears the status, failure points to the Run Log.
     func searchAndTag() {
+        // Only when idle with a file and the worker.
         guard !running, !inspecting, !joining, !loadingDrop, let script = engine, let source = metadataSource else { return }
+        // Lock.
         running = true
+        // New log.
         transcript = ""
+        // Progress message.
         metadataStatus = "Looking up metadata for \(source.lastPathComponent)…"
+        // Run asynchronously.
         Task {
+            // Run the worker; its lookup saves a package on success.
             let success = await run(script, arguments: ["--metadata", source.path], name: source.lastPathComponent) { _ in }
+            // Clear on success, else point to the log.
             metadataStatus = success ? "" : "The metadata operation failed. See the Run Log."
             running = false
         }
     }
 
     /// A remux or join can be stopped. Tool setup and metadata work cannot.
+    /// Waiting for tools to be set up and reading metadata cannot be stopped, so the Stop control is disabled for them; stopping is also refused while a stop is already under way.
     var canStop: Bool { running && !stopping && (activeJob != nil || joining) }
 
     /// Ask, then end the running remux or join. The worker removes what it had not finished.
+    /// Confirms with the person first (Keep Running is the default button) and does nothing when stopping is not possible. If the job changed while the question was open it asks again about the new one.
     func stopJob() {
+        // Nothing stoppable is running.
         guard canStop else { return }
+        // Remember which job the question is about.
         let job = activeJob?.id
+        // Standard confirmation dialog.
         let alert = NSAlert()
+        // Headline names what would stop.
         alert.messageText = joining ? "Stop joining?" : "Stop this remux?"
+        // Body: what is removed and what is kept; a stopped remux puts a waiting job back at the front and stops the queue.
         alert.informativeText = joining
+            // Text for a join.
             ? "The unfinished joined file is removed. Your clips are not changed."
+            // Text for a remux.
             : "The unfinished output is removed and your source file is not changed. A queued job goes back to "
+                // Second half of the remux text.
                 + "the front of the queue, and the queue stops."
+        // First button is the default, so Return does not stop anything.
         alert.addButton(withTitle: "Keep Running")
+        // Second button confirms.
         alert.addButton(withTitle: "Stop")
         // The job may have ended while the question was open.
+        // The dialog is modal; work may have finished meanwhile, so canStop is checked again.
         guard alert.runModal() == .alertSecondButtonReturn, canStop else { return }
+        // A different job is running now (the queue moved on).
         guard activeJob?.id == job else {
             // That job ended while the question was open. Ask about the one running now.
+            // Ask again about the job now running; scheduled rather than called so this call finishes first.
             Task { stopJob() }
+            // Do not stop the new job on the old answer.
             return
         }
+        // Do the stop.
         stopRunningJob()
     }
 
+    /// Ends the running worker process. The worker removes its unfinished output when it receives the termination signal. Also used when quitting.
     private func stopRunningJob() {
+        // Lets the run loop treat the ending as a stop, not a failure.
         stopRequested = true
+        // Disables the Stop control.
         stopping = true
+        // Shown until the process has ended.
         status = "Stopping…"
+        // Send a terminate signal only if a process is really running.
         if let worker = stoppableWorker, worker.isRunning { worker.terminate() }
     }
 
     /// Put a stopped single remux back in the list, with the options it had.
+    /// Used after a stop so the person can start the file again without adding it again. Does nothing when the file is already listed or has no kept inspection.
     private func restore(_ job: QueuedRemux) {
+        // Already listed, or nothing to restore from.
         guard !sources.contains(job.source), let inspection = job.inspection else { return }
+        // Back in the list.
         sources.append(job.source)
+        // Its facts.
         inspections[job.source] = inspection
+        // Its own sheet, if it had one.
         overrides[job.source] = job.override
+        // Its ALAC choice.
         alacOverrides[job.source] = job.alacOverride
+        // The name the person typed.
         customNames[job.source] = job.typedName
         // The trim comes back too: without it the file would be queued whole, and a replace option could then replace the original.
+        // Trim range back as it was.
         remuxRanges[job.source] = job.trimRange
+        // Auro-3D check for files with lossless sound.
         if hasLosslessAudio(job.source) { detectAuro([job.source]) }
     }
 
+    /// Resets both stop flags once the stopped job has been dealt with.
     private func clearStop() {
+        // No stop pending.
         stopRequested = false
+        // Stop control usable again.
         stopping = false
     }
 
     /// Keep the Mac awake while any work runs (a join, a remux, a read of a file, an analysis), when the setting is on.
     /// The hold is let go as soon as nothing is running, and by `AwakeKeeper.releaseAll` as the app quits.
+    /// Called whenever a working state changes; keeps or releases the hold.
     private func refreshAwake() {
+        // Any kind of work keeps the Mac awake (if Settings allows; AwakeKeeper checks the setting).
         if running || joining || inspecting || readingProperties || analysisProcess != nil {
+            // Take the hold once, not on every refresh.
             if awakeHold == nil {
+                // The reason text appears in the system's power assertions list.
                 awakeHold = AwakeKeeper.shared.hold("processing files")
+                // Callback that tells the Run Log when the hold starts or ends; weak self avoids a reference cycle.
                 AwakeKeeper.shared.say = { [weak self] line in
                     // After the Run Log is cleared for a new job, not before.
+                    // The keeper may call from another thread; log lines must be added on the main thread.
                     DispatchQueue.main.async { self?.appendToTranscript(line + "\n") }
                 }
             }
+        // Nothing is running.
         } else {
+            // Dropping the reference lets the keeper release the hold.
             awakeHold = nil
         }
     }
 
     /// Listen for the person asking for a logout, restart or shut down.
+    /// Records the moment a logout, restart or shutdown was requested, so a job that ends at the same time does not start a second countdown (D-149).
     func watchForPowerOff() {
+        // Register only once.
         guard powerObserver == nil else { return }
+        // Observe the workspace notification centre (not the default one, where this notification is not posted).
         powerObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            // willPowerOffNotification is posted when the user asks to log out, restart or shut down.
             forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
+            // The block runs on the main queue; assumeIsolated tells Swift that, so the main-actor property can be set (it traps if that were untrue).
             MainActor.assumeIsolated { self?.powerOffAsked = Date() }
         }
     }
 
+    /// Removes the observer added by watchForPowerOff.
     func stopWatchingPowerOff() {
+        // Remove it only if one exists.
         if let powerObserver { NSWorkspace.shared.notificationCenter.removeObserver(powerObserver) }
+        // Forget it.
         powerObserver = nil
     }
 
     /// What still holds work in the app, in words, or nil: nothing may be done to the Mac meanwhile (D-149).
+    /// The words are used in the Run Log, so they read as the end of "because ...".
     fileprivate var finishBlocker: String? {
+        // A job is still in progress.
         if running || joining || activeJob != nil { return "a job is still running" }
+        // More jobs wait.
         if !pendingJobs.isEmpty { return "jobs are still waiting" }
+        // Unsaved chapter work is held in a shared model.
         let chapters = ChapterEditorModel.unsavedWork
+        // Unsaved or saving chapters, an open editor, or chapters kept for a remux.
         if chapters.dirty || chapters.saving != nil || chapterTarget != nil || !editedChapters.isEmpty {
+            // Message.
             return "the chapter editor is open or has chapter changes that are not saved"
         }
+        // Unsaved tag edits.
         if metadataDraft.editing || metadataDraft.hasEdits { return "metadata changes are not saved" }
+        // A trim window or an options sheet for a file is open.
         if trimming != nil || editor != nil { return "a window for a file is open" }
+        // Nothing is holding work.
         return nil
     }
 
     /// After the whole queue has run: count down, and then, only if the person chose it, sleep, restart or shut down.
+    /// - Parameter outcome: how the queue ended (all done, some failed, stopped). The decision rules are in CompletionRules (D-149); this function carries them out. Nothing happens unless the person chose an action in Settings.
     fileprivate func finishQueue(_ outcome: QueueOutcome) async {
+        // A one-off choice made for this run wins over the Settings choice.
         let choice = finishOverride ?? CompletionChoice.setting(in: UserDefaults.standard)
+        // The one-off choice is used once.
         finishOverride = nil
+        // Pure rules: returns skip (with a reason), or a countdown for an action. Also needs the Automation permission result.
         switch CompletionRules.decide(choice: choice, alsoIfFailed: CompletionChoice.alsoIfFailed(in: UserDefaults.standard),
                                       outcome: outcome, blocker: finishBlocker, permission: AutomationModel.checker()) {
+        // Nothing to do; the reason (possibly empty) goes to the Run Log.
         case .skip(let why):
+            // Log only a real reason.
             if !why.isEmpty { appendToTranscript(why + "\n") }
+        // Sleep, restart or shut down was chosen and allowed.
         case .countdown(let chosen):
+            // Record what is about to happen, for the person's trace.
             appendToTranscript("When the queue finished, the Mac was set to \(chosen.verb) after a countdown of \(CompletionRules.seconds) seconds.\n")
+            // Show a cancellable countdown; also sends a notification if the app is in the background.
             let ending = await CompletionAlerts.countdown(chosen, announce: { self.announce("Queue finished", $0) })
+            // Cancelled or interrupted: log the words and stop.
             guard ending == .go else { appendToTranscript(CountdownWindow.words(ending) + "\n"); return }
             // Looked at again: something may have been started or opened during the countdown.
+            // Checked again: work may have started during the countdown.
             if let blocker = finishBlocker {
+                // Log the reason.
                 appendToTranscript("The Mac was left as it is, because \(blocker).\n")
+                // Do nothing to the Mac.
                 return
             }
+            // Ask macOS to do the action (through Automation).
             let result = CompletionAlerts.perform(chosen)
+            // Log the result in plain words.
             appendToTranscript(CompletionWords.result(chosen, result) + "\n")
+            // For restart or shut down macOS may let apps cancel; sleep is immediate.
             if result == .done, chosen != .sleep {
                 // macOS asks the other apps to save and the person may cancel there: say so if the Mac is still here.
+                // Wait 90 seconds (90_000_000_000 ns). If this app is still running, the action did not happen.
                 try? await Task.sleep(nanoseconds: 90_000_000_000)
+                // Say so.
                 appendToTranscript("The Mac has not \(chosen == .restart ? "restarted" : "shut down"): macOS or an app cancelled it.\n")
             }
         }
     }
 
     /// Ask for permission while the user is still at the app, before it is needed.
+    /// Asks macOS for permission to show alerts and sounds, at a calm moment instead of when the first one is due.
     private func prepareNotifications() {
+        // Notifications need a real app bundle; a bare binary has no identifier.
         guard Bundle.main.bundleIdentifier != nil else { return }
+        // Ask once; the answer is remembered by macOS and the empty closure ignores it.
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     /// Tell the user a job ended, when they are using another app.
+    /// - Parameters: title the notification headline; detail its text. Only when the app is not the active one, so the person is not told about what they are watching.
     private func announce(_ title: String, _ detail: String) {
+        // Skip when the app is in front.
         guard !NSApplication.shared.isActive else { return }
+        // Bounce the Dock icon once.
         NSApplication.shared.requestUserAttention(.informationalRequest)
+        // No notification without a bundle identifier.
         guard Bundle.main.bundleIdentifier != nil else { return }
+        // The notification's content.
         let content = UNMutableNotificationContent()
+        // Headline.
         content.title = title
+        // Body text.
         content.body = detail
+        // Default alert sound.
         content.sound = .default
         // Without permission this does nothing, and the Dock icon still bounces.
+        // Deliver at once (trigger nil); a random UUID makes each one a separate notification.
         UNUserNotificationCenter.current().add(
+            // the request wraps the content and identifier.
             UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
 
     /// Choose a new output folder without creating a queued job.
+    /// Sets outputFolder; cancelling leaves it as it was.
     func chooseOutputFolder() {
+        // Folder chooser.
         let picker = NSOpenPanel()
+        // Title.
         picker.title = "Choose an output folder"
+        // Folders only.
         picker.canChooseDirectories = true
+        // No files.
         picker.canChooseFiles = false
+        // Allow a new folder.
         picker.canCreateDirectories = true
+        // Start at the current output folder.
         picker.directoryURL = outputFolder
+        // Cancel returns.
         guard picker.runModal() == .OK, let folder = picker.url else { return }
+        // Use it.
         outputFolder = folder
     }
 
     /// A format of the same kind that keeps every recording detail, if this file can have one.
+    /// Used to offer "Use X instead" when the chosen format would lose details. Returns the first candidate format that the file can have and that loses nothing, or nil (always nil for MKV sources).
     private func lossless(for source: URL) -> String? {
         // No other format keeps what an MKV remux of an MKV cannot: they hold far fewer Matroska details.
+        // MKV sources are excluded (see the note above), and facts are needed.
         guard source.pathExtension.lowercased() != "mkv", let info = inspections[source] else { return nil }
+        // The file's effective options.
         let selected = overrides[source] ?? options
+        // Audio can be offered M4A; video MOV, then MP4.
         let candidates = selected.isAudio ? ["M4A"] : ["MOV", "MP4"]
+        // First candidate the file can have whose lost-details list is empty.
         return candidates.first { info.formats(for: selected).contains($0) && info.lossItems(for: $0).isEmpty }
     }
 
     /// The details this file's job would not keep, each marked with the file's name.
+    /// Each item copies the shared record with the file's name and path filled in, so one dialog can list several files.
     private func lossItems(for source: URL) -> [LossItem] {
+        // No facts, no items.
         guard let info = inspections[source] else { return [] }
+        // The effective options.
         let selected = overrides[source] ?? options
+        // map transforms each item.
         return info.lossItems(for: selected.format).map { item in
+            // Copy (the item is a value, so the original is unchanged).
             var named = item
+            // File name for the list.
             named.file = source.lastPathComponent
+            // Path to tell same-named files apart.
             named.path = source.path
+            // The changed copy.
             return named
         }
     }
 
     /// Whether the job for this file replaces the original (the old file goes to the Trash), as `prepareJobs` decides.
+    /// Same rule as prepareJobs uses, so the warning matches what will happen. False for audio and whole-file copies.
     private func replacesOriginal(_ source: URL) -> Bool {
+        // Needs facts.
         guard let info = inspections[source] else { return false }
+        // Effective options.
         let selected = overrides[source] ?? options
         // An audio file or a complete copy never replaces or trashes its original.
+        // These never touch the original.
         if selected.isAudio || info.copiesWhole(selected.format) { return false }
+        // Only when Overwrite is on and the output has the source's own container.
         return selected.overwrite && info.container == selected.format
     }
 
     /// Whether the job for this file moves the original to the Trash or replaces it.
+    /// Either replaced via Trash or trashed after export; same exclusions.
     private func movesOriginal(_ source: URL) -> Bool {
+        // Needs facts.
         guard let info = inspections[source] else { return false }
+        // Effective options.
         let selected = overrides[source] ?? options
+        // Never.
         if selected.isAudio || info.copiesWhole(selected.format) { return false }
+        // Replace, or the separate trash-source option.
         return replacesOriginal(source) || selected.trashSourceAfterExport
     }
 
     /// Show the list of details a file would not keep, read-only, from the file row's Review… button.
+    /// Read-only: the person can only look and close; nothing is agreed here.
     func reviewLosses(for source: URL) {
+        // The details this file would lose.
         let items = lossItems(for: source)
+        // Nothing to show.
         guard !items.isEmpty else { return }
+        // The format being saved.
         let format = (overrides[source] ?? options).format
+        // Show the list dialog.
         LossDialog.review(title: "Details \(format) would not keep",
+                          // The text names the file, format and count and says the original is unchanged.
                           message: "\"\(source.lastPathComponent)\" saved as \(format) would not keep \(LossNotice.detailsWord(items.count)). "
+                              // the reassurance sentence.
                               + "Your original file is not changed.\n\n" + LossNotice.summary(items),
+                          // no per-file headings are needed for one file.
                           items: items, headings: [:])
     }
 
     /// The warning under a file: what its format would not keep. Nil when nothing is lost.
+    /// nil when the list is empty.
     func lossWarning(for source: URL) -> String? {
+        // Builds the warning text from the format and items.
         LossNotice.fileWarning(format: (overrides[source] ?? options).format, items: lossItems(for: source))
     }
 
     /// The worst severity among a file's details, for the warning's symbol.
+    /// The most serious item decides the symbol; a file with none shows the mildest one.
     func lossSymbol(for source: URL) -> String {
+        // min with rank finds the most serious (lowest rank).
         (lossItems(for: source).map(\.severity).min { $0.rank < $1.rank } ?? .playback).symbol
     }
 
     /// Ask before any file loses a detail, such as where it was recorded or part of an MKV's structure. Each detail
     /// is listed with its value, what changes and how serious it is, and only the details shown are agreed to.
     /// Returns false to queue nothing.
+    /// Side effect: agreedBySetting holds the files whose details were agreed by the saved choice. Returns true to go on.
     private func approveDetailLoss(_ files: [URL]) -> Bool {
+        // Start empty for this round.
         agreedBySetting = []
+        // Keep only files that would lose something, as (file, format, items).
         let affected = files.compactMap { source -> (URL, String, [LossItem])? in
+            // This file's items.
             let items = lossItems(for: source)
+            // nil drops the file from compactMap.
             return items.isEmpty ? nil : (source, (overrides[source] ?? options).format, items)
         }
+        // Nothing lost anywhere: go on without asking.
         guard !affected.isEmpty else { return true }
+        // All items from all files in one list ($0.2 is the third tuple member).
         let everything = affected.flatMap { $0.2 }
+        // True if any job moves or replaces its original.
         let moves = affected.contains { movesOriginal($0.0) }
         // The remembered choice covers cosmetic details only, and never a job that moves or replaces the original.
+        // The saved "continue and list" choice may cover cosmetic details, but never when an original moves.
         if LossNotice.agreedBySetting(everything, choice: LossNotice.cosmeticChoice(), movesOriginal: moves) {
+            // Remember which files were covered.
             agreedBySetting = Set(affected.map(\.0))
+            // No question needed.
             return true
         }
+        // Number of details.
         let count = everything.count
+        // Dialog text: one file by name, or a count of files.
         var message = affected.count == 1
+            // One file.
             ? "\"\(affected[0].0.lastPathComponent)\" saved as \(affected[0].1) would not keep \(LossNotice.detailsWord(count))."
+            // Several files.
             : "\(affected.count) files would not keep \(LossNotice.detailsWord(count)) between them."
+        // Add the sentence about the Trash.
         if moves {
+            // Says whether the original is replaced, and whether several files are involved.
             message += LossNotice.trashSentence(replaces: affected.count == 1 && replacesOriginal(affected[0].0),
                                                 several: affected.count > 1)
+        // Originals stay as they are.
         } else {
+            // Singular or plural reassurance.
             message += affected.count == 1 ? " Your original file is not changed." : " Your original files are not changed."
         }
+        // For each file, a format that keeps everything (or nothing).
         let others = affected.compactMap { lossless(for: $0.0) }
+        // Switching is offered only when every file has such a format.
         let canSwitch = others.count == affected.count
+        // The distinct formats, sorted so the text is stable.
         let formats = Array(Set(others)).sorted()
+        // For the button, for example "MOV or MP4".
         let names = formats.joined(separator: " or ")
         // A detail that can never be agreed to leaves no way to go on without it: only a change of format, or Cancel.
+        // False if any detail cannot be agreed to.
         let mayContinue = everything.allSatisfy(\.canBeAgreed)
+        // Add the list of details.
         message += "\n\n" + LossNotice.summary(everything)
+        // Explain why Continue is not offered.
         if !mayContinue { message += "\n" + LossNotice.notAgreeable }
         // Only a format whose own list of lost details is empty is offered, so this is true whenever it is said.
+        // Mention the lossless format only when it is really offered.
         if canSwitch, let line = LossNotice.keepsAllLine(formats) { message += "\n" + line }
+        // Paths, so files with the same name get distinguishing headings.
         let paths = affected.map { $0.0.path }
+        // Map each path to its heading; uniquingKeysWith keeps the first if a path repeats (Dictionary(_:uniquingKeysWith:) otherwise traps on duplicates).
         let headings = Dictionary(affected.map {
+            // path and heading text for each file.
             ($0.0.path, LossNotice.fileHeading(name: $0.0.lastPathComponent, path: $0.0.path, format: $0.1, among: paths))
+        // first value wins.
         }, uniquingKeysWith: { first, _ in first })
+        // Show the question; returns the choice and whether to remember it.
         let (answer, remember) = LossDialog.ask(
             title: "Some details cannot be kept", message: message, items: everything, headings: headings,
+            // Button titles are nil when that choice is not offered.
             proceedTitle: mayContinue ? "Continue Without Them" : nil, switchTitle: canSwitch ? "Use \(names) Instead" : nil,
+            // Remember is offered only for cosmetic details when no original moves.
             rememberOffered: LossNotice.mayRemember(everything, movesOriginal: moves))
+        // Handle each possible answer.
         switch answer {
+        // Queue nothing.
         case .cancel:
+            // Tell the caller to stop.
             return false
+        // Change each file to its lossless format.
         case .switchFormat:
+            // Tuple destructuring; the other two parts are not needed.
             for (source, _, _) in affected {
+                // Skip files with no such format.
                 guard let format = lossless(for: source) else { continue }
+                // Copy the effective options.
                 var choice = overrides[source] ?? options
+                // Change the format.
                 choice.format = format
+                // Save as the file's own options.
                 overrides[source] = choice
             }
+            // Go on with the new formats.
             return true
+        // Go on with the loss.
         case .proceed:
+            // Save the person's wish to continue with this kind of loss in future.
             if remember { UserDefaults.standard.set(LossNotice.continueAndList, forKey: LossNotice.choiceKey) }
+            // Go on.
             return true
         }
     }
 
     /// Ask, for each recording that changes picture shape going into an MKV, which shape to declare, when the
     /// setting says to ask and the file has no choice of its own. Nil means the user cancelled.
+    /// Returns answers keyed by file ("choose:N", with N counting from 1) for the worker, an empty dictionary when nobody needed asking, or nil on Cancel. Only MKV and WebM can declare one shape; MP4 and MOV keep every shape.
     private func askPictureShapes(_ files: [URL]) -> [URL: String]? {
+        // Answers so far.
         var answers: [URL: String] = [:]
+        // Each file in turn.
         for source in files {
+            // Only files with more than one picture shape need a question.
             guard let info = inspections[source], let shapes = info.pictureShapes, shapes.count > 1 else { continue }
+            // Effective options.
             let selected = overrides[source] ?? options
+            // Only those formats; and only when the file has no choice of its own and Settings says "ask".
             guard ["MKV", "WEBM"].contains(selected.format),
+                  // Continuation of the guard conditions above.
                   selected.pictureShape == nil, PictureShapeChoice.setting() == "ask" else { continue }
+            // Question dialog.
             let alert = NSAlert()
+            // Headline.
             alert.messageText = "\(source.lastPathComponent) changes picture shape"
+            // Explains the limit.
             alert.informativeText = "MKV can state only one shape for the whole file. Which one should it state? "
+                // what happens to the other part.
                 + "The other part is kept, and a player will show it in the stated shape. MP4 and MOV keep every shape."
+            // Pop-up menu of the shapes, 360 by 26 points.
             let menu = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
+            // One menu item per shape with the times it is shown.
             for shape in shapes { menu.addItem(withTitle: "\(shape.name), shown at \(shape.times)") }
+            // Put the menu inside the dialog.
             alert.accessoryView = menu
+            // First (default) button.
             alert.addButton(withTitle: "Use This Shape")
+            // Escape key triggers Cancel ("\u{1b}" is the Escape character).
             alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            // Anything but the first button cancels the whole queueing.
             guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+            // Worker argument; the menu index is 0-based, the worker counts from 1.
             answers[source] = "choose:\(menu.indexOfSelectedItem + 1)"
         }
+        // All answers.
         return answers
     }
 
     /// The channels to save, or nil for all of them. A choice that names every channel is the same as no choice.
+    /// - Parameters: options the choices; info the file's facts. Returns the sorted channel numbers to save, or nil to save every channel.
     private static func chosenProgrammes(_ options: QueueOptions, _ info: QueueInspection) -> [Int]? {
+        // Channel (programme) numbers the file has.
         let available = Set((info.programmes ?? []).map(\.number))
+        // One channel or no choice means nothing to restrict.
         guard available.count > 1, let chosen = options.programmes else { return nil }
+        // Chosen channels that actually exist in this file.
         let kept = chosen.intersection(available)
+        // All channels or none counts as no restriction (nil); otherwise the sorted list.
         return kept == available || kept.isEmpty ? nil : kept.sorted()
     }
 
     /// The folder, name and problems of what a file in the list would be saved as with these options and this typed
     /// name, given the names already spoken for.
+    /// - Parameters: source the file; chosen the options; typed the name the person typed (or nil); reserved names already taken by other jobs; listing true to read the whole folder (needed for case-insensitive collisions). Returns nil without inspection facts.
     fileprivate func plannedOutput(_ source: URL, options chosen: QueueOptions, typed: String?, reserved: Set<String>,
                                    listing: Bool = false) -> PlannedOutput? {
+        // Needs facts.
         guard let info = inspections[source] else { return nil }
+        // Audio and whole-file copies skip the video-only rules below.
         let plain = chosen.isAudio || info.copiesWhole(chosen.format)
         // A trimmed file is always a new file (D-156).
+        // A trim is applied.
         let trimmed = !plain && trimRange(source) != nil
+        // Replacing the original in the same folder: not for trims, only when overwriting and the container matches.
         let replaces = !plain && !trimmed && chosen.overwrite && info.container == chosen.format
+        // Folder the source is in.
         let sourceFolder = source.deletingLastPathComponent()
+        // Replacing and the "same folder" setting use the source's folder; otherwise the chosen output folder, falling back to the source's folder.
         let folder = useSourceFolder || replaces ? sourceFolder : outputFolder ?? sourceFolder
+        // Output extension.
         let ext = chosen.format.lowercased()
+        // The replacement keeps the source's own name.
         if replaces {
+            // Plan with that name.
             var plan = OutputNamePlan(name: source.lastPathComponent)
+            // Another queued job already replaces this file.
             if reserved.contains(OutputNamer.reservationKey(folder: folder, name: plan.name)) {
+                // Report it as an error so the file cannot be queued twice.
                 plan.errors = ["Already queued for replacement."]
             }
+            // The result for a replacement.
             return PlannedOutput(folder: folder, fileExtension: ext,
+                                 // default name is the source's own.
                                  defaultStem: source.deletingPathExtension().lastPathComponent, plan: plan,
+                                 // marks it as a replacement.
                                  replaces: true)
         }
+        // Extra outputs that go beside the video (names are derived from its name).
         var derived: [String] = []
+        // Package makes sidecar files.
         if !plain && chosen.package {
+            // Package folder.
             derived.append("package")
+        // MP4 and MOV keep subtitles as separate files.
         } else if !plain && chosen.includeSubtitles && ["MP4", "MOV"].contains(chosen.format) {
+            // Subtitle sidecars.
             derived.append("subtitles")
         }
+        // Television recordings can keep their data stream as a sidecar.
         if RemuxSettings.keepsDataSidecar && MediaTypes.television.contains(source.pathExtension.lowercased()) {
+            // Data sidecar.
             derived.append("data")
         }
+        // Which naming pattern applies: trims, same-format remuxes, audio exports and format conversions each have their own pattern in Settings.
         let workflow: OutputWorkflow = trimmed ? .trim : source.pathExtension.lowercased() == ext ? .remux
             : chosen.isAudio ? .audio : .convert
+        // Names already in use in the folder plus those reserved by other jobs; listing reads the whole folder so a drive that ignores capitals is covered.
         let taken = OutputNamer.taken(in: folder, reserved: reserved, listing: listing)
+        // FAT and exFAT drives forbid more characters in names, so the naming rules are stricter there.
         let fat = OutputNameRules.isFAT(folder.path)
+        // The name made from the pattern; derived outputs (package, subtitles, data) are kept clear of collisions too.
         let standard = OutputNamer.defaultPlan(
+            // the person's naming pattern for this workflow.
             pattern: workflow.pattern(in: UserDefaults.standard),
             source: source.deletingPathExtension().lastPathComponent, extension: ext, folder: folder.path,
+            // derived sidecar kinds, FAT rules and taken names.
             derived: derived, fat: fat, taken: taken)
+        // Optional.map: when the person typed a name, plan with that name; otherwise fall through to the standard plan via ??.
         let plan = typed.map {
+            // Checks the typed name for illegal characters and collisions.
             OutputNamer.typedPlan($0, extension: ext, folder: folder.path, derived: derived, fat: fat, taken: taken)
+        // No typed name: use the standard plan.
         } ?? standard
+        // defaultStem is the standard name without extension, shown as the field's placeholder.
         return PlannedOutput(folder: folder, fileExtension: ext, defaultStem: OutputNameRules.split(standard.name).stem,
                              plan: plan, replaces: false)
     }
 
     /// The names the files in the list would get if they were all queued now, each keeping clear of the others.
     /// Typed names are placed first, so that a default never takes a name the person asked for.
+    /// Result: one PlannedOutput per file that has facts. Each usable name is reserved so two files in the list can never get the same name.
     fileprivate func plannedOutputs(_ files: [URL], listing: Bool = false) -> [URL: PlannedOutput] {
+        // Names taken by jobs already in the queue.
         var reserved = reservedDestinations
+        // The name of a join in progress also counts.
         if let joinReservation { reserved.insert(joinReservation) }
+        // Results by source file.
         var planned: [URL: PlannedOutput] = [:]
+        // Files with a typed name come first, so a default name can never take a name the person asked for.
         for source in files.filter({ customNames[$0] != nil }) + files.filter({ customNames[$0] == nil }) {
+            // Plan with this file's effective options; skip files without facts.
             guard let output = plannedOutput(source, options: overrides[source] ?? options, typed: customNames[source],
+                                             // the running set of reserved names.
                                              reserved: reserved, listing: listing) else { continue }
+            // Reserve only names that can really be used.
             if output.plan.canUse {
+                // Add this file's name to the reserved set.
                 reserved.insert(OutputNamer.reservationKey(folder: output.folder, name: output.plan.name))
             }
+            // Keep the plan.
             planned[source] = output
         }
+        // All plans.
         return planned
     }
 
     /// For the options sheet, which shows the name for options not yet saved.
+    /// Same planning, but with options not yet saved, so the sheet can show the name live.
     fileprivate func previewOutput(_ source: URL, options chosen: QueueOptions, typed: String?) -> PlannedOutput? {
+        // Names already taken.
         var reserved = reservedDestinations
+        // Include a join in progress.
         if let joinReservation { reserved.insert(joinReservation) }
+        // Plan with the options as being edited.
         return plannedOutput(source, options: chosen, typed: typed, reserved: reserved)
     }
 
     /// Resolve file overrides, reserve unique destinations and snapshot the verified worker inputs.
+    /// Turns the files ready to run into queue entries. Asks the person about lost details and picture shapes first, reserves each file's output name, and builds the JSON job the worker receives as one argument (`--job`). Returns [] when the person cancels or nothing is ready. Files that cannot be queued are explained in the status line and the Run Log and are left in the list.
     private func prepareJobs(_ ready: [URL]) -> [QueuedRemux] {
+        // Nothing to do, or an inspection is running.
         guard !ready.isEmpty, !inspecting else { return [] }
+        // An output folder is needed unless outputs go beside the source; ask if the saved one has gone.
         if !useSourceFolder && !(outputFolder.map { SavedChoices.folderExists($0.path) } ?? false) {
+            // Forget the missing folder.
             outputFolder = nil
+            // Ask for another.
             chooseOutputFolder()
+            // Cancelled: queue nothing.
             guard outputFolder != nil else { return [] }
         }
+        // The person must agree to any detail that would be lost; Cancel queues nothing.
         guard approveDetailLoss(ready) else { return [] }
+        // Ask which picture shape an MKV should state, where needed; Cancel queues nothing.
         guard let shapeChoices = askPictureShapes(ready) else { return [] }
         // The names the list shows, read again from the drive.
+        // Plan all names together, reading the drive again so they are current.
         let names = plannedOutputs(runnable, listing: true)
+        // compactMap: files that fail a check return nil and are dropped.
         let jobs: [QueuedRemux] = ready.compactMap { source in
+            // Needs facts.
             guard let info = inspections[source] else { return nil }
+            // An unusable trim is reported, not ignored.
             if let why = trimBlocker(source) {
+                // Tell the person.
                 status = "\(source.lastPathComponent) was not queued. \(why)"
+                // Log it.
                 transcript.append("Could not add \(source.lastPathComponent): \(why)\n")
+                // Not queued.
                 return nil
             }
+            // The options to use, as a copy that this function may adjust.
             var selected = overrides[source] ?? options
+            // Audio files and whole-file copies take no video options.
             if selected.isAudio || info.copiesWhole(selected.format) {
                 // Video options have no meaning for an audio file, and nothing may be replaced in place.
+                // Subtitles off.
                 selected.includeSubtitles = false
+                // AAC fallback off.
                 selected.aac = false
+                // Extra ALAC output off.
                 selected.addALAC = false
+                // Extra FLAC output off.
                 selected.addFLAC = false
+                // No package.
                 selected.package = false
+                // Never replace in place.
                 selected.overwrite = false
+                // No video track renaming.
                 selected.renameVideo = false
+                // No audio track renaming.
                 selected.renameAudio = false
+                // No subtitle track renaming.
                 selected.renameSubtitles = false
+                // Never trash the source.
                 selected.trashSourceAfterExport = false
             }
+            // A trim applies only to ordinary video outputs.
             let trimmed = !selected.isAudio && !info.copiesWhole(selected.format) && trimRange(source) != nil
+            // A trimmed output is a new file.
             if trimmed {
                 // A trimmed file is always a new file, and the original is never moved (D-156).
                 selected.overwrite = false
                 selected.trashSourceAfterExport = false
                 selected.package = false
             }
+            // The planned name must exist and be usable.
             guard let output = names[source], output.plan.canUse else {
+                // Reasons from the plan, or a general one.
                 let why = names[source]?.plan.errors.joined(separator: " ") ?? "Its output name could not be worked out."
+                // Tell the person.
                 status = "\(source.lastPathComponent) was not queued. \(why)"
+                // Log it.
                 transcript.append("Could not add \(source.lastPathComponent): \(why)\n")
+                // Not queued.
                 return nil
             }
             // Use one publication path for an original so replacement and post-export Trash are mutually exclusive.
+            // Whether this job replaces the source.
             let replacesOriginal = output.replaces
+            // Trash-after-export only when not replacing, so the two are never both applied.
             let trashesSource = selected.trashSourceAfterExport && !replacesOriginal
+            // Source compared by standardized URL.
             let sourceKey = source.standardizedFileURL
+            // Jobs already queued or running.
             let overlaps = pendingJobs + (activeJob.map { [$0] } ?? [])
+            // Another job that will trash this source still needs it, so this one cannot be queued.
             if overlaps.contains(where: { $0.source.standardizedFileURL == sourceKey &&
                                          ($0.trashesSourceAfterExport || trashesSource) }) {
+                // Log it.
                 transcript.append("Could not add \(source.lastPathComponent): another job still needs this source.\n")
+                // Not queued.
                 return nil
             }
+            // Where the output goes.
             let folder = output.folder
+            // What the file contains.
             let types = info.capabilities
             // A choice that does not apply to this file is not applied; the stored choice is untouched (OptionRules, #388).
+            // Switch off options that do not apply to this file; the stored choice is untouched.
             selected = selected.effective(for: info, trimmed: trimmed)
+            // Track kinds whose titles are renamed.
             let titles = [(selected.renameVideo, "video"), (selected.renameAudio, "audio"),
                           (selected.renameSubtitles, "subtitle")]
+                // Keep the names whose flag is on.
                 .compactMap { $0.0 ? $0.1 : nil }
+            // Caption standards to extract (608, 708), only when subtitles are kept.
             let cea = selected.includeSubtitles
                 ? [(selected.cea608, 608), (selected.cea708, 708)].compactMap { $0.0 ? $0.1 : nil } : []
+            // HDR conversions to make; none for audio, whole-file copies, or MKV with caption extraction.
             let hdr = selected.isAudio || info.copiesWhole(selected.format) || selected.format == "MKV" && !cea.isEmpty ? [] : selected.hdrJobs(for: info)
             // Exactly the details the person was shown and agreed to (or the setting agreed to for them).
+            // The lost details the person was shown, in the form the worker accepts.
             let shown = LossNotice.agreeable(lossItems(for: source))
+            // If the saved setting agreed for them, mark them so the log says so.
             let agreed = agreedBySetting.contains(source) ? LossNotice.markedAsAgreedBySetting(shown) : shown
             // The name is fixed now: a later change of the list or of Settings does not rename this job.
+            // The final file name, fixed now so later changes do not rename this job.
             let filename = output.plan.name
+            // The worker's job description; the names (snake_case) are the keys the Python worker reads, so they must not be renamed.
             let job = RemuxJob(source: source.path, destination: folder.appendingPathComponent(filename).path,
                                subtitles: selected.includeSubtitles, cea_formats: cea,
                                aac: selected.aac,
+                               // Lossless companion codecs to make, from what the file contains.
                                lossless_codecs: selected.losslessCodecs(for: types),
+                               // Only keep ALAC donor choices that still match a source group and choice found by inspection.
                                alac_sources: (alacOverrides[source] ?? [:]).filter { item in
                                    info.alacSourceGroups?.contains { group in
                                        group.id == item.key && group.choices.contains { $0.id == item.value }
                                    } ?? false
                                },
+                               // Audio track changes (titles, ordering) chosen on the sheet.
                                audio_changes: selected.audioChanges, titles: titles, package: selected.package,
                                overwrite: replacesOriginal, trash_source_after_export: trashesSource,
+                               // Ids of the lost details the person agreed to (older and newer worker argument forms are both sent).
                                accept_metadata_loss: LossNotice.ids(agreed),
                                accept_losses: agreed,
+                               // Speaker layout to fall back on when a channel layout is not known.
                                speaker_fallback: selected.effectiveSpeakerFallback,
+                               // Catalog lookup for video, or the music lookup for audio exports (#391).
                                lookup: selected.isAudio ? selected.musicLookup : selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
+                               // Whether a stereo Dolby track is replaced (Settings).
                                replace_stereo_dolby: AudioSettings.replacesStereoDolby,
+                               // HDR conversions chosen, then the Auro-3D facts: tracks detected, tracks not examined, and whether the whole file was unexamined.
                                hdr_streams: hdr, auro_detected: auroDetected(source).sorted(),
                                auro_unchecked: auroNotChecked(source).sorted(),
                                auro_unexamined: auroUnchecked.contains(source),
+                               // Channels to save (nil = all), the picture shape to state, whether to keep the data sidecar, and any edited chapters.
                                programmes: Self.chosenProgrammes(selected, info),
                                pictureShape: shapeChoices[source] ?? PictureShapeChoice.forWorker(
                                    selected.pictureShape ?? PictureShapeChoice.setting(),
                                    shapes: info.pictureShapes?.count ?? 0),
                                dataSidecar: RemuxSettings.keepsDataSidecar,
                                chapters: editedChapters[source],
+                               // The trim section, or nil when none; losses agreed travel with it.
                                trim: trimmed ? trimRange(source).map {
                                    TrimJob(start: $0.start, end: $0.end, unit: joinUnit,
                                            method: $0.method.isEmpty ? nil : $0.method,
                                            acceptedLosses: LossNotice.ids(agreed), acceptedLossItems: agreed)
                                } : nil)
+            // Encode the job as JSON text; failure drops the file.
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
+                // Not queued.
                 return nil
             }
             // The job travels as one command-line argument, which macOS limits to about 1 MB for everything. A very long
             // chapter list could not be passed, so it is refused here, in words, instead of failing as the job starts.
+            // The job is one command-line argument and macOS limits all arguments to about 1 MB, so very large chapter lists are refused here in plain words.
             if data.count > 900_000 {
+                // Tell the person.
                 status = "\(source.lastPathComponent) was not queued: its edited chapter list is too large to pass to the remux (the limit is about 900 KB)."
+                // Log it with a way out.
                 transcript.append(status + " Remove some chapters or use fewer, shorter names, then queue it again.\n")
+                // Not queued.
                 return nil
             }
+            // Key under which the name is reserved.
             let destinationKey = OutputNamer.reservationKey(folder: folder, name: filename)
+            // Reserve it so no other job takes it.
             reservedDestinations.insert(destinationKey)
+            // The queue entry: the job JSON goes as arguments, and the options are kept so a stop can restore the file.
             return QueuedRemux(source: source, folder: folder,
                                destinationKey: destinationKey, trashesSourceAfterExport: trashesSource,
+                               // the row text shown in the queue.
                                settingsSummary: [hdrApplicability(for: source), queueSummary(for: source),
                                                  agreed.isEmpty ? nil : LossNotice.agreedLine(LossNotice.ids(agreed).count)]
                                    .compactMap { $0 }.joined(separator: " · "),
@@ -4262,168 +5295,272 @@ final class Workflow: ObservableObject {
                                alacOverride: alacOverrides[source], trimRange: self.trimRange(source), outputName: filename,
                                typedName: customNames[source])
         }
+        // The queued files leave the staging list.
         removeSources(Set(jobs.map(\.source)))
+        // The new entries.
         return jobs
     }
 
     /// Queue every staged source that passed inspection and compatibility checks.
+    /// Used by the Add to Queue button.
     func addToQueue() {
+        // All runnable files.
         appendToQueue(runnable)
     }
 
     /// Queue one staged source after confirming it is ready.
+    /// Used by a row's own button.
     func addFileToQueue(_ source: URL) {
+        // Only if it is runnable.
         guard runnable.contains(source) else { return }
+        // Just this file.
         appendToQueue([source])
     }
 
     /// Append prepared jobs and update progress when a queue is already running.
+    /// Adds to the waiting jobs; if a queue already runs, its progress maths is updated.
     private func appendToQueue(_ ready: [URL]) {
+        // Build the queue entries (may ask questions).
         let jobs = prepareJobs(ready)
+        // Cancelled or nothing ready.
         guard !jobs.isEmpty else { return }
+        // Add to the end.
         pendingJobs.append(contentsOf: jobs)
+        // A queue run is under way.
         if running {
+            // Log it.
             transcript.append("Added \(jobs.count) job(s) to the queue.\n")
+            // Recalculate the bar for the longer queue.
             updateQueueProgress()
         } else {
+            // Idle: reset the bar.
             progressValue = 0
+            // Say so.
             status = "Queue ready."
         }
     }
 
     /// Refresh the visual progress, Dock badge and current job label.
+    /// The percentage is the same in both tabs (#404).
     private func updateQueueProgress() {
+        // Only during a queue run.
         guard let progress = queueProgress else { return }
+        // Number of waiting jobs that count.
         let waiting = progress.includesWaitingJobs ? pendingJobs.count : 0
         // One rule for the bar in both tabs: finished jobs fully, the running job by its own progress (#404).
+        // Combine finished jobs (full), the running job (its own fraction) and waiting jobs, by file size.
         progressValue = QueueProgressMath.fraction(
+            // sizes in bytes.
             finished: progress.finishedSizes, running: activeJob.map { sourceSize($0.source) },
+            // the running job's own progress.
             runningFraction: progress.currentFraction,
+            // sizes of waiting jobs.
             waiting: progress.includesWaitingJobs ? pendingJobs.map { sourceSize($0.source) } : [])
+        // Show the percentage on the Dock icon (formatted as a whole-number percent).
         NSApplication.shared.dockTile.badgeLabel = progressValue.formatted(.percent.precision(.fractionLength(0)))
+        // Do not overwrite the "Stopping" text.
         if let job = activeJob, !stopping {
+            // "n of m · name" for a queue, or a simple line.
             status = progress.includesWaitingJobs
+                // Queue form.
                 ? "\(progress.completed + 1) of \(progress.completed + 1 + waiting) · \(job.name)"
+                // Single form.
                 : "Remuxing \(job.name)"
         }
     }
 
     /// Locate the bundled worker or report the packaging error.
+    /// Returns nil after recording an error when the script is missing; the caller must stop.
     private func jobEngine() -> URL? {
+        // The worker script must exist.
         guard let script = engine else {
+            // Tell the person.
             status = "The app bundle is missing its remux engine."
+            // Log it.
             transcript.append(WorkerDiagnostics.record("Starting jobs", reason: status) + "\n")
+            // Caller stops.
             return nil
         }
+        // The worker script's location.
         return script
     }
 
     /// Reuse a successful dependency check for later jobs in this session.
+    /// Runs the worker's `--setup-tools` once per session and remembers success. Returns false when setup failed.
     private func checkTools(_ script: URL) async -> Bool {
+        // Already done.
         if toolsChecked { return true }
+        // Run the tool setup (it may install or verify ffmpeg and others).
         let success = await run(script, arguments: ["--setup-tools"], name: "Tool setup") { _ in }
+        // Remember only success, so a failure is retried.
         toolsChecked = success
+        // Result.
         return success
     }
 
     /// Run dependency setup explicitly without beginning a remux.
+    /// The Check Tools button: runs the check alone.
     func setupTools() {
+        // Only when idle and the worker exists.
         guard !running, !inspecting, let script = jobEngine() else { return }
+        // Shows the busy state.
         inspecting = true
+        // Force a fresh check.
         toolsChecked = false
+        // Message.
         status = "Checking media tools…"
+        // Run asynchronously.
         Task {
+            // Do the check.
             let success = await checkTools(script)
+            // Idle.
             inspecting = false
+            // Result message.
             status = success ? "Media tool check complete." : "Tool setup did not complete. See the Run Log."
         }
     }
 
     /// Select an ordered group of clips through the native file picker.
+    /// Add Clips button on the Joining tab.
     func addJoinClips() {
+        // Not mid-join or mid-drop.
         guard !joining, !loadingDrop else { return }
+        // Choose files of the joinable kinds and add them.
         appendJoinClips(selectMedia(multiple: true, types: MediaTypes.joinTypes))
     }
 
     /// Append supported clips in received order while ignoring duplicates.
+    /// The same file may be added more than once (to use several sections of it); only unsupported types are dropped.
     private func appendJoinClips(_ clips: [URL]) {
         // A file may be added more than once, to use several of its sections.
+        // Keep joinable types and wrap each in a JoinClip with its own identity.
         let added = clips.filter { isSupportedMedia($0, MediaTypes.joinTypes) }.map { JoinClip(url: $0) }
+        // Add to the list.
         joinList.append(contentsOf: added)
+        // Select the first clip if none is selected.
         if joinSelection == nil { joinSelection = joinList.first?.id }
+        // Read which Auro-3D tracks each clip has.
         readAuroTracks(added.map(\.url))
+        // Start detecting Auro-3D in them.
         detectAuro(added.map(\.url))
         // Several clips give no single file to show.
+        // A single clip is also offered to Properties and Metadata; several give no single file to show.
         if !added.isEmpty && joinList.count == 1 { offerToFileTabs(joinList[0].url) }
     }
 
     /// Why the list cannot be joined yet: the same file twice in a row.
+    /// Joining the same file twice in a row would repeat content without a break, so it is refused until another clip sits between.
     var joinOrderProblem: String? {
+        // Walk neighbouring pairs; enumerated() gives the position of each pair.
         for (position, pair) in zip(joinList, joinList.dropFirst()).enumerated()
+        // Same file (standardized) in both.
         where pair.0.url.standardizedFileURL == pair.1.url.standardizedFileURL {
+            // Message with the 1-based positions.
             return "Clips \(position + 1) and \(position + 2) are the same file next to each other. "
+                // the way out.
                 + "Move another clip between them, or remove one."
         }
+        // No problem found.
         return nil
     }
 
     /// List a clip's file again at the end, with its own start and end still to choose.
+    /// Gives the new clip its own start and end (a new identity) but copies the Auro-3D facts.
     fileprivate func repeatJoinClip(_ id: UUID) {
+        // Not mid-join; the clip must exist.
         guard !joining, let clip = joinList.first(where: { $0.id == id }) else { return }
+        // New clip for the same file.
         let copy = JoinClip(url: clip.url)
+        // At the end.
         joinList.append(copy)
+        // Copy the Auro-3D facts.
         joinAuro[copy.id] = joinAuro[id]
+        // Select it.
         joinSelection = copy.id
     }
 
     /// Keep the selected clip’s destination index inside the join list.
+    /// - Parameter offset: -1 for up, +1 for down. True when the selected clip has a place to go.
     func canMoveJoinClip(by offset: Int) -> Bool {
+        // Position of the selected clip.
         guard let index = joinList.firstIndex(where: { $0.id == joinSelection }) else { return false }
+        // The target position must be inside the list.
         return joinList.indices.contains(index + offset)
     }
 
     /// Move the selected clip without changing its identity.
+    /// Swaps the selected clip with its neighbour.
     func moveJoinClip(by offset: Int) {
+        // Only if the move is possible.
         guard canMoveJoinClip(by: offset),
               let index = joinList.firstIndex(where: { $0.id == joinSelection }) else { return }
+        // Swap in place; the clip keeps its identity so ranges and Auro facts follow it.
         joinList.swapAt(index, index + offset)
     }
 
     /// Remove the selected clip and update the list selection.
+    /// Also forgets the clip's own range and Auro facts.
     func removeJoinClip() {
+        // Position of the selected clip.
         guard let index = joinList.firstIndex(where: { $0.id == joinSelection }) else { return }
+        // Take it out.
         let removed = joinList.remove(at: index)
+        // If no other clip uses the file, withdraw it from the other tabs' hand-offs.
         if !joinSources.contains(removed.url) { withdraw([removed.url]) }
+        // Stop Auro-3D checks for it.
         releaseAuroChecks([removed.url])
+        // Forget its start and end.
         joinRanges[removed.id] = nil
+        // Forget its Auro-3D facts.
         joinAuro[removed.id] = nil
+        // Select the neighbour, or nothing when the list is empty.
         joinSelection = joinList.isEmpty ? nil : joinList[min(index, joinList.count - 1)].id
     }
 
     /// Empty the join list. Files already joined are not touched.
+    /// Does nothing while a join runs. The joined file already saved is not touched.
     func clearJoinClips() {
+        // The list is locked during a join.
         guard !joining else { return }
+        // Remember the files so their related state can be released.
         let removed = Set(joinSources)
+        // Remove them from the other tabs' waiting hand-offs.
         withdraw(removed)
+        // Empty the list.
         joinList = []
+        // Forget every clip's start and end.
         joinRanges = [:]
+        // Forget the Auro-3D track choices.
         joinAuro = [:]
+        // Nothing selected.
         joinSelection = nil
+        // Stop Auro-3D checks for the removed files.
         releaseAuroChecks(removed)
     }
 
     /// Read which tracks of these files can be treated as Auro-3D.
+    /// Asks the worker which tracks of each file could be Auro-3D (the result fills joinAuroTracks; files that could not be read go to joinAuroUnread so the screen can say so).
     fileprivate func readAuroTracks(_ files: [URL]) {
+        // Nothing to read, or no worker.
         guard !files.isEmpty, let script = engine else { return }
+        // Forget old answers before asking again.
         for file in files {
+            // Clear the track list.
             joinAuroTracks[file] = nil
+            // Clear the unread flag.
             joinAuroUnread.remove(file)
         }
+        // Read in the background, one file after another.
         Task {
+            // Each file in turn.
             for file in files {
+                // Ask the worker; nil means it could not read the file.
                 if let tracks = await AuroTrack.read(file, script: script) {
+                    // Keep the tracks.
                     joinAuroTracks[file] = tracks
+                // Could not be read.
                 } else {
+                    // Remember that.
                     joinAuroUnread.insert(file)
                 }
             }
@@ -4431,194 +5568,315 @@ final class Workflow: ObservableObject {
     }
 
     /// Choose, or stop choosing, one track of a clip to be treated as Auro-3D.
+    /// - Parameters: chosen whether the track is now treated as Auro-3D; track which one; clip the clip's identity. The choice is per clip, keyed by track index, with the label kept to detect later changes (see auroChoiceProblem).
     fileprivate func setAuro(_ chosen: Bool, track: AuroTrack, clip: UUID) {
+        // No changes during a join.
         guard !joining else { return }
+        // The clip's current choices (index to label).
         var tracks = joinAuro[clip] ?? [:]
+        // Setting a dictionary value to nil removes the key.
         tracks[track.index] = chosen ? track.label : nil
+        // Store nothing when no track is chosen.
         joinAuro[clip] = tracks.isEmpty ? nil : tracks
     }
 
     /// Examine the sound of these files for Auro-3D, one at a time, unless already done or waiting.
+    /// Adds files to a waiting list and starts the examiner. A file is skipped when it was examined, is being examined or is already waiting, so repeated calls are cheap.
     fileprivate func detectAuro(_ files: [URL]) {
+        // Filter with a where-clause.
         for file in files where auroDetection[file] == nil && auroExamining != file && !auroPending.contains(file) {
+            // Put it at the end of the waiting list.
             auroPending.append(file)
         }
+        // Start the examiner if it is idle.
         examineNextForAuro()
     }
 
     /// Examine these files again, after a check that gave no result.
+    /// Used when an earlier check gave no result, to try once more.
     fileprivate func detectAuroAgain(_ file: URL) {
+        // Already being examined or waiting.
         guard auroExamining != file, !auroPending.contains(file) else { return }
         // What is known stays until the new result arrives, so that a job started meanwhile is no less careful.
+        // Wait for its turn.
         auroPending.append(file)
+        // Start the examiner if it is idle.
         examineNextForAuro()
     }
 
+    /// One examiner at a time: takes the next waiting file, runs the worker that examines its sound, and stores the per-track result ("detected", "not checked"...). It calls itself when finished, so the whole waiting list is worked through. A file that cannot be examined is marked unchecked, never silently treated as free of Auro-3D.
     private func examineNextForAuro() {
+        // Only when idle, with the worker present and something waiting.
         guard auroWorker == nil, let script = engine, !auroPending.isEmpty else { return }
+        // Take the next file.
         let file = auroPending.removeFirst()
+        // Build the process and its output pipe (not yet started).
         let (worker, pipe) = AuroState.worker(file, script: script)
+        // Starting may fail.
         do {
             // Started here, so that a worker which can be asked to end is always running.
+            // Start now so that a running worker exists whenever auroWorker is set; it can then be ended on request.
             try worker.run()
+        // Could not start.
         } catch {
+            // Mark as unchecked unless an earlier result exists.
             if auroDetection[file] == nil { auroUnchecked.insert(file) }
+            // Move on to the next file (a return of the recursive call, which returns Void).
             return examineNextForAuro()
         }
+        // Close our write end so reading ends with the process.
         try? pipe.fileHandleForWriting.close()
+        // Remember the running worker.
         auroWorker = worker
+        // Remember which file it examines.
         auroExamining = file
+        // Wait for the result without blocking.
         Task {
+            // Per-track states, or nil on failure.
             let states = await AuroState.results(worker, pipe)
             // A worker that was ended because its file was removed reports nothing.
+            // Identity check (===): if the worker was replaced because its file was removed, ignore its output.
             guard auroWorker === worker else { return }
+            // Examiner idle.
             auroWorker = nil
+            // No file being examined.
             auroExamining = nil
+            // A result arrived.
             if var states {
                 // A track once detected stays detected.
+                // A track found earlier stays detected even if this run was less sure.
                 for track in auroDetected(file) { states[track] = "detected" }
+                // Store the result.
                 auroDetection[file] = states
+                // It has been checked now.
                 auroUnchecked.remove(file)
+            // No result and no earlier one.
             } else if auroDetection[file] == nil {
+                // Mark as unchecked.
                 auroUnchecked.insert(file)
             }
+            // Go on with the next waiting file.
             examineNextForAuro()
         }
     }
 
     /// Stop examining files that are in neither list any more, and forget what was found in them.
+    /// - Parameter removed: files just taken out of a list. Only files that are in neither the join list nor the Remux list are forgotten.
     private func releaseAuroChecks(_ removed: Set<URL>) {
+        // Files no longer used anywhere.
         let gone = removed.subtracting(joinSources).subtracting(sources)
+        // Stop waiting for them.
         auroPending.removeAll { gone.contains($0) }
+        // Forget what was found.
         for file in gone {
+            // Result.
             auroDetection[file] = nil
+            // Unchecked flag.
             auroUnchecked.remove(file)
         }
+        // One of them is being examined now.
         if let file = auroExamining, gone.contains(file) {
+            // End its process if still running.
             if auroWorker?.isRunning == true { auroWorker?.terminate() }
+            // Examiner idle.
             auroWorker = nil
+            // No file.
             auroExamining = nil
         }
+        // Continue with whatever still waits.
         examineNextForAuro()
     }
 
     /// End an unfinished Auro-3D check as the app closes.
+    // Called when the app quits, so no worker is left running.
     fileprivate func stopAuroChecks() {
+        // Nothing more will start.
         auroPending = []
+        // End the running worker.
         if auroWorker?.isRunning == true { auroWorker?.terminate() }
     }
 
+    /// The track indexes found to be Auro-3D in a file (result state "detected").
     fileprivate func auroDetected(_ file: URL) -> Set<Int> {
+        // filter keeps the dictionary entries whose state is "detected"; .keys takes their indexes.
         Set((auroDetection[file] ?? [:]).filter { $0.value == "detected" }.keys)
     }
 
+    /// The track indexes whose sound could not be examined (state "not checked").
     fileprivate func auroNotChecked(_ file: URL) -> Set<Int> {
+        // Same pattern for "not checked".
         Set((auroDetection[file] ?? [:]).filter { $0.value == "not checked" }.keys)
     }
 
     /// What is still unknown about a file's sound, or nil when every track that could carry Auro-3D was examined.
     /// protects is the setting for tracks that cannot be checked; protected lists tracks protected anyway.
+    // Wording changes between "being examined", "waiting", whole-file unchecked, and individual tracks unchecked; the final words say whether such tracks are protected from being changed (setting).
     fileprivate func auroCheckNote(_ file: URL, protects: Bool, protected: Set<Int> = []) -> String? {
+        // The examiner is working on this file now.
         if auroExamining == file { return "Examining the sound for Auro-3D…" }
+        // Waiting its turn.
         if auroPending.contains(file) { return "Auro-3D not checked yet" }
+        // Suffix saying what the setting does with unchecked tracks.
         let effect = protects ? " (protected)" : " (not protected)"
+        // The whole file could not be checked.
         if auroUnchecked.contains(file) { return "Auro-3D not checked" + effect }
+        // Tracks not checked, minus those protected for another reason, in order.
         let tracks = auroNotChecked(file).subtracting(protected).sorted()
+        // Nothing to say if all were checked.
         return tracks.isEmpty ? nil
+            // Track numbers are shown 1-based (index + 1).
             : "Auro-3D not checked: " + tracks.map { "track \($0 + 1)" }.joined(separator: ", ") + effect
     }
 
     /// The line under a Remuxing file about Auro-3D, or nil when there is nothing to say.
+    // Combines "detected" and "not checked" phrases; nil when neither applies.
     fileprivate func remuxAuroNote(_ source: URL, protects: Bool) -> String? {
+        // 1-based names of detected tracks.
         let detected = auroDetected(source).sorted().map { "track \($0 + 1)" }
+        // Up to two phrases; compactMap drops the nils.
         let parts = [detected.isEmpty ? nil : "Auro-3D detected: " + detected.joined(separator: ", "),
+                     // (second phrase) what is unknown.
                      auroCheckNote(source, protects: protects)].compactMap { $0 }
+        // Join the phrases with a middle dot.
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// The tracks of a clip protected as Auro-3D without the user's choice or because of it.
+    // Returns three sets of track indexes: detected by examination, treated as Auro-3D because the track's name says so, and chosen by the person.
     private func auroProtected(_ clip: JoinClip) -> (detected: Set<Int>, named: Set<Int>, chosen: Set<Int>) {
+        // Detected, named (tracks flagged by their name), and chosen.
         (auroDetected(clip.url), Set((joinAuroTracks[clip.url] ?? []).filter(\.named).map(\.index)),
          Set((joinAuro[clip.id] ?? [:]).keys))
     }
 
     /// The line under a clip that says which of its tracks are treated as Auro-3D.
+    // Explains each protected track and why (detected, from its name, or the person's choice).
     fileprivate func auroNote(_ clip: JoinClip) -> String? {
+        // Tuple destructuring.
         let (detected, named, chosen) = auroProtected(clip)
+        // All protected tracks, sorted, each with its reason in brackets.
         let parts = detected.union(named).union(chosen).sorted().map {
+            // One phrase; the nested ternary chooses the reason.
             "track \($0 + 1) (\(detected.contains($0) ? "detected" : named.contains($0) ? "from its name" : "your choice"))"
         }
+        // nil when none are protected.
         return parts.isEmpty ? nil : "Treated as Auro-3D: " + parts.joined(separator: ", ")
     }
 
     /// The line under a clip about tracks whose sound has not been examined.
+    // Overload for clips: tracks protected by name or choice are excluded from the "not checked" list.
     fileprivate func auroCheckNote(_ clip: JoinClip, protects: Bool) -> String? {
+        // Only the named and chosen sets are needed.
         let (_, named, chosen) = auroProtected(clip)
+        // Delegate to the file-level note.
         return auroCheckNote(clip.url, protects: protects, protected: named.union(chosen))
     }
 
     /// Check that every chosen track is still the track that was chosen, since a file can change after it is
     /// listed. Returns why the join cannot go on, or nil.
+    /// Returns a message when a chosen track no longer exists with the same label (the file changed since it was listed), else nil. A changed choice is cleared so the join cannot use a wrong track.
     private func auroChoiceProblem(_ clips: [JoinClip], script: URL) async -> String? {
+        // Each clip.
         for clip in clips {
+            // Skip clips with no choice.
             guard let chosen = joinAuro[clip.id] else { continue }
+            // Read the file's tracks again.
             guard let tracks = await AuroTrack.read(clip.url, script: script) else {
+                // Cannot verify: refuse.
                 return "The Auro-3D choice for \(clip.url.lastPathComponent) could not be checked, because its "
+                    // (continuation of the message).
                     + "tracks could not be read."
             }
+            // Refresh the stored track list.
             joinAuroTracks[clip.url] = tracks
+            // A chosen index with no matching track and label.
             if chosen.contains(where: { index, label in !tracks.contains { $0.index == index && $0.label == label } }) {
+                // Clear the stale choice.
                 joinAuro[clip.id] = nil
+                // Ask the person to choose again.
                 return "The tracks of \(clip.url.lastPathComponent) have changed. Right-click the clip and choose "
+                    // (continuation of the message).
                     + "its Auro-3D tracks again."
             }
         }
+        // All choices still valid.
         return nil
     }
 
+    /// Clears the waiting Properties and Metadata hand-offs for files that were removed, so a tab does not open a file no longer listed.
     private func withdraw(_ removed: Set<URL>) {
+        // Waiting for Properties.
         if let source = pendingProperties, removed.contains(source) { pendingProperties = nil }
+        // Waiting for Metadata.
         if let source = pendingMetadata, removed.contains(source) { pendingMetadata = nil }
     }
 
     /// Stage the verified joined output as a new Remuxing input.
+    // Used by the "Use joined file" button after a join.
     func useJoinedFile() {
+        // Needs a finished joined file and no inspection running.
         guard !inspecting, let joinedFile else { return }
+        // Switch to the Remux tab.
         tab = .remuxing
+        // Add and inspect it.
         enqueue([joinedFile])
     }
 
     /// The folder the save dialog opens in.
+    // The chosen folder if it still exists; otherwise the folder of the first clip; nil when the list is empty.
     var joinSaveFolder: URL? {
+        // The saved choice still exists.
         if let folder = joinFolder, SavedChoices.folderExists(folder.path) { return folder }
+        // Fall back to the first clip's folder.
         return joinSources.first?.deletingLastPathComponent()
     }
 
+    /// Opens a folder chooser for the joined file; cancelling leaves the folder as it was.
     func chooseJoinFolder() {
+        // Locked during a join.
         guard !joining else { return }
+        // Folder chooser.
         let picker = NSOpenPanel()
+        // Title.
         picker.title = "Choose where to save joined files"
+        // Folders only.
         picker.canChooseDirectories = true
+        // No files.
         picker.canChooseFiles = false
+        // Allow a new folder.
         picker.canCreateDirectories = true
+        // Start at the current save folder.
         picker.directoryURL = joinSaveFolder
+        // Cancel returns.
         guard picker.runModal() == .OK, let folder = picker.url else { return }
+        // Use it.
         joinFolder = folder
     }
 
     /// The name the join will be saved under, and what stands in its way. `listing` reads the whole folder, as the
     /// start of a join does, so that a drive that tells capitals apart is covered too.
+    // Returns nil when the list is empty or there is no folder.
     fileprivate func plannedJoin(listing: Bool = false) -> PlannedOutput? {
+        // The default name comes from the first clip; a folder is needed.
         guard let first = joinSources.first, let folder = joinSaveFolder else { return nil }
+        // Extension of the joined format.
         let ext = joinFormat
+        // Names in use in the folder and reserved by queue jobs.
         let taken = OutputNamer.taken(in: folder, reserved: reservedDestinations, listing: listing)
+        // Stricter rules on FAT drives.
         let fat = OutputNameRules.isFAT(folder.path)
+        // The name from the join naming pattern.
         let standard = OutputNamer.defaultPlan(
+            // Pattern for joins.
             pattern: OutputWorkflow.join.pattern(in: UserDefaults.standard),
+            // The first clip's name without extension.
             source: first.deletingPathExtension().lastPathComponent, extension: ext, folder: folder.path, fat: fat,
             taken: taken)
+        // A typed name wins over the default.
         let plan = joinTypedName.map {
+            // Check the typed name.
             OutputNamer.typedPlan($0, extension: ext, folder: folder.path, fat: fat, taken: taken)
+        // No typed name.
         } ?? standard
         return PlannedOutput(folder: folder, fileExtension: ext, defaultStem: OutputNameRules.split(standard.name).stem,
                              plan: plan, replaces: false)
