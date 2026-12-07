@@ -14,26 +14,38 @@ player is tried with the written boxes, only the framework that reads them."""
 # Standard-library imports: in-memory text capture, JSON, paths, tool lookup, subprocesses, temp folders,
 # unittest and mock.patch for swapping functions during a test.
 import io
+# JSON parsing of ffprobe output.
 import json
+# Path gives object-style file paths.
 from pathlib import Path
+# shutil.which finds tools; shutil.copy duplicates files.
 import shutil
+# Runs ffprobe and the Swift helper as child processes.
 import subprocess
+# sys.path and sys.stdout.
 import sys
+# Scratch folders deleted afterwards.
 import tempfile
+# Python's built-in test framework.
 import unittest
+# patch swaps a function or value for the length of one with-block.
 from unittest.mock import patch
 
 # Make the project's src/ folder and this tests/ folder importable without installing anything.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+# Also make this tests/ folder importable (for media_fixtures).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # hdr = HDR metadata code; media = FFmpeg test helpers; worker = the remux/join pipeline under test.
 import hdr_metadata as hdr
+# Helpers that run FFmpeg to build test clips.
 import media_fixtures as media
+# The remux/join pipeline under test.
 import remux_helper as worker
 
 # Two x265/x264 master-display strings that differ only in luminance (L(max,min) in 0.0001 nits), so clips
 # built from them state "different" HDR10 details.
 ONE = 'G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)'
+# Second master-display string: max 400 nits and min 0.005 nits, so it differs from ONE.
 TWO = 'G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(4000000,50)'
 # True only when ffmpeg has both encoders and mkvmerge and mkvpropedit exist; otherwise the class is skipped.
 READY = bool(media.FFMPEG and media.has_encoder('libx265') and media.has_encoder('libx264')
@@ -51,6 +63,7 @@ def checker():
     if not _checker:
         # Temp folder kept alive in the cache so it is not deleted while the binary is in use.
         folder = tempfile.TemporaryDirectory(prefix='hdrbox-')
+        # Keep the temp folder object in the cache so it is not deleted early.
         _checker.append(folder)
         # Where the compiled program will live.
         binary = Path(folder.name, 'hdr_box_check')
@@ -60,6 +73,7 @@ def checker():
                                capture_output=True, text=True)
         # A non-zero exit means compilation failed: surface the compiler's message.
         if built.returncode:
+            # Show the compiler's message.
             raise RuntimeError(built.stderr)
         # Cache the binary path as the second list item.
         _checker.append(binary)
@@ -104,6 +118,7 @@ def make_raw(path, codec, master, light, number, seconds=2):
               f'testsrc2=s=320x180:r=24:d={seconds},hue=h={number * 60}', '-vf',
               'format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc',
               *parameters, '-f', codec, path)
+    # Give back the raw stream's path.
     return path
 
 
@@ -116,6 +131,7 @@ def make_clip(folder, name, codec, master, light, number):
     # From a raw stream, so that the setup data holds no copy of the messages and two clips can be joined.
     # --default-duration 0:24fps gives a raw stream its frame timing.
     media.run('mkvmerge', '-o', clip, '--default-duration', '0:24fps', raw)
+    # Give back the MKV clip's path.
     return clip
 
 
@@ -155,15 +171,19 @@ class Hdr10Tests(unittest.TestCase):
     def setUpClass(cls):
         # Shared temp folder deleted at class end.
         holder = tempfile.TemporaryDirectory()
+        # Delete the folder when the class finishes.
         cls.addClassCleanup(holder.cleanup)
+        # Keep the folder path for the tests.
         cls.folder = Path(holder.name)
         # a and a2: HEVC, details ONE, MaxCLL 1000 / MaxFALL 400 (different pixels via the last argument).
         cls.a = make_clip(cls.folder, 'a', 'hevc', ONE, '1000,400', 0)
+        # Second clip with the same details as a (different pixels).
         cls.a2 = make_clip(cls.folder, 'a2', 'hevc', ONE, '1000,400', 1)
         # b: HEVC with different luminance and light level.
         cls.b = make_clip(cls.folder, 'b', 'hevc', TWO, '500,200', 2)
         # Two H.264 clips with the same details.
         cls.h264 = make_clip(cls.folder, 'h264', 'h264', ONE, '1000,400', 3)
+        # Second H.264 clip with the same details.
         cls.h264b = make_clip(cls.folder, 'h264b', 'h264', ONE, '1000,400', 4)
         # One clip whose details change halfway: two encodes with different values appended.
         cls.changing = cls.folder / 'changing.mkv'
@@ -171,6 +191,7 @@ class Hdr10Tests(unittest.TestCase):
         media.run('mkvmerge', '-o', cls.changing, cls.a, '+', cls.b)
         # What the worker finds inside the HEVC and H.264 streams (the expected written values).
         cls.items = worker.in_stream_hdr(cls.a, video_of(cls.a))
+        # Details found inside the H.264 stream: what outputs should state.
         cls.items_h264 = worker.in_stream_hdr(cls.h264, video_of(cls.h264))
         # Counter that gives each output file a unique name.
         cls.count = 0
@@ -190,15 +211,18 @@ class Hdr10Tests(unittest.TestCase):
             try:
                 # Run the job.
                 function(job)
+            # The worker ends a failed job with SystemExit.
             except SystemExit:
                 # The worker ends failed jobs with SystemExit; take the message given to report_failure.
                 failed = str(report.call_args.args[1]) if report.call_args else 'failed'
+        # Give back the printed text and the failure message (None if it worked).
         return out.getvalue(), failed
 
     # Helper: returns a fresh, unique output path with the wanted extension.
     def target(self, extension):
         # type(self).count += 1 updates the class counter, shared across tests.
         type(self).count += 1
+        # Unique file name made from the counter and the extension.
         return self.folder / f'out{self.count}{extension}'
 
     # Helper: joins clips into a new file; returns (output path, printed text, failure message or None).
@@ -208,14 +232,18 @@ class Hdr10Tests(unittest.TestCase):
         # Job description in the format the app gives the worker.
         text, failed = self.run_job(worker.run_join_job, {'sources': [str(c) for c in clips],
                                                           'destination': str(output)})
+        # Give back the path, printed text and failure message.
         return output, text, failed
 
     # Helper: remuxes one source; returns (output path, the worker's messages joined by newlines).
     def remux(self, source, extension):
+        # Fresh output path.
         output = self.target(extension)
         # Collects progress messages.
         lines = []
+        # Run the real remux; progress messages are collected in lines.
         worker.remux(source, output, lines.append)
+        # Give back the path and the messages as one text.
         return output, '\n'.join(lines)
 
     # Helper assertion: the file states exactly these HDR items, and (for MP4/MOV) Apple's reader agrees.
@@ -229,6 +257,7 @@ class Hdr10Tests(unittest.TestCase):
         self.assertEqual(worker.hdr_key(got.values()), worker.hdr_key(items))
         # For MP4/MOV, AVFoundation must read back the identical bytes.
         if apple and Path(path).suffix in {'.mp4', '.mov'}:
+            # Apple's reader must give exactly the bytes the project's box builder makes.
             self.assertEqual(apple_reads(path), expected_boxes(items))
 
     # Scenario: read the messages from the stream's own units for a plain clip, a clip whose details change,
@@ -236,14 +265,17 @@ class Hdr10Tests(unittest.TestCase):
     def test_the_messages_of_a_track_are_read_from_its_units(self):
         # Plain clip: one mastering set and one light-level set.
         sets = worker.stream_hdr_sets(self.a, video_of(self.a))
+        # One distinct mastering set and one distinct light-level set.
         self.assertEqual((len(sets['mastering']), len(sets['light'])), (1, 1))
         # Changing clip: two distinct sets of each.
         sets = worker.stream_hdr_sets(self.changing, video_of(self.changing))
+        # Two distinct sets of each, because the details change midway.
         self.assertEqual((len(sets['mastering']), len(sets['light'])), (2, 2))
         # hdr_changes summarises how many different sets there are.
         self.assertEqual(worker.hdr_changes(sets), 2)
         # H.264 clip: one set of each.
         sets = worker.stream_hdr_sets(self.h264, video_of(self.h264))
+        # One distinct mastering set and one distinct light-level set.
         self.assertEqual((len(sets['mastering']), len(sets['light'])), (1, 1))
 
     # Scenario: hand-built SEI units that need the parser's tricky rules (emulation prevention bytes, sizes
@@ -259,6 +291,7 @@ class Hdr10Tests(unittest.TestCase):
         # Payload type 255+2 and size 255+2 (each coded as 0xFF then the remainder) with 257 filler bytes: an
         # unrelated message that must be skipped without error and report nothing.
         long = bytes((6, 255, 2, 255, 2)) + bytes(257) + bytes((0x80,))
+        # The long unrelated message is skipped: no HDR payloads found.
         self.assertEqual(worker.sei_hdr_payloads(long, 1), [])
         # A two-byte NAL header (type 0x4e prefix SEI, H.265 style) with a mastering message of size 2.
         self.assertEqual(worker.sei_hdr_payloads(bytes((0x4e, 1, 137, 2, 9, 9, 0x80)), 2), [('mastering', bytes((9, 9)))])
@@ -274,6 +307,7 @@ class Hdr10Tests(unittest.TestCase):
         for extension in ('.mkv', '.mp4', '.mov'):
             # Separate report per container.
             with self.subTest(extension=extension):
+                # Copy the H.264 clip to this container.
                 output, text = self.remux(self.h264, extension)
                 # The output states the same items (and Apple agrees for MP4/MOV).
                 self.assert_written(output, self.items_h264)
@@ -283,8 +317,11 @@ class Hdr10Tests(unittest.TestCase):
     # Scenario: join two clips with identical details. Failure means the join drops the details, loses
     # frames, or fails.
     def test_two_clips_with_the_same_details_join_to_every_output_with_them(self):
+        # One pass per container.
         for extension in ('.mkv', '.mp4', '.mov'):
+            # Report each container separately.
             with self.subTest(extension=extension):
+                # Join the two clips with equal details.
                 output, text, failed = self.join([self.a, self.a2], extension)
                 # No failure message allowed (text is shown if there is one).
                 self.assertIsNone(failed, text)
@@ -292,15 +329,20 @@ class Hdr10Tests(unittest.TestCase):
                 self.assertEqual(frames(output), 2 * frames(self.a))
                 # The shared details are stated.
                 self.assert_written(output, self.items)
+                # The user must be told the details were written.
                 self.assertIn('Wrote the HDR10 details', text)
 
     # Scenario: join two H.264 clips. Failure means H.264 joins lose their HDR10 details.
     def test_h264_clips_join_with_their_details(self):
         # MOV is not tried here, only MKV and MP4.
         for extension in ('.mkv', '.mp4'):
+            # Report each container separately.
             with self.subTest(extension=extension):
+                # Join the two H.264 clips.
                 output, text, failed = self.join([self.h264, self.h264b], extension)
+                # The join must not fail (the printed text is shown if it does).
                 self.assertIsNone(failed, text)
+                # The output states the H.264 clips' details.
                 self.assert_written(output, self.items_h264)
 
     # Scenario: join two clips whose HDR10 details differ. Failure means one clip's details are stated for
@@ -308,8 +350,11 @@ class Hdr10Tests(unittest.TestCase):
     def test_clips_with_different_details_write_none_and_say_so(self):
         # Before this fix an MP4 or MOV join wrote the first clip's details for the whole file.
         for extension in ('.mkv', '.mp4', '.mov'):
+            # Report each container separately.
             with self.subTest(extension=extension):
+                # Join clips whose details differ.
                 output, text, failed = self.join([self.a, self.b], extension)
+                # The join must not fail (the printed text is shown if it does).
                 self.assertIsNone(failed, text)
                 # All frames kept.
                 self.assertEqual(frames(output), frames(self.a) + frames(self.b))
@@ -317,9 +362,11 @@ class Hdr10Tests(unittest.TestCase):
                 self.assertEqual(held(output), {})
                 # The user-facing explanation, exact wording pinned.
                 self.assertIn('state different HDR10 details inside their video track 1, so none is written', text)
+                # No claim that details were written.
                 self.assertNotIn('Wrote the HDR10 details', text)
                 # In MP4/MOV, Apple's reader must find no boxes at all.
                 if extension != '.mkv':
+                    # Apple's reader finds neither box.
                     self.assertEqual(apple_reads(output), ('none', 'none'))
 
     # Scenario: two MKVs that each state DIFFERENT details in their own tags. Failure means such a join is
@@ -327,13 +374,19 @@ class Hdr10Tests(unittest.TestCase):
     def test_clips_whose_own_tags_differ_are_refused(self):
         # Private copies so tagging does not alter the shared clips.
         first, second = self.folder / 'tagged1.mkv', self.folder / 'tagged2.mkv'
+        # Private copy of clip a, so tagging does not touch the shared clip.
         shutil.copy(self.a, first)
+        # Private copy of clip b.
         shutil.copy(self.b, second)
         # Write each clip's own stream details into its container tags (mkvpropedit).
         worker.write_mkv_hdr(first, {1: worker.in_stream_hdr(self.a, video_of(self.a))}, lambda line: None)
+        # Write clip b's details into its tags.
         worker.write_mkv_hdr(second, {1: worker.in_stream_hdr(self.b, video_of(self.b))}, lambda line: None)
+        # One pass per container.
         for extension in ('.mkv', '.mp4'):
+            # Report each container separately.
             with self.subTest(extension=extension):
+                # Try to join the two clips whose tags differ.
                 output, text, failed = self.join([first, second], extension)
                 # The job must fail with this message.
                 self.assertIn('state different HDR10 details.', failed or '')
@@ -342,8 +395,11 @@ class Hdr10Tests(unittest.TestCase):
         # The same details in both tags join as before and keep them.
         # A third file identical to the first.
         twin = self.folder / 'tagged3.mkv'
+        # Third file identical to the first.
         shutil.copy(first, twin)
+        # Join two files with the same tagged details.
         output, text, failed = self.join([first, twin], '.mp4')
+        # The join must not fail (the printed text is shown if it does).
         self.assertIsNone(failed, text)
         # The joined file carries the same details as its sources.
         self.assertEqual(worker.hdr_key(held(output).values()), worker.hdr_key(held(first).values()))
@@ -353,18 +409,22 @@ class Hdr10Tests(unittest.TestCase):
     def test_tagged_and_untagged_clips_with_the_same_details_join_206(self):
         # One clip states the details in its tags, the other only inside its video (what a plain copy leaves).
         tagged = self.folder / 'mixed-tagged.mkv'
+        # Private copy of clip a, so tagging does not touch the shared clip.
         shutil.copy(self.a, tagged)
         # Add the tags to the copy.
         worker.write_mkv_hdr(tagged, {1: worker.in_stream_hdr(self.a, video_of(self.a))}, lambda line: None)
         # A plain remux to MP4 (which states the details in its boxes).
         remuxed = self.folder / 'mixed-remuxed.mp4'
+        # Plain remux of clip a to MP4.
         worker.remux(self.a, remuxed, lambda line: None)
         # Three orderings: tagged first, tagged last, and an MP4 source.
         for clips, extension in (([tagged, self.a2], '.mkv'), ([self.a2, tagged], '.mkv'),
                                  ([remuxed, self.a2], '.mp4')):
             # names make the sub-test label readable.
             with self.subTest(clips=[clip.name for clip in clips], extension=extension):
+                # Join this combination.
                 output, text, failed = self.join(clips, extension)
+                # The join must not fail (the printed text is shown if it does).
                 self.assertIsNone(failed, text)
                 # Both clips' frames are present.
                 self.assertEqual(frames(output), 2 * frames(self.a))
@@ -375,15 +435,20 @@ class Hdr10Tests(unittest.TestCase):
     # Scenario (#206): a tagged clip and an untagged clip with different details. Failure means the join
     # begins (wasting time) before the conflict is noticed, or the check path misses it.
     def test_tagged_and_untagged_clips_with_different_details_are_refused_before_any_work_206(self):
+        # Private copy of clip a that will carry its details in its tags.
         tagged = self.folder / 'mixed-tagged-b.mkv'
+        # Private copy of clip a, so tagging does not touch the shared clip.
         shutil.copy(self.a, tagged)
+        # Write clip a's details into its tags.
         worker.write_mkv_hdr(tagged, {1: worker.in_stream_hdr(self.a, video_of(self.a))}, lambda line: None)
         # Both the dry check and the real job must refuse.
         for function in (worker.run_join_check, worker.run_join_job):
             # build_join is replaced with a function that fails the test if it is ever called.
             with self.subTest(function=function.__name__), \
                     patch.object(worker, 'build_join', side_effect=AssertionError('the join was started')):
+                # Output path that must stay absent.
                 output = self.target('.mkv')
+                # Run the check or the job.
                 text, failed = self.run_job(function, {'sources': [str(tagged), str(self.b)],
                                                        'destination': str(output)})
                 # Refused with the standard message.
@@ -394,8 +459,11 @@ class Hdr10Tests(unittest.TestCase):
     # Scenario: copy a single file whose details change halfway. Failure means one set is stated as the
     # whole file's, or the user is not told, or frames are lost.
     def test_details_that_change_during_a_file_are_not_written_as_its_own(self):
+        # One pass per container.
         for extension in ('.mkv', '.mp4', '.mov'):
+            # Report each container separately.
             with self.subTest(extension=extension):
+                # Copy the clip whose details change midway.
                 output, text = self.remux(self.changing, extension)
                 # No container-level details.
                 self.assertEqual(held(output), {})
@@ -408,11 +476,17 @@ class Hdr10Tests(unittest.TestCase):
     # Scenario: join a clip whose details change with another clip. Failure means changing details are
     # stated anyway, or the message is missing.
     def test_a_join_of_a_clip_with_changing_details_says_so_and_writes_none(self):
+        # One pass per container.
         for extension in ('.mkv', '.mp4'):
+            # Report each container separately.
             with self.subTest(extension=extension):
+                # Join the changing clip with another.
                 output, text, failed = self.join([self.changing, self.a2], extension)
+                # The join must not fail (the printed text is shown if it does).
                 self.assertIsNone(failed, text)
+                # No details are stated by the output.
                 self.assertEqual(held(output), {})
+                # The user is told why nothing was written.
                 self.assertIn('change during the clip, so none is written', text)
 
     # Scenario: MKV join with mkvpropedit unavailable. Failure means the join fails or silently drops the
@@ -423,6 +497,7 @@ class Hdr10Tests(unittest.TestCase):
         # Pretend mkvpropedit is not installed (None), pass other names through.
         with patch.object(worker, 'mkv_tool_path',
                           side_effect=lambda name: None if name == 'mkvpropedit' else original(name)):
+            # Join to MKV while mkvpropedit is hidden.
             output, text, failed = self.join([self.a, self.a2], '.mkv')
         # The join itself still succeeds.
         self.assertIsNone(failed, text)
@@ -435,8 +510,11 @@ class Hdr10Tests(unittest.TestCase):
     def test_a_join_without_hdr_is_unchanged(self):
         # Two plain H.264 clips from the shared fixture helper.
         clip = media.make_clip(self.folder / 'sdr.mkv', media.H264, 0, seconds=2)
+        # Second plain clip.
         other = media.make_clip(self.folder / 'sdr2.mkv', media.H264, 1, seconds=2)
+        # Join the two plain clips to MP4.
         output, text, failed = self.join([clip, other], '.mp4')
+        # The join must not fail (the printed text is shown if it does).
         self.assertIsNone(failed, text)
         # No HDR10 message of any kind appears in the output text.
         self.assertNotIn('HDR10', text)
@@ -444,4 +522,5 @@ class Hdr10Tests(unittest.TestCase):
 
 # Allows running this file directly with python3.
 if __name__ == '__main__':
+    # Run every test in this file.
     unittest.main()
