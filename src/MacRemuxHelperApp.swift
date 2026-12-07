@@ -443,11 +443,14 @@ private struct JoiningSettings: View {
                 // Keyframe-only start.
                 Text("Always start at a keyframe").tag("keyframe")
             }
-            // Says the choice applies to later work and can be overridden per section in the player.
-            SettingNote(summary: "Applies to joins and trims started after you change it.",
-                        detail: "In MKV a section between keyframes can be started exactly by re-compressing the frames in "
-                        + "between, for HEVC video. Applies to joins started after you change it. You can also choose a "
-                        + "method for one section in the player.")
+            // Says what Automatic does for MKV (frame-exact starts first), when it falls back, and that the choice applies to later work.
+            SettingNote(summary: "Automatic aims for frame-exact starts; applies to joins and trims started after you change it.",
+                        detail: "Automatic tries to start every section on the exact frame you chose, so a join is frame-precise. "
+                        + "For HEVC video it re-compresses the frames between that frame and the next keyframe without any loss, "
+                        + "and copies everything after. Where that is not possible (H.264 video, interlaced or 4:2:2 video, or "
+                        + "FFmpeg with x265 or MKVToolNix missing) the section starts at the keyframe before, and the Run Log says "
+                        + "why. Always start at a keyframe never re-compresses. Applies to joins started after you change it. You "
+                        + "can also choose a method for one section in the player.")
         }
     }
 }
