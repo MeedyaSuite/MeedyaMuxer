@@ -92,9 +92,11 @@ def mp4_video_signals(path):
         _, _, movie = mp4_movie_index(file)
     # Result map: track ID -> (stereo boxes per sample entry, track references).
     signals = {}
+    # Visit each child box of the movie box as (box type, payload bytes).
     for key, value in movie:
         # Only 'trak' (track) boxes inside the movie box matter.
         if key != b'trak':
+            # Skip non-track boxes.
             continue
         # Materialise the track's child boxes so they can be scanned more than once.
         children = list(atoms(value))
@@ -107,6 +109,7 @@ def mp4_video_signals(path):
         # The 'hdlr' payload's bytes 8..12 are the handler type; 'vide' marks a video track.
         # (Skip the 8 bytes of version/flags and pre-defined field first.)
         if media.get(b'hdlr', b'')[8:12] != b'vide':
+            # Skip tracks that are not video (handler type 'vide').
             continue
         # Descend minf -> stbl (sample table) and index its boxes by type.
         table = dict(atoms(dict(atoms(media[b'minf']))[b'stbl']))
@@ -121,6 +124,7 @@ def mp4_video_signals(path):
                            if box in VIDEO_REFERENCES)
         # Record both against this track's ID.
         signals[track_id] = boxes, references
+    # All video tracks found, keyed by track ID.
     return signals
 
 
@@ -134,6 +138,7 @@ def ebml_children(file, end):
     def vint(first, identifier):
         # An empty read, or a first byte of 0, cannot start a valid variable-length integer.
         if len(first) != 1 or first[0] == 0:
+            # Reject an impossible ID or size start byte.
             raise ValueError('Invalid Matroska element header.')
         # The count of leading zero bits in the first byte gives the total width in bytes (1 to 8).
         width = 9 - first[0].bit_length()
@@ -141,6 +146,7 @@ def ebml_children(file, end):
         tail = file.read(width - 1)
         # A short read means the file ended mid-header.
         if len(tail) != width - 1:
+            # The file ended inside an element header.
             raise ValueError('Truncated Matroska element header.')
         # Combine the bytes as a big-endian number.
         value = int.from_bytes(first + tail, 'big')
@@ -159,6 +165,7 @@ def ebml_children(file, end):
         finish = end if size == (1 << (7 * width)) - 1 else start + size
         # A child may not extend beyond its parent: the file is damaged.
         if finish > end:
+            # Damaged file: a child must fit inside its parent.
             raise ValueError('A Matroska element extends past its parent.')
         # Hand this element to the caller...
         yield item, start, finish
@@ -181,6 +188,7 @@ def mkv_segment_title(path):
         for kind, start, end in ebml_children(file, path.stat().st_size):
             # 0x18538067 is the Segment element; skip anything else (such as the EBML header).
             if kind != 0x18538067:
+                # Not the Segment: skip it.
                 continue
             # Position at the Segment's data so its children can be read.
             file.seek(start)
@@ -188,12 +196,15 @@ def mkv_segment_title(path):
             for kind, start, end in ebml_children(file, end):
                 # 0x1549a966 is Info (segment information).
                 if kind != 0x1549a966:
+                    # Not Info: skip it.
                     continue
+                # Move to the start of Info's data so its children can be read.
                 file.seek(start)
                 # Look through Info's children.
                 for kind, start, end in ebml_children(file, end):
                     # 0x7ba9 is Title. Strip trailing NULs some writers add; decode UTF-8, replacing bad bytes.
                     if kind == 0x7ba9:
+                        # Return the Title text.
                         return file.read(end - start).rstrip(b'\0').decode('utf-8', 'replace')
                 # Info was found but had no Title.
                 return None
@@ -208,45 +219,65 @@ def mkv_segment_title(path):
 # See https://www.matroska.org/technical/attachments.html
 def mkv_attachments(path):
     """(identifier, file name, content digest) for every Matroska attachment."""
+    # Accept a str or Path and work with a Path from here on.
     path = Path(path)
     # Accumulates one tuple per attached file.
     found = []
+    # Open read-only in binary mode; the with-statement closes the file even on error.
     with path.open('rb') as file:
+        # Children of the top level (the file's end is its size).
         for kind, start, end in ebml_children(file, path.stat().st_size):
             # 0x18538067 = Segment.
             if kind != 0x18538067:
+                # Not the Segment: skip it.
                 continue
+            # Position the reader at the Segment's data.
             file.seek(start)
+            # Children of the Segment.
             for kind, start, end in ebml_children(file, end):
                 # 0x1941a469 = Attachments (the list of attached files).
                 if kind != 0x1941a469:
+                    # Not Attachments: skip it.
                     continue
+                # Position at the Attachments data.
                 file.seek(start)
+                # Each child is one attachment entry.
                 for kind, start, end in ebml_children(file, end):
                     # 0x61a7 = AttachedFile (one attachment).
                     if kind != 0x61a7:
+                        # Not an AttachedFile: skip it.
                         continue
+                    # Position at this attachment's data.
                     file.seek(start)
                     # Defaults used if the attachment omits a field.
                     identity, name, content = None, b'', None
+                    # Fields of one attachment.
                     for kind, start, end in ebml_children(file, end):
                         # 0x46ae = FileUID, an unsigned integer.
                         if kind == 0x46ae:
+                            # Read the UID bytes and convert them as a big-endian unsigned integer.
                             identity = int.from_bytes(file.read(end - start), 'big')
                         # 0x466e = FileName (kept as bytes, trailing NULs removed).
                         elif kind == 0x466e:
+                            # Read the file name bytes and remove trailing NUL padding.
                             name = file.read(end - start).rstrip(b'\0')
                         # 0x465c = FileData, the attached file's bytes: hash instead of storing.
                         elif kind == 0x465c:
+                            # SHA-256 hasher fed in pieces, so large attachments are never held in memory.
                             digest = hashlib.sha256()
                             # Bytes still to read.
                             left = end - start
                             # Walrus operator reads up to 1 MiB; an empty read (end of file) stops the loop.
                             while left and (block := file.read(min(left, 1 << 20))):
+                                # Add this piece to the digest.
                                 digest.update(block)
+                                # Count the bytes still to read.
                                 left -= len(block)
+                            # The finished digest as lowercase hex text.
                             content = digest.hexdigest()
+                    # One tuple per attachment (any part may be None or empty if absent).
                     found.append((identity, name, content))
+    # The list of every attachment found.
     return found
 
 
@@ -256,39 +287,55 @@ def mkv_attachments(path):
 # on damaged headers.
 def mkv_video_signals(path):
     """Read per-track Matroska stereo mode, projection and track relationships."""
+    # Accept a str or Path and work with a Path.
     path = Path(path)
+    # Open read-only in binary mode; closed automatically.
     with path.open('rb') as file:
+        # Children of the top level (file size is the end).
         for kind, start, end in ebml_children(file, path.stat().st_size):
             # 0x18538067 = Segment.
             if kind != 0x18538067:
+                # Not the Segment: skip it.
                 continue
+            # Position at the Segment's data.
             file.seek(start)
+            # Children of the Segment.
             for kind, start, end in ebml_children(file, end):
                 # 0x1654ae6b = Tracks (the list of tracks).
                 if kind != 0x1654ae6b:
+                    # Not Tracks: skip it.
                     continue
                 # One entry per video track.
                 result = []
+                # Position at the Tracks data.
                 file.seek(start)
+                # Each child is one track entry.
                 for kind, start, end in ebml_children(file, end):
                     # 0xae = TrackEntry (one track).
                     if kind != 0xae:
+                        # Not a TrackEntry: skip it.
                         continue
                     # values: track-level fields; video: fields from the Video sub-element.
                     values, video = {}, {}
+                    # Position at this track's data.
                     file.seek(start)
+                    # Fields of one track entry.
                     for kind, start, end in ebml_children(file, end):
                         # 0x83 = TrackType (1 = video); 0x6624 is kept as the track relationship value
                         # (NOTE: 0x6624 is TrackTranslate in the Matroska element list, not a track join; why it is
                         # compared as a relationship is not recorded). Raw bytes kept.
                         if kind in (0x83, 0x6624):
+                            # Keep raw bytes: the track type (0x83) and the 0x6624 field that this code compares as a relationship.
                             values[kind] = file.read(end - start)
                         # 0xe0 = Video settings sub-element.
                         elif kind == 0xe0:
+                            # Position at the Video settings data.
                             file.seek(start)
+                            # Fields inside the Video element.
                             for kind, start, end in ebml_children(file, end):
                                 # 0x53b8 = StereoMode, 0x53b9 = OldStereoMode, 0x7670 = Projection.
                                 if kind in (0x53b8, 0x53b9, 0x7670):
+                                    # The raw bytes of the field.
                                     payload = file.read(end - start)
                                     # Numbers are decoded to ints; the Projection element stays raw bytes for later comparison.
                                     video[kind] = int.from_bytes(payload, 'big') if kind != 0x7670 else payload
@@ -296,10 +343,13 @@ def mkv_video_signals(path):
                     if int.from_bytes(values.get(0x83, b''), 'big') == 1:
                         # StereoMode 0 means "mono" (the default), so drop it to compare like with like.
                         if video.get(0x53b8) == 0:
+                            # Remove the default so tracks that omit it compare equal.
                             del video[0x53b8]
                         # Relationships: only the 0x6624 value, when present.
                         result.append((video, tuple((key, values[key]) for key in (0x6624,) if key in values)))
+                # Only the first Segment with a Tracks list is read.
                 return result
+    # No Segment or no Tracks element: no video signals.
     return []
 
 
@@ -313,35 +363,45 @@ def comparable_signals(signal):
     The same projection can be written with its parts in another order, with numbers of another width, or with
     parts that only state the usual value (a flat picture, not turned).
     """
+    # Unpack the (video fields, relationships) pair.
     video, relationships = signal
     # 0x7670 = Projection element, as raw bytes (or absent).
     projection = video.get(0x7670)
     # Nothing to normalise without a projection.
     if projection is None:
+        # Nothing to decode: return the input unchanged.
         return video, relationships
     # Decoded (id, value) pairs collected here.
     values = []
+    # Each part of the Projection element as (id, size, value).
     for identity, _, value in _projection_parts(projection):
         # 0x7672 = ProjectionPrivate (opaque bytes, kept as they are).
         if identity == 0x7672:
+            # Keep the private data as it is.
             values.append((identity, value))
         # 0x7671 = ProjectionType: 0 is rectangular (flat), the default, so only keep non-zero values, as an integer.
         elif identity == 0x7671:
+            # Only a non-zero projection type differs from the default.
             if any(value):
+                # Store the type as an integer.
                 values.append((identity, int.from_bytes(value, 'big')))
         # 4 or 8 byte values are the float/double angles (yaw, pitch, roll); '>f' / '>d' are big-endian float / double.
         elif len(value) in (4, 8):
             # Walrus operator: keep the angle only when it is non-zero (zero is the default).
             if number := struct.unpack('>f' if len(value) == 4 else '>d', value)[0]:
+                # Store the non-zero angle.
                 values.append((identity, number))
         # Anything else is kept verbatim.
         else:
+            # Keep unknown parts as they are.
             values.append((identity, value))
     # Copy of the video settings without the raw projection.
     result = {key: value for key, value in video.items() if key != 0x7670}
     # Add the decoded projection back only if something non-default remains. Sorting makes the order irrelevant.
     if values:
+        # Sorted tuple so the order the writer used does not matter.
         result[0x7670] = tuple(sorted(values))
+    # The comparable pair.
     return result, relationships
 
 
@@ -379,6 +439,7 @@ def only_orientation(projection):
         size = projection[position + 2] & 0x7f
         # The value bytes; if fewer than `size` remain the data is truncated.
         value = projection[position + 3:position + 3 + size]
+        # The value was shorter than its declared size.
         if len(value) != size:
             # Truncated value: not orientation-only.
             return False
@@ -471,6 +532,7 @@ def plain_mp4_stereo_mode(signal):
     bare_eyes = b'\x00\x00\x00\x15eyes\x00\x00\x00\rstri\x00\x00\x00\x00\x03'
     # The stereo mode found for each sample entry.
     modes = []
+    # Look at every sample entry of the track.
     for entry in entries:
         # The 'st3d' payloads of this entry; exactly one is required.
         layout = [data for key, data in entry if key == b'st3d']
@@ -491,6 +553,7 @@ def plain_mp4_stereo_mode(signal):
 # from source track ID to output track ID. Output: tuple of (kind, payload with new IDs).
 # Raises ValueError when a payload length is not a multiple of 4 or a target track has no output.
 def mapped_references(references, ids):
+    # The new payloads, built in order.
     mapped = []
     # Each reference kind with its payload of track IDs.
     for kind, data in references:
