@@ -2857,7 +2857,7 @@ TELEVISION_SUFFIXES = {'.ts', '.m2ts', '.mts', '.m2t', '.tp', '.trp'}
 def from_embedded(path, probe=None, matroska_extract=None):
     # Make sure path is a Path object.
     path = Path(path)
-    # Sound-only files are music (#391, D-242): their own reader builds a record of type 'music'.
+    # Sound-only files are music (#391, D-246): their own reader builds a record of type 'music'.
     if path.suffix.lower() in MUSIC_SUFFIXES:
         # Return it.
         return music_from_file(path, probe, matroska_extract)
@@ -2984,10 +2984,10 @@ def from_embedded(path, probe=None, matroska_extract=None):
     return record
 
 
-# ---------------------------------------------------------------- music records (#391, D-242)
+# ---------------------------------------------------------------- music records (#391, D-246)
 
 # The sound-only containers that are read as music: record type 'music'. A video file stays a film or an episode
-# (a concert or music video is looked up only when it has music tags or the person marks it, D-241).
+# (a concert or music video is looked up only when it has music tags or the person marks it, D-245).
 MUSIC_SUFFIXES = {'.m4a', '.mp3', '.flac', '.mka', '.ogg', '.oga', '.opus'}
 # The MusicBrainz IDs a music record keeps in record['ids'], with the Vorbis comment name each is read from (and the
 # MeedyaSuite-core / Picard name it travels under in other formats, see MUSIC_ID_NAMES below).

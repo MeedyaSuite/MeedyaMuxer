@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-# Check that the one User-Agent for outside requests is built in one place and says nothing personal (D-240, #391).
+# Check that the one User-Agent for outside requests is built in one place and says nothing personal (D-244, #391).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Outbound User-Agent consistency check, adapted from MeedyaDL's tools/audit-checks/check_user_agent.py.
 
 Path: tools/audit-checks/check_user_agent.py
 
 WHY: MusicBrainz asks every request to say which app is calling and how to reach its makers, and throttles anonymous
-agents. The owner decided (D-240) that the text is `MeedyaMuxer/<version> ( https://github.com/MeedyaSuite )` and
+agents. The owner decided (D-244) that the text is `MeedyaMuxer/<version> ( https://github.com/MeedyaSuite )` and
 nothing personal, built from ONE constant. Before MeedyaDL had one constant, a hand-typed agent went stale as
 "MeedyaDL/0.6" while the app moved on; a type checker cannot see that, so this scan does.
 

@@ -12,7 +12,7 @@ A candidate is a plain dict, the same for every catalog:
     season, episode, title   for an episode: its numbers and its own title
     raw       what the adapter needs to apply the entry later (never looked at here)
 
-Music (#391, D-242) adds two kinds. A 'track' candidate is one recording; an 'album' candidate is one release group
+Music (#391, D-246) adds two kinds. A 'track' candidate is one recording; an 'album' candidate is one release group
 (the album as a work) with its editions. Both are built by `track_candidate` and `album_candidates` from the parsed
 answers of src/music_catalog.py, and carry:
     id        the recording's or the release group's MusicBrainz ID
@@ -46,7 +46,7 @@ SCORE_TITLE_EQUAL = 15     # the episode title the file gave equals the entry's
 SCORE_FIRST_RESULT = 15    # the catalog listed it first (catalogs list their best match first); alone this is below MARGIN
 MARGIN = 20                # the lead needed over the next distinct sure entry to apply the best one silently
 
-# MUSIC (#391, D-242), beside the numbers above so every threshold is in one place. A length is "within tolerance"
+# MUSIC (#391, D-246), beside the numbers above so every threshold is in one place. A length is "within tolerance"
 # when it differs from the file's by no more than the larger of a fixed number of seconds and a percentage of the
 # file's length (the boundary itself passes). The track rule is MeedyaConverter's; the album and chapter rules are new.
 TRACK_LENGTH_TOLERANCE_SECONDS, TRACK_LENGTH_TOLERANCE_PERCENT = 5, 3        # one song: max(5 s, 3 %)
@@ -260,7 +260,7 @@ def decide(kind, wanted, candidates):
     return ('ask', None, options) if options else ('none', None, [])
 
 
-# ---------------------------------------------------------------- music: sure and possible (#391, D-242)
+# ---------------------------------------------------------------- music: sure and possible (#391, D-246)
 
 def length_within(wanted_seconds, theirs_seconds, floor, percent):
     """True when the two lengths (seconds) differ by no more than max(floor, percent % of the file's length). The
@@ -390,7 +390,7 @@ def music_score(kind, wanted, candidate):
 
 
 def select_edition(kind, wanted, candidate):
-    """Which edition (release) of a sure song or album the facts about an edition may come from (D-242, rule 9).
+    """Which edition (release) of a sure song or album the facts about an edition may come from (D-246, rule 9).
 
     Returns (edition or None, note). Album-level facts (title, artist, original date, group ID, genres) need only the
     sure match. Edition facts (label, catalogue number, barcode, release ID, country, cover) are written only when

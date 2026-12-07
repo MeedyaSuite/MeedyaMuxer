@@ -1,4 +1,4 @@
-# The MusicBrainz client: asks the MusicBrainz web service about songs, albums and recordings (#391, D-238 to D-242).
+# The MusicBrainz client: asks the MusicBrainz web service about songs, albums and recordings (#391, D-242 to D-246).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """A small MusicBrainz client in standard-library Python 3.9, for the worker's music lookup.
@@ -9,7 +9,7 @@ and writes no tags (that is `library_metadata`).
 
 The rules it keeps, all from MusicBrainz's own pages (see docs/code-reference-links.md):
   * Every request carries one User-Agent that names the app, its version and the public organisation page, and nothing
-    personal (D-240). It is built in exactly one place, `user_agent()`. Python's own default agent is never used,
+    personal (D-244). It is built in exactly one place, `user_agent()`. Python's own default agent is never used,
     because MusicBrainz throttles anonymous agents.
   * About one request a second for the whole Mac, not per process: the workers share a lock file that holds the time
     of the last request (`RequestLimiter`). MusicBrainz answers HTTP 503 above that rate.
@@ -22,7 +22,7 @@ Both shapes of search answer are read. MusicBrainz moved its search from Solr 9 
 stages, so two answers in a row can differ; the parsers read what they need and ignore the rest. A lookup by ID is
 preferred over a search whenever an ID or an ISRC is known.
 
-Only core MusicBrainz data is read (D-242): `genres` is read, the folksonomy `tags` and the ratings are never read,
+Only core MusicBrainz data is read (D-246): `genres` is read, the folksonomy `tags` and the ratings are never read,
 because that data carries a non-commercial licence.
 
 Entry points: `search_recordings`, `search_releases`, `lookup_release`, `lookup_recording`, `lookup_isrc` on
@@ -41,7 +41,7 @@ from pathlib import Path
 
 # The service address; every request goes here and only here.
 API_ROOT = 'https://musicbrainz.org/ws/2/'
-# The app name and the public organisation page of the header (D-240). Nothing personal belongs in either.
+# The app name and the public organisation page of the header (D-244). Nothing personal belongs in either.
 APP_NAME = 'MeedyaMuxer'
 CONTACT_URL = 'https://github.com/MeedyaSuite'
 # The one shape of the header; the version is filled in by user_agent().
@@ -103,7 +103,7 @@ def header_version(text):
     return found.group(1) + ('-build' + found.group(2) if found.group(2) else '')
 
 
-# The one User-Agent for every MusicBrainz request (D-240).
+# The one User-Agent for every MusicBrainz request (D-244).
 # user_agent(version_text=None): `version_text` defaults to the MEEDYA_APP_VERSION environment variable the app sets.
 # Returns e.g. "MeedyaMuxer/0.24.1-build73 ( https://github.com/MeedyaSuite )".
 def user_agent(version_text=None):
@@ -466,7 +466,7 @@ def read_credit(credit):
     return ''.join(printed).strip(), artists
 
 
-# The names of the genres in a "genres" list (core data only; "tags" is never read, D-242), most voted first.
+# The names of the genres in a "genres" list (core data only; "tags" is never read, D-246), most voted first.
 def read_genres(genres):
     # Keep objects with a name; the vote count only orders them.
     found = [(to_int(g.get('count')) or 0, text(g.get('name'))) for g in as_list(genres) if isinstance(g, dict)]
