@@ -1501,152 +1501,258 @@ def front_cover_order(pictures, cover):
     return [None, *order]
 
 
+# with_front_cover(items, cover): given the iTunes-style tag list (box type, content pairs), return a list in which cover (bytes) is the front picture and every earlier picture stays behind it. See the docstring for how the kept names follow. Returns items unchanged if cover is already first. Raises ValueError (from _cover_type) for an unsupported picture type. Pure function: no file is touched.
 def with_front_cover(items, cover):
     """An iTunes-style list in which `cover` is the front picture and every earlier picture stays.
 
     The kept names and descriptions follow their pictures. A new picture takes a file name no other
     picture has, and no title or description.
     """
+    # pictures collects the 'data' boxes under 'covr'; record collects the saved cover details.
     pictures, record = [], []
+    # Look at every tag in the list.
     for kind, value in items:
+        # Cover tag?
         if kind == b'covr':
+            # Add each of its data boxes as (type, content) pairs.
             pictures += [(name, entry) for name, entry in atoms(value) if name == b'data']
+        # Is this the saved details tag?
         elif _is_cover_record(kind, value):
+            # Decode the JSON after the 8-byte data header.
             record = json.loads(dict(atoms(value)).get(b'data', b'')[8:].decode('utf-8'))
+    # The raw picture bytes (the 8-byte header cut off).
     contents = [entry[8:] for _, entry in pictures]
+    # Already the front picture: nothing to do.
     if contents and contents[0] == cover:
+        # Return the list unchanged.
         return items
+    # Type code of the new picture; raises ValueError if unsupported.
     code = _cover_type(cover)
+    # Keep only dict entries and only if the record is a list; anything else is treated as no details.
     record = [entry for entry in record if isinstance(entry, dict)] if isinstance(record, list) else []
+    # Look up details by picture SHA-256.
     known = {entry['sha256']: entry for entry in record if 'sha256' in entry}
+    # Details for each existing picture, in order.
     entries = []
+    # Walk the existing pictures.
     for position, picture in enumerate(contents):
+        # SHA-256 identifies the picture.
         digest = hashlib.sha256(picture).hexdigest()
         # Two copies of one picture may be named differently, so the same place is looked at first.
+        # True when the entry at the same position was saved for this exact picture.
         same = position < len(record) and record[position].get('sha256') == digest
+        # Use the same-position entry, otherwise one found by SHA-256, otherwise empty; copied so later edits do not change the originals.
         entries.append(dict(record[position] if same else known.get(digest, {})))
+    # Positions of old pictures after the new front picture (None marks the new one).
     order = front_cover_order(contents, cover)
+    # Details for the new picture, empty unless a name is needed.
     front = {}
+    # If the new picture comes first and some picture has a file name, the new one needs its own unique name too.
     if order[0] is None and any(entry.get('filename') for entry in entries):
+        # File extension for the picture type.
         ending = {13: '.jpg', 14: '.png', 27: '.bmp'}[code]
+        # File names already used, compared without regard to case.
         used = {str(entry.get('filename', '')).casefold() for entry in entries}
+        # Start with cover.jpg (or .png/.bmp).
         number, filename = 1, f'cover{ending}'
+        # Add a number until the name is unused.
         while filename in used:
+            # Next number.
             number += 1
+            # Try cover-2 and so on.
             filename = f'cover-{number}{ending}'
+        # Details for the new picture: its file name and MIME type.
         front = {'filename': filename, 'mimetype': {13: 'image/jpeg', 14: 'image/png', 27: 'image/bmp'}[code]}
+    # Build the data boxes in the new order: a new data box for the cover, or the old box unchanged.
     listed = [data(cover, code) if place is None else box(*pictures[place]) for place in order]
+    # Put the details in the same order.
     entries = [front if place is None else entries[place] for place in order]
+    # Put the picture bytes in the same order.
     contents = [cover if place is None else contents[place] for place in order]
+    # Keep every other tag, dropping the old covers and old details.
     result = [(kind, value) for kind, value in items if kind != b'covr' and not _is_cover_record(kind, value)]
+    # Add the rebuilt cover tag.
     result.append((b'covr', b''.join(listed)))
+    # Only write details if some entry has more than a SHA-256.
     if any(set(entry) - {'sha256'} for entry in entries):
+        # Recompute each SHA-256.
         for picture, entry in zip(contents, entries):
+            # Remove it first so the key goes last.
             entry.pop('sha256', None)
+            # Set it from the picture.
             entry['sha256'] = hashlib.sha256(picture).hexdigest()
+        # Store the details as freeform JSON.
         result.append((b'----', freeform(COVER_DETAILS_LABEL, json.dumps(entries, ensure_ascii=False))))
+    # Return the new list.
     return result
 
 
+# _is_cover_record(kind, value): True when a tag is the freeform tag holding the cover names (type '----' with the cover details label).
 def _is_cover_record(kind, value):
+    # Compare the name box (4 version bytes skipped) with the label.
     return kind == b'----' and dict(atoms(value)).get(b'name', b'')[4:] == COVER_DETAILS_LABEL.encode()
 
 
+# movie_with_front_cover(movie, cover): rewrite a list of movie children so that, inside each user data ('udta') meta box that already has covers, cover is the front picture. Returns a new list; no file is touched.
 def movie_with_front_cover(movie, cover):
     """The movie index as it should read once `cover` has replaced its front picture."""
+    # in_meta(meta): rewrite one meta payload; returns it unchanged when it uses keys or has no covers.
     def in_meta(meta):
+        # Separate version bytes and children.
         prefix, children = _meta_parts(meta)
+        # Children as a dict.
         parts = dict(children)
+        # Parse the tag list.
         items = list(atoms(parts.get(b'ilst', b'')))
+        # Key-indexed meta, or no covers: do not touch it.
         if b'keys' in parts or not any(kind == b'covr' for kind, _ in items):
+            # Leave unchanged.
             return meta
+        # Rebuild the tag list with the new front cover.
         listed = encode_boxes(with_front_cover(items, cover))
+        # Rebuild the meta box with the new list.
         return prefix + encode_boxes((kind, listed if kind == b'ilst' else value) for kind, value in children)
 
+    # Walk the movie children; for user data, rewrite any meta box inside; leave other children as they are.
     return [(kind, encode_boxes((child, in_meta(payload) if child == b'meta' else payload)
                                 for child, payload in atoms(value)) if kind == b'udta' else value)
             for kind, value in movie]
 
 
+# movie_as_packaged(movie, record, resolution, cover=None, edited_fields=()): the same walk as movie_with_front_cover, but the tag list is built by packaged_items from the catalog record and picture size. Returns a new list; no file is touched.
 def movie_as_packaged(movie, record, resolution, cover=None, edited_fields=()):
     """The movie index with its iTunes-style list as a library package should leave it."""
+    # in_meta(meta): rewrite one meta payload; unchanged when it uses keys or has no tag list.
     def in_meta(meta):
+        # Separate version bytes and children.
         prefix, children = _meta_parts(meta)
+        # Children as a dict.
         parts = dict(children)
+        # Skip keyed meta or meta without a tag list.
         if b'keys' in parts or b'ilst' not in parts:
+            # Leave unchanged.
             return meta
+        # Build the package's tag list from the current one.
         listed = encode_boxes(packaged_items(list(atoms(parts[b'ilst'])), record, resolution, cover, edited_fields))
+        # Rebuild the meta box with the new list.
         return prefix + encode_boxes((kind, listed if kind == b'ilst' else value) for kind, value in children)
 
+    # Walk the movie children; for user data, rewrite meta boxes inside.
     return [(kind, encode_boxes((child, in_meta(payload) if child == b'meta' else payload)
                                 for child, payload in atoms(value)) if kind == b'udta' else value)
             for kind, value in movie]
 
 
 # The names under which MP4 and MOV keep a whole-file title. The last is Apple's own keyed name.
+# Apple's own keyed name for a title in QuickTime metadata.
 APPLE_TITLE_KEY = b'com.apple.quicktime.title'
 
 
 # The text of the first value in a tagged data box, or None when it is not text.
+# _tag_text(value): decode the first data box of a tag. Type 1 is UTF-8, type 2 UTF-16 big-endian. Returns None for other types or short data.
 def _tag_text(value):
+    # The data box payload.
     entry = dict(atoms(value)).get(b'data', b'')
+    # Pick the text codec from the 32-bit type code.
     codec = {1: 'utf-8', 2: 'utf-16-be'}.get(int.from_bytes(entry[:4], 'big'))
+    # Decode after the 8-byte data header, replacing bad bytes with U+FFFD.
     return entry[8:].decode(codec, 'replace') if codec and len(entry) >= 8 else None
 
 
 # QuickTime user-data text: any number of (language, text) entries, one after another.
+# _user_texts(value): parse QuickTime user data text into a list of (language code, text bytes), or None if the data is not well formed. Each entry is a 16-bit length, a 16-bit language and the text.
 def _user_texts(value):
+    # Result list and read position.
     entries, cursor = [], 0
+    # While a header of 4 bytes still fits.
     while cursor + 4 <= len(value):
+        # Read length and language ('>HH' is two big-endian 16-bit integers).
         length, language = struct.unpack_from('>HH', value, cursor)
+        # Text running past the end means a broken entry.
         if cursor + 4 + length > len(value):
+            # Report "not valid".
             return None
+        # Keep the entry.
         entries.append((language, value[cursor + 4:cursor + 4 + length]))
+        # Move to the next entry.
         cursor += 4 + length
+    # Valid only if the entries used exactly all the bytes.
     return entries if cursor == len(value) else None
 
 
 # Split a metadata box into its version bytes, which QuickTime leaves out, and its child boxes.
+# _meta_parts(meta): split a meta payload into its leading version/flags bytes and its child boxes. QuickTime's own form omits the 4 version bytes; the ISO form has them. If bytes 4-8 read 'hdlr' there are none.
 def _meta_parts(meta):
+    # Where the children start.
     start = 0 if meta[4:8] == b'hdlr' else 4
+    # Return the prefix and the parsed children.
     return meta[:start], list(atoms(meta[start:]))
 
 
+# _key_names(keys): list the key names from a 'keys' box (8 header bytes skipped).
 def _key_names(keys):
+    # One name per key entry.
     return [name for _, name in atoms(keys[8:])]
 
 
 # Every title a movie index states for the whole file.
+# movie_titles(movie): collect every whole-file title stated in a movie index: iTunes-style, keyed, QuickTime user data and 3GPP title. Returns a list of strings. Read-only.
 def movie_titles(movie):
+    # Titles are collected here.
     titles = []
 
+    # from_meta(meta): add titles found in a meta box.
     def from_meta(meta):
+        # Children as a dict.
         parts = dict(_meta_parts(meta)[1])
+        # Key names when the meta is keyed, otherwise None.
         names = _key_names(parts[b'keys']) if b'keys' in parts else None
+        # Walk each tag.
         for kind, value in atoms(parts.get(b'ilst', b'')):
+            # Not keyed: titles use the old '(c)nam' code.
             if names is None:
+                # The title tag.
                 if kind == b'\xa9nam':
+                    # Add its text.
                     titles.append(_tag_text(value))
+            # Keyed: tag codes are 1-based numbers into the key list.
             else:
+                # Convert the code to a zero-based position.
                 number = int.from_bytes(kind, 'big') - 1
+                # Accept 'title' and Apple's own title key.
                 if 0 <= number < len(names) and names[number] in (b'title', APPLE_TITLE_KEY):
+                    # Add its text.
                     titles.append(_tag_text(value))
 
+    # Walk the movie's own children.
     for kind, value in movie:
+        # A top-level meta box.
         if kind == b'meta':
+            # Read it.
             from_meta(value)
+        # A user data box.
         elif kind == b'udta':
+            # Walk its children.
             for child, payload in atoms(value):
+                # A nested meta box.
                 if child == b'meta':
+                    # Read it.
                     from_meta(payload)
+                # QuickTime user data title.
                 elif child == b'\xa9nam':
+                    # Parse the entries (walrus operator assigns and tests in one step).
                     if entries := _user_texts(payload):
+                        # Use the first entry's text.
                         titles.append(entries[0][1].decode('utf-8', 'replace'))
+                # 3GPP title: 4 version/flags bytes plus 2 language bytes precede the text.
                 elif child == b'titl' and len(payload) > 6:
+                    # Text up to the first zero byte.
                     titles.append(payload[6:].split(b'\0')[0].decode('utf-8', 'replace'))
+    # Drop entries that were not text.
     return [title for title in titles if title is not None]
 
 
+# retitled_movie(movie, title): see the docstring; returns a new list of movie children with the title replaced. Read-only on the input.
 def retitled_movie(movie, title):
     """The movie index with one new whole-file title in place of every earlier one.
 
@@ -1654,169 +1760,297 @@ def retitled_movie(movie, title):
     title are removed, because a second one beside them is what players would show. A title in another
     language that differs from it is kept.
     """
+    # Every title the movie states now.
     earlier = set(movie_titles(movie))
 
+    # in_meta(meta): rewrite one meta payload.
     def in_meta(meta):
+        # Separate version bytes and children.
         prefix, children = _meta_parts(meta)
+        # Children as a dict.
         parts = dict(children)
+        # No tag list: nothing to change.
         if b'ilst' not in parts:
+            # Leave unchanged.
             return meta
+        # Parse the tags.
         entries = list(atoms(parts[b'ilst']))
+        # Not keyed.
         if b'keys' not in parts:
+            # Replace each title tag with the new text.
             entries = [(kind, data(title) if kind == b'\xa9nam' else value) for kind, value in entries]
         else:
+            # Keyed: parse the key names.
             names = list(atoms(parts[b'keys'][8:]))
+            # Positions of all keys except 'title' (those stay).
             kept = [number for number, (_, name) in enumerate(names) if name != b'title']
+            # Map old 1-based codes to new ones after dropping 'title'.
             renumbered = {old + 1: new + 1 for new, old in enumerate(kept)}
+            # Rebuilt tags.
             result = []
+            # Walk every tag.
             for kind, value in entries:
+                # Its numeric code.
                 number = int.from_bytes(kind, 'big')
+                # Drop tags of a removed key (the plain title).
                 if 1 <= number <= len(names) and number not in renumbered:
+                    # Skip it.
                     continue
+                # The Apple title key keeps its place, with the new text.
                 if 1 <= number <= len(names) and names[number - 1][1] == APPLE_TITLE_KEY:
+                    # Set the text.
                     value = data(title)
+                # Write the tag with the possibly renumbered code.
                 result.append((renumbered.get(number, number).to_bytes(4, 'big'), value))
+            # Use the rebuilt tags.
             entries = result
+            # Rebuild the keys box with the kept keys.
             parts[b'keys'] = (parts[b'keys'][:4] + len(kept).to_bytes(4, 'big')
                               + encode_boxes(names[number] for number in kept))
+        # Re-encode the tag list.
         parts[b'ilst'] = encode_boxes(entries)
+        # Rebuild the meta box with the new list and keys.
         return prefix + encode_boxes((kind, parts[kind] if kind in (b'ilst', b'keys') else value)
                                      for kind, value in children)
 
+    # New movie children.
     result = []
+    # Walk each child.
     for kind, value in movie:
+        # Top-level meta.
         if kind == b'meta':
+            # Rewrite it.
             value = in_meta(value)
+        # User data.
         elif kind == b'udta':
+            # Rebuilt user data children.
             children = []
+            # Walk its children.
             for child, payload in atoms(value):
+                # Nested meta.
                 if child == b'meta':
+                    # Rewrite it.
                     payload = in_meta(payload)
+                # Title entries (walrus operator).
                 elif child == b'\xa9nam' and (entries := _user_texts(payload)) is not None:
+                    # Keep entries whose text is neither an earlier title nor the new one (other languages).
                     others = [(language, text) for language, text in entries
                               if text.decode('utf-8', 'replace') not in earlier | {title}]
+                    # Nothing left: remove the child.
                     if not others:
+                        # Skip it.
                         continue
+                    # Rebuild the entries.
                     payload = b''.join(struct.pack('>HH', len(text), language) + text for language, text in others)
+                # 3GPP title equal to an earlier or new title.
                 elif (child == b'titl' and len(payload) > 6
                       and payload[6:].split(b'\0')[0].decode('utf-8', 'replace') in earlier | {title}):
+                    # Drop it.
                     continue
+                # Keep the child.
                 children.append((child, payload))
+            # Re-encode user data.
             value = encode_boxes(children)
+        # Keep the movie child.
         result.append((kind, value))
+    # Return the new list.
     return result
 
 
 # Write one new title into a staged copy's movie index without moving any media.
+# write_mp4_title(path, title): set the whole-file title of a staged MP4/MOV. If nothing changes, do nothing. If the index is at the end it is rewritten there; otherwise the new index is appended and the old one renamed 'free' so no media offset moves. Side effect: writes to the file.
 def write_mp4_title(path, title):
+    # Open for in-place editing.
     with Path(path).open('r+b') as file:
+        # Find the index.
         offset, at_end, movie = mp4_movie_index(file)
+        # Compute the new children.
         updated = retitled_movie(movie, title)
+        # Nothing changed.
         if updated == movie:
+            # Do not touch the file.
             return
+        # Build the new index.
         index = box(b'moov', encode_boxes(updated))
+        # At the end of the file.
         if at_end:
+            # Go to the old index.
             file.seek(offset)
+            # Overwrite it.
             file.write(index)
+            # Drop trailing bytes.
             file.truncate()
         else:
             # Leave the old index's space in place, so every media offset stays correct.
+            # Go to the end of the file.
             file.seek(0, 2)
+            # Append the new index.
             file.write(index)
+            # Go to the old type field.
             file.seek(offset + 4)
+            # Rename it 'free'.
             file.write(b'free')
 
 
 # Locate the writable iTunes metadata list while preserving unrelated container metadata.
+# inspect_mp4(file): find the movie index, the user data box, its children, the iTunes-style meta children and the position of that meta. Returns (moov entry, udta entry or None, udta children, meta children, meta position or None). Raises ValueError for fragmented files, odd headers or ambiguous layouts. Read-only.
 def inspect_mp4(file):
+    # All top-level boxes.
     top = list(find_boxes(file, 0, file.seek(0, 2)))
+    # Fragmented files keep data in 'moof' boxes.
     if any(entry[0] == b'moof' for entry in top):
+        # Refuse them.
         raise ValueError('Fragmented MP4 needs a different tagging backend.')
+    # Exactly one moov box is unpacked (the trailing comma makes it a one-item unpack).
     movie, = (entry for entry in top if entry[0] == b'moov')
+    # Take its start, size and header length.
     _, start, size, header = movie
+    # Only the plain 8-byte header is supported.
     if header != 8:
+        # Refuse others.
         raise ValueError('Unsupported movie index header.')
+    # Find user data boxes among the movie children.
     wrappers = [entry for entry in find_boxes(file, start + header, start + size) if entry[0] == b'udta']
+    # More than one is ambiguous.
     if len(wrappers) > 1:
+        # Refuse it.
         raise ValueError('Multiple movie metadata containers need manual review.')
+    # The user data entry, or None.
     wrapper = wrappers[0] if wrappers else None
+    # Default: no children.
     body = []
+    # If user data exists.
     if wrapper:
+        # Its position and size.
         _, pos, length, head = wrapper
+        # Go to its payload.
         file.seek(pos + head)
+        # Parse its children.
         body = list(atoms(file.read(length-head)))
+    # Position of the iTunes meta, not found yet.
     apple_index = None
+    # Default meta: handler 'mdir' with Apple's manufacturer code and an empty tag list.
     meta = [(b'hdlr', bytes(8)+b'mdirappl'+bytes(9)), (b'ilst', b'')]
+    # Walk the user data children.
     for index, (key, metadata) in enumerate(body):
+        # Meta boxes only.
         if key != b'meta':
+            # Skip others.
             continue
+        # A meta payload must start with 4 zero bytes.
         if len(metadata) < 4 or metadata[:4] != bytes(4):
+            # Refuse otherwise.
             raise ValueError('Unsupported MP4 metadata layout.')
+        # Parse its children.
         entries = list(atoms(metadata[4:]))
+        # Find the handler.
         handler = next((value for k, value in entries if k == b'hdlr'), b'')
+        # Handler type 'mdir' marks the iTunes-style metadata.
         if handler[8:12] == b'mdir':
+            # There must be only one such meta with exactly one tag list.
             if apple_index is not None or sum(k == b'ilst' for k, _ in entries) != 1:
+                # Refuse duplicates.
                 raise ValueError('Ambiguous iTunes-style MP4 metadata.')
+            # Remember its position and children.
             apple_index, meta = index, entries
+    # Return all five results.
     return movie, wrapper, body, meta, apple_index
 
 
 # Decode native iTunes tags into their original scalar and binary values.
 @plain_damage('movie index of the file')
+# read_apple_tags(path): read the iTunes tags into a dict. Text tags (type 1) become strings, integers (type 21) become ints, others stay bytes. Freeform tags are keyed 'domain:name'. Read-only.
 def read_apple_tags(path):
+    # Open read-only.
     with Path(path).open('rb') as file:
+        # Only the meta children are needed.
         _, _, _, meta, _ = inspect_mp4(file)
+    # Result dictionary.
     tags = {}
+    # Walk the tag list.
     for kind, value in atoms(dict(meta)[b'ilst']):
+        # Child boxes of the tag.
         item = dict(atoms(value))
+        # The data box.
         raw = item.get(b'data', b'')
+        # Too short to hold type and locale.
         if len(raw) < 8:
+            # Skip it.
             continue
+        # Type code (big-endian 32-bit); unpack_from reads from offset 0.
         dtype, = struct.unpack_from('>I', raw)
+        # The value after the 8-byte header.
         value = raw[8:]
+        # Freeform tag.
         if kind == b'----':
+            # The domain.
             domain = item.get(b'mean', b'')[4:].decode('utf-8', 'replace')
+            # The name.
             name = item.get(b'name', b'')[4:].decode('utf-8', 'replace')
+            # Combine them as the key.
             kind = domain + ':' + name
+        # Text.
         if dtype == 1:
+            # Decode UTF-8, replacing bad bytes.
             value = value.decode('utf-8', 'replace')
+        # Integer.
         elif dtype == 21:
+            # Convert from big-endian bytes.
             value = int.from_bytes(value, 'big')
+        # Store the value.
         tags[kind] = value
+    # Return the dictionary.
     return tags
 
 
+# Text shown for each video quality code in the 'hdvd' tag.
 VIDEO_QUALITY_TAGS = {0: 'SD', 1: '720p HD', 2: '1080p Full HD', 3: '4K UHD'}
+# The detected quality class names and the codes written.
 QUALITY_CODES = {'SD': 0, '720-class': 1, '1080-class': 2, '4K': 3}
+# Name of the Matroska tag that holds the quality.
 MKV_VIDEO_QUALITY_TAG = 'VIDEO_QUALITY'
 
 
 # Classify the primary moving video from both edges while tolerating ordinary crops.
+# dimensions(probe): pick the main video stream from an ffprobe result (the default one, else the first) skipping cover art and thumbnails, and classify it as 4K, 1080-class, 720-class or SD. A crop is tolerated: a full-width or full-height picture counts even when the other edge is cut by up to 40 percent. Returns a dict with width, height, quality and stream_index. Raises ValueError when there is no playable video.
 def dimensions(probe):
+    # Real video streams with a size.
     videos = [s for s in probe['streams'] if s['codec_type'] == 'video'
               and s.get('width', 0) > 0 and s.get('height', 0) > 0
               and not any(s.get('disposition', {}).get(flag) for flag in ('attached_pic', 'timed_thumbnails', 'still_image'))]
+    # No video at all.
     if not videos:
+        # Refuse the file.
         raise ValueError('No playable video dimensions available.')
+    # Use the default-disposition video, else the first.
     video = next((item for item in videos if item.get('disposition', {}).get('default')), videos[0])
+    # Its size.
     width, height = video['width'], video['height']
+    # Long and short edge handle portrait video too.
     long_edge, short_edge = max(width, height), min(width, height)
     # A full edge can identify a cropped tier if the other edge still has a plausible picture size.
+    # Find the first tier it matches, otherwise SD.
     quality = next((name for target_w, target_h, name in
                     ((3840, 2160, '4K'), (1920, 1080, '1080-class'), (1280, 720, '720-class'))
                     if (long_edge >= target_w and short_edge * 5 >= target_h * 3)
                     or (short_edge >= target_h and long_edge * 5 >= target_w * 3)), 'SD')
+    # Return the result.
     return {'width': width, 'height': height, 'quality': quality, 'stream_index': video['index']}
 
 
 # Resolve the descriptive quality tag from a manual choice or the detected picture size.
+# video_quality_code(record, resolution): return the quality code, from a manual choice in the record if present, otherwise from the detected class.
 def video_quality_code(record, resolution):
+    # Look up the code.
     return record.get('video_quality_tag', QUALITY_CODES[resolution['quality']])
 
 
 # True when the list already holds the record's release day with more detail, such as the time.
+# _fuller_date(items, day): True when the stored release date already has the same day plus a time, so it should not be replaced by a bare date.
 def _fuller_date(items, day):
+    # The held release date text.
     held = next((_tag_text(value) for kind, value in items if kind == b'\xa9day'), None)
+    # Compare the lengths and prefix.
     return bool(day and held and len(day) == 10 and held != day and held.startswith(day + 'T'))
 
 
