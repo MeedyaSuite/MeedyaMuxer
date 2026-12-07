@@ -23432,12 +23432,17 @@ def dolby_settings(frame, codec):
         take(5)
         # Second channel compression value: a present flag, then 8 bits.
         if take(1):
+            # Skip the second channel's compression value (8 bits) when its present flag is set; the bits are read
+            # only to move on.
             take(8)
         # Second channel language code: a present flag, then 8 bits.
         if take(1):
+            # Skip the second channel's language code (8 bits) when its present flag is set.
             take(8)
         # Second channel production information: a present flag, then 7 bits (mixing level 5, room type 2).
         if take(1):
+            # Skip the second channel's production information (7 bits: mixing level 5, room type 2) when its present
+            # flag is set.
             take(7)
     # Copyright flag.
     found['copyright'] = take(1)
@@ -30501,6 +30506,8 @@ def dispatch():
         RUN_TOKEN = str(settings.get('runToken') or '') or None
         # Optional 'file N of M' for the question text; the app need not send it.
         position = settings.get('jobPosition')
+        # Keep the 'file N of M' pair only when it is a list of exactly two items, otherwise None; used in question
+        # text.
         JOB_POSITION = tuple(position) if isinstance(position, list) and len(position) == 2 else None
         # The app sends these as JSON text, like the metadata edits.
         def structured(value):
