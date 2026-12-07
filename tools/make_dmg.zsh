@@ -20,132 +20,197 @@
 # tests can run the packaging steps on a generated stand-in app (tests/test_dmg.py). It is for tests ONLY: it is
 # refused when --release is given, and BuildApp.command --release refuses it before building anything.
 
+# Stop at the first failing command (-e) and treat an unset variable as an error (-u), so a typo can never silently produce a wrong DMG.
 set -eu
+# zsh option: a pipeline fails if ANY stage fails, not just the last one.
 setopt pipefail
 
+# The Apple Developer team ID (MWBM Partners LTD); not a secret, used only in the hint printed when the profile is missing (A16).
 team_id=Y5XK559SV9
+# Keychain profile that notarytool uses; MEEDYA_NOTARY_PROFILE overrides the machine-wide default. Only the name is held here, never a password.
 profile=${MEEDYA_NOTARY_PROFILE:-MWBMPartners-Notary}
+# One-line help text printed on any wrong command line.
 usage="Usage: make_dmg.zsh APP.app OUTDIR [--record FILE.txt] [--release]"
+# Values filled in by the argument loop below: the app to package, the output folder, the optional record file, and whether this is a release.
 app=""
 outdir=""
 record=""
 release=false
+# Walk the command-line arguments; (( $# )) is arithmetic and is true while any argument remains.
 while (( $# )); do
+    # Choose by the current argument: an option with a value, a flag, an unknown option, or a positional path.
     case "$1" in
+        # --record takes the next word as the file; ${2:?} aborts with an error if it is missing; shift 2 drops both words.
         --record) record=${2:?}; shift 2 ;;
+        # --release only sets a flag (it also forbids the test switch below); shift 1 drops it.
         --release) release=true; shift ;;
+        # Any other word starting with '-' is an unknown option: show the usage on standard error and exit 2 (usage error).
         -*) print -u2 "$usage"; exit 2 ;;
+        # A bare word: the first is the app, the second the output folder, a third is an error.
         *) if [[ -z "$app" ]]; then app=$1; elif [[ -z "$outdir" ]]; then outdir=$1; else print -u2 "$usage"; exit 2; fi; shift ;;
     esac
 done
+# Check the required arguments: both given, the app is a real folder (not a symbolic link) and its name ends in .app.
 if [[ -z "$app" || -z "$outdir" || ! -d "$app" || -L "$app" || "$app" != *.app ]]; then
     print -u2 "$usage"
     exit 2
 fi
+# skip becomes true only in test mode, where signing, notarisation and Gatekeeper checks are left out.
 skip=false
+# The test switch (tests/test_dmg.py) is honoured only when set and not empty; ${VAR:-} avoids the -u error when unset.
 if [[ -n "${MEEDYA_DMG_TEST_SKIP_NOTARISATION:-}" ]]; then
+    # A release must never come from test mode, so refuse the combination.
     if [[ "$release" == true ]]; then
         print -u2 "MEEDYA_DMG_TEST_SKIP_NOTARISATION is for tests only and is refused for a release. Unset it."
         exit 1
     fi
+    # Test mode accepted: turn the skips on.
     skip=true
+    # Say loudly, on standard error, that this DMG is not notarised.
     print -u2 "TEST MODE: signing, notarisation and Gatekeeper checks are skipped. This DMG is NOT NOTARISED."
 fi
+# zsh modifier :a makes the path absolute and removes . and .. parts, so later cd and checks cannot be fooled by relative paths.
 app=${app:a}
+# Same for the output folder.
 outdir=${outdir:a}
+# Safety rule: this script never writes into /Applications (the DMG only links to it).
 if [[ "$outdir" == /Applications || "$outdir" == /Applications/* ]]; then
     print -u2 "Refusing to write into /Applications."
     exit 1
 fi
+# Create the output folder (and parents) if needed; -p makes it harmless when it exists.
 mkdir -p "$outdir"
 
+# The app's Info.plist, which holds its version and build number.
 plist="$app/Contents/Info.plist"
+# Marketing version (CFBundleShortVersionString) via PlistBuddy; '|| true' keeps -e from aborting, the empty result is tested below.
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist" 2>/dev/null || true)
+# Build number (CFBundleVersion); per A18 this is the one counter that only goes up and appears in the DMG name.
 build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist" 2>/dev/null || true)
+# MacRemuxBuildID, the app's own build identifier; compared again with the copy inside the DMG at step 5.
 build_id=$(/usr/libexec/PlistBuddy -c 'Print MacRemuxBuildID' "$plist" 2>/dev/null || true)
+# Without both numbers the file name cannot be built, so stop.
 if [[ -z "$version" || -z "$build" ]]; then
     print -u2 "The app has no version and build number in Info.plist."
     exit 1
 fi
 # The architecture comes from the app's own program, and falls back to this Mac's.
 executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$plist" 2>/dev/null || true)
+# The CPU architecture for the DMG name; empty until worked out below.
 arch=""
+# lipo -archs lists the architectures inside the app's program (for example arm64).
 if [[ -n "$executable" && -f "$app/Contents/MacOS/$executable" ]]; then
     arch=$(/usr/bin/lipo -archs "$app/Contents/MacOS/$executable" 2>/dev/null || true)
 fi
+# If lipo said nothing, or listed several (a universal binary has a space between names), use this Mac's architecture from uname -m.
 if [[ -z "$arch" || "$arch" == *" "* ]]; then arch=$(/usr/bin/uname -m); fi
+# File name per A17: <App>-<version>-build<N>-macOS-<arch>.dmg.
 dmg_name="MeedyaMuxer-$version-build$build-macOS-$arch.dmg"
+# Full path of the DMG to write.
 dmg="$outdir/$dmg_name"
+# Default notarisation record file in the output folder, used when --record was not given (the record stays on this machine, A17).
 [[ -n "$record" ]] || record="$outdir/MeedyaMuxer-macOS-$arch-notarisation.txt"
+# Never overwrite an earlier DMG: refuse and ask for a new output folder.
 if [[ -e "$dmg" ]]; then
     print -u2 "$dmg already exists. Choose a new output folder."
     exit 1
 fi
 
 # The app must be stapled: a DMG of an app that is not would put an un-notarised app in front of people.
+# Outside test mode the app must already be stapled (checked with stapler validate).
 if [[ "$skip" == false ]]; then
+    # stapler validate exits non-zero when no notarisation ticket is attached; the output is not needed.
     if ! /usr/bin/xcrun stapler validate "$app" >/dev/null 2>&1; then
         print -u2 "The app is not stapled (xcrun stapler validate failed). Notarise and staple it first: tools/notarize_release.zsh."
         exit 1
     fi
 fi
 
+# Private scratch folder (mktemp -d makes a new, unique, owner-only folder under TMPDIR).
 work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/MeedyaMuxer-dmg.XXXXXXXX")
+# Where the finished DMG is mounted read-only for the final checks.
 mountpoint="$work/mount"
+# Remembers whether the DMG is attached, so the cleanup knows to detach it.
 mounted=false
+# Runs at exit (trap below), on success or failure: detach the DMG if still mounted (forcing it if the plain detach fails), then delete the scratch folder.
 cleanup() {
+    # Detach quietly; try -force as a second attempt; never let a detach failure change the exit status.
     if [[ "$mounted" == true ]]; then /usr/bin/hdiutil detach "$mountpoint" >/dev/null 2>&1 || /usr/bin/hdiutil detach -force "$mountpoint" >/dev/null 2>&1 || true; fi
+    # Delete the scratch folder; '--' stops a name beginning with '-' being read as an option.
     /bin/rm -rf -- "$work"
 }
+# Make cleanup run whenever the script ends for any reason.
 trap cleanup EXIT
 
+# Append one line to the notarisation record file (print -r prints it unchanged, without escape processing).
 note() { print -r -- "$*" >> "$record"; }
 
 # 1. The disk image: the stapled app, a link to Applications, and the window's picture and icon places (D-135, D-145).
 # They are written by the vendored dmgbuild (third_party/dmgbuild), without the Finder or administrator rights. Only the
 # exact vendored files, as SHA256SUMS lists them, are run.
+# The repository root: ${0:A:h:h} is this script's absolute path with the file name, then the tools folder, removed.
 repo=${0:A:h:h}
+# The vendored dmgbuild library that builds the DMG window layout without Finder scripting.
 vendor="$repo/third_party/dmgbuild"
 # Every file in the folder, at any depth, must be pinned, and nothing else may be there (a stray module would be imported).
+# Check the vendored files against SHA256SUMS before running any of them. -I isolates Python from the environment, -S skips site packages, -B writes no .pyc files.
 if ! /usr/bin/python3 -I -S -B "$repo/tools/check_vendored.py" "$vendor"; then
     print -u2 "The files in third_party/dmgbuild do not match SHA256SUMS. No DMG was made."
     exit 1
 fi
+# Folder for the generated window background picture.
 art="$work/art"
+# Create the picture folder, the mount point and a private TMPDIR for the build.
 mkdir -p "$art" "$mountpoint" "$work/tmp"
+# Progress line for the person running the script.
 print -r -- "Building $dmg_name ..."
+# Run the Swift script that draws the window background into $art (a separate module cache keeps it inside the scratch folder).
 /usr/bin/xcrun swift -module-cache-path "$work/modules" "$repo/tools/dmg_background.swift" "$art"
 # No silent fallback to a plain DMG: if this fails, no DMG is made. PATH holds only macOS's own tools.
+# Build the image with dmgbuild. env gives the child a minimal PATH of macOS's own tools and a private TMPDIR; -s names the settings file, -D defines values it reads; the last two words are the volume name and the output file.
 /usr/bin/env PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$work/tmp" /usr/bin/python3 -I -S -B "$repo/tools/run_dmgbuild.py" \
     -s "$repo/tools/dmg_settings.py" -D "app=$app" -D "background=$art/background.png" "MeedyaMuxer $version" "$work/image.dmg"
+# Move the finished image to its final name in the output folder.
 /bin/mv -- "$work/image.dmg" "$dmg"
 
+# The status line for the record; stays NOT NOTARISED unless every step below succeeds.
 dmg_status="NOT NOTARISED"
+# Apple's ID for the submission, filled in at step 4.
 submission_id=""
+# The Gatekeeper verdict line for the DMG, for the record.
 spctl_line=""
+# Test mode skips every Apple step and is labelled so in the status.
 if [[ "$skip" == true ]]; then
     dmg_status="NOT NOTARISED (test switch; packaging steps only)"
 else
     # 2. Sign the DMG with the same Developer ID Application identity as the app.
+    # The signing identity: MEEDYA_SIGN_IDENTITY if set, else the first Developer ID Application certificate that security find-identity lists (awk takes the second field, the hash).
     identity=${MEEDYA_SIGN_IDENTITY:-$(/usr/bin/security find-identity -v -p codesigning \
         | /usr/bin/awk '/"Developer ID Application:/ { print $2; exit }')}
+    # No identity means no signature and so no notarisation: record that and stop.
     if [[ -z "$identity" || "$identity" == - ]]; then
         print -u2 "No Developer ID Application identity found; a DMG cannot be notarised without one."
         note "DMG $dmg_name: NOT NOTARISED (no Developer ID Application identity)"
         exit 1
     fi
+    # Sign the DMG; --timestamp adds Apple's secure timestamp, which notarisation requires.
     /usr/bin/codesign --force --sign "$identity" --timestamp "$dmg"
+    # Check the signature just made.
     /usr/bin/codesign --verify --strict "$dmg"
 
     # 3. Is the profile there? Same rules as notarize_release.zsh (D-098): only a missing profile skips notarisation.
+    # File that catches notarytool's error text, so a missing profile can be told from other failures.
     check_error="$work/check-error.txt"
+    # Cheap test of the profile (the only test A16 allows); no credential is read or shown.
     if ! /usr/bin/xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>"$check_error"; then
+        # Only the 'no keychain item for profile' message counts as a missing profile (D-098); the DMG is kept but marked and the script exits 0.
         if /usr/bin/grep -Eiq 'no keychain (password )?item (was )?(found )?for profile' "$check_error"; then
             print -r -- "Notarisation profile \"$profile\": profile not found."
             print -r -- "NOT NOTARISED: the DMG is built but must not be published. Run once: xcrun notarytool store-credentials $profile --apple-id YOUR_APPLE_ID --team-id $team_id"
             note "DMG $dmg_name: NOT NOTARISED (profile \"$profile\" not found); never publish this file"
             exit 0
         fi
+        # Any other notarytool failure is a real error, not a skip: record it and exit 1.
         print -u2 -r -- "Notarisation could not check profile \"$profile\": notarytool failed for a reason other than a missing profile."
         note "DMG $dmg_name: NOT CHECKED (notarytool failed for profile \"$profile\"); never publish this file"
         exit 1
@@ -153,47 +218,70 @@ else
 
     # 4. Submit the DMG itself, wait for Apple, staple the ticket into it.
     print -r -- "Submitting the DMG to Apple for notarisation (this can take several minutes)..."
+    # File that receives notarytool's JSON answer.
     result="$work/submit.json"
+    # Upload the DMG and wait (--wait) up to 30 minutes (1800 seconds) for Apple's verdict; '|| true' lets the script read the answer and decide itself.
     /usr/bin/xcrun notarytool submit "$dmg" --keychain-profile "$profile" --wait --timeout 1800 --output-format json > "$result" || true
+    # Read the submission id from the JSON; the one-line Python program runs isolated (-I) and prints '' if the key is absent.
     submission_id=$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id",""))' "$result" 2>/dev/null || true)
+    # Read the status word ('Accepted', 'Invalid', ...) the same way.
     outcome=$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$result" 2>/dev/null || true)
     print -r -- "DMG submission ID: ${submission_id:-unknown}   Status: ${outcome:-unknown}"
+    # Anything but Accepted is a refusal: show Apple's log if there is an id, record it, exit 1.
     if [[ "$outcome" != Accepted ]]; then
         print -u2 -r -- "Apple did not accept the DMG (status: ${outcome:-unknown})."
         [[ -z "$submission_id" ]] || /usr/bin/xcrun notarytool log "$submission_id" --keychain-profile "$profile" >&2 2>&1 || true
         note "DMG $dmg_name: NOT NOTARISED (Apple status ${outcome:-unknown}); submission ID ${submission_id:-unknown}; never publish this file"
         exit 1
     fi
+    # Attach the notarisation ticket to the DMG so it checks out offline.
     /usr/bin/xcrun stapler staple "$dmg"
+    # Confirm the ticket is attached.
     /usr/bin/xcrun stapler validate "$dmg"
+    # Ask Gatekeeper (spctl) to assess the DMG as an opened disk image; 2>&1 keeps its message, which goes to standard error.
     assessment=$(/usr/sbin/spctl --assess --type open --context context:primary-signature -vv "$dmg" 2>&1 || true)
     print -r -- "$assessment"
+    # Both words must appear: 'accepted' and 'source=Notarized Developer ID' (A17.1); otherwise the DMG is not publishable.
     if [[ "$assessment" != *accepted* || "$assessment" != *"source=Notarized Developer ID"* ]]; then
         print -u2 -r -- "Gatekeeper did not report \"accepted source=Notarized Developer ID\" for the DMG."
         note "DMG $dmg_name: NOT VERIFIED (stapled, but Gatekeeper did not accept it as notarised); submission ID $submission_id; never publish this file"
         exit 1
     fi
+    # zsh expansion: split the text into lines (f flag) and take the first line matching *source=* (subscript (r)), for the record.
     spctl_line=${${(f)assessment}[(r)*source=*]}
     dmg_status="Accepted, stapled and checked by Gatekeeper"
 fi
 
 # 5. Check the app INSIDE the DMG, from a read-only mount in a scratch folder.
+# Mount the DMG read-only (-readonly), hidden from Finder (-nobrowse), without opening a window (-noautoopen), at the scratch mount point.
 /usr/bin/hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mountpoint" "$dmg" >/dev/null
+# From now on the cleanup trap must detach it.
 mounted=true
+# The app as it sits inside the mounted DMG.
 inside="$mountpoint/MeedyaMuxer.app"
+# Report a failed check on standard error, record it as NOT VERIFIED and exit 1. $1 is the reason.
 fail() { print -u2 -r -- "Check of the app inside the DMG failed: $1"; note "DMG $dmg_name: NOT VERIFIED ($1); never publish this file"; exit 1; }
+# The app must be in the image.
 [[ -d "$inside" ]] || fail "MeedyaMuxer.app is missing"
+# The Applications entry must be a symbolic link that points exactly at /Applications.
 [[ -L "$mountpoint/Applications" && "$(/usr/bin/readlink "$mountpoint/Applications")" == /Applications ]] || fail "the Applications link is missing"
+# Version, build number and build ID read from the copy inside the DMG.
 inside_version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$inside/Contents/Info.plist")
 inside_build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$inside/Contents/Info.plist")
 inside_id=$(/usr/libexec/PlistBuddy -c 'Print MacRemuxBuildID' "$inside/Contents/Info.plist" 2>/dev/null || true)
+# All three must equal the app that was packaged.
 [[ "$inside_version" == "$version" && "$inside_build" == "$build" && "$inside_id" == "$build_id" ]] \
     || fail "version or build ID differs from the app (inside: $inside_version build $inside_build $inside_id)"
 # The window the person sees: the picture, the two icon places and nothing else showing (D-145).
+# The Finder window settings (.DS_Store) and the background picture must exist.
 [[ -f "$mountpoint/.DS_Store" && -f "$mountpoint/.background.tiff" ]] || fail "the window settings or background picture are missing"
+# Second check of the Applications link target.
 [[ "$(/usr/bin/readlink "$mountpoint/Applications")" == /Applications ]] || fail "the Applications link is wrong"
+# List what a person would see in the window; hidden dot-files are not listed by ls without -a.
 extra=$(/bin/ls "$mountpoint" | /usr/bin/grep -vx -e MeedyaMuxer.app -e Applications || true)
+# Nothing may show except the app and the Applications link.
 [[ -z "$extra" ]] || fail "unexpected items show in the window: $extra"
+# Read the .DS_Store with the vendored ds_store module and assert the two icon places and that the background type is 2 (a picture). A failed assert makes Python exit non-zero, which triggers fail.
 /usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[2])
 from ds_store import DSStore
 with DSStore.open(sys.argv[1], "r") as found:
@@ -201,25 +289,37 @@ with DSStore.open(sys.argv[1], "r") as found:
     assert tuple(found["Applications"]["Iloc"]) == (490, 150)
     assert found["."]["icvp"]["backgroundType"] == 2' "$mountpoint/.DS_Store" "$vendor" \
     || fail "the icon places or background are not as planned"
+# If the source app has the optional ImagePrepare helper, the copy in the DMG must have it and it must be executable.
 if [[ -e "$app/Contents/MacOS/ImagePrepare" ]]; then
     [[ -x "$inside/Contents/MacOS/ImagePrepare" ]] || fail "ImagePrepare is missing"
 fi
+# Gatekeeper verdict line for the app inside, for the record.
 inside_spctl=""
+# Apple-side checks of the inner app; skipped in test mode.
 if [[ "$skip" == false ]]; then
+    # Verify the signature of the app and everything nested in it, strictly.
     /usr/bin/codesign --verify --deep --strict "$inside" || fail "codesign --verify --deep --strict failed"
+    # The app inside must still carry its ticket.
     /usr/bin/xcrun stapler validate "$inside" >/dev/null || fail "the app inside is not stapled"
+    # Gatekeeper's assessment of the app as an executable.
     inside_assessment=$(/usr/sbin/spctl --assess --type execute -vv "$inside" 2>&1 || true)
     print -r -- "$inside_assessment"
+    # Same two-phrase test as for the DMG.
     [[ "$inside_assessment" == *accepted* && "$inside_assessment" == *"source=Notarized Developer ID"* ]] \
         || fail "Gatekeeper did not report Notarized Developer ID for the app inside"
     inside_spctl=${${(f)inside_assessment}[(r)*source=*]}
 fi
+# Unmount before computing the checksum (the file must not be in use).
 /usr/bin/hdiutil detach "$mountpoint" >/dev/null
+# Tell the cleanup trap there is nothing left to detach.
 mounted=false
 
 # 6. Checksum and record.
+# Write the .sha256 file; cd inside a subshell so the file records the bare name, not a full path (A17.2: DMG plus checksum are what is published).
 (cd "$outdir" && /usr/bin/shasum -a 256 "$dmg_name" > "$dmg_name.sha256")
+# Take just the hash (first field) of the checksum file for the record and the output.
 sha=$(/usr/bin/awk '{ print $1 }' "$dmg.sha256")
+# Blank line, then the record of this DMG. Only the status goes into release notes (A17.2); the record stays on this machine.
 note ""
 note "DMG: $dmg_name"
 note "DMG notarisation status: $dmg_status"
@@ -227,6 +327,7 @@ note "DMG notarisation status: $dmg_status"
 [[ -z "$spctl_line" ]] || note "DMG spctl: $spctl_line"
 [[ -z "$inside_spctl" ]] || note "App inside the DMG, spctl: $inside_spctl"
 note "DMG SHA-256: $sha"
+# Last three lines of output are for the caller: the DMG path, its hash and its status.
 print -r -- "$dmg"
 print -r -- "SHA-256: $sha"
 print -r -- "DMG status: $dmg_status"
