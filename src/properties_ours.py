@@ -64,14 +64,17 @@ def audio_facts(worker, movie):
     iamf = set()
     # The IAMF test may fail on odd input; a failure just means no IAMF labels.
     try:
+        # The stream indexes the worker identifies as IAMF (immersive audio), used below to label tracks.
         iamf = set(worker.iamf_track_indices(movie))
     # Broad catch on purpose: an advisory check must never stop the whole tab.
     except Exception:  # noqa: BLE001
+        # Nothing to do: with no IAMF list the labels simply omit IAMF.
         pass
     # Look only at audio streams.
     for stream in streams_of(movie):
         # Skip video, subtitle and other kinds.
         if kinds(stream) != 'audio':
+            # Go to the next stream.
             continue
         # Facts found for this one stream.
         facts = {}
@@ -79,7 +82,9 @@ def audio_facts(worker, movie):
         try:
             # The codec name, the four-character tag (case-folded for matching), and the profile text.
             codec = str(stream.get('codec_name', ''))
+            # Four-character tag such as 'apac' or 'mha1'; casefold() lower-cases for comparison.
             tag = str(stream.get('codec_tag_string', '')).casefold()
+            # Profile text such as 'Dolby Atmos'; `or ''` turns None into empty text.
             profile = str(stream.get('profile') or '')
             # Only the codec, its tag, its profile or its channel layout can say a track is spatial. A title or a handler
             # name is whatever somebody typed, so it only gives a hint (a stereo AAC titled "Dolby Atmos" is not Atmos).
@@ -89,12 +94,15 @@ def audio_facts(worker, movie):
                      else 'Ambisonics' if 'ambisonic' in str(stream.get('channel_layout', '')).casefold() else None)
             # FFprobe reports Dolby Atmos in the profile of an E-AC-3 (JOC) or TrueHD stream; this overrides above.
             if re.search(r'dolby atmos', profile, re.I):
+                # Atmos: set the label.
                 label = 'Dolby Atmos'
             # DTS:X shows in the DTS profile; allow spaces around the colon.
             elif re.search(r'dts\s*:\s*x', profile, re.I):
+                # DTS:X: set the label.
                 label = 'DTS:X'
             # A real label is shown as a list so more than one could be shown later.
             if label:
+                # A one-item list, so more labels can be shown later.
                 facts['audio.spatial'] = [label]
             # No technical evidence: look at the free-text names only to give a hint.
             else:
@@ -104,19 +112,24 @@ def audio_facts(worker, movie):
                 named = re.search(r'dolby atmos|dts\s*:\s*x|ambisonic|apple spatial audio|iamf|mpeg[- ]?h', words, re.I)
                 # Report a hint, clearly marked as not coming from the stream itself.
                 if named:
+                    # Explain where the words came from: the title, not the stream.
                     facts['audio.title_hint'] = f'The title or track name mentions "{named.group(0)}"; the stream itself does not say so'
             # The worker's own lossless test (FLAC, ALAC, PCM, TrueHD and similar).
             if worker.is_lossless_source(stream):
+                # Mark the track as lossless.
                 facts['audio.compression'] = 'Lossless'
             # Auro-3D hides inside DTS-HD and TrueHD (lossless) audio and can only be seen by decoding, so say
             # that the test was not run rather than saying "no".
             if str(stream.get('codec_name')) in ('dts', 'truehd', 'mlp') or worker.is_lossless_source(stream):
+                # Auro-3D detection needs decoded audio, so it is reported as not checked.
                 facts['audio.auro'] = 'Not checked (it needs the audio to be decoded; use the Remuxing tab)'
         # Broad catch on purpose: a test that cannot decide adds nothing for this stream.
         except Exception:  # noqa: BLE001 - a test that cannot decide adds nothing
+            # Skip this stream; the others still get their facts.
             continue
         # Keep only streams that produced a fact; the key is the FFprobe index as text (JSON-style key).
         if facts:
+            # Store this stream's facts under its FFprobe index as text.
             found[str(stream['index'])] = facts
     # The shape build_model expects.
     return {'streams': found}
@@ -133,6 +146,7 @@ def hdr_facts(worker, path, movie):
     for index, analysis in (worker.analyze_movie_hdr(path, movie) or {}).items():
         # Ignore entries that are not dictionaries.
         if not isinstance(analysis, dict):
+            # Skip entries that are not dictionaries.
             continue
         # Facts for this stream.
         facts = {}
@@ -140,6 +154,7 @@ def hdr_facts(worker, path, movie):
         names = [HDR_NAMES[f] for f in analysis.get('formats', []) if f in HDR_NAMES]
         # Show them as one comma-separated line.
         if names:
+            # Store the HDR names as one comma-separated line.
             facts['video.hdr'] = ', '.join(names)
         # Dolby Vision configuration (profile, compatibility id, level) as found in the stream.
         dolby = analysis.get('dolby_vision')
@@ -155,9 +170,11 @@ def hdr_facts(worker, path, movie):
         if isinstance(light, dict):
             # Show each figure, or say it was not stated, so a missing value is visible rather than blank.
             for key, fact in (('max_cll', 'video.maxcll'), ('max_fall', 'video.maxfall')):
+                # The figure in candelas per square metre (cd/m2), or 'not stated'.
                 facts[fact] = f'{light[key]} cd/m2' if light.get(key) is not None else 'not stated'
         # Keep only streams with something to show.
         if facts:
+            # Store this stream's facts under its index as text.
             found[str(index)] = facts
     # The shape build_model expects.
     return {'streams': found}
@@ -175,6 +192,7 @@ def caption_facts(worker, path, movie):
             'cea-scan-unavailable': 'Could not be checked'}.get(result)
     # Nothing worth saying.
     if not text:
+        # Nothing to show: return an empty result.
         return {}
     # Attach the text to every real video stream; attached_pic marks cover art, which is not video.
     return {'streams': {str(s['index']): {'video.captions': text} for s in streams_of(movie)
@@ -193,6 +211,7 @@ def matroska_facts(run_tool, mkvmerge, path, movie):
     result = run_tool([mkvmerge, '-J', path], 15, 16 * 1024 * 1024, None, 'mkvmerge')
     # Anything but "done" means a timeout, a crash or an over-long output.
     if result.state != 'done':
+        # Raise with mkvmerge's own message, or a plain one.
         raise RuntimeError(result.message or 'mkvmerge did not answer.')
     # Decode the bytes as UTF-8, replacing bad bytes, then parse the JSON.
     data = json.loads(result.out.decode('utf-8', 'replace'))
@@ -206,6 +225,7 @@ def matroska_facts(run_tool, mkvmerge, path, movie):
         kind = kinds(stream)
         # Only the kinds that mkvmerge lists as tracks.
         if kind in ('video', 'audio', 'subtitle') and not (stream.get('disposition') or {}).get('attached_pic'):
+            # Add the FFprobe index under this kind (setdefault creates the list on first use).
             ours.setdefault(kind, []).append(stream['index'])
     # kind -> mkvmerge tracks in order.
     theirs = {}
@@ -215,6 +235,7 @@ def matroska_facts(run_tool, mkvmerge, path, movie):
         kind = {'video': 'video', 'audio': 'audio', 'subtitles': 'subtitle'}.get(track.get('type'))
         # Group the track under its kind.
         if kind:
+            # Add mkvmerge's track under this kind.
             theirs.setdefault(kind, []).append(track)
     # Result per FFprobe stream index text.
     found = {}
@@ -224,6 +245,7 @@ def matroska_facts(run_tool, mkvmerge, path, movie):
         indexes = ours.get(kind, [])
         # Different counts: the pairing would be a guess, so skip this kind.
         if len(indexes) != len(tracks):
+            # Counts differ: skip this kind.
             continue
         # Pair the nth track of this kind in both lists.
         for index, track in zip(indexes, tracks):
@@ -236,6 +258,7 @@ def matroska_facts(run_tool, mkvmerge, path, movie):
             language = props.get('language_ietf') or props.get('language')
             # Use only a non-empty text value.
             if isinstance(language, str) and language:
+                # Store the language, for example en-GB or eng.
                 facts[f'{kind}.language'] = language
             # Names of the Matroska track flags that are set to true, in a fixed display order.
             flags = [name for key, name in (('default_track', 'default'), ('forced_track', 'forced'),
@@ -244,9 +267,11 @@ def matroska_facts(run_tool, mkvmerge, path, movie):
                                             ('flag_visual_impaired', 'audio description')) if props.get(key) is True]
             # Show the list only when something is set.
             if flags:
+                # Store the list of set flags.
                 facts[f'{kind}.flags'] = flags
             # Keep only streams with something to show.
             if facts:
+                # Store this stream's facts under its index as text.
                 found[str(index)] = facts
     # The shape build_model expects.
     return {'streams': found}
@@ -269,12 +294,15 @@ def recording_facts(movie):
     camera = ' '.join(str(p) for p in (make, model_) if p)
     # Show only when at least one is present.
     if camera:
+        # Store the camera make/model text.
         facts['file.camera'] = camera
     # The GPS position as an ISO 6709 string (such as +51.5074-000.1278/), shown as written.
     if lowered.get('com.apple.quicktime.location.iso6709'):
+        # Store the place exactly as written.
         facts['file.place'] = lowered['com.apple.quicktime.location.iso6709']
     # The recording date and time with its time zone, as the camera wrote it.
     if lowered.get('com.apple.quicktime.creationdate'):
+        # Store the creation date exactly as written.
         facts['file.recorded'] = lowered['com.apple.quicktime.creationdate']
     # Nothing found gives an empty result, not an empty 'file' section.
     return {'file': facts} if facts else {}
@@ -303,17 +331,21 @@ def top_level_boxes(path, limit=200):
             head = handle.read(16)
             # Too short to hold a header: end of file or damage.
             if len(head) < 8:
+                # Stop reading boxes.
                 break
             # '>I4s' = big-endian unsigned 32-bit size and a 4-byte name.
             size, name = struct.unpack('>I4s', head[:8])
             # 64-bit size form: the real size is the next 8 bytes ('>Q' = big-endian unsigned 64-bit).
             if size == 1 and len(head) >= 16:
+                # Replace the 32-bit placeholder with the real 64-bit size.
                 size = struct.unpack('>Q', head[8:16])[0]
             # Size 0 means this last box extends to the end of the file.
             elif size == 0:
+                # Use the rest of the file as the size.
                 size = size_total - position
             # A box cannot be smaller than its own header; stop rather than loop forever.
             if size < 8:
+                # Stop: a size under 8 would never advance.
                 break
             # Box names are ASCII; latin1 never fails on odd bytes.
             names.append(name.decode('latin1'))
@@ -356,6 +388,7 @@ def dolby_vision_config(data):
     Layout: version major and minor (one byte each), then 7 bits of profile, 6 bits of level, and three flag bits."""
     # Four bytes hold everything needed.
     if len(data) < 4:
+        # Fewer than 4 bytes: nothing to read.
         return None
     # The profile is the top 7 bits of byte 2; the level is the last bit of byte 2 followed by the top 5 bits of byte 3.
     return data[2] >> 1, ((data[2] & 1) << 5) | (data[3] >> 3)
@@ -375,26 +408,37 @@ def mp4_entry_signals(entry):
     for kind, data in boxes.atoms(entry[78:]):
         # st3d: 4 bytes of version and flags, then one byte holding the stereo mode.
         if kind == b'st3d' and len(data) >= 5:
+            # Keep the stereo mode byte.
             found['st3d'] = data[4]
         # vexu: Apple's box for two-eye video. Its children say which eyes it holds.
         elif kind == b'vexu':
             # The names of the boxes inside it (for example must and eyes).
             found['vexu'] = []
+            # Walk the child boxes of the vexu box as (name, payload).
             for name, inner in boxes.atoms(data):
+                # Keep each child's name as text.
                 found['vexu'].append(name.decode('latin1'))
                 # eyes holds stri, the stereo view information (4 bytes of version and flags, then one flags byte).
                 if name == b'eyes':
+                    # Walk the child boxes of eyes.
                     for deep, value in boxes.atoms(inner):
+                        # The stri box needs its 4 version/flag bytes plus the flags byte.
                         if deep == b'stri' and len(value) >= 5:
+                            # Keep the flags byte.
                             found['stri'] = value[4]
         # lhvC: the extra setup data of a second HEVC layer, which MV-HEVC two-view video has.
         elif kind == b'lhvC':
+            # A second HEVC layer exists.
             found['layered'] = True
         # Dolby Vision configuration boxes.
         elif kind in (b'dvcC', b'dvvC', b'dvwC'):
+            # Decode the configuration box payload (see dolby_vision_config).
             config = dolby_vision_config(data)
+            # Add it once only (several entries often repeat it).
             if config and config not in found['dolby']:
+                # Remember this Dolby Vision configuration.
                 found['dolby'].append(config)
+    # The collected signals for this sample entry.
     return found
 
 
@@ -407,34 +451,51 @@ def mp4_stereo_tracks(path):
     import library_metadata as boxes
     # Open the file read-only; only the movie box (the index) is loaded, never the picture data.
     with Path(path).open('rb') as handle:
+        # mp4_movie_index returns three values; only the last, the movie index, is used.
         _, _, movie = boxes.mp4_movie_index(handle)
     # Result for the video tracks, and the track ids that the parallax track describes (None means: not found).
     tracks, described = {}, set()
     # True once a parallax-coverage track is seen.
     parallax = False
+    # Each box in the movie as (type, payload).
     for kind, payload in movie:
+        # Only 'trak' (track) boxes matter; skip the rest.
         if kind != b'trak':
+            # Skip boxes that are not tracks.
             continue
+        # The track's child boxes as a list of (name, payload).
         children = list(boxes.atoms(payload))
+        # Read the track ID from the track header box (the second value is ignored).
         track_id, _ = boxes.mp4_track_header(children)
+        # Index the children by name for lookups.
         track = dict(children)
+        # The media box's children, or an empty dict when there is no media box.
         media = dict(boxes.atoms(track[b'mdia'])) if b'mdia' in track else {}
         # Video tracks: read their sample entries.
         if media.get(b'hdlr', b'')[8:12] == b'vide':
+            # Follow minf, then stbl: the sample table of this track.
             table = dict(boxes.atoms(dict(boxes.atoms(media[b'minf']))[b'stbl']))
+            # Sample entries from the stsd box (skip its 8 version/count bytes); entries shorter than 78 bytes cannot be video descriptions.
             entries = [entry for _, entry in boxes.atoms(table[b'stsd'][8:]) if len(entry) >= 78]
+            # Store the decoded entries for this track, with parallax not yet known.
             tracks[track_id] = {'entries': [mp4_entry_signals(entry) for entry in entries], 'parallax': False}
         # Any other track: does it hold the parallax-coverage key? The key name is stored as plain text in its boxes.
         elif PARALLAX_KEY in payload:
+            # A parallax track exists.
             parallax = True
             # cdsc ("content describes") links this track to the tracks it describes: a list of 4-byte track ids.
             for name, data in boxes.atoms(track.get(b'tref', b'')):
+                # Only 'cdsc' references name the tracks described.
                 if name == b'cdsc':
+                    # Add each 4-byte track ID in the payload (big-endian unsigned) to the described set.
                     described.update(struct.unpack_from('>I', data, at)[0] for at in range(0, len(data) - 3, 4))
     # Mark the described tracks; with no link, the track is taken to describe every video track in the file.
     if parallax:
+        # Walk the video tracks found.
         for track_id, signals in tracks.items():
+            # True when no link was found (it covers all) or this track is one that is described.
             signals['parallax'] = not described or track_id in described
+    # Track ID -> signals for every video track.
     return tracks
 
 
@@ -446,66 +507,97 @@ def stereo_describe(stream, mp4=None, mkv_mode=None):
     `mkv_mode` its Matroska StereoMode number or None. Facts: video.spatial (two separate views, as in MV-HEVC or Apple
     spatial video), video.stereo (both eyes packed into one picture), video.spatial_views, video.stereo_source,
     video.dolby_vision_profile and video.parallax."""
+    # Facts to show and the evidence that supports them.
     facts, sources = {}, []
     # The picture descriptions of the MP4 track, if any.
     entries = (mp4 or {}).get('entries') or []
     # Anything one of the descriptions says counts: the owner's files have two descriptions that differ only in crop.
     st3d = next((e['st3d'] for e in entries if e['st3d']), None)
+    # True when any entry has a lhvC box (a second layer).
     layered = any(e['layered'] for e in entries)
+    # The first non-None list of vexu child names.
     vexu = next((e['vexu'] for e in entries if e['vexu'] is not None), None)
+    # The first non-None stri flags byte.
     stri = next((e['stri'] for e in entries if e['stri'] is not None), None)
     # FFprobe's own view list, when this FFprobe version prints one (for example "0,1").
     views = [v for v in str(stream.get('view_ids_available') or '').split(',') if v.strip()]
     # Dolby Vision profile numbers from the file's own boxes.
     dolby = [c for e in entries for c in e['dolby']]
+    # Only when some Dolby Vision configuration was found.
     if dolby:
+        # Join each distinct profile text (dict.fromkeys removes duplicates and keeps order).
         facts['video.dolby_vision_profile'] = '; '.join(dict.fromkeys(dolby_vision_text(*c) for c in dolby))
     # (a) Two separate views: MV-HEVC (a second layer) or Apple's two-eye box.
     if layered or vexu is not None or len(views) > 1 or any(c[0] == 20 for c in dolby):
         # How many views, in plain words.
         if len(views) > 1:
+            # Several views from FFprobe's list.
             count = f'{len(views)} views (view numbers {", ".join(v.strip() for v in views)})'
+        # One view each for the left and right eye is implied by the Apple vexu box or the Dolby Vision value.
         elif vexu is not None or any(c[0] == 20 for c in dolby):
+            # An Apple vexu box, or a Dolby Vision configuration whose first value is 20 (taken to be the profile), implies two views.
             count = 'Two views, one for each eye'
         else:
+            # Several layers are known, but nothing says how many views.
             count = 'At least two layers (the number of views is not stated)'
+        # Store the view count text.
         facts['video.spatial_views'] = count
         # The headline: the kind of two-view video.
         facts['video.spatial'] = ('Two views in separate layers (MV-HEVC)' if layered else 'Two views, one for each eye')
         # Apple's eye flags: bit 0 left eye present, bit 1 right eye present, bit 3 eyes swapped.
         if stri is not None:
+            # Bits 0 and 1 give which eyes are present.
             eyes = ('the left and right eye' if stri & 3 == 3 else 'the left eye only' if stri & 1 else
                     'the right eye only' if stri & 2 else None)
+            # A text exists for the eyes.
             if eyes:
+                # Append the eye text, and the swapped note if bit 3 is set.
                 facts['video.spatial_views'] += f'; the file marks {eyes}' + (' and says they are swapped' if stri & 8 else '')
             else:
+                # No eye flag is set.
                 facts['video.spatial_views'] += '; the file does not say which eye is which'
         # Where it was seen.
         if layered:
+            # The lhvC box was seen.
             sources.append('lhvC (the second layer\'s setup)')
+        # The vexu box was seen.
         if vexu is not None:
+            # Name its children, or 'empty'.
             sources.append(f'vexu (Apple two-eye box: {", ".join(vexu) or "empty"})')
+        # FFprobe listed more than one view.
         if len(views) > 1:
+            # FFprobe listed the views.
             sources.append('FFprobe view list')
     # (b) Both eyes packed in one picture: Matroska StereoMode, MP4 st3d, or FFprobe's Stereo 3D side data.
     if mkv_mode in MKV_STEREO_MODES:
+        # Store the Matroska layout name.
         facts['video.stereo'] = MKV_STEREO_MODES[mkv_mode]
+        # Record the source of that fact.
         sources.append(f'Matroska StereoMode {mkv_mode}')
+    # The MP4 st3d box names a packed layout.
     elif st3d in MP4_STEREO_MODES:
+        # Store the MP4 layout name.
         facts['video.stereo'] = MP4_STEREO_MODES[st3d]
+        # Record the source of that fact.
         sources.append(f'st3d mode {st3d}')
     else:
         # FFprobe's side data names the layout in its own words; '2D' means a flat picture.
         side = next((i for i in stream.get('side_data_list', []) if i.get('side_data_type') == 'Stereo 3D'), None)
+        # A real layout, not flat or unknown.
         if side and str(side.get('type', '2D')) not in ('2D', 'unknown'):
+            # Store the layout name with the eye order.
             facts['video.stereo'] = str(side['type']).capitalize() + (', right eye first' if side.get('inverted') else '')
+            # Record the source of that fact.
             sources.append('FFprobe Stereo 3D side data')
     # The sources line is shown only when something stereoscopic was found.
     if sources:
+        # Join the sources into one line.
         facts['video.stereo_source'] = '; '.join(sources)
     # (d) A timed data track of parallax coverage that points at this picture.
     if (mp4 or {}).get('parallax'):
+        # Store the parallax fact.
         facts['video.parallax'] = 'A timed data track holds Apple\'s parallax-coverage measurements for this picture'
+    # The facts found for this stream.
     return facts
 
 
@@ -517,32 +609,48 @@ def stereo_facts(path, movie):
     own fields are still used."""
     # Lazy import: video_preservation is only needed here, and imports a large module itself.
     import video_preservation as preservation
+    # The lower-case file extension, for example '.mov'.
     suffix = Path(path).suffix.lower()
     # The real video streams, in file order (cover art is not video).
     videos = [s for s in streams_of(movie) if kinds(s) == 'video' and not (s.get('disposition') or {}).get('attached_pic')]
     # MP4 track signals by track id; Matroska StereoMode numbers by position.
     mp4, mkv = {}, []
     try:
+        # QuickTime family: read the MP4 boxes.
         if suffix in QUICKTIME_SUFFIXES:
+            # Track ID -> signals.
             mp4 = mp4_stereo_tracks(path)
+        # Matroska family: read each video track's StereoMode.
         elif suffix in MKV_SUFFIXES:
+            # Matroska: StereoMode numbers (element 0x53b8) of each video track.
             mkv = [v.get(0x53b8) for v, _ in preservation.mkv_video_signals(path)]
     # A damaged container still leaves FFprobe's facts, so this is not an error here.
     except (OSError, ValueError, KeyError, struct.error):
+        # Fall back to nothing from the file's own boxes.
         mp4, mkv = {}, []
+    # Facts per stream index.
     found = {}
+    # Walk the video streams in order.
     for position, stream in enumerate(videos):
         # The MP4 track is found by its id; with no usable id, by position among the video tracks.
         try:
+            # int(text, 0) accepts decimal or 0x-prefixed numbers.
             track_id = int(str(stream.get('id')), 0)
+        # The id is missing or not a number.
         except ValueError:
+            # No usable ID.
             track_id = None
+        # Choose the MP4 track by ID, else by position when the counts match.
         track = mp4.get(track_id) if track_id in mp4 else (list(mp4.values())[position] if len(mp4) == len(videos) and track_id is None else None)
         # Matroska numbers are matched by position, and only when both lists have the same length.
         mode = mkv[position] if len(mkv) == len(videos) else None
+        # Describe this stream from its three sources.
         facts = stereo_describe(stream, track, mode)
+        # Keep it only when something was found.
         if facts:
+            # Keep it under its index as text.
             found[str(stream['index'])] = facts
+    # All streams that have facts.
     return {'streams': found}
 
 
@@ -554,6 +662,7 @@ def web_optimised_facts(path):
     names = top_level_boxes(path)
     # Without both boxes there is nothing to compare.
     if 'moov' not in names or 'mdat' not in names:
+        # Cannot judge fast start: return nothing.
         return {}
     # True when the index is stored before the media.
     first = names.index('moov') < names.index('mdat')
@@ -584,7 +693,9 @@ def chapter_lists(document, info):
             for item in items or []:
                 # Over the row cap: count the chapter but do not add it.
                 if len(rows) >= properties_model.MAX_ROWS:
+                    # Count it as left out.
                     extra += 1
+                    # Next chapter.
                     continue
                 # The chapter's names, one per language.
                 names = item.get('names') or []
@@ -611,17 +722,21 @@ def chapter_lists(document, info):
         names = [n.get('name') for n in edition.get('names', []) if isinstance(n, dict) and n.get('name')]
         # Append the first name to the title.
         if names:
+            # Add the first name.
             title += f' - {names[0]}'
         # Short notes for the edition flags.
         notes = []
         # The default edition is the one players start with.
         if edition.get('default'):
+            # Note shown beside the edition.
             notes.append('default edition')
         # An ordered edition plays chapters in the listed order and may skip parts of the file.
         if edition.get('ordered'):
+            # Note shown beside the edition.
             notes.append('ordered edition')
         # Marked read-only by the file's author.
         if edition.get('readOnly'):
+            # Note shown beside the edition.
             notes.append('read-only')
         # Add this edition to the result.
         lists.append({'title': title, 'rows': rows, 'note': ', '.join(notes)})
@@ -666,18 +781,23 @@ def make_checks(worker, run_tool, path, movie, mediainfo=None):
     if suffix in MKV_SUFFIXES:
         # Find mkvmerge; it may not be installed.
         try:
+            # Look the tool up through the worker.
             mkvmerge = worker.tool('mkvmerge')
         # Broad catch: no mkvmerge simply means the check is not offered.
         except Exception:  # noqa: BLE001 - not installed: the check is simply not offered
+            # Tool missing.
             mkvmerge = None
         # Add the check only when the tool was found.
         if mkvmerge:
+            # 15 is the number of seconds this check may take.
             checks.append(('Matroska details', lambda: matroska_facts(run_tool, mkvmerge, path, movie), 15))
     # MP4/MOV files get the fast-start check.
     if suffix in QUICKTIME_SUFFIXES:
+        # 5 is the number of seconds this check may take.
         checks.append(('web-optimised', lambda: web_optimised_facts(path), 5))
     # Both families can have chapters; 30 seconds because the chapter reader may scan.
     if suffix in MKV_SUFFIXES | QUICKTIME_SUFFIXES:
+        # 30 is the number of seconds this check may take.
         checks.append(('chapter', lambda: chapter_facts(worker, path), 30))
     # The list for properties_read to run.
     return checks
