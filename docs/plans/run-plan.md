@@ -26,6 +26,7 @@ Starting point: branch `feature/audio-formats`, HEAD `59a46f2`, 233 tests. Packa
 6. **Never touch** the owner's media, Trash, Keychain or preferences. Use generated fixtures only. Do not launch the app or play sound. Run Python from a copy, or with `-B`, so that `src/__pycache__` is not rewritten mid-package.
 7. **Stop rules.** A review is clean when no serious problem remains: data loss, security, wrong behaviour a user would meet, or a broken build. Fix those and re-check only the fixes. Smaller findings become issues. If a third round still finds serious problems, stop, say why it is not converging, and shrink the package.
 8. **Version numbers** change once, in the release package (P41), not in each package.
+8a. **Branches.** One long-lived work branch, `work`, besides main, alpha, beta and release-candidate; helper branches are short-lived and deleted with their worktrees once merged (D-222, #380). List branches and worktrees at the start of every session and before every build.
 9. **The macOS app's home is `/Applications/MeedyaSuite`** (standing rule, D-140): follow it in any change to installing, building or releasing, and never let a test touch the real `/Applications`.
 
 ---

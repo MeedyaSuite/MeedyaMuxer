@@ -26,3 +26,7 @@ The suffix on the channel tags stops a clash if the same version and build are p
 4. The script uploads only the DMG and its `.sha256` file, then downloads the DMG again and compares its SHA-256.
 
 A full release does not make the repository public; that, and deleting releases or tags, still need the owner.
+
+## Work branches
+
+Besides main, alpha, beta and release-candidate there is one long-lived work branch, `work`; helper branches are short-lived and deleted with their worktrees as soon as they are merged (D-222, #380). List branches and worktrees at the start of every session and before every build.
