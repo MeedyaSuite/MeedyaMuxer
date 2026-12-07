@@ -2857,6 +2857,10 @@ TELEVISION_SUFFIXES = {'.ts', '.m2ts', '.mts', '.m2t', '.tp', '.trp'}
 def from_embedded(path, probe=None, matroska_extract=None):
     # Make sure path is a Path object.
     path = Path(path)
+    # Sound-only files are music (#391, D-242): their own reader builds a record of type 'music'.
+    if path.suffix.lower() in MUSIC_SUFFIXES:
+        # Return it.
+        return music_from_file(path, probe, matroska_extract)
     # Matroska files use their own reader.
     if path.suffix.lower() == '.mkv':
         # Return its record.
@@ -2978,6 +2982,376 @@ def from_embedded(path, probe=None, matroska_extract=None):
         record['parental_age_rating'] = {'schema_version': 1, 'ratings': entries}
     # Return the record.
     return record
+
+
+# ---------------------------------------------------------------- music records (#391, D-242)
+
+# The sound-only containers that are read as music: record type 'music'. A video file stays a film or an episode
+# (a concert or music video is looked up only when it has music tags or the person marks it, D-241).
+MUSIC_SUFFIXES = {'.m4a', '.mp3', '.flac', '.mka', '.ogg', '.oga', '.opus'}
+# The MusicBrainz IDs a music record keeps in record['ids'], with the Vorbis comment name each is read from (and the
+# MeedyaSuite-core / Picard name it travels under in other formats, see MUSIC_ID_NAMES below).
+MUSIC_IDS = {'musicbrainz_recording': 'MUSICBRAINZ_TRACKID', 'musicbrainz_release': 'MUSICBRAINZ_ALBUMID',
+             'musicbrainz_release_group': 'MUSICBRAINZ_RELEASEGROUPID', 'musicbrainz_artist': 'MUSICBRAINZ_ARTISTID',
+             'musicbrainz_album_artist': 'MUSICBRAINZ_ALBUMARTISTID', 'musicbrainz_release_track': 'MUSICBRAINZ_RELEASETRACKID'}
+# The names the same IDs have in MP4/M4A freeform tags and in MP3 TXXX frames (Picard's tag mapping, the de-facto
+# standard). In MP3 the recording ID is stored in a UFID frame owned by http://musicbrainz.org instead.
+MUSIC_ID_NAMES = {'MUSICBRAINZ_TRACKID': 'MusicBrainz Track Id', 'MUSICBRAINZ_ALBUMID': 'MusicBrainz Album Id',
+                  'MUSICBRAINZ_RELEASEGROUPID': 'MusicBrainz Release Group Id', 'MUSICBRAINZ_ARTISTID': 'MusicBrainz Artist Id',
+                  'MUSICBRAINZ_ALBUMARTISTID': 'MusicBrainz Album Artist Id',
+                  'MUSICBRAINZ_RELEASETRACKID': 'MusicBrainz Release Track Id'}
+# Other freeform names, the same in MP4 and MP3 (TXXX) and, in upper case, in Vorbis comments.
+MUSIC_OTHER_NAMES = ('ISRC', 'LABEL', 'CATALOGNUMBER', 'BARCODE', 'ORIGINALDATE')
+# ID3v2 frame -> the Vorbis-style name it is read as.
+ID3_MUSIC_FRAMES = {'TIT2': 'TITLE', 'TPE1': 'ARTIST', 'TALB': 'ALBUM', 'TPE2': 'ALBUMARTIST', 'TRCK': 'TRACKNUMBER',
+                    'TPOS': 'DISCNUMBER', 'TDRC': 'DATE', 'TYER': 'DATE', 'TDOR': 'ORIGINALDATE', 'TORY': 'ORIGINALDATE',
+                    'TCON': 'GENRE', 'TSRC': 'ISRC', 'TPUB': 'LABEL'}
+# MP4 / M4A tag -> the Vorbis-style name it is read as.
+MP4_MUSIC_ATOMS = {b'\xa9nam': 'TITLE', b'\xa9ART': 'ARTIST', b'\xa9alb': 'ALBUM', b'aART': 'ALBUMARTIST',
+                   b'\xa9day': 'DATE', b'\xa9gen': 'GENRE', b'\xa9cmt': 'COMMENT'}
+# Matroska tag -> Vorbis-style name, for names that differ. The Matroska layout (which target level holds what) is read
+# in matroska_music_names; the write side is a later package and must agree with this table (#391).
+MATROSKA_MUSIC_NAMES = {'DATE_RELEASED': 'DATE', 'PUBLISHER': 'LABEL', 'CATALOG_NUMBER': 'CATALOGNUMBER'}
+
+
+# A music record with every field present and empty, so readers and writers never meet a missing key.
+# new_music_record(): returns the dict. Fields: type 'music'; title, artist, album, album_artist; track, track_total,
+# disc, disc_total (whole numbers or None); date, original_date (text, up to the day); genres (list of text); isrc,
+# label, catalog_number, barcode, comment (text); ids (the MusicBrainz IDs, see MUSIC_IDS).
+def new_music_record():
+    # The text fields start empty, the numbers unknown.
+    return {'type': 'music', 'title': '', 'artist': '', 'album': '', 'album_artist': '', 'track': None,
+            'track_total': None, 'disc': None, 'disc_total': None, 'date': '', 'original_date': '', 'genres': [],
+            'isrc': '', 'label': '', 'catalog_number': '', 'barcode': '', 'comment': '', 'ids': {}}
+
+
+# "3/12" or "3" to (3, 12) or (3, None); anything that is not whole numbers gives (None, None).
+def _number_pair(text):
+    # Two groups of digits with an optional "/total".
+    found = re.fullmatch(r'\s*(\d{1,4})\s*(?:/\s*(\d{1,4}))?\s*', text or '')
+    # No match: not a number.
+    if not found:
+        return None, None
+    # The track and the optional total as numbers; 0 means "not given" in tags.
+    return int(found.group(1)) or None, int(found.group(2)) or None if found.group(2) else None
+
+
+# Build a music record from tag names in the Vorbis style: {'TITLE': ['x'], 'ARTIST': ['y'], ...}. Every format's
+# reader first turns its own tags into this one shape, so the rules below exist once.
+# music_from_names(names): `names` maps an upper-case name to a list of text values (the first non-empty one wins, GENRE
+# keeps all). Invalid MusicBrainz IDs and ISRCs are left out, never repaired by guessing. Returns a new music record.
+def music_from_names(names):
+    # Lazy import: music_catalog is only needed here, and pulls nothing heavy at import time.
+    import music_catalog
+    # The first non-empty value of a name.
+    def first(name):
+        # Walk the values; strip spaces and skip empty ones.
+        return next((value.strip() for value in names.get(name, []) if isinstance(value, str) and value.strip()), '')
+    # Start from the empty record.
+    record = new_music_record()
+    # The plain text fields.
+    record.update(title=first('TITLE'), artist=first('ARTIST'), album=first('ALBUM'), album_artist=first('ALBUMARTIST'),
+                  date=first('DATE')[:10], original_date=first('ORIGINALDATE')[:10], label=first('LABEL'),
+                  catalog_number=first('CATALOGNUMBER'), barcode=first('BARCODE'), comment=first('COMMENT'))
+    # Track and disc numbers, each possibly written "n/total"; separate total tags fill a missing total.
+    record['track'], record['track_total'] = _number_pair(first('TRACKNUMBER'))
+    record['disc'], record['disc_total'] = _number_pair(first('DISCNUMBER'))
+    # A total tag (TOTALTRACKS, TRACKTOTAL) counts only when the pair did not give one.
+    record['track_total'] = record['track_total'] or _number_pair(first('TOTALTRACKS') or first('TRACKTOTAL'))[0]
+    record['disc_total'] = record['disc_total'] or _number_pair(first('TOTALDISCS') or first('DISCTOTAL'))[0]
+    # All the genres, each once, in order.
+    seen = []
+    for value in names.get('GENRE', []):
+        # Skip non-text, empty and repeated values.
+        if isinstance(value, str) and value.strip() and value.strip() not in seen:
+            seen.append(value.strip())
+    record['genres'] = seen
+    # The ISRC, tidied; a malformed one is dropped.
+    record['isrc'] = music_catalog.clean_isrc(first('ISRC'))
+    # The IDs: lowercase hyphenated UUIDs only.
+    for key, name in MUSIC_IDS.items():
+        # An ID that is not well formed is not kept.
+        value = first(name).lower()
+        if music_catalog.valid_mbid(value):
+            record['ids'][key] = value
+    # Return the record.
+    return record
+
+
+# Text strings of an ID3 text-frame body (encoding byte, then one or more strings separated by the encoding's terminator).
+# id3_strings(body): returns a list; a body that cannot be decoded gives [].
+def id3_strings(body):
+    # Lazy import: chapter_sound imports other modules that import this one.
+    import chapter_sound
+    # An empty body has no strings.
+    if not body:
+        return []
+    # The first byte names the text encoding; the rest is the text.
+    encoding, rest, found = body[0], body[1:], []
+    # Split off one string at a time.
+    try:
+        while rest:
+            # Text up to the terminator, and the remainder.
+            piece, rest = chapter_sound._split_term(rest, encoding)
+            # Decode and keep it (an empty piece between two terminators is skipped).
+            text = chapter_sound._decode(piece, encoding)
+            if text:
+                found.append(text)
+    # An undecodable string means the frame is not trusted.
+    except UnicodeDecodeError:
+        return []
+    # Return the strings.
+    return found
+
+
+# The Vorbis-style names of an MP3's ID3v2 tag.
+# music_names_from_id3(head): `head` is the tag's bytes (chapter_sound.tag_head). Returns {NAME: [text]}. Reads the text
+# frames in ID3_MUSIC_FRAMES, TXXX frames named like the Picard names, and the UFID frame of http://musicbrainz.org (the
+# recording ID). Raises ValueError for a tag chapter_sound.read_tag refuses.
+def music_names_from_id3(head):
+    # Lazy import (see id3_strings).
+    import chapter_sound
+    # The frames of the tag (id, raw bytes with the 10-byte header).
+    version, frames, _ = chapter_sound.read_tag(head)
+    # The result.
+    names = {}
+    # Walk each frame.
+    for identifier, raw in frames:
+        # The body follows the 10-byte frame header.
+        body = raw[10:]
+        # A plain text frame.
+        if identifier in ID3_MUSIC_FRAMES:
+            # TYER (a year) must not hide a fuller TDRC; the setdefault below keeps the first one read.
+            values = id3_strings(body)
+            # Old genre numbers such as "(17)" carry no name here; strip a leading "(number)" and keep the rest.
+            if identifier == 'TCON':
+                values = [re.sub(r'^\(\d+\)', '', value).strip() for value in values]
+            # Keep the values under the Vorbis-style name.
+            names.setdefault(ID3_MUSIC_FRAMES[identifier], []).extend(v for v in values if v)
+        # A user text frame: description, then value.
+        elif identifier == 'TXXX' and body:
+            # Split the description from the value with the frame's own encoding.
+            description, value = chapter_sound._split_term(body[1:], body[0])
+            # Decode both; a failure drops this frame only.
+            try:
+                label, text = chapter_sound._decode(description, body[0]), id3_strings(bytes([body[0]]) + value)
+            except UnicodeDecodeError:
+                continue
+            # Match the description to a Picard name, ignoring case.
+            for vorbis, picard in MUSIC_ID_NAMES.items():
+                if label.casefold() == picard.casefold():
+                    names.setdefault(vorbis, []).extend(text)
+            # The other freeform names have the same spelling as the Vorbis ones.
+            if label.upper() in MUSIC_OTHER_NAMES:
+                names.setdefault(label.upper(), []).extend(text)
+        # The recording ID: owner "http://musicbrainz.org", a terminator, then the ID as ASCII.
+        elif identifier == 'UFID' and body.startswith(b'http://musicbrainz.org\0'):
+            names.setdefault('MUSICBRAINZ_TRACKID', []).append(body.split(b'\0', 1)[1].decode('ascii', 'ignore'))
+    # Return the names.
+    return names
+
+
+# The Vorbis-style names of an M4A's iTunes tags (read_apple_tags output).
+# music_names_from_apple(tags): returns {NAME: [text]}. Track and disc numbers sit in binary 'trkn' and 'disk' atoms
+# (2 reserved bytes, the number and the total as 16-bit big-endian numbers); freeform tags are matched by name.
+def music_names_from_apple(tags):
+    # The result.
+    names = {}
+    # The plain text atoms.
+    for atom, name in MP4_MUSIC_ATOMS.items():
+        # A text value; genres are written comma separated by this app, so split them back.
+        value = tags.get(atom)
+        if isinstance(value, str) and value:
+            names[name] = value.split(', ') if name == 'GENRE' else [value]
+    # Track and disc numbers, written as "n/total" so the shared reader splits them.
+    for atom, name in ((b'trkn', 'TRACKNUMBER'), (b'disk', 'DISCNUMBER')):
+        # Binary value: 2 reserved bytes, number, total.
+        value = tags.get(atom)
+        if isinstance(value, bytes) and len(value) >= 6:
+            number, total = struct.unpack_from('>HH', value, 2)
+            names[name] = ['%d/%d' % (number, total) if total else str(number)]
+    # Freeform tags under Apple's own domain.
+    for vorbis, picard in list(MUSIC_ID_NAMES.items()) + [(n, n) for n in MUSIC_OTHER_NAMES]:
+        # Look for the name in iTunes' domain.
+        value = tags.get('com.apple.iTunes:' + picard)
+        if isinstance(value, str) and value:
+            names[vorbis] = [value]
+    # Return the names.
+    return names
+
+
+# The Vorbis-style names of a Matroska file's tags, read from the XML mkvextract writes.
+# music_names_from_matroska(tags_xml): `tags_xml` is the element matroska_tags returns. Layout (the Matroska tagging
+# guide; a single shared table with the writer in a later package): level 30 (TRACK) holds the song (TITLE, ARTIST,
+# ISRC, PART_NUMBER and TOTAL_PARTS as the track number and total); level 50 (ALBUM) holds the release (TITLE is the
+# album title when a level-30 TITLE exists, otherwise the file's own title). Names written by other tools in the
+# Vorbis style (ALBUM, ALBUMARTIST, MUSICBRAINZ_*) are read as they are. Tags aimed at one track UID are ignored.
+def music_names_from_matroska(tags_xml):
+    # Values by level, then by tag name, in file order.
+    levels = {}
+    # Walk each Tag element.
+    for tag in tags_xml.findall('Tag'):
+        # The level, or None for a tag aimed at one track, chapter or attachment.
+        level = matroska_tag_level(tag)
+        # Skip the tags that name a UID.
+        if level is None:
+            continue
+        # Collect the simple tags, including nested ones, as (name, text).
+        for simple in tag.iter('Simple'):
+            # The name in upper case and the text value.
+            name, value = (simple.findtext('Name') or '').upper(), simple.findtext('String')
+            # Skip empty entries.
+            if name and value:
+                levels.setdefault(level, {}).setdefault(name, []).append(value)
+    # Level 30 is the song, level 50 the album.
+    track, album = levels.get('30', {}), levels.get('50', {})
+    # Start with everything the album level says under its Vorbis-style or mapped name.
+    names = {}
+    for name, values in album.items():
+        # A mapped Matroska name, or the name itself.
+        names[MATROSKA_MUSIC_NAMES.get(name, name)] = list(values)
+    # When a song level exists the album level's TITLE and ARTIST describe the release, not the song.
+    if track.get('TITLE'):
+        # The album title and the album artist come from level 50.
+        names['ALBUM'] = names.pop('TITLE', names.get('ALBUM', []))
+        names['ALBUMARTIST'] = names.pop('ARTIST', names.get('ALBUMARTIST', []))
+    # The song's own values win over the album's.
+    for name, values in track.items():
+        # PART_NUMBER and TOTAL_PARTS at the song level are the track number and total.
+        mapped = {'PART_NUMBER': 'TRACKNUMBER', 'TOTAL_PARTS': 'TOTALTRACKS'}.get(name, MATROSKA_MUSIC_NAMES.get(name, name))
+        names[mapped] = list(values)
+    # Return the names.
+    return names
+
+
+# Read the record of a sound-only file: tags from M4A (iTunes atoms), MP3 (ID3v2), FLAC and Ogg (Vorbis comments) and
+# MKA (Matroska tags). Returns a music record (new_music_record). A tag this app's readers refuse (a damaged or
+# unsupported ID3 tag, a comment block that is too large) gives an empty record rather than an error, so a lookup can
+# still go ahead from the file name; the reason is not hidden: the record's 'read_error' holds it.
+# music_from_file(path, probe=None, matroska_extract=None): `probe` is the ffprobe function (used as the Matroska
+# fallback when mkvextract is not given); `matroska_extract` the path of mkvextract. Read-only apart from running tools.
+def music_from_file(path, probe=None, matroska_extract=None):
+    # Make sure it is a Path and look at the suffix.
+    path = Path(path)
+    suffix = path.suffix.lower()
+    # The tags of this file, in the Vorbis-style shape.
+    names = {}
+    # A record saved earlier by this app, if the format keeps one (type must be music).
+    saved = {}
+    # Any reader problem is kept in the record, not raised.
+    problem = ''
+    try:
+        # MP3: the ID3v2 tag at the start of the file.
+        if suffix == '.mp3':
+            import chapter_sound
+            head = chapter_sound.tag_head(path)
+            names = music_names_from_id3(head) if head else {}
+        # FLAC and Ogg: Vorbis comments, "NAME=value" lines; a name may repeat (GENRE).
+        elif suffix in {'.flac', '.ogg', '.oga', '.opus'}:
+            import chapter_files
+            for line in chapter_files.vorbis_comments(path):
+                # Split at the first '='; a line with none is skipped.
+                name, equals, value = line.partition('=')
+                if equals:
+                    names.setdefault(name.upper(), []).append(value)
+        # M4A: the iTunes tag list and the saved record.
+        elif suffix == '.m4a':
+            tags = read_apple_tags(path)
+            names = music_names_from_apple(tags)
+            # The record this app saved, kept only when it is a music record.
+            embedded = tags.get('org.meedyasuite.metadata:Library Metadata')
+            saved = json.loads(embedded) if embedded else {}
+        # Matroska audio: mkvextract's XML when available, otherwise ffprobe's flat tags.
+        elif suffix == '.mka':
+            if matroska_extract:
+                names = music_names_from_matroska(matroska_tags(path, matroska_extract))
+            elif probe:
+                # ffprobe merges every level; names are upper-cased and read as they are.
+                names = {key.upper(): [value] for key, value in probe(path)['format'].get('tags', {}).items()}
+    # Tags this app will not read: report why, keep going with an empty record.
+    except (ValueError, OSError, struct.error, ET.ParseError, subprocess.CalledProcessError, KeyError) as error:
+        names, problem = {}, str(error) or error.__class__.__name__
+    # Turn the names into the record.
+    record = music_from_names(names)
+    # A saved music record fills only what the tags left empty (the tags are what is in the file now).
+    if isinstance(saved, dict) and saved.get('type') == 'music':
+        for key, value in saved.items():
+            # Keep what the tags gave; take the saved value for an empty field.
+            if key in record and not record[key] and value:
+                record[key] = value
+    # Say why the tags could not be read, when they could not.
+    if problem:
+        record['read_error'] = problem
+    # Return the record.
+    return record
+
+
+# Words that are never an artist or an album when they stand alone in a file name.
+MUSIC_NAME_NOISE = re.compile(r'^(?:\d{1,3}|track\s*\d+|untitled|unknown|audiotrack\s*\d+)$', re.IGNORECASE)
+
+
+# Guess what a sound file's name says, as a last source after IDs and tags (plan 4.1). Pure function.
+# music_from_filename(path, kind='track'): the name without its suffix, underscores read as spaces, split at " - " (a
+# spaced dash; a dash inside a word such as "Spider-Man" is never touched). Forms read, with N a track number of one to
+# three digits:
+#   track:  "N - Title", "N. Title", "N Title", "Artist - Title", "N - Artist - Title", "Artist - N - Title",
+#           "Artist - Album - N - Title"
+#   album:  "Artist - Album", "Artist - Album (1979)"
+# Returns a dict with only the fields the name makes clear (artist, title, album, track, year), or None when the name is
+# not clearly one of those forms. Never invents an artist: "Title" alone gives None.
+def music_from_filename(path, kind='track'):
+    # The name without its suffix, with underscores as spaces and the spaces tidied.
+    stem = re.sub(r'\s+', ' ', Path(path).stem.replace('_', ' ')).strip()
+    # Split at a spaced dash (hyphen, en dash or em dash).
+    parts = [part.strip() for part in re.split(r'\s[-–—]\s', stem) if part.strip()]
+    # A track number is one to three digits on their own.
+    is_number = lambda text: bool(re.fullmatch(r'\d{1,3}', text))
+    # A part that is not a number and not noise can be a name.
+    is_name = lambda text: not MUSIC_NAME_NOISE.match(text)
+    # Album files: "Artist - Album", with an optional "(year)" at the end of the album.
+    if kind == 'album':
+        # Exactly two names.
+        if len(parts) == 2 and all(is_name(part) for part in parts):
+            # A year in brackets at the end of the album part.
+            found = re.fullmatch(r'(.+?)\s*[(\[](\d{4})[)\]]', parts[1])
+            # With a year: split it off.
+            if found and is_name(found.group(1)):
+                return {'artist': parts[0], 'album': found.group(1), 'year': found.group(2)}
+            # Without: the two names as they are.
+            return {'artist': parts[0], 'album': parts[1]}
+        # Anything else is not an album name.
+        return None
+    # One part: "N Title", "N. Title" or "N) Title".
+    if len(parts) == 1:
+        # A number, a separator, then the title.
+        found = re.fullmatch(r'(\d{1,3})(?:\s*[.)]\s*|\s+)(.+)', parts[0])
+        # A title alone, with no number, is too common to use.
+        if found and is_name(found.group(2)):
+            return {'track': int(found.group(1)), 'title': found.group(2)}
+        return None
+    # Two parts: "N - Title" or "Artist - Title".
+    if len(parts) == 2:
+        # A leading number.
+        if is_number(parts[0]) and is_name(parts[1]):
+            return {'track': int(parts[0]), 'title': parts[1]}
+        # Two names.
+        if is_name(parts[0]) and is_name(parts[1]) and not is_number(parts[1]):
+            return {'artist': parts[0], 'title': parts[1]}
+        return None
+    # Three parts: "N - Artist - Title" or "Artist - N - Title".
+    if len(parts) == 3:
+        # Number first.
+        if is_number(parts[0]) and is_name(parts[1]) and is_name(parts[2]):
+            return {'track': int(parts[0]), 'artist': parts[1], 'title': parts[2]}
+        # Number in the middle.
+        if is_name(parts[0]) and is_number(parts[1]) and is_name(parts[2]):
+            return {'track': int(parts[1]), 'artist': parts[0], 'title': parts[2]}
+        return None
+    # Four parts: "Artist - Album - N - Title".
+    if len(parts) == 4 and is_name(parts[0]) and is_name(parts[1]) and is_number(parts[2]) and is_name(parts[3]):
+        return {'artist': parts[0], 'album': parts[1], 'track': int(parts[2]), 'title': parts[3]}
+    # Not a form this reads.
+    return None
 
 
 # Recognize an unambiguous season and episode identity from a filename.
