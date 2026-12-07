@@ -2,270 +2,520 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # Reference: https://developer.apple.com/documentation/quicktime-file-format/metadata_atoms_and_types
 
+# Overview: this module is the write side of the library tooling. It puts
+# finished metadata into media files and library sidecar files, and reads it
+# back so callers can compare what was written. Main groups of code:
+#   1. Low-level MP4/QuickTime box (atom) helpers: box(), atoms(), find_boxes(),
+#      encode_boxes() and the mp4_* / write_* functions built on them. They edit
+#      the movie index ('moov' box) in place so media samples never move.
+#      Box layout: https://developer.apple.com/documentation/quicktime-file-format/atoms
+#   2. Native tag writing and reading for MP4 and Matroska (MKV) files.
+#   3. Catalog lookups (Apple, IMDb, TMDB, TVDB) that supply the metadata record.
+#   4. Sidecar writers (NFO and similar) and the packaging of finished files into
+#      the library folder.
+# It is imported by several modules in src/ (remux_helper.py, chapter_mp4.py,
+# mp4_edits.py and others) and has no user interface of its own.
 """Write verified media metadata and library sidecars."""
+# Imported first: job_control provides the "precious file" and staging helpers
+# used when a finished file is placed in the library.
 import job_control
+# errno gives the symbolic error numbers (ENOTSUP, EXDEV ...) used to decide when a hard link is not possible.
 import errno
+# base64 encodes poster pictures inside the Synology video-station sidecar.
 import base64
+# csv reads the tab-separated IMDb dataset files.
 import csv
+# hashlib gives SHA-256 digests that identify cover pictures, and MD5 for a sidecar field.
 import hashlib
+# gzip opens the compressed (.gz) IMDb dataset files.
 import gzip
+# date, datetime and timezone parse and format release dates and timestamps.
 from datetime import date, datetime, timezone
+# HTMLParser (standard library) is the base class for reading metadata out of web pages.
 from html.parser import HTMLParser
+# json parses catalog replies and the metadata record stored inside files.
 import json
+# os gives file-system calls such as chmod, rename and path checks.
 import os
+# plistlib reads and writes the Apple property list used for cast and crew credits.
 import plistlib
+# re is the regular-expression engine used to pick apart file names and tags.
 import re
+# shutil copies and moves files.
 import shutil
+# stat decodes file mode and flag bits (for example immutable flags).
 import stat
+# struct packs and unpacks the big-endian binary integers found in MP4 boxes.
 import struct
+# subprocess runs the external tools (ffmpeg, mkvpropedit and similar).
 import subprocess
+# tempfile creates scratch files and folders.
 import tempfile
+# urllib.error supplies the HTTP and network exception classes caught around catalog calls.
 import urllib.error
+# urllib.parse builds and splits URLs and query strings.
 import urllib.parse
+# urllib.request performs the HTTP requests to catalog services.
 import urllib.request
+# Path is the object-style file path type used throughout instead of plain strings.
 from pathlib import Path
+# ElementTree (as ET) reads and writes XML such as Matroska tag files and NFO files.
 from xml.etree import ElementTree as ET
 
+# safe_xml is the project's guarded XML reader (it refuses unsafe constructs such as external entities).
 import safe_xml
+# plain_damage is a decorator that turns low-level parse failures into plain-English "damaged file" messages.
 from damaged_input import plain_damage
 
 
 # Build an ISO media box with its enclosing length and four-byte type.
+# box(kind, data): build one ISO base media box, the unit an MP4/MOV file is made of. Layout: a 4-byte big-endian total length (8-byte header plus payload), a 4-byte type code, then the payload.
+# Inputs: kind is 4 bytes such as b'moov'; data is the payload bytes. Returns the whole box as bytes. No side effects.
+# Spec: ISO/IEC 14496-12 box structure (see the QuickTime atoms page linked in the file header).
 def box(kind, data):
+    # struct.pack with '>I4s' writes a big-endian unsigned 32-bit length then the 4-byte type; the length counts the 8 header bytes, hence the + 8.
     return struct.pack('>I4s', len(data) + 8, kind) + data
 
 
 # Iterate over validated child boxes in an in-memory payload.
+# atoms(data): generator that walks the child boxes packed inside a payload already in memory and yields (type, payload) for each one.
+# Raises ValueError when a box size is impossible, so a damaged file is reported instead of being misread. No side effects.
 def atoms(data):
+    # cursor is the byte position of the next box header inside data.
     cursor = 0
+    # Keep going until every byte of the payload has been consumed.
     while cursor < len(data):
         # Apple's QuickTime writers may close a list of boxes with a few zero bytes.
+        # Fewer than 8 bytes left cannot hold a box header (4-byte size + 4-byte type).
         if len(data) - cursor < 8:
+            # Only zero bytes left means harmless padding, so stop cleanly.
             if not any(data[cursor:]):
+                # return inside a generator simply ends the iteration.
                 return
+            # Non-zero leftovers are a real, truncated box: refuse the file.
             raise ValueError('Unexpected metadata box size.')
+        # struct.unpack_from reads the big-endian 32-bit size and 4-byte type at cursor without copying the data.
         size, key = struct.unpack_from('>I4s', data, cursor)
+        # A valid size must at least cover its own 8-byte header and must not run past the end of the payload.
         if not 8 <= size <= len(data) - cursor:
+            # Report a size that is too small or too large.
             raise ValueError('Unexpected metadata box size.')
+        # Yield the box type and its payload (everything after the 8-byte header).
         yield key, data[cursor+8:cursor+size]
+        # Advance past this whole box to the next sibling.
         cursor += size
 
 
 # Walk top-level or bounded file boxes without reading their media payloads.
+# find_boxes(file, start, end): generator that walks the boxes stored in a real file between byte positions start and end, yielding (type, offset, total size, header size).
+# It reads only box headers, never the media payloads, so it is cheap even on very large files. Raises ValueError for a truncated header or impossible size. Side effect: moves the file read position.
+# Format note: a 32-bit size of 1 means the real size follows as a 64-bit number after the type ("large size"), see ISO/IEC 14496-12.
 def find_boxes(file, start, end):
+    # cursor is the file offset of the box being looked at.
     cursor = start
+    # Stop when the walked region is used up.
     while cursor < end:
+        # Jump to the start of this box header.
         file.seek(cursor)
+        # A normal box header is 8 bytes.
         head = file.read(8)
+        # Fewer than 8 bytes means the file ends mid-header.
         if len(head) < 8:
+            # Refuse a truncated file rather than guess.
             raise ValueError('The file ends in the middle of a box header.')
+        # struct.unpack '>I4s': big-endian 32-bit size and 4-byte type name.
         size, name = struct.unpack('>I4s', head)
+        # header counts how many bytes the header itself takes; 8 for the normal form.
         header = 8
+        # Size 1 is the marker for a 64-bit "large size" box (used for files over 4 GiB).
         if size == 1:
+            # Read the 8-byte extended size that follows the type.
             extra = file.read(8)
+            # Fewer than 8 bytes means the file is cut short.
             if len(extra) < 8:
+                # Refuse a truncated file.
                 raise ValueError('The file ends in the middle of a box header.')
+            # '>Q' reads a big-endian unsigned 64-bit integer; the trailing comma unpacks the one-item tuple.
             size, = struct.unpack('>Q', extra)
+            # The header is 16 bytes in the large-size form.
             header = 16
+        # The box must hold its own header and fit inside the region being walked.
         if not header <= size <= end - cursor:
+            # Reject an impossible size so a corrupt file cannot make us loop or read past the end.
             raise ValueError('Unsupported MP4 box size.')
+        # Hand the caller the type, where the box starts, its full size and its header length.
         yield name, cursor, size, header
+        # Move on to the next box in the region.
         cursor += size
 
 
 # Combine ordered child boxes without changing unedited payloads.
+# encode_boxes(items): turn a list of (type, payload) pairs back into one byte string by wrapping each payload in a box. Payloads that were not edited are passed through byte for byte. Pure function, returns bytes.
 def encode_boxes(items):
+    # Generator expression builds each box; b''.join concatenates them without extra copies.
     return b''.join(box(k, v) for k, v in items)
 
 
 # Return the movie index location and whether it can grow at end of file.
+# mp4_movie_index(file): locate the single 'moov' (movie index) box in an open MP4/MOV file.
+# Returns (offset of the box, True when the box is the last thing in the file so it can grow, list of its child (type, payload) pairs). Raises ValueError unless exactly one moov exists.
+# Why: all tag and track edits change the moov box, and only a tail moov can be rewritten longer without moving media data.
 def mp4_movie_index(file):
+    # file.seek(0, 2) moves to the end and returns that position, which is the file size.
     size = file.seek(0, 2)
+    # Walk the whole top level of the file and keep every box header.
     boxes = list(find_boxes(file, 0, size))
+    # List comprehension keeping position, size and header length of every 'moov' box.
     indexes = [(offset, length, header) for kind, offset, length, header in boxes if kind == b'moov']
+    # A valid file has exactly one movie index.
     if len(indexes) != 1:
+        # Refuse files with none or several.
         raise ValueError('Expected one MP4 movie index.')
+    # Unpack the only match.
     offset, length, header = indexes[0]
+    # Position the file at the start of the moov payload (after its header).
     file.seek(offset + header)
+    # Return the offset, whether moov ends exactly at end of file, and the parsed children.
     return offset, offset + length == size, list(atoms(file.read(length - header)))
 
 
 # Read the stable track ID and alternate group from a versioned header.
+# mp4_track_header(track): read the track ID and the alternate group from a track's 'tkhd' box. tkhd comes in version 0 (32-bit times) and version 1 (64-bit times), so the field positions differ. Input: the list of child boxes of one 'trak'. Returns (track_id, alternate_group). Raises ValueError if the header is missing, duplicated, an unknown version or too short.
 def mp4_track_header(track):
+    # Collect the payload of every tkhd child (there must be exactly one).
     headers = [payload for kind, payload in track if kind == b'tkhd']
+    # Exactly one non-empty header whose first byte (the version) is 0 or 1 is accepted.
     if len(headers) != 1 or not headers[0] or headers[0][0] not in (0, 1):
+        # Refuse anything else.
         raise ValueError('Unexpected MP4 track header.')
+    # Take the single header.
     header = headers[0]
+    # Byte offsets of track_ID and alternate_group differ by version: (12, 34) for version 0, (20, 46) for version 1.
     id_offset, group_offset = (12, 34) if header[0] == 0 else (20, 46)
+    # Make sure the header is long enough to hold the alternate group field.
     if len(header) < group_offset + 2:
+        # Refuse a truncated header.
         raise ValueError('Truncated MP4 track header.')
+    # Read the big-endian 32-bit track ID and 16-bit alternate group.
     return struct.unpack_from('>I', header, id_offset)[0], struct.unpack_from('>H', header, group_offset)[0]
 
 
+# reorder_mp4_tracks(path, ordered_ids): rewrite the movie index so the tracks listed in ordered_ids appear in that order, moving only the 'trak' boxes. Media samples and track IDs stay where they are, so references between tracks remain valid. Edits the file in place and raises ValueError if the tracks cannot be matched or the index would change size.
 def reorder_mp4_tracks(path, ordered_ids):
     """Reorder selected track boxes without moving samples or changing references."""
+    # Open for in-place read and write ('r+b'); the with-statement closes the file even on error.
     with Path(path).open('r+b') as file:
+        # Find the movie index and its children; the ignored value is the tail flag.
         offset, _, movie = mp4_movie_index(file)
+        # Find the moov box again to learn its total length and header size.
         _, _, length, header = next(entry for entry in find_boxes(file, 0, file.seek(0, 2))
                                     if entry[0] == b'moov')
+        # Set of the track IDs the caller wants to reorder.
         wanted = set(ordered_ids)
+        # slots remembers where those tracks sit in the movie child list; tracks maps track ID to its box payload.
         slots, tracks = [], {}
+        # Walk every movie child with its position.
         for index, (kind, data) in enumerate(movie):
+            # Only 'trak' boxes are tracks; skip mvhd, udta and so on.
             if kind != b'trak':
+                # Move on to the next child.
                 continue
+            # Read this track's ID by parsing its child boxes.
             track_id, _ = mp4_track_header(list(atoms(data)))
+            # Only tracks the caller named are reordered.
             if track_id in wanted:
+                # Remember this position in the movie child list.
                 slots.append(index)
+                # Remember the track's payload so it can be placed in a new slot.
                 tracks[track_id] = data
+        # Every wanted ID must be found and the counts must agree.
         if tracks.keys() != wanted or len(slots) != len(ordered_ids):
+            # Refuse to guess if the request does not match the file.
             raise ValueError('Could not match the requested MP4 track order to the movie index.')
+        # Pair each remembered slot with the track ID that should now occupy it.
         for slot, track_id in zip(slots, ordered_ids):
+            # Put the chosen track's payload into that slot.
             movie[slot] = b'trak', tracks[track_id]
+        # Re-encode the full movie children as one byte string.
         body = encode_boxes(movie)
+        # The new body must be exactly as long as before, because the media offsets after it must not move.
         if len(body) != length - header:
+            # Refuse a change that would shift the file layout.
             raise ValueError('Track ordering would change the movie index size.')
+        # Go back to the start of the moov payload.
         file.seek(offset + header)
+        # Overwrite the old body with the reordered one.
         file.write(body)
 
 
 # Read fallback references alongside the alternate groups needed to interpret them.
+# mp4_fallbacks(path): read the audio "fallback" track references (a 'fall' entry in a track's 'tref' box, meaning "if this track cannot be played use that one") together with each track's alternate group.
+# Returns (links, groups): links maps track ID to the fallback track ID, groups maps track ID to its alternate group. Read-only. Raises ValueError for a malformed reference.
 def mp4_fallbacks(path):
+    # Open read-only.
     with Path(path).open('rb') as file:
+        # Only the movie children are needed, so the file can be closed straight afterwards.
         _, _, movie = mp4_movie_index(file)
+    # Two result dictionaries start empty.
     links, groups = {}, {}
+    # Walk the movie children.
     for kind, payload in movie:
+        # Ignore anything that is not a track.
         if kind != b'trak':
+            # Move on.
             continue
+        # Parse the track's child boxes.
         track = list(atoms(payload))
+        # Read this track's ID and alternate group.
         track_id, group = mp4_track_header(track)
+        # Record the group so the caller can interpret the link.
         groups[track_id] = group
+        # Collect the payload of every 'fall' entry inside each track reference ('tref') box.
         references = [data for child, ref in track if child == b'tref'
                       for ref_type, data in atoms(ref) if ref_type == b'fall']
+        # Only tracks that have a fallback need more work.
         if references:
+            # A fallback entry must name exactly one 4-byte track ID.
             if len(references) != 1 or len(references[0]) != 4:
+                # Refuse anything else.
                 raise ValueError('Expected one target per MP4 fallback reference.')
+            # '>I' unpacks the big-endian 32-bit target track ID; the comma unpacks the one-item tuple.
             links[track_id], = struct.unpack('>I', references[0])
+    # Return both mappings.
     return links, groups
 
 
 # Update track display names in the native index without moving media samples.
+# write_mp4_track_names(path, names, *, relocate=False): set the display title of chosen tracks, given names mapping track ID to a text title. The title is stored in two places so players agree: the media handler ('hdlr') name and a track-level 'name' box inside 'udta'.
+# The file is edited in place. If the new movie index (moov) is a different size and is not at the end of the file, a 'free' padding box absorbs the difference. When there is not enough padding and relocate is True, the new index is appended at the end of the file and the old one is turned into 'free' space, which is allowed only for a plain (not compressed or fragmented) index.
+# Raises ValueError for a fragmented file, an unknown track, or too little padding. Side effect: writes to the file.
 def write_mp4_track_names(path, names, *, relocate=False):
+    # Open the file for in-place read and write; closes automatically.
     with Path(path).open('r+b') as file:
+        # Find the file size by seeking to the end.
         end = file.seek(0, 2)
+        # Read every top-level box header.
         boxes = list(find_boxes(file, 0, end))
+        # Fragmented MP4 ('moof' boxes) keeps its track data elsewhere, so this simple edit is not safe.
         if any(kind == b'moof' for kind, *_ in boxes):
+            # Refuse fragmented files.
             raise ValueError('Fragmented MP4 needs a new movie index.')
+        # Locate the movie index, whether it is the last box, and its children.
         offset, at_end, movie = mp4_movie_index(file)
+        # Take the size and header length of the moov box from the earlier walk.
         _, _, size, header = next(entry for entry in boxes if entry[0] == b'moov')
+        # Only the plain 8-byte header form is supported here (not a 64-bit large size).
         if header != 8:
+            # Refuse the unsupported form.
             raise ValueError('Unsupported MP4 movie index header.')
+        # found tracks which requested IDs were actually matched.
         found = set()
+        # Walk movie children with their positions.
         for index, (kind, payload) in enumerate(movie):
+            # Skip anything that is not a track.
             if kind != b'trak':
+                # Move on.
                 continue
+            # Parse the track's child boxes.
             track = list(atoms(payload))
+            # Read the track ID.
             track_id, _ = mp4_track_header(track)
+            # Leave tracks the caller did not ask about untouched.
             if track_id not in names:
+                # Move on.
                 continue
+            # Remember this ID was matched.
             found.add(track_id)
+            # Encode the new title as UTF-8 bytes.
             title = names[track_id].encode('utf-8')
+            # Walk the track's children to find its media box.
             for child_index, (child, content) in enumerate(track):
+                # The 'mdia' box holds the handler that carries the track name.
                 if child == b'mdia':
+                    # Parse the children of the media box.
                     media = list(atoms(content))
+                    # Positions of every handler ('hdlr') child.
                     handlers = [i for i, (key, _) in enumerate(media) if key == b'hdlr']
+                    # There must be exactly one handler of at least 24 bytes (version/flags, type, subtype and reserved fields).
                     if len(handlers) != 1 or len(media[handlers[0]][1]) < 24:
+                        # Refuse an unexpected layout.
                         raise ValueError('Could not identify the MP4 track handler.')
+                    # Take the one handler position.
                     handler = handlers[0]
+                    # Keep the first 24 bytes of the handler and replace its name with the title as a C-style string ending in a zero byte.
                     media[handler] = b'hdlr', media[handler][1][:24] + title + b'\0'
+                    # Rebuild the media box with the new handler and store it back in the track.
                     track[child_index] = child, encode_boxes(media)
+            # Positions of the track's user data ('udta') boxes.
             users = [i for i, (child, _) in enumerate(track) if child == b'udta']
+            # More than one udta is ambiguous.
             if len(users) > 1:
+                # Refuse it.
                 raise ValueError('Multiple MP4 track user data boxes.')
+            # Keep existing udta children except the old 'name' box (empty list if there was no udta).
             user = [(key, value) for key, value in atoms(track[users[0]][1]) if key != b'name'] if users else []
+            # Append the new name box.
             user.append((b'name', title))
+            # Was there an existing udta box?
             if users:
+                # Replace it with the rebuilt one.
                 track[users[0]] = b'udta', encode_boxes(user)
             else:
+                # No udta existed, so add a new one to the track.
                 track.append((b'udta', encode_boxes(user)))
+            # Put the rebuilt track back into the movie children.
             movie[index] = kind, encode_boxes(track)
+        # Every requested track ID must have been found.
         if found != names.keys():
+            # Refuse a partial match.
             raise ValueError('Could not match all MP4 track IDs.')
+        # Build the complete new movie index box.
         encoded = box(b'moov', encode_boxes(movie))
+        # When the index is not at the end, its size must not change or the data after it would shift.
         if not at_end and len(encoded) != size:
+            # Look for a 'free' padding box to give up or grow.
             padding = next((i for i, (key, _) in enumerate(movie) if key == b'free'), None)
+            # If there is padding, remove it so the exact leftover can be recalculated.
             if padding is not None:
+                # Delete the padding box.
                 del movie[padding]
+            # Bytes still available to fill with new padding.
             remaining = size - len(box(b'moov', encode_boxes(movie)))
+            # Leftover of 1-7 bytes cannot hold a box header, and a negative value means the new index is too big.
             if remaining < 0 or 0 < remaining < 8:
+                # Relocation is allowed only when requested and when the index is not compressed or fragmented ('cmov' or 'mvex').
                 if not relocate or any(key in {b'cmov', b'mvex'} for key, _ in movie):
+                    # Otherwise refuse, because there is no room to write the index in place.
                     raise ValueError('The MP4 movie index has insufficient padding for these titles.')
+                # Move to the end of the file.
                 file.seek(0, 2)
+                # Append a complete new movie index there.
                 file.write(box(b'moov', encode_boxes(movie)))
+                # Go back to the old moov position, skipping its 4-byte size.
                 file.seek(offset + 4)
+                # Rename the old index to 'free' so players ignore it. Its bytes stay in place so nothing else moves.
                 file.write(b'free')
+                # Done: leave without the in-place write below.
                 return
+            # A positive leftover has to be filled with a padding box.
             if remaining:
+                # Append a 'free' box (8 byte header plus zero bytes) to take up the slack.
                 movie.append((b'free', bytes(remaining - 8)))
+            # Rebuild the index including the padding.
             encoded = box(b'moov', encode_boxes(movie))
+        # Move to the old index position.
         file.seek(offset)
+        # Write the new index over the old one.
         file.write(encoded)
+        # If the index was last in the file, the new one may be shorter or longer than the old.
         if at_end:
+            # Cut off any leftover tail bytes.
             file.truncate()
 
 
+# write_delayed_aac_edits(path, edits): in an MP4 staged by FFmpeg, rewrite the edit list ('elst') of AAC audio tracks so one edit is a leading empty edit (the positive presentation delay) and the next plays the media from the source's priming skip. edits maps track ID to (delay in seconds, priming in samples or None).
+# Requires a movie index at the end of the file (a "staged tail index"). Raises ValueError if the edit list is unsupported or inconsistent with the source. Side effect: rewrites the movie index in place and truncates the file after it.
+# Edit list format: see the 'elst' box in the QuickTime atoms page linked in the file header.
 def write_delayed_aac_edits(path, edits):
     """Keep the source priming skip and positive presentation delay together."""
+    # Open the file for in-place editing.
     with Path(path).open('r+b') as file:
+        # Find the movie index and learn if it is at the end of the file.
         offset, at_end, movie = mp4_movie_index(file)
+        # The index can only grow safely at the end.
         if not at_end:
+            # Refuse otherwise.
             raise ValueError('AAC edit repair requires a staged tail movie index.')
+        # Convert the movie children to a dict to get the movie header ('mvhd').
         mvhd = dict(movie)[b'mvhd']
+        # The movie time scale (ticks per second) is at byte 12, or 20 for the 64-bit version 1 header.
         movie_scale, = struct.unpack_from('>I', mvhd, 20 if mvhd[0] == 1 else 12)
+        # Track which edited IDs were matched.
         found = set()
+        # Walk the movie children with positions.
         for i, (kind, payload) in enumerate(movie):
+            # Only tracks.
             if kind != b'trak':
+                # Skip others.
                 continue
+            # Parse the track children.
             track = list(atoms(payload))
+            # Read the track ID.
             track_id, _ = mp4_track_header(track)
+            # Only edit tracks named by the caller.
             if track_id not in edits:
+                # Skip others.
                 continue
+            # Remember this track was matched.
             found.add(track_id)
+            # delay is in seconds; priming is the start skip in media samples, or None.
             delay, priming = edits[track_id]
+            # Find the media header ('mdhd') to read the audio sample rate time scale.
             mdhd = dict(atoms(dict(track)[b'mdia']))[b'mdhd']
+            # The media time scale is at byte 12, or 20 for version 1.
             media_scale, = struct.unpack_from('>I', mdhd, 20 if mdhd[0] == 1 else 12)
+            # Child boxes of the track's edit box ('edts'), empty if absent.
             children = list(atoms(dict(track).get(b'edts', b'')))
+            # Take the edit list payload, or empty bytes if none.
             edit = dict(children).get(b'elst', b'')
+            # The edit list must exist and be version 0 or 1.
             if not edit or edit[0] not in (0, 1):
+                # Refuse otherwise.
                 raise ValueError('The AAC track has no supported edit list.')
+            # Entry layout: version 1 uses 64-bit duration and media time, version 0 uses 32-bit.
             fmt = '>Qqi' if edit[0] else '>Iii'
+            # Entry count (4 bytes at offset 4) and the byte size of one entry.
             count, size = int.from_bytes(edit[4:8], 'big'), struct.calcsize(fmt)
+            # Only one or two entries are understood and the payload must match exactly.
             if count not in (1, 2) or len(edit) != 8 + count * size:
+                # Refuse a complex list.
                 raise ValueError('The AAC track has a complex edit list.')
+            # Decode each entry as (duration, media time, rate) starting after the 8-byte header.
             entries = [struct.unpack_from(fmt, edit, 8 + n * size) for n in range(count)]
+            # When two entries exist the first must be an empty edit (media time -1).
             # A longer delay is already written as an empty edit followed by the media.
+            # Test that.
             if count == 2 and entries[0][1] != -1:
+                # Refuse otherwise.
                 raise ValueError('The AAC track has a complex edit list.')
+            # The last entry is the one that plays media.
             duration, media_time, rate = entries[-1]
+            # With two entries, fold the empty edit's duration into the total.
             if count == 2:
+                # Add it.
                 duration += entries[0][0]
+            # The delay expressed in movie time scale ticks.
             gap = round(delay * movie_scale)
             # For a new AAC encode FFmpeg folded the positive delay into
             # its priming edit. Recover the pre-delay media skip from that edit.
+            # Skip in media samples: use the source priming if known, otherwise the stored media time plus the delay.
             skip = (round(priming * media_scale) if priming is not None
                     else media_time + round(delay * media_scale))
+            # Sanity check: delay must be positive and shorter than the whole duration, the skip must exceed the old media time, and the rate must be 1.0 (65536 in 16.16 fixed point).
             if not (0 < gap < duration and 0 <= media_time < skip and rate == 65536):
+                # Refuse an inconsistent edit list.
                 raise ValueError('The AAC edit list is inconsistent with source priming.')
+            # New edit list header: version 1 and two entries.
             repaired = b'\x01\0\0\0' + struct.pack('>I', 2)
+            # Two version 1 entries: an empty edit of the delay, then the remaining duration playing from skip.
             repaired += struct.pack('>QqiQqi', gap, -1, rate, duration - gap, skip, rate)
+            # Rebuild the edit children with the new 'elst'.
             replacement = encode_boxes((key, repaired if key == b'elst' else data) for key, data in children)
+            # Rebuild the track with the new edit box and put it back.
             movie[i] = kind, encode_boxes((key, replacement if key == b'edts' else data) for key, data in track)
+        # All requested tracks must have been found.
         if found != edits.keys():
+            # Refuse a partial match.
             raise ValueError('Could not match all delayed AAC tracks.')
+        # Back to the movie index start.
         file.seek(offset)
+        # Write the whole new movie index.
         file.write(box(b'moov', encode_boxes(movie)))
+        # Drop any bytes left after it.
         file.truncate()
 
 
+# write_aac_start_skips(path, skips): see the docstring below. Reads and rewrites the media header duration, the sample table 'stts' (time to sample) and the edit list of each named AAC track, in place, on a staged tail movie index.
 def write_aac_start_skips(path, skips):
     """Give an AAC track the start skip and sample lengths its source declared (F18, #92).
 
@@ -275,206 +525,384 @@ def write_aac_start_skips(path, skips):
     frame, the last one frame less its padding), the edit list starts at the source's skip and plays what the source
     played. No packet or its place in the file is touched. A track with a delay or other edits is refused.
     """
+    # Open the file for in-place editing.
     with Path(path).open('r+b') as file:
+        # Find the movie index.
         offset, at_end, movie = mp4_movie_index(file)
+        # Only a tail index can be rewritten safely.
         if not at_end:
+            # Refuse otherwise.
             raise ValueError('AAC edit repair requires a staged tail movie index.')
+        # Movie header lookup.
         mvhd = dict(movie)[b'mvhd']
+        # Movie time scale (ticks per second).
         movie_scale, = struct.unpack_from('>I', mvhd, 20 if mvhd[0] == 1 else 12)
+        # Track which IDs were handled.
         found = set()
+        # Walk movie children.
         for i, (kind, payload) in enumerate(movie):
+            # Tracks only.
             if kind != b'trak':
+                # Skip others.
                 continue
+            # Parse the track's children.
             track = list(atoms(payload))
+            # Read the track ID.
             track_id, _ = mp4_track_header(track)
+            # Only the requested tracks.
             if track_id not in skips:
+                # Skip others.
                 continue
+            # Remember this track was matched.
             found.add(track_id)
+            # skip, frame length and end padding in samples, as declared by the source.
             skip, frame, padding = skips[track_id]
+            # Children of the media box.
             media = list(atoms(dict(track)[b'mdia']))
+            # Mutable copy of the media header so the duration can be patched.
             mdhd = bytearray(dict(media)[b'mdhd'])
+            # Only versions 0 and 1 exist.
             if mdhd[0] not in (0, 1):
+                # Refuse others.
                 raise ValueError('Unsupported MP4 media header.')
+            # Media time scale (ticks per second, normally the sample rate).
             media_scale, = struct.unpack_from('>I', mdhd, 20 if mdhd[0] else 12)
+            # Children of the edit box.
             children = list(atoms(dict(track).get(b'edts', b'')))
+            # Edit list payload.
             edit = dict(children).get(b'elst', b'')
+            # It must exist and be version 0 or 1.
             if not edit or edit[0] not in (0, 1):
+                # Refuse otherwise.
                 raise ValueError('The AAC track has no supported edit list.')
+            # Entry format (64-bit for version 1).
             fmt = '>Qqi' if edit[0] else '>Iii'
+            # Size of one entry.
             size = struct.calcsize(fmt)
+            # Exactly one entry of the exact size is expected.
             if int.from_bytes(edit[4:8], 'big') != 1 or len(edit) != 8 + size:
+                # Refuse anything more complex.
                 raise ValueError('The AAC track has a complex edit list.')
+            # Read the single entry.
             duration, media_time, rate = struct.unpack_from(fmt, edit, 8)
+            # Rate must be 1.0 and media time not negative.
             if rate != 65536 or media_time < 0:
+                # Refuse other edit lists.
                 raise ValueError('The AAC edit list is not a plain one.')
             # Sample count and the sample table
+            # Descend media box -> media information ('minf') -> sample table ('stbl') -> 'stts'.
             info = list(atoms(dict(media)[b'minf']))
+            # Children of the sample table.
             table = list(atoms(dict(info)[b'stbl']))
+            # The time-to-sample table payload.
             stts = dict(table)[b'stts']
+            # Decode (sample count, sample delta) runs after the 8-byte header; the count is at bytes 4-8.
             runs = [struct.unpack_from('>II', stts, 8 + 8 * n) for n in range(int.from_bytes(stts[4:8], 'big'))]
+            # Total number of samples.
             count = sum(c for c, _ in runs)
+            # Need at least two samples, a padding smaller than one frame and no delta above the frame length.
             if count < 2 or not 0 <= padding < frame or any(d > frame for _, d in runs):
+                # Refuse a table that cannot be repaired.
                 raise ValueError('The AAC sample table is not one that can be repaired.')
+            # New table: all samples but the last have the full frame length; the last is one frame less its padding.
             lengths = [(count - 1, frame), (1, frame - padding)]
+            # New total media duration in samples.
             total = (count - 1) * frame + frame - padding
+            # Rebuild the stts payload with two runs.
             new_stts = stts[:4] + struct.pack('>I', 2) + b''.join(struct.pack('>II', c, d) for c, d in lengths)
+            # Replace the stts inside the table.
             table = [(key, new_stts if key == b'stts' else data) for key, data in table]
+            # Put the rebuilt table back in the media information.
             info = [(key, encode_boxes(table) if key == b'stbl' else data) for key, data in info]
+            # Write the new total into the media header duration (64-bit at 24 for version 1, 32-bit at 16 for version 0).
             struct.pack_into('>Q' if mdhd[0] else '>I', mdhd, 24 if mdhd[0] else 16, total)
+            # Rebuild the media box with new header and information.
             media = [(key, bytes(mdhd) if key == b'mdhd' else encode_boxes(info) if key == b'minf' else data)
                      for key, data in media]
+            # New edit duration in movie ticks: samples played (total minus skip) converted from media to movie time.
             length = round((total - skip) * movie_scale / media_scale)
+            # It must be positive and within one second of the old duration.
             if length <= 0 or abs(length - duration) > movie_scale:
+                # Refuse a large difference.
                 raise ValueError('The AAC edit list differs too much from the source to be repaired.')
+            # Keep the old edit header and write the entry with the new duration, the source skip and the rate.
             repaired = edit[:8] + struct.pack(fmt, length, skip, rate)
+            # Rebuild the edit children.
             replacement = encode_boxes((key, repaired if key == b'elst' else data) for key, data in children)
+            # Rebuild the track with new media and edit boxes.
             written = [(key, encode_boxes(media) if key == b'mdia' else replacement if key == b'edts' else data)
                        for key, data in track]
+            # Put the track back.
             movie[i] = kind, encode_boxes(written)
+        # All requested tracks must be found.
         if found != skips.keys():
+            # Refuse a partial match.
             raise ValueError('Could not match all AAC tracks.')
+        # Back to index start.
         file.seek(offset)
+        # Write the new index.
         file.write(box(b'moov', encode_boxes(movie)))
+        # Drop trailing bytes.
         file.truncate()
 
 
+# Constants: the track characteristic tags ('tagc' values) that this module reads and writes. Names follow Apple's public.* tag registry; org.meedyasuite.* values are this project's own.
+# This one marks audio that describes the video for blind or low-vision viewers (audio description).
 AUDIO_DESCRIPTION_TAG = b'public.accessibility.describes-video'
+# Marks original-language content.
 ORIGINAL_TRACK_TAG = b'public.original-content'
+# Older project-specific spelling of the original-track tag, still read.
 LEGACY_ORIGINAL_TRACK_TAG = b'org.meedyasuite.original-track'
+# Marks the main program content.
 MAIN_CONTENT_TAG = b'public.main-program-content'
+# Marks auxiliary content.
 AUXILIARY_CONTENT_TAG = b'public.auxiliary-content'
+# Marks a dubbed translation.
 DUBBED_TAG = b'public.translation.dubbed'
+# Marks a voice-over translation.
 VOICE_OVER_TAG = b'public.translation.voice-over'
+# Generic translation tag.
 TRANSLATION_TAG = b'public.translation'
+# Marks audio that enhances speech intelligibility (dialogue boost).
 SPEECH_INTELLIGIBILITY_TAG = b'public.accessibility.enhances-speech-intelligibility'
+# Marks subtitles that transcribe spoken dialogue.
 TRANSCRIBES_DIALOG_TAG = b'public.accessibility.transcribes-spoken-dialog'
+# Marks text that describes music and sound.
 DESCRIBES_SOUND_TAG = b'public.accessibility.describes-music-and-sound'
+# Marks subtitles that show forced (foreign-speech-only) lines.
 FORCED_SUBTITLES_TAG = b'public.subtitles.forced-only'
+# Prefix of project-specific tags that carry per-track metadata.
 TRACK_METADATA_TAG_PREFIX = b'org.meedyasuite.track-metadata:'
+# Names of the per-track metadata values stored behind that prefix.
 TRACK_METADATA_KEYS = {'source_id', 'filename', 'mimetype'}
 
 
 # Index native characteristic tags by the track IDs that carry them.
+# mp4_characteristic_ids(path, *characteristics, prefixes=()): find which tracks carry which 'tagc' characteristic tags.
+# Returns a dict mapping each requested tag (and any tag starting with one of prefixes) to the set of track IDs that have it. Read-only.
 def mp4_characteristic_ids(path, *characteristics, prefixes=()):
+    # Open read-only.
     with Path(path).open('rb') as file:
+        # Get the movie children and close the file.
         _, _, movie = mp4_movie_index(file)
+    # Start with an empty set for each requested tag.
     ids = {value: set() for value in characteristics}
+    # Walk the movie children.
     for kind, payload in movie:
+        # Tracks only.
         if kind != b'trak':
+            # Skip others.
             continue
+        # Parse the track's children.
         track = list(atoms(payload))
+        # Look at each child of the track.
         for child, user in track:
+            # User data ('udta') holds the tags.
             if child == b'udta':
+                # Loop over the user data entries.
                 for tag, value in atoms(user):
+                    # tagc values may end with a zero byte; remove it for comparison.
                     value = value.rstrip(b'\0') if tag == b'tagc' else value
+                    # Keep tagc entries that were requested or start with a wanted prefix.
                     if tag == b'tagc' and (value in ids or value.startswith(prefixes)):
+                        # Record the track ID under that tag, creating the set if it is a prefixed tag.
                         ids.setdefault(value, set()).add(mp4_track_header(track)[0])
+    # Return the tag-to-tracks mapping.
     return ids
 
 
 # Add selected characteristics to an expandable staged movie index.
+# write_mp4_characteristics(path, characteristics): add characteristic tags to tracks. characteristics maps a tag value (bytes) to the set of track IDs that should carry it. Existing tags stay; a tag already present is not duplicated.
+# Requires a movie index at the end of the file. Raises ValueError if user data is ambiguous or a track cannot be matched. Side effect: rewrites the index in place.
 def write_mp4_characteristics(path, characteristics):
+    # All track IDs mentioned anywhere in the mapping.
     ids = set().union(*characteristics.values())
+    # Open for in-place editing.
     with Path(path).open('r+b') as file:
+        # Find the index.
         offset, at_end, movie = mp4_movie_index(file)
+        # Only a tail index can be grown.
         if not at_end:
+            # Refuse otherwise.
             raise ValueError('Track characteristics require a staged tail movie index.')
+        # Track the IDs that were found.
         found = set()
+        # Walk movie children.
         for index, (kind, payload) in enumerate(movie):
+            # Tracks only.
             if kind != b'trak':
+                # Skip others.
                 continue
+            # Parse the track.
             track = list(atoms(payload))
+            # Read its ID.
             track_id, _ = mp4_track_header(track)
+            # Skip tracks nobody asked about.
             if track_id not in ids:
+                # Skip them.
                 continue
+            # Remember this ID.
             found.add(track_id)
+            # Positions of the track's user data boxes.
             users = [i for i, (child, _) in enumerate(track) if child == b'udta']
+            # More than one is ambiguous.
             if len(users) > 1:
+                # Refuse it.
                 raise ValueError('Multiple MP4 track user data boxes.')
+            # Existing user data entries (or none).
             tags = list(atoms(track[users[0]][1])) if users else []
+            # For each tag and the tracks that should carry it.
             for value, selected in characteristics.items():
+                # The tag entry to add.
                 tag = (b'tagc', value)
+                # Add only if this track is selected and does not have it already.
                 if track_id in selected and tag not in tags:
+                    # Append it.
                     tags.append(tag)
+            # Build the user data entry.
             user = b'udta', encode_boxes(tags)
+            # Did the track already have user data?
             if users:
+                # Replace it.
                 track[users[0]] = user
             else:
+                # Otherwise add it.
                 track.append(user)
+            # Put the track back in the movie children.
             movie[index] = kind, encode_boxes(track)
+        # Every requested track must have been found.
         if found != ids:
+            # Refuse a partial match.
             raise ValueError('Could not match the MP4 tracks for characteristic tags.')
+        # Back to index start.
         file.seek(offset)
+        # Write the new index.
         file.write(box(b'moov', encode_boxes(movie)))
+        # Drop trailing bytes.
         file.truncate()
 
 
 # The standard role box that records commentary. FFmpeg reads it from MOV but writes it only to MP4.
+# The kind box that records a "commentary" role: version/flags (4 zero bytes), then the DASH role scheme URI and the value, each ending in a zero byte. See https://developer.apple.com/documentation/quicktime-file-format/atoms for box rules.
 COMMENTARY_ROLE = b'kind', bytes(4) + b'urn:mpeg:dash:role:2011\0commentary\0'
 
 
 # Mark commentary tracks in an expandable staged movie index.
+# write_commentary_roles(path, ids): add the commentary role ('kind') box to the tracks whose IDs are in ids; an existing one is not duplicated. Same requirements and errors as write_mp4_characteristics. Side effect: rewrites the index in place.
 def write_commentary_roles(path, ids):
+    # Open for in-place editing.
     with Path(path).open('r+b') as file:
+        # Find the index.
         offset, at_end, movie = mp4_movie_index(file)
+        # Only a tail index can be grown.
         if not at_end:
+            # Refuse otherwise.
             raise ValueError('Track roles require a staged tail movie index.')
+        # Track found IDs.
         found = set()
+        # Walk movie children.
         for index, (kind, payload) in enumerate(movie):
+            # Tracks only.
             if kind != b'trak':
+                # Skip others.
                 continue
+            # Parse the track.
             track = list(atoms(payload))
+            # Read its ID.
             track_id, _ = mp4_track_header(track)
+            # Skip tracks not named.
             if track_id not in ids:
+                # Skip them.
                 continue
+            # Remember this ID.
             found.add(track_id)
+            # Positions of user data boxes.
             users = [i for i, (child, _) in enumerate(track) if child == b'udta']
+            # More than one is ambiguous.
             if len(users) > 1:
+                # Refuse it.
                 raise ValueError('Multiple MP4 track user data boxes.')
+            # Existing user data entries.
             tags = list(atoms(track[users[0]][1])) if users else []
+            # Add only if missing.
             if COMMENTARY_ROLE not in tags:
+                # Append the role box.
                 tags.append(COMMENTARY_ROLE)
+            # Build the user data entry.
             user = b'udta', encode_boxes(tags)
+            # Was there existing user data?
             if users:
+                # Replace it.
                 track[users[0]] = user
             else:
+                # Otherwise add it.
                 track.append(user)
+            # Put the track back.
             movie[index] = kind, encode_boxes(track)
+        # All must be found.
         if found != ids:
+            # Refuse a partial match.
             raise ValueError('Could not match the commentary tracks.')
+        # Back to index start.
         file.seek(offset)
+        # Write the new index.
         file.write(box(b'moov', encode_boxes(movie)))
+        # Drop trailing bytes.
         file.truncate()
 
 
 # Replace the audio fallback references while preserving other track relationships.
+# write_mp4_fallbacks(path, links): replace the audio fallback ('fall') references. links maps a track ID to the track ID it falls back to. Other track reference types are kept. Requires a tail movie index; raises ValueError otherwise. Side effect: rewrites the index in place.
 def write_mp4_fallbacks(path, links):
     # Editing a tail index leaves all existing media chunk offsets intact.
+    # Open for in-place editing.
     with Path(path).open('r+b') as file:
+        # Find the index.
         offset, at_end, movie = mp4_movie_index(file)
+        # Only a tail index can grow.
         if not at_end:
+            # Refuse otherwise.
             raise ValueError('Fallback authoring requires a staged MP4 with its movie index at the end.')
+        # New movie children are collected here.
         updated = []
+        # Walk movie children.
         for kind, payload in movie:
+            # Only tracks are changed.
             if kind == b'trak':
+                # Parse the track's children.
                 track = list(atoms(payload))
+                # Read its ID.
                 track_id, _ = mp4_track_header(track)
+                # Keep every existing reference (tref) child except the old 'fall' ones.
                 references = [(ref_type, data) for child, ref in track if child == b'tref'
                               for ref_type, data in atoms(ref) if ref_type != b'fall']
+                # If this track has a new fallback link...
                 if track_id in links:
+                    # add it as a 'fall' entry holding the 32-bit target track ID.
                     references.append((b'fall', struct.pack('>I', links[track_id])))
+                # Rewrite the track if it gets a link or already had a reference box that must be dropped or rebuilt.
                 if track_id in links or any(child == b'tref' for child, _ in track):
+                    # Remove the old reference box from the track.
                     track = [(child, data) for child, data in track if child != b'tref']
+                    # Only add a new one when references remain.
                     if references:
+                        # Append the rebuilt reference box.
                         track.append((b'tref', encode_boxes(references)))
+                    # Re-encode the track.
                     payload = encode_boxes(track)
+            # Keep the (possibly changed) child.
             updated.append((kind, payload))
+        # Build the full new movie index.
         encoded = box(b'moov', encode_boxes(updated))
+        # Go to the old index start.
         file.seek(offset)
+        # Write it.
         file.write(encoded)
+        # Drop trailing bytes.
         file.truncate()
 
 
+# Maps the editable track characteristic names used by the app (keys) to the 'tagc' tag values written into MP4 (values).
 MP4_EDITABLE_CHARACTERISTICS = {
     'main': MAIN_CONTENT_TAG, 'auxiliary': AUXILIARY_CONTENT_TAG, 'original': ORIGINAL_TRACK_TAG,
     'describes_video': AUDIO_DESCRIPTION_TAG, 'dialogue': SPEECH_INTELLIGIBILITY_TAG,
@@ -482,7 +910,9 @@ MP4_EDITABLE_CHARACTERISTICS = {
     'transcribes': TRANSCRIBES_DIALOG_TAG, 'describes_sound': DESCRIBES_SOUND_TAG,
     'forced_only': FORCED_SUBTITLES_TAG,
 }
+# Editable track references: the app name and the 4-character code of the reference type ('fall' fallback, 'folw' subtitles follow audio).
 MP4_EDITABLE_REFERENCES = {'fallback': b'fall', 'subtitles': b'folw'}
+# Maps the editable track flags used by the app to the matching Matroska track fields.
 MKV_EDITABLE_FLAGS = {
     'default': 'default_track', 'enabled': 'enabled_track', 'forced': 'forced_track',
     'hearing_impaired': 'flag_hearing_impaired', 'visual_impaired': 'flag_visual_impaired',
@@ -491,28 +921,48 @@ MKV_EDITABLE_FLAGS = {
 
 
 # Find alternate group and volume in either track header version.
+# track_header_offsets(header): return the byte offsets of (alternate group, volume) inside a tkhd payload; they differ between version 0 and version 1. Raises ValueError for an unknown version.
 def track_header_offsets(header):
+    # A header must exist and its version byte must be 0 or 1.
     if not header or header[0] not in (0, 1):
+        # Refuse otherwise.
         raise ValueError('Unsupported MP4 track header.')
+    # Offsets for version 1 are (46, 48); for version 0 they are (34, 36).
     return (46, 48) if header[0] else (34, 36)
 
 
 # Snapshot native track flags, language fields, volume, tags and references for readback.
+# Decorator: plain_damage turns a parse failure into a plain message naming "movie index of the file".
 @plain_damage('movie index of the file')
+# mp4_track_properties(path): read, for every track, its enabled flag, alternate group, volume, characteristic tags, references and language boxes, so a caller can check what was really written. Returns a dict keyed by track ID. Read-only.
 def mp4_track_properties(path):
+    # Open read-only.
     with Path(path).open('rb') as file:
+        # Get the movie children.
         _, _, movie = mp4_movie_index(file)
+    # Result dictionary.
     result = {}
+    # Walk movie children.
     for kind, payload in movie:
+        # Tracks only.
         if kind != b'trak':
+            # Skip others.
             continue
+        # Parse the track.
         track = list(atoms(payload))
+        # Read its ID.
         track_id, _ = mp4_track_header(track)
+        # Dict of the track's children for quick lookup.
         boxes = dict(track)
+        # The track header payload.
         header = boxes[b'tkhd']
+        # Offsets of group and volume for this header version.
         group, volume = track_header_offsets(header)
+        # Parsed track references, or an empty list.
         refs = list(atoms(boxes.get(b'tref', b'')))
+        # Set of characteristic tags (trailing zero byte removed).
         tags = {value.rstrip(b'\0') for key, value in atoms(boxes.get(b'udta', b'')) if key == b'tagc'}
+        # Build the per-track result. Bit 0 of byte 3 (the flags) is the enabled flag; the group is a 16-bit and the volume a signed 16-bit value.
         result[track_id] = {
             'enabled': bool(header[3] & 1), 'group': struct.unpack_from('>H', header, group)[0],
             'volume': struct.unpack_from('>h', header, volume)[0], 'tags': tags, 'references': refs,
