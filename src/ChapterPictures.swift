@@ -1,87 +1,156 @@
 // Chapter pictures in the chapter editor: the picture folder, thumbnails, the details section, and the actions (D-126, D-127).
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
+// AppKit: NSImage, NSOpenPanel and the other Mac window-system types (https://developer.apple.com/documentation/appkit/nsimage).
 import AppKit
+// SwiftUI: the views below (https://developer.apple.com/documentation/swiftui).
 import SwiftUI
+// UniformTypeIdentifiers: UTType names file kinds such as JPEG (https://developer.apple.com/documentation/uniformtypeidentifiers/uttype-swift.struct).
 import UniformTypeIdentifiers
 
 /// The folder of one editor session where the chapter pictures live as `<sha256>.jpg`. The worker describes a picture by
 /// its digest and reads the file again before using it; the folder goes away with the session.
+/// Role: a namespace (a caseless enum that is never instantiated) for the folder paths and the open-session list.
+/// Used by ChapterSession (in ChapterEditor.swift), which calls make, markOpen and sweepOld when a session starts.
 enum ChapterPictureFolder {
+    /// The parent folder of every session's picture folder: Caches/MeedyaMuxer/ChapterPictures. A computed property, so
+    /// it is worked out each time it is read. The Caches location means the system may also clear it, which is safe because
+    /// the pictures are rebuilt from the file or the chosen image.
     static var root: URL {
+        // The user's Caches folder: urls(for:in:) returns an array and the first entry is the one for this user. The appended path part (MeedyaMuxer/ChapterPictures) is this app's own picture area.
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            // The folder is named "MeedyaMuxer/ChapterPictures" inside this user's Caches folder, and is created when needed.
             .appendingPathComponent("MeedyaMuxer/ChapterPictures", isDirectory: true)
     }
 
+    /// The picture folder of one editor session.
+    /// - Parameter id: the session's identifier.
+    /// - Returns: the folder's URL, named after the identifier. The URL is only worked out here; the folder is created
+    ///   later by whoever first writes a picture into it.
     static func make(for id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
 
     /// The folders of the sessions that are open now: the sweep never removes one of these, however old (a tab left open
     /// for days still needs its pictures).
+    /// Role: a lock-protected set of session-folder names. `@unchecked Sendable` tells the compiler to trust the lock,
+    /// because the set is touched from the main thread and from the background sweep.
     private final class OpenFolders: @unchecked Sendable {
+        // The lock that guards the set.
         private let lock = NSLock()
+        // Names of the folders that belong to open sessions.
         private var names = Set<String>()
+        /// Adds a name; the lock is held for the change and released straight after.
         func insert(_ name: String) { lock.lock(); names.insert(name); lock.unlock() }
+        /// Removes a name under the lock.
         func remove(_ name: String) { lock.lock(); names.remove(name); lock.unlock() }
+        /// Whether a name is in the set; defer releases the lock after the return value is worked out.
         func contains(_ name: String) -> Bool { lock.lock(); defer { lock.unlock() }; return names.contains(name) }
     }
+    // The one shared list of open sessions' folder names.
     private static let open = OpenFolders()
+    /// Marks a session's folder as in use, so the sweep leaves it.
+    /// - Parameter id: the session's identifier.
     static func markOpen(_ id: UUID) { open.insert(id.uuidString) }
+    /// Marks a session's folder as no longer in use, so a later sweep may remove it once it is old.
+    /// - Parameter id: the session's identifier.
     static func markClosed(_ id: UUID) { open.remove(id.uuidString) }
+    // Whether this folder belongs to an open session (compared by its last path part, the identifier).
+    /// True when the folder item belongs to a session that is still open; compared by its last path part, the session id.
     private static func isOpen(_ item: URL) -> Bool { open.contains(item.lastPathComponent) }
 
     /// Removes folders a crash left behind (older than a day), except those of open sessions.
+    /// Side effects: deletes folders under `root` whose modification time is more than 86,400 seconds (one day) ago.
     static func sweepOld() {
+        // The shared file manager (the object that lists and removes files).
         let manager = FileManager.default
+        // List the session folders with each one's modification date; try? turns an error (no folder yet) into nil and guard-else leaves.
         guard let items = try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        // Go through each folder that is not an open session's; `where` skips the rest.
         for item in items where !isOpen(item) {
+            // Read the folder's modification date; the optional chain gives nil if it cannot be read.
             let date = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            // if-let unwraps the date; when it is over a day old, remove the folder; try? ignores a failure to remove.
             if let date, Date().timeIntervalSince(date) > 86_400 { try? manager.removeItem(at: item) }
         }
     }
 }
 
 /// Small pictures for the tree and the details, read once from the picture folder.
+/// Role: shows chapter pictures in the tree and details by loading each file once and keeping it in memory.
 enum ChapterThumbnails {
+    // NSCache is a memory cache the system may empty when memory is short; the key is the picture's SHA-256 name. The same
+    // digest means the same bytes, so one cache serves every session.
     private static let cache = NSCache<NSString, NSImage>()
 
+    /// - Parameter folder: the session's picture folder.
+    /// - Parameter picture: the picture, whose `sha256` names its file.
+    /// - Returns: the image, or nil when the file is missing or unreadable.
     static func image(folder: URL, picture: ChapterPicture) -> NSImage? {
+        // The digest as an NSString, which is what NSCache needs for a key.
         let key = picture.sha256 as NSString
+        // Return the cached image straight away if there is one.
         if let found = cache.object(forKey: key) { return found }
+        // Load `<sha256>.jpg` from the folder; guard-let exits with nil if the file cannot be read as an image.
         guard let image = NSImage(contentsOf: folder.appendingPathComponent("\(picture.sha256).jpg")) else { return nil }
+        // Keep it for next time.
         cache.setObject(image, forKey: key)
-        return image
+        return image // the loaded picture, which is now cached
     }
 }
 
 /// Where the setting that adds first-frame pictures at a save is kept (Settings, Chapters).
+/// Role: the names under which two chapter-picture preferences are stored in UserDefaults (the app's saved settings).
 enum ChapterPictureSettings {
+    // Setting: add each chapter's first-frame picture automatically at a save (off unless the person turns it on).
     static let automaticKey = "ChapterAutomaticPictures"
+    // Setting: show the picture column in the chapter tree.
     static let showKey = "ChapterShowPictures"
+    // Whether automatic pictures are on; bool(forKey:) gives false when the setting was never saved.
     static var automatic: Bool { UserDefaults.standard.bool(forKey: automaticKey) }
+    // Whether the picture column is shown; a missing setting counts as true (shown), so it reads the value as an optional first.
     static var showColumn: Bool { UserDefaults.standard.object(forKey: showKey) as? Bool ?? true }
 }
 
 /// Settings, Pictures (D-129, D-131, D-133). The picture sizes can only be lowered from the owner's numbers; the worker clamps
 /// whatever it is sent, so a hand-edited preference cannot raise them.
+/// Role: the saved sizes and options of Settings, Pictures, and the text sent to the worker.
 enum PictureSettings {
+    // Storage key of the longest side of a cover picture.
     static let coverKey = "pictureCoverSide"
+    // Storage key of the longest side of a chapter picture.
     static let chapterKey = "pictureChapterSide"
+    // Storage key of "offer to remove black bars".
     static let barsKey = "pictureOfferBlackBars"
+    // Storage key of "keep the location data in pictures".
     static let locationKey = "pictureKeepLocation"
+    // Lowest and highest allowed cover side, in pixels.
     static let coverCeiling = 5000, coverFloor = 600
+    // Lowest and highest allowed chapter-picture side, in pixels.
     static let chapterCeiling = 2160, chapterFloor = 640
 
+    /// - Parameter key: the stored setting's name.
+    /// - Parameter floor: the smallest accepted value.
+    /// - Parameter ceiling: the largest accepted value, also used when nothing was stored.
+    /// - Returns: the stored number held between floor and ceiling, so a hand-edited preference stays in range.
     private static func side(_ key: String, floor: Int, ceiling: Int) -> Int {
+        // The stored whole number; a missing or non-integer value uses the ceiling.
         let stored = UserDefaults.standard.object(forKey: key) as? Int ?? ceiling
+        // Clamp: max raises it to the floor at least, min lowers it to the ceiling at most.
         return min(max(stored, floor), ceiling)
     }
+    // The cover side now in force, in pixels.
     static var coverSide: Int { side(coverKey, floor: coverFloor, ceiling: coverCeiling) }
+    // The chapter-picture side now in force, in pixels.
     static var chapterSide: Int { side(chapterKey, floor: chapterFloor, ceiling: chapterCeiling) }
+    // Whether to offer black-bar removal; a missing setting counts as on.
     static var offerBars: Bool { UserDefaults.standard.object(forKey: barsKey) as? Bool ?? true }
+    // Whether pictures keep their location data; off unless set.
     static var keepLocation: Bool { UserDefaults.standard.bool(forKey: locationKey) }
 
     /// What the worker is told, as MEEDYA_COVER_SIDE and the rest.
+    /// The four values are the cover side, the chapter side, and the location and bar choices as "1" or "0". The worker
+    /// also clamps them (see the type's comment), so this is a request, not a trusted limit.
     static var environment: [String: String] {
+        // Dictionary of environment variable names to text values.
         ["MEEDYA_COVER_SIDE": String(coverSide), "MEEDYA_CHAPTER_SIDE": String(chapterSide),
          "MEEDYA_KEEP_LOCATION": keepLocation ? "1" : "0", "MEEDYA_OFFER_BARS": offerBars ? "1" : "0"]
     }
@@ -90,76 +159,131 @@ enum PictureSettings {
 /// "Make MP4 and MOV files web-optimised" (Settings, Remuxing; D-116). On unless switched off. The main worker launch and
 /// the chapter helper launch both pass it to the worker as MEEDYA_WEB_OPTIMISED (the worker treats a missing value as on).
 enum WebOptimisedSetting {
+    // The UserDefaults key.
     static let key = "webOptimisedQuickTime"
+    // Whether web optimisation is on; a missing setting counts as on.
     static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 }
 
+// Extension (methods added to an existing type) of the chapter editor's session type, ChapterSession, defined in
+// ChapterEditor.swift. This part holds the picture actions: set, remove, take a frame, choose a file, find bars.
+/// Picture actions of a chapter session: set, remove, take a frame, choose a file and find black bars.
 extension ChapterSession {
     /// MP4, M4A, M4V, MOV and MP3 hold chapter pictures; MKV, WebM, FLAC and Ogg do not (D-126).
-    var holdsPictures: Bool { ["mp4", "m4a", "m4v", "mov", "mp3"].contains(output) }
+    /// Whether the output container can carry chapter pictures: a list-contains test on the lower-case file kind.
+    var holdsPictures: Bool { ["mp4", "m4a", "m4v", "mov", "mp3"].contains(output) } // a contains test on the lower-case output kind
 
-    /// Only the first set's top-level chapters of a file with pictures can take an automatic first-frame picture.
-    var canTakeFrames: Bool { hasVideo && !locked && !busy }
+    /// Whether an automatic first-frame picture can be taken now: true when the video is open, the session is not locked and
+    /// nothing else is running. Which chapters may take one is decided where the pictures are chosen, not here.
+    var canTakeFrames: Bool { hasVideo && !locked && !busy } // computed: needs a video, no lock and no running job
 
+    /// - Parameter path: the chapter.
+    /// - Returns: text such as "chapter 2.1, Title", counting from 1 (the stored path counts from 0).
     private func chapterLabel(_ path: ChapterPath) -> String {
+        // Join the numbers of the path with dots, each plus 1, then add the chapter's display name.
         "chapter \(path.chapter.map { String($0 + 1) }.joined(separator: ".")), \(displayName(path))"
     }
 
     /// Give a chapter a picture, or take it away. One undo step.
+    /// - Parameter picture: the picture, or nil to remove it.
+    /// - Parameter path: the chapter.
+    /// - Parameter name: the undo step's name shown in the Edit menu.
     func setPicture(_ picture: ChapterPicture?, at path: ChapterPath, name: String) {
+        // Do nothing for an edition (a group of chapters, not a chapter) or a chapter that cannot be edited now.
         guard !path.isEdition, isEditable(path) else { return }
+        // change(_:) records one undo step; update(path) edits that chapter's picture in the document value.
         change(name) { $0.update(path) { $0.picture = picture } }
     }
 
+    /// - Parameter path: the chapter to take the picture away from.
     func removePicture(at path: ChapterPath) { setPicture(nil, at: path, name: "Remove Chapter Picture") }
 
     /// Where the chapter a picture was asked for is now. The list can change while the helper works (a chapter added or
     /// removed above it), so the chapter is found again by its UID, never by its old position. Says so, and returns nil,
     /// when it is gone.
+    /// - Parameter uid: the chapter's unique number (0 when it has none).
+    /// - Parameter path: where the chapter was when the work began.
+    /// - Returns: the current path, or nil after setting an error message.
     private func stillThere(_ uid: UInt64, was path: ChapterPath) -> ChapterPath? {
+        // With no UID, trust the old path if it still exists; otherwise look the chapter up by UID.
         let found = uid == 0 ? (document.exists(path) ? path : nil) : document.path(ofChapter: uid)
+        // Return it if the chapter can still be edited.
         if let found, isEditable(found) { return found }
+        // Tell the person why nothing was set.
         message = "The chapter was changed or removed while its picture was being made, so no picture was set."
+        // Show the message as an error.
         messageIsError = true
-        return nil
+        return nil // nothing is returned, so the caller sees a failure
     }
 
     /// Take the shown picture of the video as the chapter's picture (the frame is found by its number, D-127).
+    /// - Parameter frame: the video frame number.
+    /// - Parameter path: the chapter to give the picture to.
+    /// Side effects: runs the picture helper through ChapterWorker; sets `picturesWorking`, the message and the picture.
     func grabPicture(frame: Int, for path: ChapterPath) async {
+        // Stop if the editor is locked or already working, there is no video, or the target is not an editable chapter.
         guard !locked, !picturesWorking, hasVideo, isEditable(path), !path.isEdition else { return }
+        // Show that picture work is running (disables the Picture section).
         picturesWorking = true
+        // defer runs on every way out of the function and clears the flag.
         defer { picturesWorking = false }
+        // Remember the chapter's UID, so it can be found again if the list changes.
         let uid = document.chapter(at: path)?.uid ?? 0
+        // The request sent to the worker: the video path, the frame number, no image file, the picture folder.
         let job = ChapterPictureJob(path: source.path, frame: frame, image: nil, pictureFolder: pictureFolder.path, hasVideo: true)
+        // do/catch handles an error from the worker call.
         do {
+            // await suspends this function until the worker replies; the reply carries the new picture's description.
             let reply: ChapterPictureReply = try await ChapterWorker.call(ChapterPictureReply.self, script: script,
                                                                          mode: "--chapter-picture", job: job, owner: self)
+            // Find the chapter again; if it has gone, stillThere has already told the person.
             guard let target = stillThere(uid, was: path) else { return }
+            // Set the picture, as one undo step.
             setPicture(reply.picture, at: target, name: "Use Frame as Chapter Picture")
+            // Tell the person what happened.
             message = "Picture set for \(chapterLabel(target))."
-            messageIsError = false
+            messageIsError = false // a success is not an error
+        // The worker or the helper failed.
         } catch {
+            // Give the reason in the person's words.
             message = "No picture was set: \(error.localizedDescription)"
+            // Show it as an error.
             messageIsError = true
         }
     }
 
     /// Use a picture file the person chose or dropped.
+    /// - Parameter file: the picture file.
+    /// - Parameter path: the chapter to give it to.
+    /// Side effects: as grabPicture, but sends the image file's path instead of a frame number.
     func choosePicture(file: URL, for path: ChapterPath) async {
+        // Stop if locked or busy or the target is not an editable chapter. A video is not needed.
         guard !locked, !picturesWorking, isEditable(path), !path.isEdition else { return }
+        // Show that picture work is running.
         picturesWorking = true
+        // Clear it on every way out.
         defer { picturesWorking = false }
+        // Remember the chapter's UID.
         let uid = document.chapter(at: path)?.uid ?? 0
+        // The request: no frame, the image path, the picture folder and whether a video is open.
         let job = ChapterPictureJob(path: source.path, frame: nil, image: file.path, pictureFolder: pictureFolder.path, hasVideo: hasVideo)
+        // Handle an error from the worker call.
         do {
+            // Send the job and wait for the picture description.
             let reply: ChapterPictureReply = try await ChapterWorker.call(ChapterPictureReply.self, script: script,
                                                                          mode: "--chapter-picture", job: job, owner: self)
+            // Find the chapter again.
             guard let target = stillThere(uid, was: path) else { return }
+            // Set the picture, as one undo step.
             setPicture(reply.picture, at: target, name: "Choose Chapter Picture")
+            // The message is the first sentence plus any extra details the worker gave (for example, that a picture was made smaller).
             message = (["Picture set for \(chapterLabel(target))."] + (reply.details ?? [])).joined(separator: " ")
-            messageIsError = false
+            messageIsError = false // a success is not an error
+        // The worker refused or failed.
         } catch {
+            // Say why in the person's words.
             message = "No picture was set: \(error.localizedDescription)"
+            // Show it as an error.
             messageIsError = true
         }
     }
@@ -167,266 +291,439 @@ extension ChapterSession {
     /// The picture formats the app accepts (D-130): PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP. AVIF and JPEG XL are listed
     /// only when this macOS knows the type; the worker still checks the file's first bytes and asks the picture helper what
     /// this Mac can read, so a renamed file or a format this Mac cannot read gets a plain refusal.
+    /// UTType values for the formats; the two named by identifier text may not exist on every macOS, so they are optional and compactMap drops the missing ones.
     static var acceptedPictureTypes: [UTType] {
+        // The list of kinds the open panel allows.
         [.jpeg, .png, .heic, .heif, .webP, .svg, UTType("public.avif"), UTType("public.jpeg-xl")].compactMap { $0 }
     }
 
     /// The open panel for a chapter picture (PNG, JPEG, SVG, AVIF, HEIC, JPEG XL, WebP).
+    /// - Parameter path: the chapter to give the picture to.
+    /// Side effects: shows a modal panel, then starts choosePicture in a Task.
     func chooseImage(for path: ChapterPath) {
+        // The system open panel.
         let panel = NSOpenPanel()
+        // Window title.
         panel.title = "Choose a chapter picture"
-        panel.message = "PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP pictures are accepted. Pictures larger than 2160 pixels on the longest side are made smaller."
+        // Help text: the size limit named is the chapter side now in force, which the person may have lowered in Settings, Pictures (#440).
+        panel.message = "PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP pictures are accepted. Pictures larger than \(PictureSettings.chapterSide) pixels on the longest side are made smaller."
+        // Allow only the accepted picture kinds.
         panel.allowedContentTypes = ChapterSession.acceptedPictureTypes
+        // One file only.
         panel.allowsMultipleSelection = false
+        // runModal waits for the person; leave if they cancel or no file came back.
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        // Start the asynchronous choosePicture from this ordinary function.
         Task { await choosePicture(file: url, for: path) }
     }
 
     /// "Use Automatic Picture": drop the person's picture, so the first frame is added at the save (setting on).
+    /// - Parameter path: the chapter to reset.
     func useAutomatic(at path: ChapterPath) { setPicture(nil, at: path, name: "Use Automatic Picture") }
 
+    /// Removes the pictures of every chapter in one undo step. Editions are skipped. Side effects: changes the document.
     func removeAllPictures() {
+        // One undo step that edits the whole document.
         change("Remove All Chapter Pictures") { document in
+            // For every path that is a chapter, set its picture to nil; `_ =` ignores the result of update.
             for path in document.allPaths where !path.isEdition { _ = document.update(path) { $0.picture = nil } }
         }
     }
 
     /// "Use First Frame for the Others": the worker takes the frame at the start of each chapter that has no picture.
+    /// Side effects: runs the worker's `first-frames` action; changes the document, as one undo step, only for chapters that
+    /// still have no picture.
     func firstFramesForOthers() async {
+        // Stop if locked, busy or there is no video.
         guard !locked, !picturesWorking, hasVideo else { return }
+        // Show that picture work is running.
         picturesWorking = true
+        // Clear it on every way out.
         defer { picturesWorking = false }
+        // A copy of the document as it is now, so changes while the helper works can be told apart.
         let sent = document
+        // The request: the document, the action name, the selected edition (0 if none) and no chapter path.
         var job = ChapterModifyJob(document: sent, action: "first-frames", edition: max(selection?.edition ?? 0, 0), path: [])
+        // Tell the worker which file to read.
         job.source = source.path
+        // And where to put the pictures.
         job.pictureFolder = pictureFolder.path
+        // Handle an error from the worker call.
         do {
+            // Send the job and wait for the reply document.
             let reply: ChapterModifyReply = try await ChapterWorker.call(ChapterModifyReply.self, script: script,
                                                                         mode: "--modify-chapters", job: job, owner: self)
             // Only the new pictures are taken from the reply, by chapter UID, and only for chapters that had none when the
             // job was sent and still have none: anything typed while the helper worked is kept as it is.
+            // The new pictures to add: each chapter's UID with its picture.
             var wanted: [(uid: UInt64, picture: ChapterPicture)] = []
+            // Go through every chapter in the reply.
             for path in reply.document.allPaths where !path.isEdition {
+                // Take only chapters with a UID and a picture in the reply, that existed in what was sent, and had no picture then.
                 guard let theirs = reply.document.chapter(at: path), theirs.uid != 0, let picture = theirs.picture,
+                      // The second condition of the guard: the chapter must exist in what was sent and have had no picture then, so a picture the person set meanwhile is kept.
                       let mine = sent.path(ofChapter: theirs.uid), sent.chapter(at: mine)?.picture == nil else { continue }
+                // Remember this one by UID.
                 wanted.append((theirs.uid, picture))
             }
+            // One undo step; the closure receives the current document, which may differ from `sent`.
             change("Use First Frame for the Others") { document in
+                // Add each remembered picture.
                 for item in wanted {
+                    // Skip a chapter that has gone, or has been given a picture meanwhile.
                     guard let target = document.path(ofChapter: item.uid), document.chapter(at: target)?.picture == nil else { continue }
+                    // Set the picture.
                     _ = document.update(target) { $0.picture = item.picture }
                 }
             }
+        // The worker failed.
         } catch {
+            // Say why in the person's words.
             message = "No pictures were taken: \(error.localizedDescription)"
-            messageIsError = true
+            messageIsError = true // shown in the error colour
         }
     }
 }
 
 /// A small picture in the tree: 24 points high, a dash when there is none, an "A" for an automatic one, a mark when the
 /// output cannot keep it.
+/// - Parameter session: the chapter editor session, for the picture folder and the output kind.
+/// - Parameter chapter: the chapter to show, or nil for an empty row.
 struct ChapterThumbnail: View {
+    // The editor session.
     let session: ChapterSession
+    // The chapter, or nil.
     let chapter: Chapter?
 
+    // The view's content.
+    /// The thumbnail cell: the chapter's picture with an "A" badge when automatic, a warning when the output cannot keep it, or a dash.
     var body: some View {
+        // Group lets the frame below apply to whichever branch is chosen.
         Group {
+            // A chapter with a picture.
             if let picture = chapter?.picture {
+                // Stack the badges over the picture, at its top-right corner.
+                // Modifiers after the stack: a bottom-left overlay with an orange warning triangle (and tooltip) when the output cannot keep pictures, and a spoken label for VoiceOver.
                 ZStack(alignment: .topTrailing) {
+                    // Load the picture from the folder.
                     if let image = ChapterThumbnails.image(folder: session.pictureFolder, picture: picture) {
+                        // Scale the image to fit 24 points high.
                         Image(nsImage: image).resizable().scaledToFit().frame(height: 24)
+                    // The file could not be loaded.
                     } else {
+                        // Show a red warning picture (a photo with an exclamation mark).
                         Image(systemName: "photo.badge.exclamationmark").foregroundStyle(.red)
                     }
+                    // An automatic picture gets a small "A".
                     if picture.origin == "automatic" {
+                        // A tiny bold A on a translucent capsule.
                         Text("A").font(.system(size: 8, weight: .bold)).padding(1).background(.thinMaterial, in: Capsule())
                     }
                 }
+                // The overlay draws a warning on top of the stack at the bottom-left.
                 .overlay(alignment: .bottomLeading) {
+                    // When the output cannot keep chapter pictures.
                     if !session.holdsPictures {
+                        // An orange warning triangle.
                         Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9)).foregroundStyle(.orange)
-                            .help("Not kept in \(session.output.uppercased()) files: chapter pictures are listed as left out before saving.")
+                            .help("Not kept in \(session.output.uppercased()) files: chapter pictures are listed as left out before saving.") // a tooltip for the warning
                     }
                 }
-                .accessibilityLabel(picture.spoken)
+                .accessibilityLabel(picture.spoken) // VoiceOver reads the picture's spoken description
+            // A chapter with no picture.
             } else if chapter != nil {
+                // An en dash (U+2013), with a spoken label.
                 Text("\u{2013}").foregroundStyle(.secondary).accessibilityLabel("No chapter picture")
             } else {
-                Color.clear
+                Color.clear // no chapter selected: an empty cell
             }
         }
-        .frame(width: 44, height: 26, alignment: .leading)
+        .frame(width: 44, height: 26, alignment: .leading) // the cell is always 44 by 26 points, so rows line up
     }
 }
 
 /// The "Picture" part of a chapter's details.
+/// - Parameter session: the chapter editor session (observed, so the view updates when it changes).
+/// - Parameter path: the chapter shown.
+/// - Parameter editable: whether the controls are enabled.
+/// - Parameter useShownFrame: action for the player's shown frame, or nil.
 struct ChapterPictureSection: View {
+    // The session; @ObservedObject makes the view redraw when it publishes a change (https://developer.apple.com/documentation/swiftui/observedobject).
     @ObservedObject var session: ChapterSession
+    // The chapter being shown.
     let path: ChapterPath
+    // Whether the person may change it.
     let editable: Bool
     /// Takes the picture shown in the player now; nil when the player has none for this file.
-    let useShownFrame: (() -> Void)?
+    let useShownFrame: (() -> Void)? // nil when the player has no picture for this file
+    // True while a file is dragged over the preview (https://developer.apple.com/documentation/swiftui/state).
     @State private var dropping = false
 
+    // The view's content.
+    /// The picture part of the details pane: the picture, buttons to set, choose or remove it, and the note about the output format.
     var body: some View {
+        // The chapter's picture, if any.
         let picture = session.document.chapter(at: path)?.picture
+        // A titled section of a form.
         Section("Picture") {
+            // Preview on the left, controls on the right.
+            // The .disabled modifier after the row turns every control off while not editable, locked or working.
             HStack(alignment: .top, spacing: 12) {
+                // The preview box.
                 preview(picture)
+                // The controls and texts.
                 VStack(alignment: .leading, spacing: 6) {
+                    // With a picture.
                     if let picture {
+                        // Its size text (for example the pixel size).
                         Text(picture.sizeText).font(.callout)
+                        // Where it came from.
                         Text(originText(picture)).font(.caption).foregroundStyle(.secondary)
+                        // When the output cannot keep pictures.
                         if !session.holdsPictures {
+                            // Say so.
                             Label("Not kept in \(session.output.uppercased()) files.", systemImage: "exclamationmark.triangle")
-                                .font(.caption).foregroundStyle(.orange)
+                                .font(.caption).foregroundStyle(.orange) // small orange text
                         }
+                    // Without a picture.
                     } else {
+                        // Say so.
                         Text("No picture").foregroundStyle(.secondary)
                     }
+                    // Row of buttons.
                     HStack {
+                        // Open the file chooser.
                         Button("Choose Image…") { session.chooseImage(for: path) }
+                        // Only with a video.
                         if session.hasVideo {
+                            // Take the player's shown frame; disabled when there is none.
+                            // Its tooltip says to open the player when no frame is available.
                             Button("Use Frame at Marker") { useShownFrame?() }.disabled(useShownFrame == nil)
+                                // The help text changes with whether a frame is available.
                                 .help(useShownFrame == nil ? "Open the player on this file to use its shown picture." :
                                     "Use the picture shown in the player as this chapter's picture.")
                         }
                     }
-                    HStack {
+                    HStack { // a row for the remove and reset buttons
+                        // Remove the picture; disabled when there is none.
                         Button("Remove Picture") { session.removePicture(at: path) }.disabled(picture == nil)
+                        // Offer a way back to the automatic picture when it is on, there is a video, and the picture is not already automatic.
+                        // Its tooltip says what the button does.
                         if ChapterPictureSettings.automatic, session.hasVideo, let picture, picture.origin != "automatic" {
+                            // Reset button.
                             Button("Reset to Automatic") { session.useAutomatic(at: path) }
-                                .help("Take this picture away, so that the first frame of the chapter is added when the file is saved.")
+                                .help("Take this picture away, so that the first frame of the chapter is added when the file is saved.") // tooltip
                         }
                     }
                 }
             }
+            // Everything here is greyed out when the chapter is read-only or a job is running.
             .disabled(!editable || session.locked || session.picturesWorking)
+            // A small spinner while the helper works.
             if session.picturesWorking { ProgressView().controlSize(.small) }
         }
     }
 
+    /// - Parameter picture: the picture, or nil.
+    /// - Returns: a square-ish box with the picture, or a placeholder photo, that accepts a dropped file.
     @ViewBuilder private func preview(_ picture: ChapterPicture?) -> some View {
+        // Layers: a rounded background, then the picture.
+        // Modifiers after the stack: width 160 to 300 points, shape 1.6 to 1, one VoiceOver element with the picture's spoken label, and accepting a dropped file (https://developer.apple.com/documentation/swiftui/view/ondrop(of:istargeted:perform:)) which is handed to the session.
         ZStack {
+            // The background turns blue-tinted while a file is dragged over it.
             RoundedRectangle(cornerRadius: 6).fill(dropping ? Color.accentColor.opacity(0.25) : Color.secondary.opacity(0.12))
+            // Show the picture if there is one and it loads.
             if let picture, let image = ChapterThumbnails.image(folder: session.pictureFolder, picture: picture) {
+                // Fit it inside the box.
                 Image(nsImage: image).resizable().scaledToFit().padding(2)
+            // Otherwise.
             } else {
+                // A grey placeholder symbol.
                 Image(systemName: "photo").font(.largeTitle).foregroundStyle(.secondary)
             }
         }
-        .frame(minWidth: 160, idealWidth: 160, maxWidth: 300)
-        .aspectRatio(1.6, contentMode: .fit)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(picture?.spoken ?? "No chapter picture")
+        .frame(minWidth: 160, idealWidth: 160, maxWidth: 300) // width 160 to 300 points
+        .aspectRatio(1.6, contentMode: .fit) // a 1.6 to 1 shape
+        .accessibilityElement(children: .ignore) // VoiceOver sees one element, not the pieces
+        .accessibilityLabel(picture?.spoken ?? "No chapter picture") // the picture's spoken text, or "No chapter picture"
+        // Accept a dropped file; `dropping` turns on while a drag is over the box.
         .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
+            // Hand the dropped items to the session.
             session.dropPicture(providers, on: path)
         }
     }
 
+    /// - Parameter picture: the picture.
+    /// - Returns: a plain sentence for where it came from, using its stored origin and label.
     private func originText(_ picture: ChapterPicture) -> String {
+        // Choose by the stored origin text.
         switch picture.origin {
+        // From a file: name it if a name is known.
         case "file": return picture.label.isEmpty ? "Chosen from a file" : "Chosen from \(picture.label)"
+        // From the video: give the frame label.
         case "frame": return "Taken from the video (\(picture.label))"
+        // Made automatically.
         case "automatic": return "Automatic: the first frame of the chapter"
+        // Any other origin (for example read from the file).
         default: return "From the file"
         }
     }
 }
 
+// Another extension of the same type, for the drag and drop.
+/// Drag and drop of picture files onto a chapter row or the preview.
 extension ChapterSession {
+    /// - Parameter providers: the dragged items.
+    /// - Parameter path: the chapter dropped on.
     /// A picture file dropped on a row or on the preview. Returns true when a file was taken.
+    // Leave (false) unless the target is an editable chapter, the editor is not locked, and one item is a file.
+    /// Takes the first dropped file as the chapter's picture; returns true when a file was taken.
     func dropPicture(_ providers: [NSItemProvider], on path: ChapterPath) -> Bool {
+        // Read the first item as a file URL; the work runs on a system thread afterwards.
         guard !path.isEdition, isEditable(path), !locked, let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else { return false }
+        // Load the dropped item as a file URL on a system thread.
         provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            // The file's location.
             var url: URL?
+            // It may arrive as data...
             if let data = item as? Data { url = URL(dataRepresentation: data, relativeTo: nil) }
+            // ...or as a URL.
             else if let direct = item as? URL { url = direct }
+            // Nothing usable: stop.
             guard let url else { return }
+            // Go back to the main thread (@MainActor) to use the picture.
             Task { @MainActor in await self.choosePicture(file: url, for: path) }
         }
+        // Tell the system a file was taken (the work finishes later).
         return true
     }
 }
 
 
+// Extension of the same type for black bars.
+/// Black bars: finding them in a chapter's picture and the person's choice to remove them or keep the picture.
 extension ChapterSession {
     /// Look for black bars on a chapter's picture. Nothing is changed: when there is something to offer the sheet shows the
     /// picture before and after, and only "Remove Bars" there changes the chapter (D-133).
     func findBlackBars(at path: ChapterPath) async {
+        // Stop if locked, busy, or the target is not an editable chapter with a picture.
         guard !locked, !picturesWorking, isEditable(path), !path.isEdition,
+              // The second condition of the guard: the chapter needs a picture to look at.
               let chapter = document.chapter(at: path), let picture = chapter.picture else { return }
+        // Show that picture work is running.
         picturesWorking = true
+        // Clear it on every way out.
         defer { picturesWorking = false }
+        // The chapter's UID, so the offer can be matched to it later.
         let uid = chapter.uid
+        // Handle an error from the worker call.
         do {
+            // Ask the worker (mode --chapter-bars) for a before and after picture.
             let reply: ChapterBarsReply = try await ChapterWorker.call(
                 ChapterBarsReply.self, script: script, mode: "--chapter-bars",
                 job: ChapterBarsJob(pictureFolder: pictureFolder.path, picture: picture), owner: self)
+            // The worker gave no offer, so there is nothing to show.
             guard let offer = reply.offer else {
+                // Tell the person.
                 message = "No black bars were found above and below, or on both sides of, this chapter's picture."
+                // Not an error.
                 messageIsError = false
-                return
+                return // leave without showing the sheet
             }
+            // Show the before-and-after sheet; nothing has changed yet.
             barsPreview = BarsPreview(path: path, uid: uid, offer: offer)
+        // The worker failed.
         } catch {
+            // Say why.
             message = "Black bars could not be looked for: \(error.localizedDescription)"
+            // Show it as an error.
             messageIsError = true
         }
     }
 
     /// "Remove Bars" in the sheet: the cropped picture becomes the chapter's picture (one undo step).
+    /// - Parameter preview: the offer that was shown.
     func removeBars(_ preview: BarsPreview) {
+        // Close the sheet.
         barsPreview = nil
+        // Find the chapter again by UID; leave if it has gone.
         guard let target = stillThere(preview.uid, was: preview.path) else { return }
+        // Set the cropped picture, as one undo step.
         setPicture(preview.offer.after, at: target, name: "Remove Black Bars")
+        // Tell the person.
         message = "Black bars removed from the picture of \(chapterLabel(target))."
-        messageIsError = false
+        messageIsError = false // a success is not an error
     }
 
     /// "Keep as It Is" (the default button): nothing changes.
+    // Close the sheet without changing anything.
+    /// Closes the sheet without changing anything (the default choice).
     func keepBars() { barsPreview = nil }
 }
 
 /// The before-and-after sheet of the black-bar offer. "Keep as It Is" is the default button.
+/// - Parameter session: the chapter editor session.
+/// - Parameter preview: the offer: before, after and a text.
 struct BlackBarsSheet: View {
+    // The session.
     @ObservedObject var session: ChapterSession
+    // The offer.
     let preview: BarsPreview
 
+    /// - Parameter title: the heading.
+    /// - Parameter picture: the picture to show.
+    /// - Returns: one titled column with a picture and its size.
     private func panel(_ title: String, _ picture: ChapterPicture) -> some View {
+        // Vertical stack of the heading, the picture and its size.
         VStack(spacing: 6) {
-            Text(title).font(.headline)
+            Text(title).font(.headline) // the heading
+            // Load the picture.
             if let image = ChapterThumbnails.image(folder: session.pictureFolder, picture: picture) {
                 // The picture is drawn inside a clear box of flexible size, so its own size never decides the size of the sheet.
+                // The picture is drawn inside a clear box of flexible size, so its own size never decides the size of the sheet.
+                // An invisible box.
+                // The modifiers give it a flexible width and a height of at least 150 points, and draw the picture over it, scaled to fit with a thin border.
                 Color.clear
-                    .frame(minWidth: 1, idealWidth: 1, maxWidth: .infinity, minHeight: 150, idealHeight: 150, maxHeight: .infinity)
+                    .frame(minWidth: 1, idealWidth: 1, maxWidth: .infinity, minHeight: 150, idealHeight: 150, maxHeight: .infinity) // width and height flexible, at least 150 points high
+                    // The picture drawn over the box, fitted and with a thin grey border.
                     .overlay(Image(nsImage: image).resizable().scaledToFit().border(Color.secondary.opacity(0.4)))
+            // The picture could not be loaded.
             } else {
+                // Say so, centred.
                 Text("This picture cannot be shown.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            // The size in pixels (the sign is a multiplication sign).
             Text("\(picture.width) × \(picture.height) pixels").font(.callout).foregroundStyle(.secondary)
         }
     }
 
+    // The sheet's content.
+    /// The sheet's layout: heading, description, before and after panels, a note and the two buttons.
     var body: some View {
+        // Vertical stack of the title, text, pictures, note and buttons.
+        // Modifiers after the stack: 20 points of padding, and a resizable sheet that remembers its size (D-136).
         VStack(alignment: .leading, spacing: 14) {
-            Text("Remove Black Bars").font(.title3.bold())
+            Text("Remove Black Bars").font(.title3.bold()) // the sheet heading
+            // The worker's description of the offer.
             Text(preview.offer.text)
+            // Before and after side by side.
             HStack(alignment: .top, spacing: 20) {
-                panel("Before", preview.offer.before)
-                panel("After", preview.offer.after)
+                panel("Before", preview.offer.before) // the "Before" panel with the original picture
+                panel("After", preview.offer.after) // the "After" panel with the cropped picture
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxHeight: .infinity) // the pictures take the spare height
+            // Why nothing is cropped without a choice.
             Text("Dark pictures can look like bars, so nothing is cropped unless you choose Remove Bars.")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                Spacer()
+                .font(.callout).foregroundStyle(.secondary) // small grey text
+            HStack { // the button row
+                Spacer() // pushes the buttons to the right
+                // Remove the bars.
                 Button("Remove Bars") { session.removeBars(preview) }
+                // Keep, the default button (the Return key).
                 Button("Keep as It Is") { session.keepBars() }.keyboardShortcut(.defaultAction)
             }
         }
-        .padding(20)
+        .padding(20) // space around the sheet
         // Resizable (D-136): the two pictures take the spare room. The minimum is the old fixed width; the height is what the content needs.
         .resizableSheet(minWidth: 780, minHeight: 560, autosaveName: "blackBars")
     }

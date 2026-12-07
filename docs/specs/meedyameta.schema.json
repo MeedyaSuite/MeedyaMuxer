@@ -1,0 +1,299 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:meedyasuite:meedyameta:schema:1.0",
+  "title": "MeedyaSuite .meedyameta file, schema version 1.0",
+  "description": "The SHAPE of a .meedyameta file (docs/specs/meedyameta.md). It allows unknown members everywhere on purpose: a reader keeps what it does not know (spec section 13). Checks a schema cannot make (digests, sizes against limits, base64, file types, the whole-file and per-entry counts, nesting of chapters, UIDs above 2^64-1, path rules beyond the pattern) are made by the reader in code (spec sections 15 and 16). Every number in the format is an integer; a parser refuses fractions and exponents before this schema is applied.",
+  "type": "object",
+  "required": ["format", "schemaVersion", "generator", "written", "entries"],
+  "properties": {
+    "format": {"const": "meedyameta"},
+    "schemaVersion": {"type": "string", "pattern": "^[1-9][0-9]{0,3}\\.(0|[1-9][0-9]{0,3})$"},
+    "mustUnderstand": {"type": "array", "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 256}},
+    "generator": {"$ref": "#/$defs/generator"},
+    "written": {"$ref": "#/$defs/timestamp"},
+    "entries": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/entry"}},
+    "assets": {
+      "type": "object",
+      "maxProperties": 4096,
+      "propertyNames": {"$ref": "#/$defs/digest"},
+      "additionalProperties": {"$ref": "#/$defs/asset"}
+    },
+    "extensions": {"$ref": "#/$defs/extensions"},
+    "integrity": {
+      "type": "object",
+      "properties": {"documentDigest": {"$ref": "#/$defs/digest"}}
+    }
+  },
+  "$defs": {
+    "maxInt": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991},
+    "count": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "ns": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "uid": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "uidOrNull": {"anyOf": [{"$ref": "#/$defs/uid"}, {"type": "null"}]},
+    "hex32": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "hex64": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "timestamp": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "language": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$"},
+    "shortText": {"type": "string", "maxLength": 4096},
+    "bareName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^(?!\\.\\.?$)(?!~)(?![A-Za-z]:)[^/\\\\\\u0000-\\u001f\\u007f]+$"
+    },
+    "generator": {
+      "type": "object",
+      "required": ["app"],
+      "properties": {
+        "app": {"type": "string", "minLength": 1, "maxLength": 128},
+        "version": {"type": "string", "maxLength": 64},
+        "build": {"$ref": "#/$defs/count"}
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "maxProperties": 256,
+      "propertyNames": {"type": "string", "maxLength": 256, "pattern": "^[a-z0-9-]+(\\.[A-Za-z0-9-]+)+$"},
+      "additionalProperties": {
+        "type": "object",
+        "properties": {"version": {"$ref": "#/$defs/count"}}
+      }
+    },
+    "localName": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {"$ref": "#/$defs/shortText"},
+        "language": {"$ref": "#/$defs/language"}
+      }
+    },
+    "fingerprint": {
+      "type": "object",
+      "required": ["algorithm", "value"],
+      "properties": {
+        "algorithm": {"type": "string", "minLength": 1, "maxLength": 64},
+        "value": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "media": {
+      "type": "object",
+      "required": ["fileName", "container", "sizeBytes", "durationNs", "fingerprint"],
+      "properties": {
+        "fileName": {"$ref": "#/$defs/bareName"},
+        "container": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"},
+        "sizeBytes": {"$ref": "#/$defs/count"},
+        "durationNs": {"anyOf": [{"$ref": "#/$defs/ns"}, {"type": "null"}]},
+        "fingerprint": {"$ref": "#/$defs/fingerprint"},
+        "sha256": {"$ref": "#/$defs/hex64"},
+        "segmentUid": {"$ref": "#/$defs/hex32"},
+        "contentDigest": {"$ref": "#/$defs/fingerprint"},
+        "streams": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "object",
+            "required": ["index", "type"],
+            "properties": {
+              "index": {"$ref": "#/$defs/count"},
+              "type": {"type": "string", "maxLength": 32},
+              "codec": {"type": "string", "maxLength": 64},
+              "trackUid": {"$ref": "#/$defs/uid"},
+              "packetCount": {"$ref": "#/$defs/count"}
+            }
+          }
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": ["entryId", "media", "generator", "written"],
+      "properties": {
+        "entryId": {"$ref": "#/$defs/hex32"},
+        "media": {"$ref": "#/$defs/media"},
+        "generator": {"$ref": "#/$defs/generator"},
+        "written": {"$ref": "#/$defs/timestamp"},
+        "tags": {"type": "array", "maxItems": 50000, "items": {"$ref": "#/$defs/tag"}},
+        "editions": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/edition"}},
+        "pictures": {"type": "array", "maxItems": 100000, "items": {"$ref": "#/$defs/picture"}},
+        "attachments": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/attachment"}},
+        "losses": {"type": "array", "maxItems": 100000, "items": {"$ref": "#/$defs/loss"}},
+        "omitted": {"type": "array", "maxItems": 100000, "items": {"$ref": "#/$defs/omitted"}},
+        "extensions": {"$ref": "#/$defs/extensions"}
+      }
+    },
+    "chapterRef": {
+      "oneOf": [
+        {"type": "object", "required": ["uid"], "properties": {"uid": {"$ref": "#/$defs/uid"}}},
+        {
+          "type": "object",
+          "required": ["edition", "path", "start"],
+          "properties": {
+            "edition": {"type": "integer", "minimum": 0, "maximum": 255},
+            "path": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "integer", "minimum": 0, "maximum": 99999}},
+            "start": {"$ref": "#/$defs/ns"}
+          }
+        }
+      ]
+    },
+    "scope": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"type": "string", "maxLength": 32},
+        "streamIndex": {"$ref": "#/$defs/count"},
+        "trackUid": {"$ref": "#/$defs/uid"},
+        "editionUid": {"$ref": "#/$defs/uid"},
+        "chapter": {"$ref": "#/$defs/chapterRef"},
+        "asset": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "tagValue": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["text"],
+          "not": {"required": ["asset"]},
+          "properties": {"text": {"type": "string", "maxLength": 65536}, "language": {"$ref": "#/$defs/language"}}
+        },
+        {
+          "type": "object",
+          "required": ["asset"],
+          "not": {"required": ["text"]},
+          "properties": {"asset": {"$ref": "#/$defs/digest"}}
+        }
+      ]
+    },
+    "tag": {
+      "type": "object",
+      "required": ["scope", "name", "values"],
+      "properties": {
+        "scope": {"$ref": "#/$defs/scope"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 256},
+        "standard": {"type": "string", "maxLength": 64},
+        "values": {"type": "array", "minItems": 1, "maxItems": 1024, "items": {"$ref": "#/$defs/tagValue"}},
+        "source": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {"kind": {"type": "string", "maxLength": 32}, "provider": {"type": "string", "maxLength": 128}}
+        },
+        "inMedia": {"type": "boolean"}
+      }
+    },
+    "edition": {
+      "type": "object",
+      "required": ["uid", "chapters"],
+      "properties": {
+        "uid": {"$ref": "#/$defs/uidOrNull"},
+        "default": {"type": "boolean"},
+        "hidden": {"type": "boolean"},
+        "ordered": {"type": "boolean"},
+        "names": {"type": "array", "maxItems": 1024, "items": {"$ref": "#/$defs/localName"}},
+        "chapters": {"type": "array", "maxItems": 100000, "items": {"$ref": "#/$defs/chapter"}},
+        "raw": {"anyOf": [{"type": "string", "maxLength": 16777216}, {"type": "null"}]},
+        "extra": {"type": "array", "maxItems": 10000, "items": {"type": "string", "maxLength": 1048576}},
+        "inMedia": {"type": "boolean"}
+      }
+    },
+    "chapter": {
+      "type": "object",
+      "required": ["uid", "start", "end"],
+      "properties": {
+        "uid": {"$ref": "#/$defs/uidOrNull"},
+        "start": {"$ref": "#/$defs/ns"},
+        "end": {"anyOf": [{"$ref": "#/$defs/ns"}, {"type": "null"}]},
+        "hidden": {"type": "boolean"},
+        "enabled": {"type": "boolean"},
+        "skipType": {"type": "integer", "minimum": 0, "maximum": 255},
+        "names": {"type": "array", "maxItems": 1024, "items": {"$ref": "#/$defs/localName"}},
+        "segmentUid": {"anyOf": [{"$ref": "#/$defs/hex32"}, {"type": "null"}]},
+        "segmentEditionUid": {"$ref": "#/$defs/uidOrNull"},
+        "extra": {"type": "array", "maxItems": 10000, "items": {"type": "string", "maxLength": 1048576}},
+        "children": {"type": "array", "maxItems": 100000, "items": {"$ref": "#/$defs/chapter"}}
+      }
+    },
+    "picture": {
+      "type": "object",
+      "required": ["role", "asset"],
+      "properties": {
+        "role": {"type": "string", "minLength": 1, "maxLength": 64},
+        "asset": {"$ref": "#/$defs/digest"},
+        "variant": {"type": "string", "maxLength": 32},
+        "still": {"$ref": "#/$defs/digest"},
+        "chapter": {"$ref": "#/$defs/chapterRef"},
+        "id3Type": {"type": "integer", "minimum": 0, "maximum": 255},
+        "grid": {
+          "type": "object",
+          "required": ["columns", "rows", "intervalNs"],
+          "properties": {
+            "columns": {"type": "integer", "minimum": 1, "maximum": 1000},
+            "rows": {"type": "integer", "minimum": 1, "maximum": 1000},
+            "intervalNs": {"$ref": "#/$defs/ns"},
+            "tileWidth": {"type": "integer", "minimum": 1, "maximum": 16384},
+            "tileHeight": {"type": "integer", "minimum": 1, "maximum": 16384}
+          }
+        },
+        "origin": {"type": "string", "maxLength": 32},
+        "description": {"type": "string", "maxLength": 4096},
+        "inMedia": {"type": "boolean"}
+      },
+      "allOf": [
+        {"if": {"properties": {"role": {"const": "chapter"}}}, "then": {"required": ["chapter"]}},
+        {"if": {"properties": {"role": {"const": "thumbnail-sheet"}}}, "then": {"required": ["grid"]}}
+      ]
+    },
+    "attachment": {
+      "type": "object",
+      "required": ["role", "asset"],
+      "properties": {
+        "role": {"type": "string", "minLength": 1, "maxLength": 64},
+        "asset": {"$ref": "#/$defs/digest"},
+        "name": {"$ref": "#/$defs/bareName"},
+        "kind": {"type": "string", "maxLength": 32},
+        "origin": {"type": "string", "maxLength": 32},
+        "description": {"type": "string", "maxLength": 4096},
+        "inMedia": {"type": "boolean"}
+      }
+    },
+    "asset": {
+      "type": "object",
+      "required": ["type", "bytes"],
+      "properties": {
+        "type": {"type": "string", "minLength": 3, "maxLength": 127, "pattern": "^[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*$"},
+        "bytes": {"type": "integer", "minimum": 1},
+        "width": {"type": "integer", "minimum": 1, "maximum": 1000000},
+        "height": {"type": "integer", "minimum": 1, "maximum": 1000000},
+        "frames": {"type": "integer", "minimum": 1, "maximum": 1000000},
+        "durationNs": {"$ref": "#/$defs/ns"},
+        "encoding": {"const": "base64"},
+        "data": {"type": "string", "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"},
+        "external": {"type": "object"}
+      },
+      "anyOf": [
+        {"required": ["encoding", "data"], "not": {"required": ["external"]}},
+        {"required": ["external"], "not": {"required": ["data"]}}
+      ]
+    },
+    "loss": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"type": "string", "minLength": 1, "maxLength": 64},
+        "detail": {"type": "string", "maxLength": 4096},
+        "asset": {"$ref": "#/$defs/digest"},
+        "chapter": {"$ref": "#/$defs/chapterRef"}
+      }
+    },
+    "omitted": {
+      "type": "object",
+      "required": ["role", "reason"],
+      "properties": {
+        "role": {"type": "string", "minLength": 1, "maxLength": 64},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 64},
+        "type": {"type": "string", "maxLength": 127},
+        "bytes": {"$ref": "#/$defs/count"},
+        "detail": {"type": "string", "maxLength": 4096}
+      }
+    }
+  }
+}

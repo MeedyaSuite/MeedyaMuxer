@@ -1,0 +1,12 @@
+# D-246 · Music lookups follow the existing lookup rules, write only core MusicBrainz data, and leave out edition facts when the edition is not certain
+
+**Date:** 2026-12-07
+**Status:** in force
+
+**Question:** Which rules from the earlier lookup decisions apply to music, and what is written to a file when a song or album exists in many editions? (#391, the plan's "settled already" list)
+**Answer:** applied from the register and the owner's principles on 7 December 2026 (not a new question to the owner): (1) The same sure, possible and no rules; thresholds in one place beside `SCORE_*` and `MARGIN`; ask and wait by default, with Hold and Skip as settings; skip all (D-214, D-215, D-216). (2) Each file is decided on its own; no album is remembered from track to track (D-230). (3) MusicBrainz is ticked by default because it needs no key (D-217, and D-243). (4) A failed or unsure lookup never fails a job, and a stop request is never swallowed (the D-218 pattern). (5) Cover art follows D-129 to D-131: embedded where the format holds one, not in MKV. (6) The credit is a caption and a link, never a result row, with no logos (D-212, D-195, D-227). (7) Searches retry with ": " and without a trailing year (D-213). (8) Only core MusicBrainz data (licence CC0) is written; user tags (including genre associations), ratings and annotations (licence CC BY-NC-SA, non-commercial) are never written. (9) When the edition is not certain, only album-level facts are written and edition facts (label, catalogue number, barcode, release ID, country, cover) are left out, with a Run Log line; when unsure change nothing. (10) Tag names come from the shared MeedyaSuite list, with Picard's names for gaps. (11) One request per second across every worker on the Mac, no scheduled or background calls, and tests use recorded responses only. (12) Every value sent (artist, title, album, length, ISRC or MusicBrainz ID; never the file or its path) is named in the User Guide.
+**Rules out:** remembering an album across files; writing user tags or ratings from MusicBrainz; guessing an edition; live network calls in the test suite.
+**Where:** thresholds in `src/catalog_lookup.py`; the client in `src/music_catalog.py`; the record in `src/library_metadata.py`; tests `tests/test_music_catalog.py`, `tests/test_music_matching.py`, `tests/test_music_record.py`.
+**Supersedes:** nothing.
+
+**Issue:** [#391](https://github.com/MeedyaSuite/MacRemuxHelper/issues/391)

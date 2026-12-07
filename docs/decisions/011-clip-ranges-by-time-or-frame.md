@@ -8,5 +8,6 @@
 **Rules out:** time only; a default that trims anything.
 **Where:** `src/remux_helper.py` Joining; being implemented.
 **Supersedes:** nothing.
+**Superseded in part by:** [D-236](236-join-start-and-end-points-take-up-to-nine-decimal-places-and-the-joins-own-chapters-keep-the-sources-exact-times.md) (the words "to the millisecond": join times take up to nine decimal places).
 
 **Issue:** [#34](https://github.com/MeedyaSuite/MacRemuxHelper/issues/34)

@@ -2,182 +2,359 @@
 // and no change to a list while it is being saved. Nothing is launched, played or read from disk.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
+// What it protects: the chapter editor's per-tab state in src/ChapterSession.swift and src/ChapterEditorModel.swift (written
+// there as ChapterSession and ChapterEditorModel). Undo must never cross from one tab to another or touch a closed tab (that
+// would change or crash on freed memory); a tab locked for a save must not change; a hung helper must be stoppable; and the
+// folders of extracted chapter pictures must be cleaned up without ever removing one a tab is using.
 // Built by tests/test_chapter_editor_session.py with the app's chapter files (not MacRemuxHelperApp.swift) and this file
-// as main.swift. It is run with `undo` or `locked`.
+// as main.swift. It is run with `undo`, `locked`, `stop`, `sweep` or `generate`.
 
+// Foundation: URL, Date, Process, FileManager and RunLoop.
 import Foundation
 
+// Turn off output buffering so lines printed before a crash still reach the calling test.
 setvbuf(stdout, nil, _IONBF, 0)
 
+/// Records one check: counts a failure and prints FAIL with the description when ok is false. @MainActor because the
+/// editor classes are main-thread only, and everything here runs on the main thread.
 @MainActor func expect(_ ok: Bool, _ what: String) {
     if !ok { failures += 1; print("FAIL: \(what)") }
 }
+/// Number of failed checks; the run ends with exit status 1 when it is not zero.
 @MainActor var failures = 0
 
+/// Makes a chapter session for a file that does not exist (nothing is read from disk).
+/// - Parameter name: part of the made-up file name, so sessions can be told apart.
+/// - Returns: a session whose undo manager groups only when told to (groupsByEvent false), so each test controls its undo steps.
 @MainActor func make(_ name: String) -> ChapterSession {
+    // A session in 'replace the file' mode, with made-up paths for the source and for the Python helper; the helper is never run in these checks.
     let session = ChapterSession(source: URL(fileURLWithPath: "/nonexistent/\(name).mkv"), purpose: .replaceFile,
                                  script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"))
+    // By default the undo manager groups changes by run-loop event; with no run loop turning, that must be switched off so beginUndoGrouping and endUndoGrouping decide the steps.
     session.undoManager.groupsByEvent = false
+    // Hand the session back.
     return session
 }
 
+/// Makes one undoable change to a session: adds an empty edition (a set of chapters) inside its own undo group.
+/// - Parameter session: the tab to change.
 @MainActor func edit(_ session: ChapterSession) {
+    // Open an undo step.
     session.undoManager.beginUndoGrouping()
+    // Add an edition at the end (before: false), not relative to any other edition.
     session.addEdition(before: false, relativeTo: nil)
+    // Close the undo step so undo takes the edition away in one go.
     session.undoManager.endUndoGrouping()
 }
 
+/// Checks that each tab has its own undo list, that closing a tab clears its steps and frees it, and that closing the
+/// editor clears the rest.
 @MainActor func undoRules() {
+    // A target is what the editor was asked to open: a made-up file, replace mode, a made-up helper and no existing chapters.
     let target = ChapterTarget(source: URL(fileURLWithPath: "/nonexistent/a.mkv"), purpose: .replaceFile,
                                script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"), existing: nil)
+    // The editor model that owns the tabs; it starts with one tab for the target.
     let model = ChapterEditorModel(target: target)
+    // The first tab.
     let first = model.sessions[0]
+    // Group undo steps by hand, as in make().
     first.undoManager.groupsByEvent = false
+    // Open a second tab on another made-up file.
     model.openSession(at: URL(fileURLWithPath: "/nonexistent/b.mkv"))
+    // An optional variable so the test can drop the last strong reference to the tab later.
     var second: ChapterSession? = model.sessions[1]
+    // Group undo steps by hand in the second tab too.
     second!.undoManager.groupsByEvent = false
 
+    // One change in each tab.
     edit(first)
+    // And in the second.
     edit(second!)
+    // Both tabs now have exactly one edition.
     expect(first.document.editions.count == 1 && second!.document.editions.count == 1, "both tabs were edited")
     // Undo in the first tab must leave the second tab's change alone.
+    // Undo the first tab only.
     first.undoManager.undo()
+    // Its edition must go away.
     expect(first.document.editions.isEmpty, "undo in the first tab undid its change")
+    // The second tab must be untouched (this is the check that undo lists are separate per tab).
     expect(second!.document.editions.count == 1, "undo in the first tab changed the second tab")
+    // Redo, to put the first tab back as it was.
     first.undoManager.redo()
 
     // Closing a tab removes its undo steps; undo afterwards must not touch freed memory.
+    // Keep the second tab's undo manager alive on purpose, so the test can still call it after the tab is gone.
     let kept = second!.undoManager
+    // A weak reference: it becomes nil when the session is freed, which proves nothing else still holds it.
     weak var watch = second
+    // Before closing, the second tab has a step to undo.
     expect(kept.canUndo, "the second tab has a step to undo before it closes")
+    // Close it without asking about unsaved work (askFirst: false).
     model.close(second!, askFirst: false)
+    // Drop the test's own strong reference.
     second = nil
+    // The session must be freed now.
     expect(watch == nil, "the closed session is freed")
+    // Its undo steps must have been cleared.
     expect(!kept.canUndo, "the closed tab's undo steps are gone")
+    // Calling undo on the kept manager must do nothing harmful; the check is that the program does not crash.
     kept.undo()
+    // The first tab must still undo normally...
     first.undoManager.undo()
+    // ...which removes its edition.
     expect(first.document.editions.isEmpty, "the first tab still undoes after the other closed")
+    // Redo to restore.
     first.undoManager.redo()
 
     // Closing the editor clears every tab's steps.
+    // shutdown closes every tab.
     model.shutdown()
+    // The remaining tab has no undo steps left.
     expect(!first.undoManager.canUndo, "the editor closing cleared the remaining undo steps")
 }
 
+/// Adding a generated edition (#392) is one undo step, selects the new set, and a new default set takes the flag.
+/// Scenario: one existing edition, then a generated one made default.
+@MainActor func generateRules() {
+    // A session with no real file.
+    let session = make("generate")
+    // First undo step: the existing edition.
+    session.undoManager.beginUndoGrouping()
+    session.addEdition(before: false, relativeTo: nil)
+    session.undoManager.endUndoGrouping()
+    // Build the generated edition by hand: a set called 'Songs Only', ordered, flagged default, with a made-up id (777).
+    var made = ChapterEdition()
+    made.uid = 777
+    made.ordered = true
+    made.isDefault = true
+    made.names = [ChapterName(name: "Songs Only", language: "en")]
+    // Second undo step: add it.
+    session.undoManager.beginUndoGrouping()
+    session.addGeneratedEdition(made)
+    session.undoManager.endUndoGrouping()
+    // It must be added after the first, and keep its id.
+    expect(session.document.editions.count == 2 && session.document.editions[1].uid == 777, "the generated set is added at the end")
+    // The new set must be selected (ChapterPath(edition: 1) means the second edition).
+    expect(session.selection == ChapterPath(edition: 1), "the new set is selected")
+    // Only one edition may be the default, and it must be the new one: a new default set takes the flag from the old one.
+    expect(session.document.editions.filter { $0.isDefault }.count == 1 && session.document.editions[1].isDefault, "a new default set takes the flag")
+    // Undo once.
+    session.undoManager.undo()
+    // Only the generated edition goes away.
+    expect(session.document.editions.count == 1, "one undo removes the generated set")
+    // The earlier step is still there to undo.
+    expect(session.undoManager.canUndo, "the earlier step is still there")
+    // Redo.
+    session.undoManager.redo()
+    // The generated edition is back, with its ordered flag kept.
+    expect(session.document.editions.count == 2 && session.document.editions[1].ordered, "redo brings the set back")
+}
+
+/// Checks that a locked session (one being saved) ignores changes, and how it adopts a re-read file.
 @MainActor func lockedRules() {
+    // A session with no real file.
     let session = make("c")
+    // One edit first, so the document differs from empty.
     edit(session)
+    // A copy of the document before locking (value type, so it cannot change).
     let before = session.document
+    // Lock: the app does this while a save is running.
     session.lock()
+    // The lock flag is set.
     expect(session.locked, "lock sets locked")
+    // An undoable edit while locked...
     edit(session)
+    // ...and another kind of change (adding a chapter at the start).
     session.addAtStart()
+    // The document must equal the copy: both changes were refused.
     expect(session.document == before, "a change while locked altered the list")
+    // Unlock.
     session.unlock()
+    // The lock flag is cleared.
     expect(!session.locked, "unlock clears locked")
+    // An edit after unlock...
     edit(session)
-    expect(session.document != before, "a change after unlock was refused")
+    // ...must change the document, so the failure message says the change was NOT applied.
+    expect(session.document != before, "a change after unlock was not applied")
 
     // What a save does when the file is read again: with edits to keep, the window's list stays.
+    // A raw string (#"..."#) of the JSON a helper would send: an empty document, format mkv, no problems.
     let json = #"{"document":{"editions":[]},"info":{"format":"mkv"},"problems":[]}"#
+    // Decode it as the app does; try! is fine because the text is fixed.
     let reply = try! JSONDecoder().decode(ChapterReadReply.self, from: Data(json.utf8))
+    // The user's list now.
     let mine = session.document
+    // Adopt the re-read file but keep the user's edits.
     session.adopt(reply, keepingEdits: true)
+    // The user's list must be unchanged.
     expect(session.document == mine, "adopting the reread file with keepingEdits replaced the user's list")
+    // But the file's own record of itself (what is on disk) must be updated to the re-read one.
     expect(session.fileDocument == reply.document, "the file's own list was not renewed")
+    // Kept edits are still unsaved, so the session is dirty.
     expect(session.dirty, "the kept edits are still unsaved")
+    // Now adopt a plain reload (not keeping edits).
     session.adopt(reply, keepingEdits: false)
+    // The list must become the file's, and the session is clean.
     expect(session.document == reply.document && !session.dirty, "a plain reload did not take the file's list")
 }
 
+/// Runs the main run loop for up to the given seconds, or until the condition is true. Needed because the helper's answers are
+/// delivered through the run loop, which a plain loop would starve.
+/// - Parameters: seconds is the longest wait; done is polled every 50 ms and ends the wait early.
 @MainActor func spin(_ seconds: Double, until done: () -> Bool = { false }) {
+    // The time to give up.
     let end = Date().addingTimeInterval(seconds)
+    // Run the main loop in 50 ms slices until time is up or done() says so.
     while Date() < end && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
 }
 
 /// Number of processes whose command line holds `word` (the fake helper below is named with a unique word).
 func running(_ word: String) -> Int {
+    // Run pgrep (look up processes by pattern) as a child process.
     let pgrep = Process()
+    // A pipe to read its output.
     let out = Pipe()
+    // pgrep lives at /usr/bin/pgrep on macOS.
     pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+    // -f matches against the whole command line, not just the program name.
     pgrep.arguments = ["-f", word]
+    // Send its output to the pipe.
     pgrep.standardOutput = out
+    // Run it; try? ignores a failure to start (the count is then 0).
     try? pgrep.run()
+    // Read everything it printed, one process id per line.
     let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    // Wait for it to finish.
     pgrep.waitUntilExit()
+    // One line per match, so the number of lines is the number of matching processes.
     return text.split(separator: "\n").count
 }
 
 /// A helper that never answers (a hung read), so closing and quitting can be tried with nothing real running.
 @MainActor func stopRules() {
+    // A unique word (the program's own process id) so this run's fake helpers can be counted without catching other runs.
     let word = "hungchapterhelper\(getpid())"
+    // A temporary Python script named with that word.
     let script = FileManager.default.temporaryDirectory.appendingPathComponent("\(word).py")
+    // The script sleeps for 120 seconds: a read that hangs. try! is fine for writing a temporary file in a check.
     try! "import time\ntime.sleep(120)\n".write(to: script, atomically: true, encoding: .utf8)
+    // Remove the script at the end of the function, however it ends.
     defer { try? FileManager.default.removeItem(at: script) }
+    // A target that uses the hanging script as its helper.
     let target = ChapterTarget(source: URL(fileURLWithPath: "/nonexistent/a.mkv"), purpose: .replaceFile, script: script, existing: nil)
+    // The editor model.
     let model = ChapterEditorModel(target: target)
+    // Open a second tab; both tabs now read through the hanging helper.
     model.openSession(at: URL(fileURLWithPath: "/nonexistent/b.mkv"))
+    // The two sessions.
     let first = model.sessions[0], second = model.sessions[1]
+    // Start the first tab's read as a task on the main actor; the checks below expect both tabs to be busy (reading).
     Task { @MainActor in await first.load() }
+    // Wait up to 10 seconds until two helper processes exist and both tabs are busy.
     spin(10) { running(word) >= 2 && first.busy && second.busy }
+    // Both tabs must be reading.
     expect(first.busy && second.busy, "both tabs are reading")
+    // At least two hanging helper processes must exist.
     expect(running(word) >= 2, "the hung helpers are running")
+    // A read is not a save: nothing blocks closing.
     expect(!model.anyLocked && model.lockedWhat == nil, "a read is not a save: nothing blocks closing")
+    // A read alone does not stop the app quitting.
     expect(ChapterEditorModel.unsavedWork.saving == nil, "a read alone does not stop the app quitting")
 
     // Close This File works while only a read is running, and ends that read.
+    // Close the second tab without asking.
     model.close(second, askFirst: false)
+    // One tab remains.
     expect(model.sessions.count == 1, "the tab closed while it was reading")
+    // Wait up to 10 seconds for its helper to disappear.
     spin(10) { running(word) <= 1 }
+    // Exactly one helper must remain: the first tab's.
     expect(running(word) == 1, "closing the tab ended its helper and left the other tab's alone: \(running(word)) left")
 
     // A save (or the check before using the list) is what blocks, and says what it is.
+    // Lock the first tab with a reason text, as a save does.
     first.lock("saving the chapters of a.mkv")
+    // The editor reports something is locked.
     expect(model.anyLocked, "a save blocks closing the editor")
+    // And says what it is, in words the question to the person can use.
     expect(model.lockedWhat == "saving the chapters of a.mkv", "the question says what is running: \(model.lockedWhat ?? "nil")")
+    // The quit question is told the same.
     expect(ChapterEditorModel.unsavedWork.saving == "saving the chapters of a.mkv", "quitting is told what is running")
+    // stopReading must leave a locked tab alone: a save must not be killed by a stop of the read.
     first.stopReading()
+    // Give it a second to act, if it wrongly would.
     spin(1)
+    // The helper must still be running.
     expect(running(word) == 1, "stopReading leaves a locked tab (a save) alone")
+    // Unlock.
     first.unlock()
+    // The reason text clears and nothing is locked.
     expect(first.lockReason == "" && !model.anyLocked, "the reason clears when the lock ends")
 
     // Quit Anyway: every helper is stopped, with a time limit.
+    // The time before stopping.
     let before = Date()
+    // Stop every helper (the Quit Anyway path).
     ChapterEditorModel.stopWorkers()
+    // It must return within 5 seconds.
     expect(Date().timeIntervalSince(before) < 5, "stopping waited no longer than its limit")
+    // Wait up to 10 seconds for the read to end.
     spin(10) { !first.busy }
+    // No tab is busy and no hanging helper is left.
     expect(!first.busy && running(word) == 0, "the hung read ended on Quit Anyway")
+    // The tab's message must say the read was stopped at the person's request.
     expect(first.message.contains("Stopped at your request"), "the stopped read says so: \(first.message)")
+    // Close everything.
     model.shutdown()
 }
 
 /// The sweep of old picture folders never removes the folder of a tab that is still open, however old it is.
 @MainActor func sweepRules() {
+    // The file manager.
     let manager = FileManager.default
+    // An open session (optional, so it can be dropped later).
     var session: ChapterSession? = make("open")
+    // Its folder for extracted chapter pictures.
     let folder = session!.pictureFolder
+    // Create that folder on disk.
     try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    // Another picture folder for an id no tab has open (a stray left by an earlier run).
     let stray = ChapterPictureFolder.make(for: UUID())
+    // Create it on disk.
     try? manager.createDirectory(at: stray, withIntermediateDirectories: true)
+    // Three days ago.
     let old = Date().addingTimeInterval(-3 * 86_400)
+    // Set both folders' modification dates to three days ago, so both look old.
     for url in [folder, stray] { try? manager.setAttributes([.modificationDate: old], ofItemAtPath: url.path) }
+    // Run the sweep that removes old picture folders.
     ChapterPictureFolder.sweepOld()
+    // The open tab's folder must survive.
     expect(manager.fileExists(atPath: folder.path), "the folder of an open tab survives the sweep")
+    // The stray one must be removed.
     expect(!manager.fileExists(atPath: stray.path), "a folder nobody has open is swept once it is a day old")
+    // Close the tab (drop the only reference).
     session = nil
+    // Freeing the session must remove its folder.
     expect(!manager.fileExists(atPath: folder.path), "closing the tab removes its folder")
 }
 
+/// Entry point: runs the scenario named by the first command-line word (undo, generate, locked, stop or sweep), prints PASSED or
+/// FAILED, and exits with status 0 or 1.
 @MainActor func run() {
+    // No word means empty text, which falls to the default case below.
     switch CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "" {
     case "undo": undoRules()
+    case "generate": generateRules()
     case "locked": lockedRules()
     case "stop": stopRules()
     case "sweep": sweepRules()
+    // An unknown word is itself a failure.
     default: expect(false, "unknown mode")
     }
+    // Print the verdict the calling test looks for.
     print(failures == 0 ? "PASSED" : "FAILED")
+    // Exit with status 1 on any failure.
     exit(failures == 0 ? 0 : 1)
 }
+// Start run() on the main actor without an await (top-level code in main.swift is already on the main thread).
 MainActor.assumeIsolated { run() }

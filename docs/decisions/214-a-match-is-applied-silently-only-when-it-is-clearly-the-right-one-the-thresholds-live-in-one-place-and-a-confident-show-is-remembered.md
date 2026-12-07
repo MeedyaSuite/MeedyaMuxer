@@ -10,3 +10,4 @@
 **Supersedes:** Nothing.
 
 **Issue:** [#370](https://github.com/MeedyaSuite/MacRemuxHelper/issues/370)
+**Superseded in part by:** [D-230](230-automatic-lookups-decide-each-file-on-its-own-and-no-show-is-remembered.md) (the clause "a confident show is remembered": each file is decided on its own).

@@ -70,6 +70,14 @@ This is a pre-release build. What it does, and what was and was not tried:
 
 **Advanced…** asks about each choice in turn for a single file: track order, track names, added audio, captions, lyrics, presets, and **Tag and Package**.
 
+### Options that do not apply to a file
+
+An option is available only when it can change something for the file. When it cannot, the control is greyed out, and the reason is shown beside it and as a tooltip when you point at it, for example "Turn on Keep Subtitles and Captions to add CEA." Nothing is cleared: the setting you chose stays as it was, and the app simply does not use it for that file. If the app cannot tell yet whether an option applies, the option stays available.
+
+**CEA-608** and **CEA-708** are judged separately, each by language (see **Subtitles and captions** below). A caption track of that kind that already exists in the same language is not duplicated; the Run Log says so, for example "English CEA-608 already present, not added."
+
+**Batch Defaults** keeps an option on when it applies to at least one file that uses the defaults. A caption then says **Applies to 2 of 5 files.** and the tooltip lists the files it does not apply to, each with its reason, up to five names and then "and N more". When it applies to none of them, the option is greyed out with the reason. **Edit Options…** on a file shows the same reasons for that file alone.
+
 ### Track names
 
 **Rename Video Tracks**, **Rename Audio Tracks** and **Rename Subtitle and Caption Tracks** write names from the language, format and layout. Leave them off to keep the existing names. Set the usual choice in **Settings**, under **Track Titles**. A made-up audio title says, for example, `English · Dolby Digital Plus 5.1 Surround`: it does not add "(Side)" or "(Back)", because that only says how the two rear channels are labelled. A speaker group that really differs, such as "wide" or "top", is kept in words. Titles already in a file are never rewritten unless you choose to rename that kind of track.
@@ -127,6 +135,17 @@ A track is **protected** when it was detected, when its name or description says
 - When a job renames tracks, or adds an exact lossless copy, a name that said **Auro-3D** goes on saying it.
 - A job treats no track as less protected than the list showed when the job was made, even if the job's own check finds nothing or runs out of time.
 
+### Replace stereo Dolby Digital with AAC automatically
+
+This setting is in **Settings**, under **Audio**, and is **off** by default (D-276).
+
+- **Off:** a Run Queue job adds an AAC copy beside a Dolby Digital track and keeps the original. No question is asked, so the original always stays.
+- **On:** the Run Queue replaces the track with its AAC copy in the new file when it is a Dolby Digital or Dolby Digital Plus track with exactly two channels, and the app finds no surround or matrix encoding, and nothing else the copy would lose except the usual broadcast hints (a dialogue level other than the default, and/or dynamic range compression). AAC is lossy.
+- **Never replaced:** Dolby Surround (matrix) stereo, any track with more than two channels, lossless, Atmos and other spatial tracks, Auro-3D, a track that could not be checked, a track with other playback information, or a track whose AAC copy would need a different rate, speaker layout or depth.
+- The original file is never changed. The Run Log says, for example, "Dolby Digital stereo track 2 replaced by AAC: only dialogue-level and compression hints, no surround or matrix encoding".
+- The questions in the Advanced remux are unchanged: they still ask, and Keep Original is still the default.
+- The setting is read when a job is made. **Tried:** the decision rules on generated Dolby Digital and Dolby Digital Plus clips. **Not tried:** a long run on real broadcast recordings.
+
 ### Protect tracks that can't be checked
 
 This setting is in **Settings**, under **Audio**, and is on unless you switch it off.
@@ -138,7 +157,7 @@ This setting is in **Settings**, under **Audio**, and is on unless you switch it
 
 ### Subtitles and captions
 
-**Keep Subtitles and Captions** copies what the new container can hold, converts text subtitles for MP4 and MOV, and saves anything it cannot convert faithfully as a sidecar. **CEA-608** and **CEA-708** make closed captions from text subtitles. They need extra tools, which the app offers to install.
+**Keep Subtitles and Captions** copies what the new container can hold, converts text subtitles for MP4 and MOV, and saves anything it cannot convert faithfully as a sidecar. **CEA-608** and **CEA-708** make closed captions from text subtitles. They need extra tools, which the app offers to install. CEA-608 and CEA-708 are judged separately and matched by language: if the file already has an English CEA-608 caption track, no second one is made from the English subtitle (the Run Log says "English CEA-608 already present, not added"), but CEA-708 can still be added from it. A subtitle or caption track with no language never blocks the option. Captions carried inside the video picture data are kept as they are and do not count as a caption track.
 
 Picture-based subtitles (as used on DVD and Blu-ray) can be saved as sidecars when you export to MP4 or MOV. **Advanced…** can also draft text from them for you to check.
 
@@ -195,7 +214,7 @@ Some jobs always keep the original, and say so.
 
 ### Trimming a file
 
-Click **Trim…** beside a file in the Remux tab to play it and choose a start, an end or both (**Time** or **Frame**). Leave both blank for no trim; the file is then remuxed as before. A trimmed job always writes a **new file** named `{name}_trimmed` (the pattern can be changed in Settings, under Output Names). **Replace Original** and **Move Original to Trash** are switched off for it, so the part you cut away is never lost. Sound is never re-encoded: every kept sound packet is the source's own, so Dolby Surround, Surround EX, Headphone and the DTS ES and DTS-HD extension flags stay as they were. The app reads these flags before and after, and stops with a reason, and no new file is saved, if the new file lost one. A Dolby Atmos label (dec3 JOC) is checked only for MP4 and MOV sources; an MKV source's Atmos label is not checked. How a section that starts between keyframes is started follows **Settings > Trimming and Joining**.
+Click **Trim…** beside a file in the Remux tab to play it and choose a start, an end or both (**Time** or **Frame**). Leave both blank for no trim; the file is then remuxed as before. **Trim by** (**Time** or **Frame**, above the file list; Joining has the same choice) is one setting for both tabs. If you have typed trim sections and switch it, the app asks "This clears the trim sections you typed" with **Switch** and **Cancel**: **Switch** clears the sections in both tabs, and **Cancel** keeps the setting and your sections. Numbers are not converted between time and frames, because 240 to 4800 means something different in each. A stopped remux comes back with its trim only when the section was typed in the unit now chosen (or when nothing else is typed, in which case the unit follows the job); otherwise the section is left out and the status line says so. Your original file is never changed by a trim. A trimmed job always writes a **new file** named `{name}_trimmed` (the pattern can be changed in Settings, under Output Names). **Replace Original** and **Move Original to Trash** are switched off for it, so the part you cut away is never lost. Sound is never re-encoded: every kept sound packet is the source's own, so Dolby Surround, Surround EX, Headphone and the DTS ES and DTS-HD extension flags stay as they were. The app reads these flags before and after, and stops with a reason, and no new file is saved, if the new file lost one. A Dolby Atmos label (dec3 JOC) is checked only for MP4 and MOV sources; an MKV source's Atmos label is not checked. How a section that starts between keyframes is started follows **Settings > Trimming and Joining**.
 
 Refused, with the reason in the Run Log: Apple spatial audio (APAC; the Apple route is not built yet), IAMF, MPEG-H, AC-4 and unknown sound formats; an MP4 sound track with an SA3D (ambisonic) box; a Dolby Atmos label (dec3 JOC) that the new container would lose; attachments and cover art except MKV into MKV; picture subtitles except PGS, from one MKV into an MKV, cut by their display sets (a picture still on screen across the cut stops the job). A cut FLAC track gets its stored length and checksum corrected. Tested on generated files only; Dolby Atmos, DTS:X and Auro-3D samples were not available, and the app window was not opened. The trim in Remux is built but **not yet reviewed**. (#322)
 
@@ -253,7 +272,7 @@ Some cuts made with stream copy, such as FFmpeg's, leave a few pictures at the s
 
 ### Parts of clips
 
-Choose **Time** or **Frame**. A blank box means the very start or the very end. Times can be seconds, minutes and seconds, or hours, minutes and seconds, to the millisecond. Frames count from 1 and the end frame is included.
+Choose **Time** or **Frame**. A blank box means the very start or the very end. Times can be seconds, minutes and seconds, or hours, minutes and seconds, up to the nanosecond (nine decimal places, such as 0:00:41.708041666). **Set Start** and **Set End** in the player write the picture's exact time to nine places, taken from the file's own picture times. Frames count from 1 and the end frame is included.
 
 - A **start** on a keyframe is copied as it is. A start between keyframes is exact for some video: see **Starting a section on any frame** below. Otherwise the start moves back to the nearest keyframe, and the app says how many frames early the section then starts.
 - An **end** is exact where the video allows. Where the video stores pictures out of order, it moves a few frames later.
@@ -273,7 +292,7 @@ A section starts at the keyframe when neither can be used, and the app says why.
 
 **Choosing the method.** In **Settings**, under **Joining**, choose **Automatic** (recommended), **Prefer hidden lead-in**, **Prefer re-compression** or **Always start at a keyframe** for MP4 and MOV, and **Automatic** or **Always start at a keyframe** for MKV. In the trim player, the **Start method** menu changes one section only. A method that cannot be used for a section gives way to the next, and the Run Log says why, for example that H.264 cannot be re-compressed in a way players show correctly, or that hidden lead-ins are not yet confirmed for video with B-frames. A very long re-compressed run (Prefer re-compression lifts the limits of 250 pictures and about 2 GB) takes a while to encode, and Apple's decoder is given 60 seconds plus a quarter of a second for each picture over 60 to check it; if it cannot, the join gives way to the next method only after that work. Before a join starts, the app checks that there is room for the staged files and the new pieces, and stops with the amount needed if there is not. Stop ends the encoding and removes every staged file.
 
-An **MKV** cannot hide pictures this way. Instead, for **HEVC** video, the app can start exactly by re-compressing without loss: the pictures from your frame up to the next keyframe are encoded again, so that each one decodes exactly as before, and everything from that keyframe on is copied. Sound and subtitles are copied, starting at your frame as they would at a keyframe. Nothing is hidden in the new file, and it can be joined again.
+In MKV, **Automatic** always tries for a start on your exact frame first (for HEVC video, as below) and falls back to the keyframe only when that is not possible; the Run Log says why. An **MKV** cannot hide pictures this way. Instead, for **HEVC** video, the app can start exactly by re-compressing without loss: the pictures from your frame up to the next keyframe are encoded again, so that each one decodes exactly as before, and everything from that keyframe on is copied. Sound and subtitles are copied, starting at your frame as they would at a keyframe. Nothing is hidden in the new file, and it can be joined again.
 
 - This is done for 8-bit and 10-bit HEVC with ordinary (4:2:0) colour that is not interlaced, where the section runs past its next keyframe. It needs FFmpeg with the x265 encoder, and MKVToolNix: use **Set Up Tools**.
 - The data the old pictures carried (**HDR10+**, captions, time codes and other messages) is copied onto the new pictures unchanged, and the HDR10 mastering and light-level details, 3D packing and display turn that the keyframe before sets are copied onto the first of them. The app then reads the finished section again and compares that data with the source's. Tested on generated clips and on files made with the hdr10plus_tool program, but not on real HDR10+ recordings.
@@ -415,6 +434,10 @@ The preview shows HDR video without converting its colours, so it can look dull.
 
 **Current Job** shows the stage, progress, time taken and speed.
 
+**Queue Progress** shows how far the whole run has got, with which job is running out of how many (for example **3 of 7 · file name**). It is the same bar as in Remuxing. Finished jobs count in full and the running job counts by its own progress; when the size of every input file is known, bigger files count for more, otherwise every job counts the same. The time left for the whole queue stays under the current job.
+
+Every job is marked **Waiting**, **Running**, **Done**, **Failed** or **Stopped**. Jobs that have finished stay in **Finished Jobs** with their result, and remain there after the run ends, until you press **Clear Finished**. A job you stop goes back to waiting and also appears there as Stopped.
+
 ### Progress and time left
 
 Every job with a progress bar, in Joining, Queue and Metadata, shows the percentage beside it, the step it is in (for example **Cutting section 2 of 3** or **Checking the joined file**), the time taken so far, and the time left with the time of day it should finish. For a queue it also shows the time left for the whole queue.
@@ -457,6 +480,10 @@ In the **MediaInfo**, **FFprobe** and **Measurements** views a line longer than 
 
 **Find** (**Command-F**) searches the view and counts the matches. **Copy Report** copies the report as text at the level shown. **Save Report…** (**Command-S**) writes a text file or a JSON file; choose which in the save window. The JSON format is described in docs/properties-json.md. In a MediaInfo or FFprobe view, Save writes that tool's own output. Right-click a fact to copy its value, or every tool's value for it, and right-click a group or section to copy it. **Expand All** and **Collapse All** are in the **Show** menu.
 
+### 3D and two-view video
+
+When a video has more than one view, the file's section has a **Stereoscopic** group and a badge. **Spatial video** means the file holds a separate picture for each eye (Apple spatial video and other MV-HEVC files). The group says how many views there are, which boxes in the file say so, and whether a timed data track of Apple's parallax-coverage measurements goes with the picture. **3D** means both eyes are packed into one picture (side by side, top and bottom and similar); the group names the layout and which eye comes first. These come from the file's own headers (MP4 and MOV boxes, Matroska track settings and FFprobe's own report), not from decoding the picture, so a frame-packed layout that is marked only inside the video stream is not found. A Dolby Vision profile read from the file is shown too; profile 20 is the one made for two-view video. Only a test file made by hand was checked; no real MV-HEVC clip has been tested in the app yet.
+
 ### Measure whole file
 
 - **Bit rates, timing and Dolby settings**: reads the whole file to report average, lowest and highest bit rates, timing gaps, keyframe spacing and Dolby settings.
@@ -483,12 +510,22 @@ Lookup runs on its own wherever a file is tagged from a catalog: a single **Remu
 
 - **When a lookup runs.** **Search automatically, and ask only when unsure** is the default. **Ask which catalogs to search each time** asks the older question first; its answer then offers **Always Use These**, which makes your choice the standing one and switches back to automatic. A queue or a batch never shows that question.
 - **TV episodes, search** and **Films, search** tick the catalogs to use: Apple TV, TheTVDB, TMDB and IMDb (local data). By default every catalog you have set up is ticked. A catalog without its key or data folder is dimmed with the reason. The order of precedence is fixed: Apple TV first, then TheTVDB, TMDB and IMDb; Apple TV's values win and the others fill gaps and add their IDs.
-- **When a lookup is not sure.** The answer is applied on its own only when one entry is clearly the right one: the name matches (ignoring capitals, accents and punctuation), the season and episode, or the year, match, and no other entry is close. A film with no year in its name is never applied without asking. A show you have matched once is remembered for the run and the session, so its other episodes are not asked about again. When no entry is clearly right, you choose: **Ask me and wait** (the default) stops the lookup on that file and asks, naming the file and listing the close entries, with **Search another name**, **Enter a catalog ID or link**, **Skip this file** and **Skip all uncertain files in this run**. **Hold for review and carry on at the end** never asks: the file is finished with the tags it already had and listed under **Needs review** in the Queue tab, where **Resolve…** opens it in Metadata to pick a match, search another name or enter an ID, and **Skip** drops it from the list. **Skip the lookup** leaves the file as it is.
+- **When a lookup is not sure.** The answer is applied on its own only when one entry is clearly the right one: the name matches (ignoring capitals, accents and punctuation), the season and episode, or the year, match, and no other entry is close. A film with no year in its name is never applied without asking. Every file is looked up on its own: a show you picked or that was matched for one file is not remembered for the next, because queued files may be for different shows or two shows may share a name, so in an unsure season you may be asked once per episode (D-230). When no entry is clearly right, you choose: **Ask me and wait** (the default) stops the lookup on that file and asks, naming the file and listing the close entries, with **Search another name**, **Enter a catalog ID or link**, **Skip this file** and **Skip all uncertain files in this run**. **Hold for review and carry on at the end** never asks: the file is finished with the tags it already had and listed under **Needs review** in the Queue tab, where **Resolve…** opens it in Metadata to pick a match, search another name or enter an ID, and **Skip** drops it from the list. **Skip the lookup** leaves the file as it is.
 - **Leaving a run alone.** A question waits for you, so a run that needs an answer does not go on, and the Mac stays awake until you answer. If you leave a queue to run overnight, choose **Hold for review**.
 - **Stop and quit.** Stop ends a question that is open and the job it belongs to, and nothing is saved from that job. Quitting does the same.
 - **Names with a dash.** If a name such as `Law & Order - Special Victims Unit` finds nothing, every catalog is searched again with `Law & Order: Special Victims Unit`, and then without a trailing year or country, before you are asked. The Run Log says "Searched 'X' then 'Y'". The other way round is not tried, and a hyphen without spaces (Spider-Man) is never changed.
 - **The Run Log** records, for every file, which catalogs were searched, what each found (for example "3 close matches: ..."), why a question was asked, and what was applied or left out.
 - **Look Up & Tag…** in the Metadata tab stays fully manual.
+
+### Music lookup (MusicBrainz)
+
+An audio export (M4A, MP3 or FLAC) can be looked up in **MusicBrainz**, a free, open music database. Each audio file has its own **Look Up Music (MusicBrainz)** tick, in the queue options for that file (or the Batch Defaults). It starts ticked, and is there only so you can turn it off for a file. It is greyed out when MusicBrainz is unticked in Settings, Catalogs, and for OGG files, because tagging OGG is not built yet (#395). It is shown for audio formats only: a video is never searched in MusicBrainz by accident.
+
+- **What is sent.** Only the artist, title and album taken from the file's tags or its name, with its length, ISRC (a recording's international code) or MusicBrainz ID when it has them. The file itself and its folder are never sent. No key or account is needed.
+- **Limits.** The app makes at most one request a second, and MusicBrainz is free for non-commercial apps such as this one. Nothing is looked up in the background.
+- **Settings.** **Settings**, under **Catalogs**, in **Automatic Lookup**, has a **MusicBrainz (music)** tick box, ticked by default. It is the global switch: unticking it stops every music lookup, whatever the per-file ticks say.
+- **Credit.** Music data comes from MusicBrainz (https://musicbrainz.org) and is public domain (CC0). Cover pictures come from the Cover Art Archive, and each picture has its own licence. The credit is a link in **Settings** and **Credits**, and the Run Log says "Wrote the MusicBrainz tags into the file. The sound is unchanged."
+- **When it is not sure.** The same rules as other lookups apply (see above). A song or album that is not a clear match is left as it is, and a lookup that fails never stops the export.
 
 ### A track's language
 
@@ -650,7 +687,19 @@ Copy to Another File works between files open in the editor: use **Open Another 
 
 ### Picking times with the player
 
-Click a chapter and the player goes to its start. For a file with pictures the player steps one picture at a time and sends the picture number to the worker, which works out the exact time from the file's own picture times. For a sound file it steps by one millisecond and sends milliseconds. The editor shows the time the worker will write. The buttons are **Set Start Here**, **Set End Here**, **Add Chapter Here** and **Go to Start**, also on the Chapters menu. A file that cannot be previewed says so, and you can still type the times. A time that is not on a picture is marked, and **Snap to Picture** in the checks moves it; nothing is moved silently.
+Click a chapter and the player goes to its start. For a file with pictures the player steps one picture at a time and sends the picture number to the worker, which works out the exact time from the file's own picture times. The player reads those times as whole numbers from the file (not from rounded text), so a time counts as "on a picture" only when it is exactly on it, the same test the worker makes when it checks your chapters, and the end of the last picture is exact. For a sound file it steps by one millisecond and sends milliseconds. The editor shows every time to nine decimal places; see **Chapter time precision** for what each file type saves. The buttons are **Set Start Here**, **Set End Here**, **Add Chapter Here** and **Go to Start**, also on the Chapters menu. A file that cannot be previewed says so, and you can still type the times. A time that is not on a picture is marked, and **Snap to Picture** in the checks moves it; nothing is moved silently.
+
+### Chapter time precision
+
+The chapter list you edit always keeps the exact time you typed or the file gave, to the nanosecond. Only the saved file is rounded, and the editor always shows it to nine decimal places (0:00:41.174000000), whatever the file you are making, as MKVToolNix does. When the file will hold less, a note under the box says what will be saved.
+
+- **MKV, WebM and MKA** keep every nanosecond.
+- **MP4, M4A, M4B, M4V and MOV** keep 1/90,000 of a second (a whole thousandth of a second is exact).
+- **MP3, FLAC and Ogg** keep thousandths of a second.
+
+Rounding goes to the nearest unit, and a time exactly halfway goes to the later one. You can type fewer digits: `41.5` means 41.500000000 seconds and `41.1745` means 41.174500000 seconds; a comma works as well as a point. Typing more digits than the file keeps is allowed: the exact time is stored and shown, and a note under the box says so, for example "MP3 files keep thousandths of a second, so this is saved as 0:00:41.175 (exactly 0:00:41.174500000)." The checks pane carries one line for the whole list ("3 chapter times are rounded to ...") and never asks you to agree. If two chapters would start at the same moment once rounded, that is an error that blocks saving; move one of them by at least one unit.
+
+The list, the Start and End boxes, the file length, the Plays at column, the player's readout and the Join boxes all show nine places. A typed time is applied when you leave the box (see the setting above it), and pressing Return in a box you did not change leaves the exact stored time alone.
 
 ### Names in several languages
 
@@ -672,7 +721,7 @@ MP4, M4A, M4B, MOV and MP3 files keep chapter pictures; the app reads the pictur
 
 ### Chapter sets and sub-chapters
 
-A set (edition) is one chapter list. MKV and WebM hold several, with chapters inside chapters up to eight levels deep, and one set marked default. A sub-chapter must lie inside its parent's times. Sets that play parts of the file or of other files in an order (ordered chapters and segment links) are kept exactly but are read-only, and the editor says so.
+A set (edition) is one chapter list. MKV and WebM hold several, with chapters inside chapters up to eight levels deep, and one set marked default. A sub-chapter must lie inside its parent's times. A set that plays its chapters in the order they are stored (an ordered set) and takes them all from this file can be edited; it is never sorted by time, so use Move Up and Move Down to change the order it plays in, and the checks use rules for a play list. Sets that link to other files or carry chapter tracks or chapter commands are kept exactly but are read-only, and the editor says so. MP4, MOV and the other one-list formats never receive an ordered set as plain chapters: the next set that is not ordered is written and the ordered one is listed as not kept.
 
 ### What each format keeps
 
@@ -764,7 +813,7 @@ The Settings window lists every section in a sidebar on the left, so none is hid
 - **Pictures**: the largest cover picture and the largest chapter picture (they start at 5000 and 2160 pixels and can only be made smaller), whether chapters offer **Remove Black Bars…**, and whether a picture keeps the place it was taken (off by default; see **Pictures**).
 - **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only).
 - **Subtitles**: whether subtitles are kept, and whether captions are created.
-- **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing).
+- **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing), and **Replace stereo Dolby Digital with AAC automatically**, which is off unless you switch it on (see Remuxing).
 - **Catalogs**: keys for online catalogs, the IMDb data folder, and **Automatic Lookup** (when a lookup runs, which catalogs, and what happens when it is not sure).
 - **Credits**: the services and programs the app uses, including MKVToolNix.
 

@@ -8,5 +8,6 @@
 **Rules out:** an editor that edits only a flat list of chapters; writing nested chapters or extra editions into MP4, M4A or MOV in any approximated form; dropping any of them without a loss item; allowing a nested chapter outside its parent's times to be saved.
 **Where:** not built yet (packages C1, C3, C4, C5 and C6 of `docs/plans/chapter-editor-and-release-items.md`, sections 6.1, 6.2, 6.5, 6.6 and 6.10).
 **Supersedes:** nothing.
+**Superseded in part by:** [D-234](234-ordered-chapter-sets-become-editable-in-the-chapter-editor-and-a-chapter-set-has-an-editable-title.md) (ordered chapter sets become editable).
 
 **Issue:** [#227](https://github.com/MeedyaSuite/MacRemuxHelper/issues/227)

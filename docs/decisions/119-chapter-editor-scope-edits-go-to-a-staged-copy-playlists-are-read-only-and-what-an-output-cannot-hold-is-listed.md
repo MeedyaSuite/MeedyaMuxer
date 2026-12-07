@@ -8,5 +8,6 @@
 **Rules out:** editing a chapter list inside the only copy of a file; editing playlist chapter sets in this version; dropping an unsupported chapter feature without listing it; rounding a display time into a chapter time.
 **Where:** not built yet (packages C0 to C8 of `docs/plans/chapter-editor-and-release-items.md`).
 **Supersedes:** nothing.
+**Superseded in part by:** [D-234](234-ordered-chapter-sets-become-editable-in-the-chapter-editor-and-a-chapter-set-has-an-editable-title.md) (ordered chapter sets become editable).
 
 **Issue:** [#227](https://github.com/MeedyaSuite/MacRemuxHelper/issues/227)

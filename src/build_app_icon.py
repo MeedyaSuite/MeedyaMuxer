@@ -2,13 +2,25 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """Render the vector app icon into a multi-resolution macOS ICNS resource."""
+# How this file fits: BuildApp.command runs it as `/usr/bin/python3 build_app_icon.py <svg> <icns>` while building the app; the
+# ICNS file becomes the app's icon in Finder and the Dock. It needs rsvg-convert (from librsvg, for example installed with
+# Homebrew) on the PATH. Nothing is written until every size has rendered, so a failed render leaves no half file.
+# An ICNS file is a header 'icns' + total length, followed by records of: 4-letter type, record length (counting its own
+# 8 header bytes), then PNG data. See https://docs.python.org/3/library/struct.html and
+# https://docs.python.org/3/library/subprocess.html .
+# Errors: a wrong number of arguments raises ValueError; a missing rsvg-convert or a bad SVG raises (subprocess errors).
+# Path: file paths for the SVG and the ICNS.
 from pathlib import Path
+# struct packs the big-endian header numbers.
 import struct
+# subprocess runs rsvg-convert.
 import subprocess
+# sys gives the command-line arguments.
 import sys
 
 
 # Take the SVG and output ICNS paths supplied by the app build.
+# Exactly two arguments: the SVG to read and the ICNS file to write (anything else raises ValueError).
 source, destination = map(Path, sys.argv[1:])
 # Map ICNS resource types to the dimensions used for standard and Retina icons.
 representations = {

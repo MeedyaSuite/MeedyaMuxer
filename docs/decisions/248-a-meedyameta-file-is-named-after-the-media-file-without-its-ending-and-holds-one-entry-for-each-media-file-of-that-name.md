@@ -1,0 +1,12 @@
+# D-248 · A .meedyameta file is named after the media file without its ending, and holds one entry for each media file of that name
+
+**Date:** 2026-12-07
+**Status:** in force
+
+**Question:** What is the sidecar file called, and what happens when two media files such as `Concert.mkv` and `Concert.mp4` sit in one folder? (owner question Q1 of the .meedyameta plan)
+**Answer:** Owner decision of 7 December 2026: the name is the media file name WITHOUT its ending plus `.meedyameta`, so `Concert.mkv`, `Concert.mp4` and `Concert.flac` all use `Concert.meedyameta`. The planner had recommended the whole file name (`Concert.mkv.meedyameta`) to stop two videos sharing one file; the owner chose the shorter name, so the format makes sharing safe. Collision handling, recorded as part of this decision: (1) one manifest holds up to 64 entries, one per media file, each a full independent copy for its own file (D-249); (2) each entry is identified by container, size in bytes, duration in nanoseconds (within 1 ms) and a content fingerprint (`sha256-ht4m`), never by name or date alone (D-254); (3) a reader uses only the entry that matches the media file it opens; an entry for a different version of the same file is shown as stale and not applied; entries for other files are left alone; (4) a writer replaces only the entry of the file it saved and adds a new entry when there is none; it never edits, reorders or removes another media file's entry, and shared pictures are kept while anything refers to them; (5) when entries for files present in the folder disagree (for example a different TITLE in the MKV and MP4 entries), the reader shows a visible note and fixes nothing; (6) when two entries claim the same file, neither is used and nothing is written until the person chooses. The ending is the part after the last dot that is not the first character.
+**Rules out:** the whole-name form `Concert.mkv.meedyameta`; one shared entry for several media files; a writer changing or removing another media file's entry; matching an entry by name alone; resolving disagreements between entries automatically.
+**Where:** `docs/specs/meedyameta.md` sections 4 and 6; schema `docs/specs/meedyameta.schema.json`; vectors `tests/vectors/meedyameta/` (v03 and the matching cases); reader and writer not built yet ([#408](https://github.com/MeedyaSuite/MacRemuxHelper/issues/408)).
+**Supersedes:** nothing.
+
+**Issue:** [#406](https://github.com/MeedyaSuite/MacRemuxHelper/issues/406)

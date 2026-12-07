@@ -1,0 +1,546 @@
+// Checks the pure option rules (src/OptionApplicability.swift) with no window.
+// Copyright © 2026 MWBM Partners. All rights reserved.
+
+// Built with src/OptionApplicability.swift (plus the files it needs) by tests/test_option_rules.py. Modes:
+//
+//   rules                          fixed cases for every option row, the batch rule and `effective`
+//   facts INSPECTION.json FORMAT [audioChanges=on|off]   reads a worker inspection (the JSON the app decodes) and prints, as JSON on standard
+//                                  output, the answer for every option with default choices in that output format
+
+// How it fits the project: the Edit Options sheet greys out options that cannot apply to a file (for example CEA-608
+// captions on a file with no subtitles) and says why. Those rules live in src/OptionApplicability.swift as pure
+// functions, so they can be tested here without any window. Each rules() case builds a made-up worker inspection
+// ("facts", as JSON), picks a choice, and asserts the answer: applies, does not apply (with a reason), or unknown (enabled
+// with a note). Output: "FAIL: ..." lines then PASSED or FAILED; exit status 0 only when nothing failed.
+import Foundation // JSON decoding, file reading and exit()
+
+/// The check program: one `@main` entry that runs the chosen mode and exits non-zero on any failure.
+@main
+struct OptionRulesCheck {
+    /// How many checks failed.
+    static var failures = 0
+
+    /// Records a failure and prints what failed.
+    static func expect(_ ok: Bool, _ what: String) {
+        if !ok { // only a false check is reported
+            failures += 1 // count it
+            print("FAIL: \(what)") // say which one
+        }
+    }
+
+    /// Builds facts from JSON text, exactly as the app would decode a worker inspection.
+    static func facts(_ json: String) -> OptionFacts {
+        try! JSONDecoder().decode(OptionFacts.self, from: Data(json.utf8)) // a bad fixture is a bug in the check
+    }
+
+    /// Shorthand: one option for one file.
+    static func judge(_ option: RemuxOption, _ f: OptionFacts, _ c: OptionChoice = OptionChoice()) -> Applicability {
+        OptionRules.applicability(of: option, facts: f, choice: c) // the rule under test
+    }
+
+    /// Entry point: picks the mode from the first argument.
+    static func main() {
+        let arguments = CommandLine.arguments // program name, then the mode and its arguments
+        switch arguments.count > 1 ? arguments[1] : "" {
+        case "rules": rules() // fixed cases
+        case "facts": factsMode(arguments[2], arguments[3], arguments) // a real inspection
+        default:
+            print("FAIL: unknown mode") // nothing else is supported
+            failures += 1
+        }
+        print(failures == 0 ? "PASSED" : "FAILED") // the line the Python test looks for
+        exit(failures == 0 ? 0 : 1) // the exit status carries the result too
+    }
+
+    /// Prints the answer for every option as JSON: {"option": {"state": "...", "text": "..."}}.
+    static func factsMode(_ path: String, _ format: String, _ arguments: [String]) {
+        let data = try! Data(contentsOf: URL(fileURLWithPath: path)) // the inspection file
+        let f = try! JSONDecoder().decode(OptionFacts.self, from: data) // decoded as the app decodes it
+        var choice = OptionChoice() // default choices
+        choice.format = format // in the requested output format
+        if arguments.count > 4 { choice.audioChanges = arguments[4] == "audioChanges=on" } // optional: the AAC changes choice
+        choice.cea608 = true // ask for both caption kinds, as a person who ticked them
+        choice.cea708 = true
+        // Every option the "facts" mode reports, paired with the name the Python test uses for it.
+        let names: [(String, RemuxOption)] = [
+            ("renameVideo", .renameVideo), ("renameAudio", .renameAudio), ("renameSubtitles", .renameSubtitles),
+            ("keepSubtitles", .keepSubtitles), ("cea608", .cea608), ("cea708", .cea708), ("aac", .aac),
+            ("audioChanges", .audioChanges), ("alac", .alac), ("flac", .flac), ("replaceSources", .replaceSources),
+            ("trashSource", .trashSource), ("package", .package), ("lookup", .lookup), ("catalogArtwork", .catalogArtwork),
+            ("trickplay", .trickplay), ("channels", .channels), ("pictureShape", .pictureShape),
+            ("hdr:strip-dv", .hdr("strip-dv")), ("hdr:dv-from-hdr10plus", .hdr("dv-from-hdr10plus")),
+        ]
+        var out: [String: Any] = [:] // option name to answer
+        for (name, option) in names {
+            let answer = OptionRules.applicability(of: option, facts: f, choice: choice) // the rule's answer
+            let state: String
+            switch answer {
+            case .applies: state = "applies"
+            case .unknown: state = "unknown"
+            case .doesNotApply: state = "doesNotApply"
+            }
+            out[name] = ["state": state, "text": answer.text ?? ""] // JSON-friendly
+        }
+        let json = try! JSONSerialization.data(withJSONObject: out, options: [.sortedKeys]) // stable key order
+        print(String(decoding: json, as: UTF8.self)) // the Python test parses this line
+    }
+
+    /// A CEA plan with English subtitle 3 and English CEA-608 stream 6 already present, as the worker would send it.
+    // Sample worker plan for the captions tests: one English text subtitle (track 3) that already has an English CEA-608 track, so 608 is covered but 708 is not. (A comment cannot go inside this multi-line string.)
+    static let englishCovered608 = """
+    {"capabilities":["video","motion-video","audio","subtitle","cea-source"],"container":"MP4",
+     "ceaPlans":{"embedded":"absent",
+       "608":{"from":[],"skipped":{"3":"already has a CEA-608 track in its language"},"kinds":{"3":"text"},"covered":["English"]},
+       "708":{"from":[3],"skipped":{},"kinds":{"3":"text"},"unsure":[]}}}
+    """
+
+    /// The fixed cases.
+    static func rules() {
+        // --- Captions on MP4: owner decision A, 608 and 708 judged apart, matched by language. -------------------------
+        // Build the facts: an English subtitle with an English CEA-608 track.
+        let owner = facts(englishCovered608) // English subtitle with an English CEA-608 track
+        // 608 must not apply, with the sentence naming the covered language.
+        expect(judge(.cea608, owner) == .doesNotApply("Every subtitle already has a CEA-608 track in its language (English)."),
+               "608 is covered by the English 608 track: \(judge(.cea608, owner))")
+        // 708 is a different caption kind and is still offered.
+        expect(judge(.cea708, owner) == .applies, "708 is still offered for the English subtitle")
+        var noKeep = OptionChoice() // Keep Subtitles off
+        noKeep.keepSubtitles = false
+        // With Keep Subtitles switched off the 708 option is blocked with the "keep off" reason (captions are made from kept subtitles).
+        expect(judge(.cea708, owner, noKeep) == .doesNotApply(OptionRules.keepOffForCaptions), "Keep off blocks 708")
+
+        // A different language is not covered: French subtitle made from, English already covered.
+        // A French subtitle (5) with no 608 track, while English (3) is covered. The JSON below must stay one string.
+        let french = facts("""
+        {"capabilities":["video","motion-video","subtitle","cea-source"],"container":"MP4",
+         "ceaPlans":{"embedded":"absent","608":{"from":[5],"skipped":{"3":"covered"},"kinds":{"3":"text","5":"text"},"covered":["English"]},
+         "708":{"from":[3,5],"skipped":{},"kinds":{"3":"text","5":"text"}}}}
+        """)
+        // 608 must be offered, because the French subtitle has no 608 track in its language.
+        expect(judge(.cea608, french) == .applies, "608 offered because the French subtitle has none")
+
+        // No language: the app cannot tell, the option stays enabled with a note.
+        // A subtitle whose language is unknown ("unsure": the app cannot tell if a 608 track exists in its language).
+        let undetermined = facts("""
+        {"capabilities":["video","motion-video","subtitle"],"container":"MP4",
+         "ceaPlans":{"embedded":"absent","608":{"from":[3],"skipped":{},"kinds":{"3":"text"},"unsure":[3]},
+         "708":{"from":[3],"skipped":{},"kinds":{"3":"text"},"unsure":[3]}}}
+        """)
+        // The option stays enabled with the "language unknown" note instead of being blocked.
+        expect(judge(.cea608, undetermined) == .unknown(OptionRules.languageNote), "no language never blocks")
+        // And the answer counts as enabled.
+        expect(judge(.cea608, undetermined).isEnabled, "unknown is enabled")
+
+        // Bitmap only: enabled with the recognition note.
+        // A bitmap-only subtitle (picture subtitles, not text): it can be recognised into captions, but with a note.
+        let bitmap = facts("""
+        {"capabilities":["video","motion-video","subtitle"],"container":"MP4",
+         "ceaPlans":{"embedded":"absent","608":{"from":[4],"skipped":{},"kinds":{"4":"bitmap"},"unsure":[4]},
+         "708":{"from":[4],"skipped":{},"kinds":{"4":"bitmap"},"unsure":[4]}}}
+        """)
+        // The option stays on with the recognition note.
+        expect(judge(.cea708, bitmap) == .unknown(OptionRules.bitmapNote), "bitmap only keeps the option on with a note")
+
+        // Captions inside the picture data do not count as an equivalent: enabled with a note.
+        // A file whose picture data already contains captions (embedded-cea) but which also has a text subtitle.
+        let embedded = facts("""
+        {"capabilities":["video","motion-video","subtitle","embedded-cea"],"container":"MP4",
+         "ceaPlans":{"embedded":"present","608":{"from":[3],"skipped":{},"kinds":{"3":"text"}},"708":{"from":[3],"skipped":{},"kinds":{"3":"text"}}}}
+        """)
+        // Enabled with the embedded-captions note: those captions do not count as an equivalent track.
+        expect(judge(.cea608, embedded) == .unknown(OptionRules.embeddedNote), "embedded captions: enabled with a note")
+
+        // The reasons, in the plan's order.
+        // A file with video and audio but no subtitles at all.
+        let none = facts("""
+        {"capabilities":["video","motion-video","audio"],"container":"MP4","ceaPlans":{"embedded":"absent","608":{"from":[],"skipped":{}},"708":{"from":[],"skipped":{}}}}
+        """)
+        // With no subtitles the 608 option does not apply and says so.
+        expect(judge(.cea608, none) == .doesNotApply(OptionRules.noSubtitlesForCaptions), "no subtitles at all")
+        // That reason wins over "Keep off": the first true reason in the plan's order is shown.
+        expect(judge(.cea608, none, noKeep) == .doesNotApply(OptionRules.noSubtitlesForCaptions), "no subtitles beats Keep off")
+        // A file with audio and a subtitle but no moving video.
+        let audioOnly = facts("""
+        {"capabilities":["audio","subtitle"],"container":"MP4","ceaPlans":{"embedded":"absent","608":{"from":[3],"skipped":{}},"708":{"from":[3],"skipped":{}}}}
+        """)
+        // Without moving video captions cannot be added: the "no video" reason is shown.
+        expect(judge(.cea608, audioOnly) == .doesNotApply(OptionRules.noVideoForCaptions), "no moving video")
+        // A choice for an output format that has no caption options.
+        var webm = OptionChoice() // a format with no caption options
+        // Pick WebM.
+        webm.format = "WEBM"
+        // For WebM the 608 option does not apply, whatever the file.
+        expect(judge(.cea608, owner, webm) == .doesNotApply(OptionRules.noCaptionsInFormat), "WebM has no captions")
+        // An older worker (no ceaPlans) falls back to the capability word and to `video`.
+        // Raw string literal #"..."# lets the JSON keep its quotes unescaped: an old worker's reply without any plan.
+        let older = facts(#"{"capabilities":["video","subtitle","cea-source"],"container":"MP4"}"#)
+        // It must stay enabled and the video rename still applies, so an old worker never blocks options.
+        expect(judge(.cea608, older).isEnabled && judge(.renameVideo, older) == .applies, "older worker stays enabled")
+
+        // --- Captions on MKV --------------------------------------------------------------------------------------------
+        // A choice for an MKV output.
+        var mkv = OptionChoice()
+        // Pick MKV.
+        mkv.format = "MKV"
+        // An MKV file whose video and subtitles can be a caption source.
+        let mkvOK = facts(#"{"capabilities":["video","motion-video","subtitle","mkv-cea-source"],"container":"MKV","ceaPlans":{}}"#)
+        // For MKV the 608 option applies.
+        expect(judge(.cea608, mkvOK, mkv) == .applies, "MKV source eligible")
+        // Same, but the worker could not scan for captions.
+        let mkvScan = facts(#"{"capabilities":["video","motion-video","subtitle","mkv-cea-source","cea-scan-unavailable"],"container":"MKV","ceaPlans":{}}"#)
+        // 708 stays enabled with the "scan unavailable" note.
+        expect(judge(.cea708, mkvScan, mkv) == .unknown(OptionRules.scanNote), "scan unavailable stays enabled")
+        // An MKV file that already has embedded captions.
+        let mkvHas = facts(#"{"capabilities":["video","motion-video","subtitle","embedded-cea"],"container":"MKV","ceaPlans":{}}"#)
+        // 608 does not apply: the captions are already there.
+        expect(judge(.cea608, mkvHas, mkv) == .doesNotApply(OptionRules.mkvEmbeddedPresent), "MKV with embedded CEA")
+        // An MKV with video but no subtitle track.
+        let mkvNoSub = facts(#"{"capabilities":["video","motion-video"],"container":"MKV","ceaPlans":{}}"#)
+        // The "no subtitles" reason comes first.
+        expect(judge(.cea608, mkvNoSub, mkv) == .doesNotApply(OptionRules.noSubtitlesForCaptions), "MKV no subtitles says so first")
+        // An MKV with subtitles that are not a suitable source.
+        let mkvOther = facts(#"{"capabilities":["video","motion-video","subtitle"],"container":"MKV","ceaPlans":{}}"#)
+        // The "MKV needs a suitable source" reason is shown.
+        expect(judge(.cea608, mkvOther, mkv) == .doesNotApply(OptionRules.mkvNeedsSource), "MKV unsuitable video or subtitles")
+
+        // WP4: no subtitles is said first even when Keep Subtitles is off (that toggle is itself greyed), and trickplay
+        // needs the package.
+        // The MKV choice with Keep Subtitles off.
+        var mkvNoKeep = mkv
+        // Switch keep off.
+        mkvNoKeep.keepSubtitles = false
+        // "No subtitles" is still said first, even when Keep is off (that toggle is itself greyed).
+        expect(judge(.cea608, mkvNoSub, mkvNoKeep) == .doesNotApply(OptionRules.noSubtitlesForCaptions), "MKV: no subtitles beats Keep off")
+        // With subtitles present and Keep off, the Keep reason is shown.
+        expect(judge(.cea608, mkvOK, mkvNoKeep) == .doesNotApply(OptionRules.keepOffForCaptions), "MKV: Keep off with subtitles")
+        // A choice with the package option turned off.
+        var previewsNoPackage = OptionChoice()
+        // Turn it off.
+        previewsNoPackage.package = false
+        // Trickplay (seek preview images) needs the package, so it does not apply.
+        expect(judge(.trickplay, owner, previewsNoPackage) == .doesNotApply(OptionRules.trickplayNeedsPackage), "trickplay needs the package")
+
+        // --- Track names, keep, trickplay (rows 2 to 5, 18) -------------------------------------------------------------
+        // Cover art only: the file has "video" (a still picture) but no moving video.
+        let coverArt = facts(#"{"capabilities":["video","audio"],"container":"MP4","ceaPlans":{"embedded":"absent"}}"#)
+        // Renaming the video track does not apply to cover art.
+        expect(judge(.renameVideo, coverArt) == .doesNotApply(OptionRules.noVideoToRename), "cover art is not a video track")
+        // Previews cannot be made from cover art.
+        expect(judge(.trickplay, coverArt) == .doesNotApply(OptionRules.noVideoForPreviews), "no previews from cover art")
+        // Audio renaming applies when there is audio.
+        expect(judge(.renameAudio, none) == .applies, "audio present")
+        // No audio at all: the rename-audio option says so.
+        expect(judge(.renameAudio, mkvNoSub) == .doesNotApply(OptionRules.noAudio), "no audio")
+        // Renaming subtitles needs Keep Subtitles on.
+        expect(judge(.renameSubtitles, owner, noKeep) == .doesNotApply(OptionRules.keepOffForRename), "rename subtitles needs Keep")
+        // Without subtitle tracks there is nothing to rename.
+        expect(judge(.renameSubtitles, none) == .doesNotApply(OptionRules.noSubtitleTracks), "no subtitles to rename")
+        // Keep applies when there is a subtitle track.
+        expect(judge(.keepSubtitles, mkvHas) == .applies, "keep applies with a subtitle track")
+        // A file whose only subtitles are captions inside the video.
+        let onlyEmbedded = facts(#"{"capabilities":["video","motion-video","embedded-cea"],"container":"MP4","ceaPlans":{}}"#)
+        // Keep subtitles does not apply, and the reason adds that those captions stay with the video anyway.
+        expect(judge(.keepSubtitles, onlyEmbedded) == .doesNotApply(OptionRules.noSubtitleTracks + " Captions inside the video are kept with it."),
+               "keep: captions in the video are kept anyway")
+
+        // --- AAC (rows 9 and 10) ----------------------------------------------------------------------------------------
+        // A plan where an AAC copy is needed only if audio changes are allowed (track 3).
+        let aacNeeded = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":[3],"withoutChanges":[]}}"#)
+        // An AAC copy would be made.
+        expect(judge(.aac, aacNeeded) == .applies, "an AAC copy would be made")
+        // The "changes" option adds a copy.
+        expect(judge(.audioChanges, aacNeeded) == .applies, "changes add a copy")
+        // A plan where the same track is wanted with or without changes.
+        let aacSame = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":[3],"withoutChanges":[3]}}"#)
+        // The changes option makes no difference, so it does not apply.
+        expect(judge(.audioChanges, aacSame) == .doesNotApply(OptionRules.noAACChange), "changes make no difference")
+        // A plan where every language already has an AAC track.
+        let aacNone = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":[],"withoutChanges":[]}}"#)
+        // The AAC option does not apply for that reason.
+        expect(judge(.aac, aacNone) == .doesNotApply(OptionRules.noAACNeeded), "every language has an AAC track")
+        // The same, but the worker gives a single note as the reason.
+        let aacReason = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":[],"withoutChanges":[],"notes":["Only commentary."]}}"#)
+        // That note is shown verbatim.
+        expect(judge(.aac, aacReason) == .doesNotApply("Only commentary."), "the worker's single reason is used")
+        // A reply with no AAC plan at all.
+        let aacAbsent = facts(#"{"capabilities":["audio"]}"#)
+        // Both options are "unknown" (enabled with no note) rather than blocked.
+        expect(judge(.aac, aacAbsent) == .unknown("") && judge(.audioChanges, aacAbsent) == .unknown(""), "no plan: unknown, enabled")
+        // The review's latent.mkv: FLAC 5.1 96 kHz, AAC 5.1, AC-3 stereo. Changes allowed adds nothing; forbidden adds track 3.
+        let latent = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":[],"withoutChanges":[3],"changing":[],"notes":["Existing AAC track."]}}"#)
+        // A choice that allows audio changes.
+        var changesOn = OptionChoice()
+        // Allow them.
+        changesOn.audioChanges = true
+        // A choice that forbids audio changes.
+        var changesOff = OptionChoice()
+        // Forbid them.
+        changesOff.audioChanges = false
+        // Without changes an AAC copy is made.
+        expect(judge(.aac, latent, changesOff) == .applies, "latent: without changes an AAC copy is made")
+        // With changes nothing would be added, and the worker's note says why.
+        expect(judge(.aac, latent, changesOn) == .doesNotApply("Existing AAC track."), "latent: with changes nothing is added")
+        // A plan where the only AAC copy needs a change (track 2 is changing).
+        let needsChange = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":[2],"withoutChanges":[],"changing":[2],"notes":[]}}"#)
+        // Without permission to change audio, no copy is possible and the reason says so.
+        expect(judge(.aac, needsChange, changesOff) == .doesNotApply(OptionRules.noAACWithoutChange), "only a changed copy: needs the option")
+        // With permission it applies.
+        expect(judge(.aac, needsChange, changesOn) == .applies, "only a changed copy: allowed")
+        // A choice with AAC turned off.
+        var aacOff = OptionChoice()
+        // Turn it off.
+        aacOff.aac = false
+        // Audio changes only make sense with AAC on, so the option is disabled.
+        expect(!judge(.audioChanges, aacNeeded, aacOff).isEnabled, "changes need AAC on")
+        // No audio at all: AAC does not apply.
+        expect(judge(.aac, mkvNoSub) == .doesNotApply(OptionRules.noAudio), "AAC needs audio")
+
+        // --- Lossless (rows 11, 12, 22) ---------------------------------------------------------------------------------
+        // A file with ALAC and FLAC companion plans (lossless copies of an audio track). The plans: a different result for each speaker-fallback setting, and FLAC skipped because it exists.
+        let lossless = facts("""
+        {"capabilities":["audio","companion-alac","companion-flac"],"container":"MKV",
+         "companionPlans":{"MP4":{"alac":{"flac-and-alac-wide":[{"track":2,"source":"x","adds":[{"codec":"alac","layout":"7.1(wide)","title":"t","encoder":"e","upToBytes":1}],"skipped":[]}],
+                                  "skip":[{"track":2,"source":"x","adds":[],"skipped":[{"codec":"alac","reason":"Skipped by the setting."}]}]},
+                           "flac":[{"track":2,"source":"x","adds":[],"skipped":[{"codec":"flac","reason":"The file already has FLAC."}]}]}}}
+        """)
+        // A choice that asks for an ALAC companion.
+        var alacOn = OptionChoice()
+        // Ask for it.
+        alacOn.addALAC = true
+        // ALAC would be added.
+        expect(judge(.alac, lossless, alacOn) == .applies, "ALAC would be added")
+        // FLAC does not apply, and the plan's single reason is shown.
+        expect(judge(.flac, lossless) == .doesNotApply("The file already has FLAC."), "FLAC: the plan's one reason")
+        // A MOV output choice.
+        var mov = OptionChoice()
+        // Pick MOV.
+        mov.format = "MOV"
+        // MOV cannot hold FLAC.
+        expect(judge(.flac, lossless, mov) == .doesNotApply(OptionRules.flacNotInMOV), "MOV cannot hold FLAC")
+        // WebM cannot hold FLAC either, with its own reason.
+        expect(judge(.flac, lossless, webm) == .doesNotApply(OptionRules.flacNotInFormat), "no FLAC in WebM")
+        // The speaker-fallback setting matters because the two plans differ.
+        expect(judge(.speakerFallback, lossless, alacOn) == .applies, "the plan differs between settings")
+        // It is disabled while ALAC is off.
+        expect(!judge(.speakerFallback, lossless).isEnabled, "speaker setting needs ALAC on")
+        // A plan where both settings give the same result.
+        let sameAlac = facts(#"{"capabilities":["audio","companion-alac"],"companionPlans":{"MP4":{"alac":{"a":[],"b":[]},"flac":[]}}}"#)
+        // The setting then does not apply: there is no choice to make.
+        expect(judge(.speakerFallback, sameAlac, alacOn) == .doesNotApply(OptionRules.noSpeakerChoice), "no difference between settings")
+        // A reply with no companion plan.
+        let noPlan = facts(#"{"capabilities":["audio","companion-alac"]}"#)
+        // Without a plan both options fall back to "unknown": enabled, no note.
+        expect(judge(.alac, noPlan, alacOn) == .unknown("") && judge(.speakerFallback, noPlan, alacOn) == .unknown(""), "no plan: fall back to the capability")
+        // With no lossless track at all, ALAC is disabled.
+        expect(!judge(.alac, mkvNoSub, alacOn).isEnabled, "no lossless track at all")
+
+        // --- Replace, trash, package, lookup, artwork (rows 13 to 17) ---------------------------------------------------
+        // An MP4 file with video.
+        let sameMP4 = facts(#"{"capabilities":["video"],"container":"MP4"}"#)
+        // Replacing the source applies when the output has the same format.
+        expect(judge(.replaceSources, sameMP4) == .applies, "same format replaces")
+        // A different output format cannot replace the original.
+        expect(judge(.replaceSources, sameMP4, mkv) == .doesNotApply(OptionRules.replaceNeedsSameFormat), "different format")
+        // A copy of the facts...
+        var trimmed = sameMP4
+        // ...flagged as trimmed (the person cut the file).
+        trimmed.trimmed = true
+        // A trimmed file cannot replace the original (it would lose footage).
+        expect(judge(.replaceSources, trimmed) == .doesNotApply(OptionRules.trimmedReplace), "trim blocks replace")
+        // Nor can it trash the source.
+        expect(judge(.trashSource, trimmed) == .doesNotApply(OptionRules.trimmedReplace), "trim blocks trash")
+        // Nor make a package.
+        expect(judge(.package, trimmed) == .doesNotApply(OptionRules.trimmedPackage), "trim blocks package")
+        // When replacing, trashing is already implied.
+        expect(judge(.trashSource, sameMP4) == .doesNotApply(OptionRules.alreadyReplaced), "replacing already trashes")
+        // A choice that keeps both files.
+        var keepBoth = OptionChoice()
+        // Turn overwrite off.
+        keepBoth.overwrite = false
+        // With a new file, trashing the original applies.
+        expect(judge(.trashSource, sameMP4, keepBoth) == .applies, "a new file can trash the original")
+        // A different format also writes a new file, so trash applies.
+        expect(judge(.trashSource, sameMP4, mkv) == .applies, "different format is a new file")
+        // An empty container (the worker sends one for every .m4v) never replaces: the job compares the names exactly.
+        // Facts with an empty container name.
+        let m4v = facts(#"{"capabilities":["video"],"container":""}"#)
+        // Replace does not apply (names differ).
+        expect(judge(.replaceSources, m4v) == .doesNotApply(OptionRules.replaceNeedsSameFormat), "m4v with MP4 output: no replace")
+        // A new file will be made, so trash applies.
+        expect(judge(.trashSource, m4v) == .applies, "m4v with MP4 output: a new file, so trash applies")
+        // Lower-case "mp4" is also not equal to "MP4": names are compared exactly.
+        expect(judge(.replaceSources, facts(#"{"capabilities":["video"],"container":"mp4"}"#)) == .doesNotApply(OptionRules.replaceNeedsSameFormat), "names compared exactly")
+        // A choice with the package off.
+        var noPackage = OptionChoice()
+        // Turn it off.
+        noPackage.package = false
+        // Lookup (finding metadata online) needs the package.
+        expect(judge(.lookup, sameMP4, noPackage) == .doesNotApply(OptionRules.lookupNeedsPackage), "lookup needs package")
+        // Artwork also needs lookup, so without the package it does not apply.
+        expect(judge(.catalogArtwork, sameMP4, noPackage) == .doesNotApply(OptionRules.artworkNeedsLookup), "artwork needs lookup")
+        // A choice with lookup off.
+        var noLookup = OptionChoice()
+        // Turn it off.
+        noLookup.lookup = false
+        // Artwork then does not apply.
+        expect(judge(.catalogArtwork, sameMP4, noLookup) == .doesNotApply(OptionRules.artworkNeedsLookup), "artwork needs lookup on")
+        // With defaults artwork applies.
+        expect(judge(.catalogArtwork, sameMP4) == .applies, "artwork applies")
+        // Music lookup: only for an audio output, ticked by default, off when MusicBrainz is unticked in Settings or the format is OGG (#391, D-246).
+        // A choice for an audio output.
+        var audioChoice = OptionChoice()
+        // M4A is an audio format.
+        audioChoice.format = "M4A"
+        // Music lookup is ticked by default.
+        expect(OptionChoice().musicLookup == true, "music lookup starts ticked")
+        // A copy for OGG.
+        var oggChoice = audioChoice
+        // Switch the format.
+        oggChoice.format = "OGG"
+        // For OGG the music lookup is greyed with its own reason.
+        expect(OptionRules.applicability(of: .musicLookup, facts: sameMP4, choice: oggChoice) == .doesNotApply(OptionRules.musicLookupNoOGG),
+               "music lookup is greyed for OGG")
+        // Facts saying MusicBrainz is unticked in Settings.
+        var settingsOff = sameMP4
+        // Switch it off.
+        settingsOff.musicBrainzOn = false
+        // With MusicBrainz off, the music lookup is greyed.
+        expect(OptionRules.applicability(of: .musicLookup, facts: settingsOff, choice: audioChoice) == .doesNotApply(OptionRules.musicLookupOff),
+               "music lookup is greyed when MusicBrainz is unticked in Settings")
+        // And the effective choice sent to the job has it off.
+        expect(!OptionRules.effective(audioChoice, facts: settingsOff).musicLookup, "and is not sent")
+        // For M4A it applies.
+        expect(OptionRules.applicability(of: .musicLookup, facts: sameMP4, choice: audioChoice) == .applies, "music lookup applies to M4A")
+        // For a video format (MP4 default) it does not apply (audio only).
+        expect(OptionRules.applicability(of: .musicLookup, facts: sameMP4, choice: OptionChoice()) == .doesNotApply(OptionRules.musicLookupAudioOnly),
+               "music lookup does not apply to MP4")
+        // A ticked copy of the audio choice.
+        var ticked = audioChoice
+        // Tick it.
+        ticked.musicLookup = true
+        // The effective choice keeps it on for audio.
+        expect(OptionRules.effective(ticked, facts: sameMP4).musicLookup, "a ticked music lookup is sent for audio")
+        // Switch the format to a video format.
+        ticked.format = "MKV"
+        // Now it is switched off in what is sent.
+        expect(!OptionRules.effective(ticked, facts: sameMP4).musicLookup, "and switched off for a video format")
+
+        // --- Channels, picture shape, format -----------------------------------------------------------------------------
+        // Two programmes (broadcast channels) means the channel choice applies.
+        expect(judge(.channels, facts(#"{"programmes":[{"number":1},{"number":2}]}"#)) == .applies, "two channels")
+        // One programme: the "only one channel" reason.
+        expect(judge(.channels, sameMP4) == .doesNotApply(OptionRules.oneChannel), "one channel")
+        // Picture shape is an MKV only option.
+        expect(judge(.pictureShape, sameMP4, mkv) == .applies && !judge(.pictureShape, sameMP4).isEnabled, "picture shape is MKV only")
+        // The format row always applies.
+        expect(judge(.format, sameMP4) == .applies, "format always applies")
+
+        // --- HDR (rows 8 and 19) ----------------------------------------------------------------------------------------
+        // Facts with one Dolby Vision stream that can have DV stripped but not be remade from HDR10+.
+        let dv = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"DV","eligible":["strip-dv"],"reasons":{"dv-from-hdr10plus":"Already Dolby Vision."}}]}"#)
+        // Removing DV applies.
+        expect(judge(.hdr("strip-dv"), dv) == .applies, "DV can be removed")
+        // The worker's own reason is shown for the other.
+        expect(judge(.hdr("dv-from-hdr10plus"), dv) == .doesNotApply("Already Dolby Vision."), "the worker's reason is shown")
+        // With no reason from the worker a general text is used.
+        expect(judge(.hdr("strip-hdr10plus"), dv) == .doesNotApply(OptionRules.hdrNotApplicable), "no reason given: general text")
+        // With no video at all HDR options do not apply.
+        expect(judge(.hdr("strip-dv"), sameMP4) == .doesNotApply(OptionRules.noHDRVideo), "no video at all")
+        // A choice for MKV with 608 captions.
+        var clash = OptionChoice()
+        // Pick MKV.
+        clash.format = "MKV"
+        // Ask for 608.
+        clash.cea608 = true
+        // An MKV with Dolby Vision video and a possible caption source.
+        let dvMKV = facts(#"{"capabilities":["video","motion-video","subtitle","mkv-cea-source"],"container":"MKV","ceaPlans":{},"videoHdr":[{"eligible":["strip-dv"],"reasons":{}}]}"#)
+        // HDR stripping clashes with embedded MKV captions and says so.
+        expect(judge(.hdr("strip-dv"), dvMKV, clash) == .doesNotApply(OptionRules.hdrWithCEA), "HDR with embedded MKV CEA")
+
+        // --- The batch rule ----------------------------------------------------------------------------------------------
+        // Three sample verdicts for the batch tests: applies...
+        let a = Applicability.applies
+        // ...does not apply (no audio)...
+        let b = Applicability.doesNotApply("No audio.")
+        // ...does not apply (other reason).
+        let c = Applicability.doesNotApply("Other.")
+        // An empty batch is enabled and says nothing.
+        expect(OptionRules.batch([]) == BatchApplicability(enabled: true, caption: nil, tooltip: nil), "empty batch is enabled and silent")
+        // If every file applies there is no caption or tooltip.
+        expect(OptionRules.batch([("1", a), ("2", a)]) == BatchApplicability(enabled: true, caption: nil, tooltip: nil), "all apply: no text")
+        // Five files, three apply.
+        let some = OptionRules.batch([("one.mkv", a), ("two.mkv", b), ("three.mkv", a), ("four.mkv", c), ("five.mkv", a)])
+        // It is enabled with a count caption.
+        expect(some.enabled && some.caption == "Applies to 3 of 5 files.", "partial caption: \(String(describing: some.caption))")
+        // The tooltip names the files that do not apply and why.
+        expect(some.tooltip == "Applies to 3 of 5 files.\ntwo.mkv: No audio.\nfour.mkv: Other.", "partial tooltip: \(String(describing: some.tooltip))")
+        // Eight files, one applies: seven not applying.
+        let many = OptionRules.batch([("a", a)] + (1...7).map { ("f\($0)", b) })
+        // The tooltip lists five files then "and 2 more".
+        expect(many.caption == "Applies to 1 of 8 files." && many.tooltip!.hasSuffix("f5: No audio.\nand 2 more"), "tooltip lists five, then a count")
+        // None apply and all give the same reason: the option is disabled and that reason is shown.
+        expect(OptionRules.batch([("x", b), ("y", b)]) == BatchApplicability(enabled: false, caption: "No audio.", tooltip: "No audio."), "none apply, one reason")
+        // None apply with different reasons: a general text is shown.
+        expect(OptionRules.batch([("x", b), ("y", c)]) == BatchApplicability(enabled: false, caption: OptionRules.batchNone, tooltip: OptionRules.batchNone), "none apply, different reasons")
+        // If one file is unknown the option stays enabled.
+        expect(OptionRules.batch([("x", .unknown("")), ("y", b)]).enabled, "unknown keeps it enabled")
+        // A note shared by every file is shown.
+        expect(OptionRules.batch([("x", .unknown("Note.")), ("y", .unknown("Note."))]).caption == "Note.", "a shared note is shown")
+
+        // Which files count: those using the defaults; with none, all inspected; the uninspected are left out.
+        // A file with its own options; 608 does not apply to it.
+        let own = BatchFile(name: "own", usesDefaults: false, facts: owner) // 608 does not apply
+        // A file using the defaults; 608 applies.
+        let plain = BatchFile(name: "plain", usesDefaults: true, facts: french) // 608 applies
+        // A file not yet inspected (no facts).
+        let waiting = BatchFile(name: "waiting", usesDefaults: true, facts: nil)
+        // Only the inspected file that follows the defaults is counted.
+        expect(OptionRules.counted([own, plain, waiting]).map(\.name) == ["plain"], "only inspected files that follow the defaults")
+        // If no file follows defaults, all inspected files count.
+        expect(OptionRules.counted([own, waiting]).map(\.name) == ["own"], "all own options: all inspected files count")
+        // Nothing inspected counts nothing.
+        expect(OptionRules.counted([waiting]).isEmpty, "nothing inspected")
+        // A file with its own options is not counted, so the batch 608 follows only the default-following file.
+        // So the batch caption stays empty.
+        expect(OptionRules.batchApplicability(of: .cea608, files: [own, plain], choice: OptionChoice()).caption == nil, "own options do not change the batch caption")
+        // Two default-following files, one covered and one not.
+        let both = OptionRules.batchApplicability(of: .cea608, files: [BatchFile(name: "e", usesDefaults: true, facts: owner), plain], choice: OptionChoice())
+        // It says 1 of 2, and the tooltip names the one that does not apply.
+        expect(both.enabled && both.caption == "Applies to 1 of 2 files." && both.tooltip!.contains("e: Every subtitle already has a CEA-608"), "judged per file, text for the other")
+        // With no files the option is enabled.
+        expect(OptionRules.batchApplicability(of: .cea608, files: [], choice: OptionChoice()).enabled, "no files: enabled")
+
+        // effective: a copy, never a change to the stored choice.
+        // --- effective: a copy, never a change to the stored choice -------------------------------------------------------
+        // A choice that wants many options.
+        var wants = OptionChoice()
+        // Wants 608.
+        wants.cea608 = true
+        // Wants 708.
+        wants.cea708 = true
+        // Wants video renaming.
+        wants.renameVideo = true
+        // Wants trickplay.
+        wants.trickplay = true
+        // What would actually be sent for the English-covered file.
+        let sent = OptionRules.effective(wants, facts: owner)
+        // 608 is dropped, 708 is kept.
+        expect(!sent.cea608 && sent.cea708, "608 not sent, 708 sent")
+        // The stored choice was not changed.
+        expect(wants.cea608 && wants.cea708, "the stored choice is not changed")
+        // Applicable choices stay.
+        expect(sent.renameVideo && sent.trickplay, "applicable choices stay")
+        // What is sent for a cover-art-only file.
+        let sentCover = OptionRules.effective(wants, facts: coverArt)
+        // Video rename, trickplay and 608 are all dropped.
+        expect(!sentCover.renameVideo && !sentCover.trickplay && !sentCover.cea608, "no moving video: those are not sent")
+        // What is sent for a trimmed file.
+        let sentTrim = OptionRules.effective(wants, facts: trimmed)
+        // Replace, package, lookup and artwork are all switched off.
+        expect(!sentTrim.overwrite && !sentTrim.package && !sentTrim.lookup && !sentTrim.catalogArtwork, "trim switches off replace and package, and what hangs on it")
+        // What is sent for a file with no subtitles.
+        let noSubs = OptionRules.effective(wants, facts: none)
+        // Keep subtitles, rename subtitles and 708 are dropped.
+        expect(!noSubs.keepSubtitles && !noSubs.renameSubtitles && !noSubs.cea708, "no subtitles: keep and captions not sent")
+    }
+}

@@ -4,7 +4,7 @@ Current state only, overwritten each time; about one screen. Written for any mod
 read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 7 December 2026.
 
 - **Branch `wip`** is the one shared work branch (D-222, D-223): protected from deletion, takes direct pushes. Version
-  0.24.1, build 73 (D-225: the build number counts up for ever) is set in `BuildApp.command`.
+  0.25.0, build 74 (D-225: the build number counts up for ever) is set in `BuildApp.command`.
 - **Build 73 (v0.24.1)** goes from `wip` to `alpha` by an ordinary merge the owner approved on 7 December 2026, is built
   from `alpha`, notarised and published as a GitHub pre-release with tag `v0.24.1-build73-alpha` (D-134, D-175).
   What is new over build 72: the window label shows the version and the build number, the build time moved to the
@@ -12,6 +12,18 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 7 Decem
 - **Build 72 (v0.24.0)** was published as the pre-release `v0.24.0-build72`; `main` and `alpha` were at `9f72232` before
   this merge. `main`, `beta` and `release-candidate` are not touched by build 73.
 - **Not yet done:** an Opus review of the whole 0.24 line; the app has not been launched with the new label.
+- **`.meedyameta` sidecar:** draft spec, schema and vectors in [specs/README.md](specs/README.md) (D-248 to D-263);
+  next is the reader and writer, #408; umbrella #406.
+- **Chapter times to the nanosecond (#390, D-235, D-236, D-278):** WP1 to WP6 are built (worker rounding, writers, editor,
+  players, join chapters kept exact, Run Log note when FFmpeg rounds a remux). The editor always shows nine places; the
+  output's rounding shows only in the "saved as" note. Not yet done: an Opus review (WP8); the app has not been launched.
+- **MusicBrainz music lookup (#391, D-242 to D-246):** the worker side is built (client, matching, record, tag writers,
+  cover art, job wiring). The app side (WP7) is built: the **MusicBrainz (music)** tick in Settings, Catalogs (ticked by
+  default, sent as `music`), the per-file **Look Up Music (MusicBrainz)** tick for audio exports (ticked by default, to turn it off; greyed when
+  Settings is unticked and for OGG, #395; sent as `lookup`), the credit links, and the User Guide section. Not yet done: the Metadata tab "Look Up & Tag…" for music,
+  concert-video tagging in joins (both listed in #435), an Opus review, and launching the app.
+- **Alpha build 74 (next):** scope is the work already on `wip`, with 3D limited to #443 (detect and show a 3D file, read-only, commit e6d03d8). Trim: switching Trim by Time/Frame while sections are typed asks first (D-284, commit 5cc3c8e; #440, value conversion is #452). The owner approved, for build 74 only, going from `wip` to `alpha`, building the notarised DMG and publishing the pre-release overnight, provided the full tests pass and the Opus reviews find no serious problem; otherwise stop and tell the owner (D-283). Build 75 needs a new answer.
+- **3D 4K support (#442, D-280, D-281):** only #443 is in build 74. #444 (keep MV-HEVC, Dolby Vision profile 20 and the Apple stereo boxes on MP4/MOV remux), #445, #446, #447 and #448 move to the build after 74. An unfinished first attempt sits uncommitted in the local scratchpad worktree `wp2-3d`; never commit it as it stands; the next build starts from it. Future options #449 to #451.
 - **Known failing test:** `join_speed` aud (#364).
 - **Waits on the owner:** the click-throughs and deletions listed in the tracker (#299, #302, #303, #295, #253, #275,
   #286, #196, #283); whether FFmpeg should later be bundled; any move to `beta`, `release-candidate` or `main`, any tag.

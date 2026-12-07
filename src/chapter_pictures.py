@@ -16,21 +16,35 @@ never needs a huge amount of memory, turns it, flattens transparency onto black 
 picture is scaled down to at most 2160 pixels on the longest side (the person's setting may lower that), never cropped,
 stretched or enlarged. Refuses plainly (D-092); runs only the fixed programs `ffmpeg` and `ffprobe`, with an argument list,
 and the picture helper.
+
+Main entry points: choose_image() (a picture file), grab_frame() (one frame of the video), first_frames() and
+automatic_first_frames() (a first-frame picture for each chapter), bars_preview() (the black-bar offer), store() and
+load() (the picture folder), and format_plan() / unify_formats() (keeping one picture format per file). They are called
+from chapter_files.py and the chapter editor's worker; errors are ValueError with a plain message.
 """
+# hashlib.sha256 names every stored picture by its content: the file name is the SHA-256 hex digest of the bytes.
 import hashlib
+# json reads FFprobe's JSON output.
 import json
+# Path builds picture-folder and temporary paths.
 from pathlib import Path
+# re validates digests and reads text from FFmpeg's output.
 import re
+# subprocess runs ffmpeg and ffprobe with argument lists (no shell), see https://docs.python.org/3/library/subprocess.html
 import subprocess
+# tempfile.TemporaryDirectory makes scratch folders that are deleted when the with-block ends, even after an error.
 import tempfile
 
+# image_rules is the module that holds the picture limits and the picture helper (D-129 to D-132).
 import image_rules
 
 MAX_SOURCE_BYTES = image_rules.MAX_FILE_BYTES   # a picture file larger than this is refused (D-129)
 MAX_BYTES = 2_000_000             # each stored picture
 CHAPTER_SIDE = image_rules.CHAPTER_SIDE   # longest side of a chapter picture: 2160 for every file (D-129; D-127's 1920 and 3000 are replaced)
 GRAB_SIDE = 1280                  # a grabbed frame is scaled down to this (or to the person's lower setting)
+# The only values a picture's 'origin' field may hold; check_picture refuses anything else.
 ORIGINS = ('kept', 'file', 'frame', 'automatic')
+# Seconds a run of ffmpeg or ffprobe may take before it is stopped (see _run).
 TIMEOUT = 120
 
 
@@ -39,58 +53,104 @@ TIMEOUT = 120
 def jpeg_info(data):
     """{'width', 'height', 'baseline', 'components', 'orientation'} of JPEG bytes, or ValueError. Only the headers are
     read."""
+    # Anything that is not bytes, or does not start with the JPEG start-of-image marker FF D8 FF, is refused.
     if not isinstance(data, (bytes, bytearray)) or data[:3] != b'\xff\xd8\xff':
+        # ValueError is the module's error for bad pictures; callers show its plain message.
         raise ValueError('This is not a JPEG picture.')
+    # at is the read position (after the 2-byte start marker); orientation defaults to 1 (upright); found stays None until the frame header is read.
     at, orientation, found = 2, 1, None
+    # Walk the marker segments while at least a marker and length (4 bytes) remain.
     while at + 4 <= len(data):
+        # Markers start with an FF byte; anything else is skipped one byte at a time.
         if data[at] != 0xFF:
+            # Move on one byte.
             at += 1
+            # Look again.
             continue
+        # The marker code is the byte after FF.
         marker = data[at + 1]
+        # FF FF is a padding byte before a marker.
         if marker == 0xFF:
+            # Skip one byte.
             at += 1
+            # Look again.
             continue
+        # Markers D8 (start), 01 (TEM) and D0 to D7 (restart markers) have no length field and are only two bytes long.
         if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            # Skip the two bytes.
             at += 2
+            # Look again.
             continue
+        # Every other marker is followed by a 2-byte big-endian length that includes those two bytes themselves.
         length = int.from_bytes(data[at + 2:at + 4], 'big')
+        # A length under 2 is impossible.
         if length < 2:
+            # Refuse the damaged file.
             raise ValueError('This JPEG picture is damaged.')
+        # The segment's content after the length field.
         body = data[at + 4:at + 2 + length]
+        # An APP1 (E1) segment starting 'Exif' holds camera metadata, including orientation.
         if marker == 0xE1 and body[:6] == b'Exif\0\0':
+            # Read the orientation; None (unreadable) counts as 1.
             orientation = _exif_orientation(body[6:]) or 1
+        # C0 to CF are 'start of frame' markers, except C4 (Huffman tables), C8 and CC; the frame header holds the picture size.
         if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            # A frame header is at least 6 bytes: precision, height, width, component count.
             if len(body) < 6:
+                # Refuse a truncated header.
                 raise ValueError('This JPEG picture is damaged.')
+            # Fields: height is bytes 1-2, width bytes 3-4, components byte 5; C0 and C1 are baseline (sequential) coding, others such as C2 are progressive.
             found = {'height': int.from_bytes(body[1:3], 'big'), 'width': int.from_bytes(body[3:5], 'big'),
                      'components': body[5], 'baseline': marker in (0xC0, 0xC1), 'orientation': orientation}
+            # Stop reading: all that is needed has been found.
             break
+        # DA starts the compressed picture data, after which no more headers matter.
         if marker == 0xDA:
+            # Stop reading.
             break
+        # Step over this whole segment (marker, length and content).
         at += 2 + length
+    # No frame header, or a zero size, means the picture is unreadable.
     if not found or not found['width'] or not found['height']:
+        # Refuse it.
         raise ValueError('This JPEG picture is damaged.')
+    # Store the orientation found even if the Exif block came after the frame header.
     found['orientation'] = orientation
+    # Return the facts.
     return found
 
 
 def _exif_orientation(tiff):
     """The EXIF orientation (1 to 8) in the TIFF part of an Exif block, or None."""
+    # A TIFF block starts with a byte-order mark ('II' little-endian, 'MM' big-endian), a fixed number 42 (not checked here) and the offset of the first directory; fewer than 8 bytes or another mark is not readable.
     if len(tiff) < 8 or tiff[:2] not in (b'II', b'MM'):
+        # Orientation unknown.
         return None
+    # Choose the byte order for every number that follows.
     order = 'little' if tiff[:2] == b'II' else 'big'
+    # Offset of the first directory (IFD0).
     start = int.from_bytes(tiff[4:8], order)
+    # The directory's count must fit.
     if start + 2 > len(tiff):
+        # Orientation unknown.
         return None
+    # Number of 12-byte entries in the directory.
     count = int.from_bytes(tiff[start:start + 2], order)
+    # Look at up to 64 entries only, so a damaged count cannot make this loop long.
     for number in range(min(count, 64)):
+        # One entry: tag (2 bytes), type (2), count (4), value (4).
         entry = tiff[start + 2 + number * 12:start + 14 + number * 12]
+        # Tag 0x0112 is Orientation.
         if len(entry) == 12 and int.from_bytes(entry[:2], order) == 0x0112:
+            # The value is a 2-byte number at the start of the value field.
             value = int.from_bytes(entry[8:10], order)
+            # Valid orientations are 1 to 8 (rotations and mirrors); anything else counts as unknown.
             return value if 1 <= value <= 8 else None
+    # Not found.
     return None
 
 
+# First 8 bytes of every PNG file.
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 MAX_NEW_PNG_BYTES = 16_000_000     # a new picture made as PNG (to sit beside the PNG pictures a file already holds)
 MAX_KEPT_BYTES = 256_000_000      # a picture already in a file is kept whatever its size, up to a sanity limit
@@ -98,39 +158,57 @@ MAX_KEPT_BYTES = 256_000_000      # a picture already in a file is kept whatever
 
 def image_kind(data):
     """'jpeg' or 'png' for picture bytes, else None."""
+    # JPEG start-of-image.
     if data[:3] == b'\xff\xd8\xff':
+        # It is a JPEG.
         return 'jpeg'
+    # PNG signature.
     if data[:8] == PNG_SIGNATURE:
+        # It is a PNG.
         return 'png'
+    # Neither.
     return None
 
 
 def png_info(data):
     """{'width', 'height'} of PNG bytes (read from the header only), or ValueError. Bytes after the picture are ignored."""
+    # A PNG starts with its 8-byte signature, then the IHDR chunk (length 4 bytes, name 4 bytes); the header is 24 bytes at least.
     if data[:8] != PNG_SIGNATURE or data[12:16] != b'IHDR' or len(data) < 24:
+        # Refuse anything else.
         raise ValueError('This is not a PNG picture.')
+    # Width and height are big-endian 4-byte numbers at offsets 16 and 20, inside IHDR.
     width, height = int.from_bytes(data[16:20], 'big'), int.from_bytes(data[20:24], 'big')
+    # A zero size is invalid.
     if not width or not height:
+        # Refuse it.
         raise ValueError('This PNG picture is damaged.')
+    # Return the size.
     return {'width': width, 'height': height}
 
 
 def format_conflict(datas):
     """A plain sentence when the pictures of one file are in two formats (one picture track holds one format), else None."""
+    # The set of picture kinds ('jpeg', 'png') present; empty data is ignored.
     kinds = {image_kind(data) for data in datas if data}
+    # More than one kind cannot go in one picture track.
     if len(kinds) > 1:
+        # Return the plain sentence shown to the person.
         return ('This file keeps its chapter pictures as PNG, and a picture track holds only one kind of picture, so a '
                 'JPEG picture cannot be added next to them. Remove the PNG pictures (or the new ones) first. Nothing '
                 'was changed.')
+    # No conflict.
     return None
 
 
 def document_format(document):
     """'png' when the chapters already hold a PNG picture that the file keeps (new pictures are then made as PNG, so that
     the one picture track holds one kind), else 'jpeg'."""
+    # chapters is imported inside the function, not at the top (reason not recorded; probably a circular import).
     import chapters
+    # Formats of the pictures that the file already holds (origin 'kept'); a picture with no format field counts as JPEG.
     kept = [c['picture'].get('format', 'jpeg') for c in chapters.plain_chapters(document)
             if c.get('picture') and c['picture'].get('origin') == 'kept']
+    # PNG if any kept picture is PNG, so new pictures match; otherwise JPEG.
     return 'png' if 'png' in kept else 'jpeg'
 
 
@@ -139,69 +217,114 @@ def format_plan(document):
     both ask this, so a promise before saving is never one the save then breaks. A picture the person chose or grabbed as
     JPEG beside the PNG pictures of the file is converted to PNG (the decoded picture, nothing cropped); two kinds that
     cannot be made one (the file's own JPEG and PNG pictures together) stay a refusal."""
+    # chapters imported here, as in document_format.
     import chapters
+    # Chapters that have a picture.
     pictured = [c for c in chapters.plain_chapters(document) if c.get('picture')]
+    # The set of picture formats in use.
     kinds = {c['picture'].get('format', 'jpeg') for c in pictured}
+    # One format only: nothing to unify.
     if len(kinds) < 2:
+        # No chapters to convert and no conflict.
         return [], None
+    # Formats of pictures the file already keeps.
     kept = {c['picture'].get('format', 'jpeg') for c in pictured if c['picture'].get('origin') == 'kept'}
+    # Only PNG is kept: the pictures that are not PNG can be converted to match.
     if kept == {'png'}:
+        # Return those chapters and no conflict.
         return [c for c in pictured if c['picture'].get('format', 'jpeg') != 'png'], None
+    # Otherwise (the file keeps both kinds) return the conflict sentence.
     return [], format_conflict([b'\x89PNG\r\n\x1a\n' if k == 'png' else b'\xff\xd8\xff' for k in kinds])
 
 
 def unify_formats(document, tools):
     """Carry out `format_plan`: make the pictures it names PNG, in the picture folder. Returns how many."""
+    # What to convert and whether it is refused.
     convert, conflict = format_plan(document)
+    # A conflict stops the save.
     if conflict:
+        # Raise with the plain sentence.
         raise ValueError(conflict)
+    # The picture folder from the document, or an empty string.
     folder = document.get('pictureFolder') or ''
+    # Each chapter to convert.
     for chapter in convert:
+        # Its current picture description.
         old = chapter['picture']
+        # Decoded picture bytes as PNG.
         data = to_png(load(folder, old), tools)
+        # Store the PNG and get its description (same origin and label).
         new = store(folder, data, old['origin'], old.get('label', ''), 'png')
+        # Replace the description on the chapter.
         chapter['picture'] = new
+    # How many were converted.
     return len(convert)
 
 
 def to_png(data, tools):
     """PNG bytes of the decoded picture `data` (a JPEG), at most the chapter size on the longest side (D-129): the one place
     a PNG is made from a picture."""
+    # Make a folder for the files, deleted afterwards.
     with tempfile.TemporaryDirectory(prefix='.chapter-picture-') as scratch:
+        # An input JPEG and an output PNG path in it.
         source, out = Path(scratch) / 'in.jpg', Path(scratch) / 'out.png'
+        # Write the picture bytes for FFmpeg to read.
         source.write_bytes(data)
+        # The chapter picture size limit: 2160 pixels on the longest side unless the person set it lower (D-129).
         cap = image_rules.side_limit('chapter')
+        # Run FFmpeg: -frames:v 1 takes one frame; -vf scales down only (min with the original size) keeping the aspect ratio, and format=rgb24 gives plain RGB; -y overwrites the output. See https://ffmpeg.org/ffmpeg-filters.html
         done = _run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-y', '-i', str(source), '-frames:v', '1', '-vf',
                      f"scale=w='min({cap},iw)':h='min({cap},ih)':force_original_aspect_ratio=decrease,format=rgb24", str(out)],
                     'FFmpeg')
+        # FFmpeg failed or wrote nothing.
         if done.returncode or not out.exists():
+            # Refuse with a plain message.
             raise ValueError('A picture could not be made into a PNG to match the file. Nothing was changed.')
+        # Return the PNG bytes.
         return out.read_bytes()
 
 
 def check_picture(picture):
     """ValueError unless `picture` has the small shape the app and the worker share."""
+    # The description must be a dict.
     if not isinstance(picture, dict):
+        # Refuse otherwise.
         raise ValueError('A chapter picture is not in the expected form.')
+    # The SHA-256 digest.
     digest = picture.get('sha256')
+    # It must be 64 lower-case hex characters.
     if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+        # Refuse otherwise.
         raise ValueError('A chapter picture has no valid digest.')
+    # Each size must be a positive whole number below 2**31 (bool is excluded because True is an int in Python).
     for key in ('width', 'height', 'bytes'):
+        # Read it.
         value = picture.get(key)
+        # Check it.
         if not isinstance(value, int) or isinstance(value, bool) or not 0 < value < 1 << 31:
+            # Refuse a bad size.
             raise ValueError('A chapter picture has no valid size.')
+    # Format is 'jpeg' unless it says 'png'.
     if picture.get('format', 'jpeg') not in ('jpeg', 'png'):
+        # Refuse an unknown format.
         raise ValueError('A chapter picture is in a form the app does not hold.')
+    # The origin must be one of ORIGINS.
     if picture.get('origin') not in ORIGINS:
+        # Refuse otherwise.
         raise ValueError('A chapter picture has an unknown origin.')
+    # A label is optional text.
     label = picture.get('label', '')
+    # At most 300 characters.
     if not isinstance(label, str) or len(label) > 300:
+        # Refuse otherwise.
         raise ValueError('A chapter picture has a label that is too long.')
 
 
 # ---------------------------------------------------------------- the store
 
+# Path of a stored picture: <folder>/<digest>.jpg. The extension is .jpg even for a PNG; the content decides (see image_kind).
 def store_path(folder, digest):
+    # Build the path.
     return Path(folder) / f'{digest}.jpg'
 
 
@@ -210,101 +333,171 @@ def store(folder, data, origin, label='', kind=None):
     the file) is a JPEG or a PNG of any size and is stored byte for byte; every other picture is a JPEG within the size
     limit and within the chapter picture size (D-129). `kind='png'` stores a new picture as a PNG, which is only for a file whose own pictures are PNG (a picture track
     holds one kind). ValueError otherwise."""
+    # Detect JPEG or PNG from the first bytes.
     found = image_kind(data)
+    # A PNG is accepted if it is already in the file ('kept') or a PNG was asked for.
     if found == 'png' and (origin == 'kept' or kind == 'png'):
+        # Read its size.
         info = png_info(data)
+        # Remember the kind.
         kind = 'png'
     else:
+        # Anything else must be a JPEG (jpeg_info raises if it is not).
         info = jpeg_info(data)
+        # Remember the kind.
         kind = 'jpeg'
+    # New pictures (not kept ones) must be within the chapter size.
     if origin != 'kept':
+        # The size limit for the longest side.
         cap = image_rules.side_limit('chapter')
+        # Too large.
         if max(info['width'], info['height']) > cap:
+            # Refuse with the real size and the limit.
             raise ValueError(f'The picture is {info["width"]} by {info["height"]} pixels; the largest chapter picture is '
                              f'{cap} pixels on its longest side.')
+    # Byte limit: kept pictures up to a sanity limit, new PNGs 16 MB, new JPEGs 2 MB.
     limit = MAX_KEPT_BYTES if origin == 'kept' else MAX_NEW_PNG_BYTES if kind == 'png' else MAX_BYTES
+    # Too large.
     if len(data) > limit:
+        # Refuse with sizes in megabytes.
         raise ValueError(f'The picture is {len(data) / 1e6:.1f} MB; the largest stored is {limit / 1e6:.0f} MB.')
+    # The picture's SHA-256: its name in the folder and its identity.
     digest = hashlib.sha256(data).hexdigest()
+    # A None folder means only describe the picture.
     if folder is not None:   # no folder: the picture is described, not stored (a reader that only needs to know it is there)
+        # Make it a Path.
         folder = Path(folder)
+        # Create the folder (and its parents) if needed.
         folder.mkdir(parents=True, exist_ok=True)
+        # The final file name.
         target = store_path(folder, digest)
+        # A picture with this content is already stored: nothing to write.
         if not target.exists():
+            # Write to a hidden temporary name first.
             part = target.with_name(f'.{digest}.part')
+            # Write the bytes.
             part.write_bytes(data)
+            # Rename into place; replace() is atomic on the same disk, so a half-written picture is never seen under its real name.
             part.replace(target)
+    # The description the app and the worker pass around: digest, size, bytes, origin, label (cut to 300 characters) and format.
     return {'sha256': digest, 'width': info['width'], 'height': info['height'], 'bytes': len(data),
             'origin': origin, 'label': str(label)[:300], 'format': kind}
 
 
 def load(folder, picture):
     """The bytes of a stored picture, checked against its digest and size. ValueError when missing or changed."""
+    # Check the description first.
     check_picture(picture)
+    # A picture cannot be loaded without a folder.
     if not folder:
+        # Refuse with a plain message.
         raise ValueError('The chapter pictures were not sent with the job (no picture folder).')
+    # Where it should be.
     target = store_path(folder, picture['sha256'])
+    # Try to read it.
     try:
+        # Read all bytes.
         data = target.read_bytes()
+    # A missing or unreadable file.
     except OSError:
+        # Refuse; 'from None' hides the system error text.
         raise ValueError('A chapter picture is missing from the picture folder. Remove the picture or choose it again. '
                          'Nothing was changed.') from None
+    # The bytes must still hash to the digest and have the stated size, so a changed file is caught before use.
     if hashlib.sha256(data).hexdigest() != picture['sha256'] or len(data) != picture['bytes']:
+        # Refuse otherwise.
         raise ValueError('A chapter picture changed since it was chosen. Remove the picture or choose it again. '
                          'Nothing was changed.')
+    # Return the checked bytes.
     return data
 
 
 def pictured(document):
     """[(path, chapter)] of every chapter that has a picture, in document order."""
+    # chapters is imported inside the function (reason not recorded; probably a circular import).
     import chapters
+    # Pairs (path, chapter) for chapters with a picture; every_chapter yields (?, path, chapter, ?) and the first and last parts are ignored.
     return [(path, chapter) for _, path, chapter, _ in chapters.every_chapter(document) if chapter.get('picture')]
 
 
 # ---------------------------------------------------------------- picture files
 
+# _run starts a program with an argument list and returns the finished process; a time-out or missing program becomes a plain ValueError.
 def _run(arguments, what):
+    # Try to run it.
     try:
+        # Capture output as bytes; stop after TIMEOUT seconds.
         done = subprocess.run(arguments, capture_output=True, timeout=TIMEOUT)
+    # The program is missing or took too long.
     except (OSError, subprocess.TimeoutExpired):
+        # Plain message naming the program; 'from None' hides the system error.
         raise ValueError(f'{what} could not be run.') from None
+    # Return the finished process (return code, stdout, stderr).
     return done
 
 
 def choose_image(path, folder):
     """Read a picture file the person chose and store it as a chapter picture. Returns (the description, [plain lines saying
     what was done to it]). A JPEG within the limits is stored as it is; the rest goes through the picture helper."""
+    # Expand ~ and make the path absolute.
     path = Path(path).expanduser().absolute()
+    # The file must exist.
     if not path.is_file():
+        # Refuse otherwise.
         raise ValueError('The picture file does not exist.')
+    # Read its header with image_rules (kind and facts such as size and place).
     try:
+        # kind ('jpeg', 'png' and so on) and facts such as size and whether it holds a location.
         kind, facts = image_rules.read_header(path)
+    # The helper refused the picture.
     except image_rules.PictureRefused as refused:
+        # Pass its plain message on.
         raise ValueError(str(refused)) from None
+    # Longest side allowed.
     side = image_rules.side_limit('chapter')
+    # The label is the file name.
     label = path.name
+    # A JPEG within the limits is stored as it is.
     if kind == 'jpeg':
+        # Size in bytes.
         size = path.stat().st_size
+        # Small enough.
         if size <= MAX_BYTES:
+            # Read the bytes.
             data = path.read_bytes()
+            # Read its facts.
             info = jpeg_info(data)
+            # Baseline coding, grey or colour (1 or 3 components), upright and not too large.
             if (info['baseline'] and info['components'] in (1, 3) and info['orientation'] == 1
                     and max(info['width'], info['height']) <= side):
+                # Lines saying what was done.
                 lines = []
+                # Unless the person chose to keep the location.
                 if not image_rules.keep_location():
+                    # Remove place and camera serial number from the Exif data.
                     data, removed = image_rules.strip_private(data)
+                    # Only say so if something was removed.
                     if removed:
+                        # Tell the person.
                         lines.append('The place this picture was taken and the camera\'s serial number were removed.')
                 return store(folder, data, 'file', label), lines   # within the limits: as given
+    # Everything else goes through the picture helper, which converts it.
     try:
+        # Run it.
         done = image_rules.prepare(path, 'chapter', kind=kind, facts=facts, max_bytes=MAX_BYTES)
+    # The helper refused.
     except image_rules.PictureRefused as refused:
+        # Pass its message on.
         raise ValueError(str(refused)) from None
+    # The helper's lines about what it did.
     lines = list(done['details'])
+    # A picture with a place or serial number that gets converted carries none of them.
     if facts.get('location') or facts.get('serial'):
+        # Say so, in the wording that fits the person's setting.
         lines.append('The place this picture was taken and the camera\'s serial number are not kept: a picture that has to '
                      'be converted carries no camera details.' if image_rules.keep_location() else
                      'The place this picture was taken and the camera\'s serial number were removed.')
+    # Store the converted picture.
     return store(folder, done['data'], 'file', label), lines
 
 
@@ -313,61 +506,94 @@ def bars_preview(folder, picture):
     {'offer': {'text', 'crop', 'before': description, 'after': description}} where `after` is the cropped picture, already
     in the picture folder so that the window can show both. Nothing is changed: the chapter keeps its picture until the person
     chooses "Remove Bars". The picture is read by the picture helper like any other."""
+    # The stored picture, checked.
     data = load(folder, picture)
+    # PNG or JPEG.
     kind = 'png' if image_kind(data) == 'png' else 'jpeg'
+    # Work in a scratch folder.
     with tempfile.TemporaryDirectory(prefix='.chapter-picture-') as scratch:
+        # A file name with the right extension.
         path = Path(scratch) / ('p.png' if kind == 'png' else 'p.jpg')
+        # Write the picture.
         path.write_bytes(data)
+        # Run the helper, translating its refusal below.
         try:
+            # Ask it for the picture's size and for detected black bars.
             found = image_rules.prepare(path, 'chapter', fmt=kind, detect_bars=True, max_bytes=MAX_NEW_PNG_BYTES)
+            # Build the offer text and crop from those bars.
             offer = image_rules.bars_offer(found.get('bars') or {}, found['width'], found['height'])
+            # No offer, or the picture changed size since: offer nothing.
             if not offer or (found['width'], found['height']) != (picture['width'], picture['height']):
+                # Nothing to offer.
                 return {'offer': None}
+            # Crop the picture as the offer says.
             cropped = image_rules.prepare(path, 'chapter', fmt=kind, crop=offer['crop'],
                                           max_bytes=MAX_NEW_PNG_BYTES if kind == 'png' else MAX_BYTES)
+        # The helper refused.
         except image_rules.PictureRefused as refused:
+            # Pass its message on.
             raise ValueError(str(refused)) from None
+    # Label with '(black bars removed)'.
     label = (picture.get('label') or '') + (' ' if picture.get('label') else '') + '(black bars removed)'
+    # Store the cropped picture; origin 'file' unless the original came from a frame grab.
     after = store(folder, cropped['data'], picture.get('origin') if picture.get('origin') in ('file', 'frame') else 'file',
                   label, kind)
+    # Return the offer.
     return {'offer': {'text': offer['text'], 'crop': offer['crop'], 'before': picture, 'after': after}}
 
 
 def convert_image(path, folder, has_video=None, tools=None):
     """`choose_image` without the lines. (`has_video` and `tools` are no longer needed: the chapter size is 2160 for every file
     and the picture helper reads the file.)"""
+    # Same as choose_image, but only the description is returned.
     return choose_image(path, folder)[0]
 
 
 # ---------------------------------------------------------------- frame grabs
 
+# Ask FFprobe about the first video stream of a file: (transfer curve name, list of Dolby Vision profile numbers). ValueError when FFprobe gives nothing usable; raises ValueError from _run when FFprobe cannot be started.
 def _video_facts(path, tools, index):
+    # Ask FFprobe for the transfer curve (how brightness is encoded; PQ and HLG mean HDR) and any Dolby Vision profile, as JSON. See https://ffmpeg.org/ffprobe.html
     done = _run([tools['ffprobe'], '-v', 'error', '-select_streams', str(index), '-show_entries',
                  'stream=color_transfer,codec_name:stream_side_data=dv_profile', '-of', 'json', str(path)], 'FFprobe')
+    # Parse the answer.
     try:
+        # First stream in the answer.
         stream = json.loads(done.stdout or b'{}')['streams'][0]
+    # Missing or invalid JSON.
     except (ValueError, KeyError, IndexError):
+        # Plain message.
         raise ValueError('The picture track of this file could not be read.') from None
+    # Dolby Vision profile numbers in the stream's side data.
     profiles = [item.get('dv_profile') for item in stream.get('side_data_list', []) if 'dv_profile' in item]
+    # Return the transfer name and the profiles.
     return stream.get('color_transfer', ''), profiles
 
 
 def tonemapping_available(tools):
     """True when this FFmpeg has `zscale` (the filter that makes PQ and HLG frames linear and back); measured absent
     in the FFmpeg tested (plan section 11)."""
+    # Ask FFmpeg for its filter list.
     done = _run([tools['ffmpeg'], '-hide_banner', '-filters'], 'FFmpeg')
+    # True when 'zscale' appears as a whole word.
     return bool(re.search(rb'\bzscale\b', done.stdout))
 
 
 def _container_start(path, tools):
     """The start time of the file in seconds (0 when it has none): the amount FFmpeg adds to a seek."""
+    # Ask FFprobe for the container's start time.
     done = _run([tools['ffprobe'], '-v', 'error', '-show_entries', 'format=start_time', '-of', 'json', str(path)], 'FFprobe')
+    # Parse it.
     try:
+        # Seconds as a float.
         return float(json.loads(done.stdout or b'{}')['format']['start_time'])
+    # Missing or invalid.
     except (ValueError, KeyError, TypeError):
+        # Treat as 0.
         return 0.0
 
 
+# The sentence shown when automatic first-frame pictures cannot be made for HDR video with the FFmpeg in use; shared so the check and the save say the same thing.
 AUTOMATIC_HDR = ('Automatic chapter pictures cannot be made for HDR video with the FFmpeg in use (it cannot convert HDR '
                  'colours to normal ones), so none are added. To give chapters pictures, choose an image file for each one, '
                  'or turn the automatic setting off.')
@@ -377,19 +603,32 @@ def automatic_unavailable(path, tools, info=None):
     """A plain sentence when the automatic first-frame pictures cannot be made for this video (HDR that this FFmpeg cannot
     convert, or Dolby Vision profile 5), else None. The check and the save both ask this, so that a promise made before
     saving is never one the save then breaks."""
+    # chapter_files imported here (probably to avoid a circular import; reason not recorded).
     import chapter_files
+    # If the facts cannot be read, assume pictures can be made.
     try:
+        # Use the given summary or read one.
         info = info or chapter_files.probe_summary(path, tools)
+        # No video track: nothing to refuse.
         if info.get('videoIndex') is None:
+            # Allowed.
             return None
+        # Read the transfer and Dolby Vision profiles.
         transfer, profiles = _video_facts(path, tools, info['videoIndex'])
+    # Could not read them.
     except ValueError:
+        # Allowed (the save will report real errors).
         return None
+    # Dolby Vision profile 5 needs its own colour processing.
     if 5 in profiles:
+        # Return the plain sentence.
         return ('Automatic chapter pictures cannot be made for Dolby Vision profile 5 video (its colours cannot be shown '
                 'correctly without its own processing), so none are added. Choose an image file for each chapter instead.')
+    # HDR (PQ, smpte2084; or HLG, arib-std-b67) needs zscale to convert to normal colours.
     if transfer in ('smpte2084', 'arib-std-b67') and not tonemapping_available(tools):
+        # Return the message.
         return AUTOMATIC_HDR
+    # Allowed.
     return None
 
 
@@ -397,88 +636,151 @@ def grab_frame(path, frame, folder, tools, info=None, kind='jpeg'):
     """Store picture number `frame` (counting from 0) of the file as a chapter picture. The frame is found by its exact
     presentation time, made square, turned as the file says, and scaled to at most 1280 pixels, or the person's lower chapter picture size (D-126). Refuses HDR
     pictures unless this FFmpeg can tone-map them, and Dolby Vision profile 5."""
+    # chapter_files is imported here.
     import chapter_files
+    # Make the path absolute.
     path = Path(path).expanduser().absolute()
+    # Facts about the file.
     info = info or chapter_files.probe_summary(path, tools)
+    # A video track is needed.
     if not info.get('hasVideo') or info.get('videoIndex') is None:
+        # Refuse otherwise.
         raise ValueError('This file has no pictures, so no frame can be used as a chapter picture.')
+    # The number must be a whole number from 0 (bool excluded).
     if not isinstance(frame, int) or isinstance(frame, bool) or frame < 0:
+        # Refuse otherwise.
         raise ValueError('The picture number is not a whole number from 0.')
+    # Presentation time of every picture.
     times = chapter_files.frame_times(path, tools, info['videoIndex'])
+    # The number must exist.
     if frame >= len(times):
+        # Refuse with the count.
         raise ValueError(f'This file has {len(times)} pictures; there is no picture number {frame}.')
+    # Colour facts.
     transfer, profiles = _video_facts(path, tools, info['videoIndex'])
+    # Dolby Vision profile 5 cannot be shown correctly.
     if 5 in profiles:
+        # Refuse.
         raise ValueError('This is Dolby Vision profile 5, whose colours cannot be shown correctly without its own '
                          'processing, so no picture is taken from it.')
+    # Tone mapping filter chain, empty unless the video is HDR.
     tone = ''
+    # HDR video.
     if transfer in ('smpte2084', 'arib-std-b67'):
+        # Without zscale the colours would be wrong.
         if not tonemapping_available(tools):
+            # Refuse.
             raise ValueError('This picture is HDR, and the FFmpeg in use cannot convert HDR to normal colours '
                              '(it has no zscale filter), so a picture taken from it would have wrong colours. Choose an '
                              'image file instead.')
+        # The chain: make colours linear (zscale), convert to BT.709 primaries, tonemap with the 'hable' curve, convert to BT.709 for normal video.
         tone = ('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,'
                 'zscale=t=bt709:m=bt709:r=tv')
+    # Exact time of the picture in seconds.
     at = float(times[frame])
+    # Container start time.
     start = _container_start(path, tools)
     # FFmpeg adds the file's own start time to an input seek, and the packet times above include it, so the seek is the
     # picture's time minus that start. -copyts keeps the file's times, and the filter lets through only a picture at or
     # after this time; the first one is then checked against the time asked for, so a wrong picture is never stored.
+    # The seek is the picture's time minus the start, and a little earlier (0.4 ms) so the wanted picture is not skipped.
     seek = max(at - start - 0.0004, 0.0)
+    # The size limit is the smaller of the grab size and the person's setting.
     grab_side = min(GRAB_SIDE, image_rules.side_limit('chapter'))
+    # Make pixels square: widen by the sample aspect ratio, rounded to an even width, then set the ratio to 1.
     square = "scale=w='trunc(iw*sar/2)*2':h=ih,setsar=1"
+    # Join the non-empty filters with commas.
     filters = ','.join(filter(None, [tone, square]))
+    # Scratch folder.
     with tempfile.TemporaryDirectory(prefix='.chapter-picture-') as scratch:
+        # PNG or JPEG.
         png = kind == 'png'
+        # Output path.
         out = Path(scratch) / ('frame.png' if png else 'frame.jpg')
+        # Result bytes.
         data = None
+        # A JPEG is tried at increasing quality numbers (-q:v: larger is smaller file) until it is small enough; a PNG is tried once.
         for quality in ((None,) if png else (3, 5, 8, 12, 16)):
+            # One FFmpeg run: -copyts keeps file times, -ss seeks, select passes only a picture at or after the time, showinfo prints its time, then scale (never enlarging) and the pixel format (yuvj420p, full-range JPEG colour, or rgb24 for PNG). See https://ffmpeg.org/ffmpeg-filters.html
             command = [tools['ffmpeg'], '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}',
                        '-i', str(path), '-map', f'0:{info["videoIndex"]}', '-frames:v', '1', '-vf',
                        f"select='gte(t\\,{at - 0.0004:.6f})',showinfo,{filters},"
                        f"scale=w='min({grab_side},iw)':h='min({grab_side},ih)':force_original_aspect_ratio=decrease,"
                        + ('format=rgb24' if png else 'format=yuvj420p'), *(() if png else ('-q:v', str(quality))), str(out)]
+            # Run it.
             done = _run(command, 'FFmpeg')
+            # Its message text (showinfo writes to stderr).
             text = done.stderr.decode(errors='replace')
+            # FFmpeg failed or wrote nothing.
             if done.returncode or not out.exists():
+                # Keep error lines, not showinfo lines.
                 lines = [line for line in text.splitlines() if 'showinfo' not in line and line.strip()]
+                # Refuse with the end of the message.
                 raise ValueError(f'Picture {frame} (at {at:.3f} seconds) could not be taken from the file: '
                                  + (' '.join(lines)[-200:] or 'FFmpeg found no picture at that time.'))
+            # The time FFmpeg reports for the picture it gave.
             shown = re.search(r'pts_time:(-?[0-9.]+)', text)
+            # It must match the time asked for within 0.6 ms, so a neighbouring picture is never stored.
             if not shown or abs(float(shown.group(1)) - at) > 0.0006:
+                # Refuse with the times.
                 raise ValueError(f'Picture {frame} (at {at:.3f} seconds) could not be taken exactly: FFmpeg gave the '
                                  f'picture at {shown.group(1) if shown else "an unknown time"} seconds instead, so none '
                                  'was stored. Choose an image file instead.')
+            # Read the picture.
             data = out.read_bytes()
+            # Small enough: stop.
             if len(data) <= (MAX_NEW_PNG_BYTES if png else MAX_BYTES):
+                # Done.
                 break
+            # Too large: remove it and try the next quality.
             out.unlink()
+        # Store the picture and return its description.
         return store(folder, data, 'frame', f'picture {frame}', kind)
 
 
 def first_frames(document, path, folder, tools, only_missing=True, origin='automatic'):
     """Give each top-level chapter of the first set that has no picture the frame at its start. Returns the number
     added. Video files only."""
+    # chapter_files imported here.
     import chapter_files
+    # chapters imported here.
     import chapters
+    # Facts about the file.
     info = chapter_files.probe_summary(path, tools)
+    # Needs video.
     if not info.get('hasVideo'):
+        # Refuse otherwise.
         raise ValueError('This file has no pictures, so chapters cannot get a first-frame picture.')
+    # Picture times.
     times = chapter_files.frame_times(path, tools, info['videoIndex'])
+    # No chapters or no pictures: nothing to do.
     if not document['editions'] or not times:
+        # Zero added.
         return 0
     kind = document_format(document)   # PNG beside the PNG pictures of the file, so that a chapter can be added
+    # Counter.
     added = 0
+    # Go through the top-level chapters.
     for chapter in chapters.plain_chapters(document):
+        # Skip chapters that already have a picture.
         if only_missing and chapter.get('picture'):
+            # Next chapter.
             continue
+        # Chapter start in seconds (nanoseconds divided by chapters.NS).
         start = chapter['start'] / chapters.NS
+        # The last picture at or before the chapter start (0.5 ms of slack), or picture 0.
         number = max((i for i, t in enumerate(times) if float(t) <= start + 0.0005), default=0)
+        # Grab it.
         picture = grab_frame(path, number, folder, tools, info, kind)
+        # Mark where it came from.
         picture['origin'] = origin
+        # Label it.
         picture['label'] = f'first frame, picture {number}'
+        # Attach it.
         chapter['picture'] = picture
+        # Count it.
         added += 1
+    # Return the count.
     return added
 
 
@@ -487,30 +789,55 @@ def automatic_first_frames(document, path, folder, tools):
     chapter gets its picture or none does (a chapter list with some pictures and not others is refused), so when any frame
     cannot be taken the document is left as it was and the phrases say which. The check runs this on a copy, the save on the
     document, so what the check says is what the save does."""
-    import copy
+    # chapter_files imported here.
     import chapter_files
+    # chapters imported here.
     import chapters
+    # Facts about the file.
     info = chapter_files.probe_summary(path, tools)
+    # Picture times, or an empty list without video.
     times = chapter_files.frame_times(path, tools, info['videoIndex']) if info.get('hasVideo') else []
+    # Nothing to do.
     if not document['editions'] or not times:
+        # No pictures added, no failures.
         return 0, []
+    # PNG or JPEG.
     kind = document_format(document)
+    # Pictures grabbed and the reasons for any failure.
     found, failed = [], []
+    # Count chapters from 1 for messages.
     for position, chapter in enumerate(chapters.plain_chapters(document), 1):
+        # Skip chapters that already have a picture.
         if chapter.get('picture'):
+            # Next chapter.
             continue
+        # The last picture at or before the chapter start.
         number = max((i for i, t in enumerate(times) if float(t) <= chapter['start'] / chapters.NS + 0.0005), default=0)
+        # Try it.
         try:
+            # Grab it.
             picture = grab_frame(path, number, folder, tools, info, kind)
+        # Refused.
         except ValueError as error:
+            # First non-empty chapter name for the message.
             name = next((e['name'] for e in chapter.get('names', []) if e.get('name')), 'no name')
+            # Record the reason.
             failed.append(f'chapter {position} ({name}): {error}')
+            # Next chapter.
             continue
+        # Mark as automatic.
         picture['origin'] = 'automatic'
+        # Label it.
         picture['label'] = f'first frame, picture {number}'
+        # Remember the pair.
         found.append((chapter, picture))
+    # Any failure: change nothing and return the reasons.
     if failed:
+        # Zero added.
         return 0, failed
+    # All succeeded: attach every picture.
     for chapter, picture in found:
+        # Attach it.
         chapter['picture'] = picture
+    # Return the count and no failures.
     return len(found), []

@@ -1,0 +1,704 @@
+// Which Remuxing options can change anything for a file, and why not when they cannot (issue #388).
+// Copyright © 2026 MWBM Partners. All rights reserved.
+
+// The pure rules. Nothing here draws a window, reads a setting or touches a file: the inputs are plain values (what the
+// worker found in the file, and what the person chose) and the outputs are plain values (applies, cannot tell, or does
+// not apply with a reason; and for a batch, whether to enable the option and what to say). The rules are checked by
+// tests/option_rules_check.swift, built with this file by tests/test_option_rules.py. The Options panels in
+// MacRemuxHelperApp.swift call them (WP4).
+//
+// Standing rules this file follows (plan docs for #388, section 2 and 3):
+//   - When the app cannot tell, the option stays enabled (`.unknown`).
+//   - A stored choice is never cleared. `effective` returns a COPY with the choices that do not apply switched off, which
+//     is what a job is built from; the stored choice is untouched and comes back into force where it applies.
+//   - Batch: enabled when it applies to at least one file that uses the defaults, judged with the batch format.
+//   - Owner decision A: CEA-608 and CEA-708 are judged separately and matched by language (no language never blocks).
+//   - Owner decision B: the job skips a caption that already exists and says so in the Run Log (worker side is WP1).
+//
+// The worker's JSON this file reads (everything is OPTIONAL: an older worker that lacks a field means "cannot tell").
+// These shapes are the contract between the worker (WP1, WP2), this file (WP3) and the wiring (WP4):
+//
+//   "capabilities": ["video", "audio", "subtitle", "motion-video", "embedded-cea", "cea-scan-unavailable", "cea-source",
+//                    "mkv-cea-source", "companion-alac", "companion-flac", ...]
+//       "motion-video" is NEW (WP1): at least one video track that really moves (not cover art). A worker that sends
+//       `ceaPlans` MUST also send `motion-video` when it applies; this file treats "ceaPlans present and no motion-video"
+//       as "no moving video", and falls back to `video` only when `ceaPlans` is absent (an older worker).
+//
+//   "ceaPlans": {                       NEW (WP1). Present for every inspected file, even one with no subtitles.
+//       "embedded": "present" | "absent" | "unknown",     captions inside the picture data of the video
+//       "608": { "from": [3, 5],                           stream numbers a CEA-608 track WOULD be made from
+//                "skipped": { "4": "already has a CEA-608 track in its language" },   stream number (a JSON string) -> why not
+//                "kinds": { "3": "text", "5": "bitmap" },  stream number -> "text" or "bitmap" (bitmap = after text recognition)
+//                "unsure": [5],                            streams in "from" that are only there because the app cannot tell
+//                                                          (no language on either side, or a bitmap track)
+//                "covered": ["English"] },                 language names (as shown to people) already covered
+//       "708": { same shape for CEA-708 } }
+//       "from" and "skipped" together list every source subtitle track: both empty means "no subtitles to make captions
+//       from". Used for MP4, MOV and M4V (separate caption tracks). MKV uses the capability words instead.
+//
+//   "aacPlan": {                        NEW (WP2). Absent when no AAC encoder was found or an older worker.
+//       "withChanges":    [3, 5],           source stream numbers (JSON integers) that get an AAC copy when parameter changes are allowed
+//       "withoutChanges": [3],              the stream numbers that get one when they are not
+//       "changing":       [5],              the ones in "withChanges" whose copy changes rate, precision or speaker labels
+//       "notes": ["..."] }                  the run's own skip lines (text), from the changes-allowed pass; may be empty
+//       The rules compare the two lists as sets and test them for empty. The worker is queue_aac_plan in remux_helper.py.
+//
+//   "companionPlans", "appleCopy", "plainFormats", "container", "videoHdr", "programmes": exactly as the app already decodes
+//   them in `QueueInspection` (see CompanionPlans.swift for the companion shapes).
+//
+// Links (only from docs/code-reference-links.md):
+//   Swift enumerations with associated values: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/enumerations/
+//   Swift structures: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/classesandstructures/
+//   Swift Codable via init(from:) is the standard Decodable protocol, see the Swift book on protocols:
+//   https://docs.swift.org/swift-book/documentation/the-swift-programming-language/protocols/
+
+import Foundation // Foundation gives String helpers and JSON decoding.
+
+// MARK: - What the worker found, decoded
+
+/// The CEA-608 or CEA-708 half of the worker's `ceaPlans`: which subtitles would get a caption track and which would not.
+struct CEAKindPlan: Decodable, Equatable {
+    /// Stream numbers a caption track would be made from. Nil means the worker did not say.
+    var from: [Int]? // optional because an older worker may omit it
+    /// Stream number (as text, because JSON keys are text) to the reason no caption track is made from it.
+    var skipped: [String: String]? // keys are text because JSON object keys are always strings
+    /// Stream number to "text" or "bitmap".
+    var kinds: [String: String]? // same string keys as skipped
+    /// Streams in `from` that are there only because the app cannot tell (no language, or a bitmap track).
+    var unsure: [Int]? // a subset of `from`
+    /// Languages, as shown to people, that already have a separate caption track of this kind.
+    var covered: [String]? // display names (for example "English"), not language codes
+
+    /// How many source subtitle tracks the worker found for this caption kind (made from plus skipped).
+    var sourceCount: Int { (from?.count ?? 0) + (skipped?.count ?? 0) } // computed: counts both lists, so 0 means no subtitle track exists to make captions from
+}
+
+/// The worker's `ceaPlans`: separate caption tracks for MP4 and MOV, judged for 608 and 708 apart.
+struct CEAPlans: Decodable, Equatable {
+    /// "present", "absent" or "unknown": captions inside the video's own picture data.
+    var embedded: String? // "present", "absent" or "unknown" as text; any other value is treated as not present
+    /// The CEA-608 plan.
+    var c608: CEAKindPlan? // JSON key "608" (see CodingKeys); nil when the worker sent no 608 plan
+    /// The CEA-708 plan.
+    var c708: CEAKindPlan? // JSON key "708" (see CodingKeys); nil when the worker sent no 708 plan
+
+    /// The JSON names are numbers ("608"), which cannot be Swift property names, so they are mapped here.
+    enum CodingKeys: String, CodingKey {
+        case embedded // "embedded" is the same in Swift and JSON
+        case c608 = "608" // JSON key "608"
+        case c708 = "708" // JSON key "708"
+    }
+}
+
+/// The worker's `aacPlan`: the AAC copies that would be made with and without parameter changes.
+struct AACPlan: Decodable, Equatable {
+    /// Source stream numbers that get an AAC copy when parameter changes are allowed. Nil means unknown.
+    var withChanges: [Int]? // optional so an older worker that lacks aacPlan decodes as nil, not as an error
+    /// Source stream numbers that get an AAC copy when they are not allowed. Nil means unknown.
+    var withoutChanges: [Int]? // a nil here with a non-nil withChanges is treated as "not checked" by the rules
+    /// The skip lines the worker wrote while planning with changes allowed (text people can read); may be absent.
+    var notes: [String]? // decoded only to build skipReason; the rules never read the lines one by one
+
+    /// The worker's reason why nothing would be added, or nil when it gave none.
+    var skipReason: String? {
+        guard let lines = notes, !lines.isEmpty else { return nil } // no lines, no reason
+        return lines.joined(separator: " ") // one sentence per skipped track, joined
+    }
+}
+
+/// What one video track says about the Dolby Vision and HDR10+ changes it can take (the app's `VideoHDRInspection`).
+struct HDRFacts: Decodable, Equatable {
+    /// The worker's validated operation names (for example "dv-from-hdr10plus", "strip-dv").
+    var eligible: Set<String> = [] // Set (not array): the rules only ask "does it contain this operation"
+    /// For each operation the track cannot take, why (for example "Already Dolby Vision.").
+    var reasons: [String: String] = [:] // dictionary from operation name to reason; an operation missing here has no reason on file
+}
+
+/// Everything the rules need to know about one inspected file. Decodes straight from a worker inspection.
+struct OptionFacts: Decodable {
+    /// The worker's capability words (see the file header).
+    var capabilities: Set<String> = [] // Set gives O(1) membership tests; empty means an older worker or an uninspected file
+    /// The source container as the worker names it (for example "MKV" or "mp4"); empty when unknown.
+    var container = "" // empty string is the "unknown" value, so sameContainer never matches it
+    /// Separate caption plans. Nil from an older worker.
+    var ceaPlans: CEAPlans? // optional: its absence is how the rules tell an older worker from a newer one (hasNewWorkerFields)
+    /// AAC plan. Nil from an older worker or when no AAC encoder was found.
+    var aacPlan: AACPlan? // optional: nil makes the AAC rules answer .unknown rather than guess
+    /// What each lossless track gets, per output format. Nil from an older worker.
+    var companionPlans: [String: CompanionContainerPlans]? // keyed by output format ("MP4", "MKV"); nil for an older worker
+    /// Formats macOS writes as a complete copy for this file.
+    var appleCopy: [String] = [] // output format names, same spelling as OptionChoice.format
+    /// Formats written as a plain copy of the tracks.
+    var plainFormats: [String] = [] // output format names, same spelling as OptionChoice.format
+    /// One entry per video track.
+    var videoHdr: [HDRFacts] = [] // empty when the file has no video or the worker sent no HDR data
+    /// How many channels a recording holds (the worker's `programmes` count).
+    var programmeCount = 0 // set from the worker's programmes array in init(from:); 0 when absent
+    /// True when the file is trimmed in the queue (app state, not worker data).
+    var trimmed = false // set by the app after decoding, never read from JSON (it is not in CodingKeys)
+    /// True unless MusicBrainz is unticked in Settings, Catalogs (app state, not worker data; D-243).
+    var musicBrainzOn = true // defaults to true so a missing app setting does not block music lookup
+
+    /// The names in a worker inspection that this struct reads.
+    private enum CodingKeys: String, CodingKey {
+        case capabilities, container, ceaPlans, aacPlan, companionPlans, appleCopy, plainFormats, videoHdr, programmes // only the keys listed here are read from the worker's JSON; others are ignored
+    }
+
+    /// An empty fact sheet: everything unknown, no capabilities.
+    init() {}
+
+    /// Builds facts from values the caller already holds (the app's adapter in WP4, and the fixed checks).
+    init(capabilities: Set<String>, container: String = "", ceaPlans: CEAPlans? = nil, aacPlan: AACPlan? = nil,
+         companionPlans: [String: CompanionContainerPlans]? = nil, appleCopy: [String] = [], plainFormats: [String] = [],
+         videoHdr: [HDRFacts] = [], programmeCount: Int = 0, trimmed: Bool = false) {
+        self.capabilities = capabilities // the worker's capability words
+        self.container = container // the source container
+        self.ceaPlans = ceaPlans // separate caption plans
+        self.aacPlan = aacPlan // AAC plan
+        self.companionPlans = companionPlans // lossless plans
+        self.appleCopy = appleCopy // complete-copy formats
+        self.plainFormats = plainFormats // plain-copy formats
+        self.videoHdr = videoHdr // per-video HDR facts
+        self.programmeCount = programmeCount // channel count
+        self.trimmed = trimmed // trim state
+    }
+
+    /// Decodes a worker inspection. Every field is optional, and a field of an unexpected shape is read as absent so
+    /// that a newer worker never stops the panel from drawing (the same leniency the app's `Lenient` gives).
+    init(from decoder: Decoder) throws {
+        let keys = try decoder.container(keyedBy: CodingKeys.self) // the top level of the inspection object
+        capabilities = (try? keys.decode(Set<String>.self, forKey: .capabilities)) ?? [] // capability words
+        container = (try? keys.decode(String.self, forKey: .container)) ?? "" // source container
+        ceaPlans = try? keys.decode(CEAPlans.self, forKey: .ceaPlans) // caption plans, nil if missing or odd
+        aacPlan = try? keys.decode(AACPlan.self, forKey: .aacPlan) // AAC plan, nil if missing or odd
+        companionPlans = try? keys.decode([String: CompanionContainerPlans].self, forKey: .companionPlans) // lossless plans
+        appleCopy = (try? keys.decode([String].self, forKey: .appleCopy)) ?? [] // complete-copy formats
+        plainFormats = (try? keys.decode([String].self, forKey: .plainFormats)) ?? [] // plain-copy formats
+        videoHdr = (try? keys.decode([HDRFacts].self, forKey: .videoHdr)) ?? [] // HDR facts per video track
+        // The programmes are objects; only how many there are matters here, so each is read as an empty shape.
+        programmeCount = (try? keys.decode([IgnoredObject].self, forKey: .programmes))?.count ?? 0
+    }
+
+    /// Whether the worker sent the new caption fields, which makes a missing `motion-video` mean "no moving video".
+    var hasNewWorkerFields: Bool { ceaPlans != nil } // computed property: nothing is stored, it is recomputed from ceaPlans each time
+
+    /// True when the file has a moving video track. An older worker (no `ceaPlans`) falls back to `video`.
+    var hasMotionVideo: Bool {
+        hasNewWorkerFields ? capabilities.contains("motion-video") : capabilities.contains("video") // new rule, old fallback
+    }
+
+    /// True when `format` is written as a complete copy, so no track options apply.
+    func copiesWhole(_ format: String) -> Bool { appleCopy.contains(format) || plainFormats.contains(format) }
+}
+
+/// A JSON value of any shape that is read and thrown away (used to count the entries of an array of objects).
+private struct IgnoredObject: Decodable {
+    /// Accepts anything: a single-value container decoding nothing always succeeds for a JSON object or value.
+    init(from decoder: Decoder) throws {}
+}
+
+// MARK: - What the person chose
+
+/// The choices the rules look at. Plain values, so the checks need no app types.
+struct OptionChoice: Equatable {
+    /// The output format as the app names it: "MP4", "MKV", "MOV", "WEBM", or an audio format.
+    var format = "MP4" // default format when the person has not chosen one
+    /// Keep Subtitles and Captions.
+    var keepSubtitles = true // default on: subtitles are kept unless the person turns them off
+    /// Add or embed CEA-608.
+    var cea608 = false // default off: captions are only added when asked for
+    /// Add or embed CEA-708.
+    var cea708 = false // default off, same reason as cea608
+    /// Rename Video Tracks.
+    var renameVideo = false // default off
+    /// Rename Audio Tracks.
+    var renameAudio = false // default off
+    /// Rename Subtitle and Caption Tracks.
+    var renameSubtitles = false // default off
+    /// Add AAC Companions When Needed.
+    var aac = true // default on: AAC companions are added when needed
+    /// Allow AAC Parameter Changes.
+    var audioChanges = true // default on: parameter changes are allowed
+    /// Add ALAC Companions.
+    var addALAC = false // default off
+    /// Add FLAC Companions.
+    var addFLAC = false // default off
+    /// What to do when ALAC cannot hold the speakers (the effective setting: this file's own, or the global one).
+    var speakerFallback = "flac-and-alac-wide" // raw setting value from the app's settings; "flac-and-alac-wide" is the default fallback
+    /// Replace Same-Format Sources.
+    var overwrite = true // default on: a same-format result replaces the source
+    /// Move Source to Trash After Export.
+    var trashSource = false // default off: the Trash step is opt-in
+    /// Save Tagged Media and Sidecars.
+    var package = true // default on: tagged media and sidecars are saved
+    /// Look Up Catalog Metadata.
+    var lookup = true // default on
+    /// Download Catalog Artwork.
+    var catalogArtwork = true // default on
+    /// Look Up Music (MusicBrainz). Ticked by default; the per-file tick is only there to turn it off, and the Settings tick
+    /// is the global switch (#391, D-217, D-243, D-246).
+    var musicLookup = true // default on; see the doc comment above for who owns the global switch
+    /// Generate Jellyfin Trickplay.
+    var trickplay = true // default on; only effective when the package is saved
+}
+
+// MARK: - The answers
+
+/// What the rules say about one option for one file.
+enum Applicability: Equatable {
+    /// The option can change something for this file.
+    case applies // no payload: nothing needs saying
+    /// The app cannot tell; the option stays enabled. The note says why, or is empty when there is nothing worth saying.
+    case unknown(String) // the String is the note shown to the person (empty means silent)
+    /// The option cannot change anything; the text is the reason shown under it and in its tooltip.
+    case doesNotApply(String) // the String is the reason shown under the option and in its tooltip
+
+    /// True for `.applies` and `.unknown`: the option stays enabled.
+    var isEnabled: Bool {
+        if case .doesNotApply = self { return false } // only the third case disables
+        return true // applies and unknown both leave the option usable
+    }
+
+    /// The reason or note to show, or nil when there is none.
+    var text: String? {
+        switch self { // exhaustive switch: the compiler forces every case to be handled
+        case .applies: return nil // nothing to explain
+        case .unknown(let note): return note.isEmpty ? nil : note // an empty note is silent
+        case .doesNotApply(let reason): return reason // always explained
+        }
+    }
+}
+
+/// Every option row of the inventory (plan section 1), except the output name and the detected-tracks list, which are
+/// not options. `hdr` carries the worker's operation name ("dv-from-hdr10plus", "dv-from-hdr10", "strip-dv",
+/// "strip-hdr10plus").
+enum RemuxOption: Equatable {
+    case format, renameVideo, renameAudio, renameSubtitles, keepSubtitles, cea608, cea708, hdr(String) // the first row of options; hdr carries an operation name as its associated value
+    case aac, audioChanges, alac, flac, replaceSources, trashSource, package, lookup, catalogArtwork, musicLookup, trickplay // second group of rows (see the plan for the row numbers)
+    case channels, pictureShape, speakerFallback // third group: channels, picture shape and the speaker fallback setting
+}
+
+/// What a batch panel shows for one option.
+struct BatchApplicability: Equatable {
+    /// Whether the option stays enabled.
+    var enabled: Bool // false greys the option out
+    /// The line under the option, or nil when the ordinary help is enough.
+    var caption: String? // nil means "show the ordinary help"
+    /// The tooltip, or nil to keep the ordinary help.
+    var tooltip: String? // nil means "keep the ordinary tooltip"
+}
+
+/// One file as the batch panel sees it.
+struct BatchFile {
+    /// The name shown in a tooltip.
+    var name: String // file name for the tooltip list
+    /// True when the file follows the batch defaults (it has no options of its own).
+    var usesDefaults: Bool // true when the file has no options of its own
+    /// What the worker found; nil while the file is still being inspected.
+    var facts: OptionFacts? // nil until the inspection arrives; counted() ignores such files
+}
+
+// MARK: - The rules
+
+/// The rules themselves: a namespace of pure functions (an enum with no cases cannot be created by mistake).
+enum OptionRules {
+    // MARK: Reason texts (one place, so the checks and the screen use the same words)
+
+    /// Shown when a file has no audio track.
+    static let noAudio = "This file has no audio track." // one reason string per rule, so the checks and the screen share the exact words
+    /// Shown when a file has no subtitle or caption track.
+    static let noSubtitleTracks = "This file has no subtitle or caption tracks." // reason text, see the doc comment above
+    /// Shown when a file has no moving video and a video option was asked for.
+    static let noVideoToRename = "This file has no video track to rename." // reason text, see the doc comment above
+    /// Shown for trickplay when there is no moving video.
+    static let noVideoForPreviews = "This file has no video to make previews from." // reason text, see the doc comment above
+    /// Shown for captions when the file has no subtitles to make them from.
+    static let noSubtitlesForCaptions = "This file has no subtitles to make captions from." // reason text, see the doc comment above
+    /// Shown for captions when the file has no moving video to carry them.
+    static let noVideoForCaptions = "Captions need a video track; this file has none." // reason text, see the doc comment above
+    /// Shown for captions when Keep Subtitles and Captions is off.
+    static let keepOffForCaptions = "Turn on Keep Subtitles and Captions to add CEA." // tells the person what to switch on, not just that it is off
+    /// Shown for subtitle names when Keep Subtitles and Captions is off.
+    static let keepOffForRename = "Turn on Keep Subtitles and Captions to rename them." // tells the person what to switch on, not just that it is off
+    /// Said when captions are not offered in the chosen format at all.
+    static let noCaptionsInFormat = "Captions are not added in this format." // reason text for formats other than MP4, MOV, M4V and MKV
+    /// The note when captions already ride inside the video's picture data.
+    static let embeddedNote = "This video also carries captions inside the picture data; they are kept as they are." // note text: the option stays enabled, this is information only
+    /// The note when the choice rests on a bitmap subtitle that needs text recognition.
+    static let bitmapNote = "Made from bitmap subtitles after text recognition; a track that needs review gets none." // note text: the option stays enabled, this is information only
+    /// The note when a track has no language, so the app cannot tell whether a caption track covers it.
+    static let languageNote = "Some subtitle or caption tracks do not say their language, so the app cannot tell whether captions already exist." // note text: the option stays enabled, this is information only
+    /// The note when the short caption scan of an MKV did not finish.
+    static let scanNote = "The caption scan did not finish; the full scan when the job runs protects existing captions." // note text: the option stays enabled, this is information only
+    /// MKV: captions already inside the video.
+    static let mkvEmbeddedPresent = "Embedded CEA was detected and stays with the copied video." // MKV reason: embedded captions already exist, so nothing is added
+    /// MKV: the video or subtitles cannot take embedded captions.
+    static let mkvNeedsSource = "Embedded CEA needs one compatible H.264 or HEVC video track and text subtitles." // MKV reason: the checks for an embeddable video and text subtitles failed
+    /// AAC: nothing to add.
+    static let noAACNeeded = "No AAC copy is needed: every language already has a matching AAC track." // AAC reason text
+    /// AAC: the only copies need a change that is not allowed.
+    static let noAACWithoutChange = "The only AAC copies needed would change rate, precision or speaker labels. Turn on Allow AAC Parameter Changes to make them." // AAC reason text; points at the setting that would unlock the copy
+    /// AAC changes: nothing would change.
+    static let noAACChange = "No AAC copy for this file needs a change of rate, precision or speaker labels." // AAC reason text
+    /// ALAC: nothing to add.
+    static let noALACNeeded = "No lossless track here needs an ALAC copy." // lossless reason text
+    /// FLAC: nothing to add.
+    static let noFLACNeeded = "No lossless track here needs a FLAC copy." // lossless reason text
+    /// FLAC in MOV.
+    static let flacNotInMOV = "Not available in MOV: MOV cannot hold FLAC." // FLAC reason text
+    /// FLAC where no companion is ever made.
+    static let flacNotInFormat = "FLAC copies are not made in this format." // FLAC reason text
+    /// Replace Same-Format Sources: different container.
+    static let replaceNeedsSameFormat = "Only applies when the new file is the same format as the original (MKV to MKV)." // Replace reason text
+    /// Replace/Trash/Package: trimmed file.
+    static let trimmedReplace = "A trimmed file is always a new file; the original stays (D-156)." // Replace reason text; D-156 is the decision that a trim never replaces the original
+    /// Package: trimmed file.
+    static let trimmedPackage = "A trimmed file is saved without tags and sidecars in this version." // Package reason text
+    /// Replace: whole copy.
+    static let wholeCopyReplace = "A complete copy is always a new file." // Replace reason text
+    /// Trash: the original is already replaced.
+    static let alreadyReplaced = "The original is already replaced through the Trash." // Trash reason text
+    /// Lookup: package off.
+    static let lookupNeedsPackage = "Turn on Save Tagged Media and Sidecars to look up catalog metadata." // Lookup reason text
+    /// Artwork: lookup off or package off.
+    static let artworkNeedsLookup = "Turn on Look Up Catalog Metadata to download artwork." // Artwork reason text
+    /// Music lookup: not an audio export.
+    static let musicLookupOff = "MusicBrainz is unticked in Settings, Catalogs" // NOTE: the doc comment above says "not an audio export" but the text says the Settings tick is off; the text matches how it is used in applicability(of:)
+    /// Music lookup: OGG tagging is not built yet.
+    static let musicLookupNoOGG = "Tagging OGG files is not built yet (#395), so they are not looked up." // #395 is the issue for OGG tagging
+    static let musicLookupAudioOnly = "Music lookup is for audio exports (M4A, MP3, FLAC). Videos are not searched in MusicBrainz here." // NOTE: this constant has no doc comment of its own; it is the reason used when the output is a video format
+    /// The audio output formats a music lookup applies to (the same four as `MediaTypes.audioOutputs` in the app).
+    static let musicFormats: Set<String> = ["M4A", "MP3", "FLAC"] // Set literal: M4A, MP3 and FLAC; OGG is excluded earlier by musicLookupNoOGG
+    /// Trickplay: package off or trimmed.
+    static let trickplayNeedsPackage = "Turn on Save Tagged Media and Sidecars to make previews." // Trickplay reason text
+    /// Picture shape for MP4 and MOV.
+    static let shapeMKVOnly = "MP4 and MOV keep every picture shape; this choice is for MKV only." // Picture shape reason text
+    /// Speaker setting with no ALAC.
+    static let fallbackNeedsALAC = "Turn on Add ALAC Companions to choose this." // Speaker reason text
+    /// Speaker setting with nothing to choose.
+    static let noSpeakerChoice = "No lossless track here has speakers ALAC cannot hold." // Speaker reason text
+    /// Channels with one channel.
+    static let oneChannel = "This file holds one channel." // Channels reason text
+    /// HDR: no HDR video.
+    static let noHDRVideo = "This file has no video track that can take this change." // HDR reason text
+    /// HDR: generic reason.
+    static let hdrNotApplicable = "Does not apply to this file." // HDR fallback reason text
+    /// HDR conversion cannot be combined with embedded MKV CEA.
+    static let hdrWithCEA = "HDR conversion can't be combined with embedded MKV CEA yet." // HDR reason text
+    /// Batch: nothing applies and the files disagree on why.
+    static let batchNone = "Does not apply to any of these files. Edit Options on a file shows why." // Batch sentence used when the files disagree about why the option is off
+
+    /// "Every subtitle already has a CEA-608 track in its language (English)."
+    static func covered(_ kind: Int, _ languages: [String]) -> String {
+        let named = languages.isEmpty ? "" : " (\(languages.joined(separator: ", ")))" // the language names, when known
+        return "Every subtitle already has a CEA-\(kind) track in its language\(named)." // the whole sentence
+    }
+
+    // MARK: One file
+
+    /// Judges one option for one file with one set of choices.
+    /// - Parameters:
+    ///   - option: the option row.
+    ///   - facts: what the worker found in the file (and whether it is trimmed).
+    ///   - choice: the output format and the other choices this one can depend on.
+    /// - Returns: `.applies`, `.unknown(note)` (stays enabled) or `.doesNotApply(reason)`.
+    static func applicability(of option: RemuxOption, facts: OptionFacts, choice: OptionChoice) -> Applicability {
+        let caps = facts.capabilities // the worker's capability words, used by most rules
+        // switch on the option row; every row has exactly one rule below
+        switch option {
+        case .format: // the format picker only offers usable formats, so there is nothing to judge
+            return .applies // the format picker already offers only usable formats
+        case .renameVideo: // video renaming needs a moving video track
+            return facts.hasMotionVideo ? .applies : .doesNotApply(noVideoToRename) // needs a moving video
+        case .renameAudio: // audio renaming needs an audio track
+            return caps.contains("audio") ? .applies : .doesNotApply(noAudio) // needs an audio track
+        case .renameSubtitles: // subtitle renaming needs a subtitle track and Keep Subtitles on
+            if !caps.contains("subtitle") { return .doesNotApply(noSubtitleTracks) } // no track to name
+            return choice.keepSubtitles ? .applies : .doesNotApply(keepOffForRename) // names need Keep on
+        case .keepSubtitles: // Keep Subtitles needs a subtitle track
+            if caps.contains("subtitle") { return .applies } // there is something to keep
+            // Nothing to keep; say so, and add that captions inside the video are kept with it when that is the case.
+            let extra = caps.contains("embedded-cea") ? " Captions inside the video are kept with it." : ""
+            // NOTE: extra begins with a space, so the two texts join without a separator needing to be added.
+            return .doesNotApply(noSubtitleTracks + extra)
+        case .cea608: // judged by captions(kind:facts:choice:)
+            return captions(kind: 608, facts: facts, choice: choice) // 608 is judged on its own
+        case .cea708: // judged by captions(kind:facts:choice:)
+            return captions(kind: 708, facts: facts, choice: choice) // 708 is judged on its own
+        case .hdr(let action): // the associated value is the worker's operation name
+            return hdr(action, facts: facts, choice: choice) // per operation across the video tracks
+        case .aac: // AAC companions
+            return aac(facts: facts, choice: choice) // rule 9
+        case .audioChanges: // AAC parameter changes
+            return audioChanges(facts: facts, choice: choice) // rule 10
+        case .alac: // ALAC companions
+            return lossless("alac", facts: facts, choice: choice) // rule 11
+        case .flac: // FLAC companions
+            return lossless("flac", facts: facts, choice: choice) // rule 12
+        case .replaceSources: // Replace Same-Format Sources
+            if facts.trimmed { return .doesNotApply(trimmedReplace) } // a trim never replaces
+            if facts.copiesWhole(choice.format) { return .doesNotApply(wholeCopyReplace) } // complete copies are new files
+            // The job replaces only when the worker's container name is exactly the output format (plannedOutput in the app).
+            return sameContainer(facts, choice) ? .applies : .doesNotApply(replaceNeedsSameFormat) // same format only
+        case .trashSource: // Move Source to Trash After Export
+            if facts.trimmed { return .doesNotApply(trimmedReplace) } // the original stays with a trim
+            // A replacement already sends the original to the Trash, so this option adds nothing.
+            let replacing = choice.overwrite && !facts.copiesWhole(choice.format) && sameContainer(facts, choice)
+            return replacing ? .doesNotApply(alreadyReplaced) : .applies // Replacing already sends the original to the Trash, so the option has nothing left to do
+        case .package: // Save Tagged Media and Sidecars
+            return facts.trimmed ? .doesNotApply(trimmedPackage) : .applies // MKVToolNix is not inspected: stays enabled
+        case .lookup: // Look Up Catalog Metadata
+            if facts.trimmed { return .doesNotApply(trimmedPackage) } // no package, no lookup
+            return choice.package ? .applies : .doesNotApply(lookupNeedsPackage) // greyed under package
+        case .catalogArtwork: // Download Catalog Artwork
+            if facts.trimmed || !choice.package || !choice.lookup { return .doesNotApply(artworkNeedsLookup) } // chain
+            return .applies // Artwork is allowed only when the whole chain above (package, lookup) is on
+        case .musicLookup: // Music lookup
+            // Only an audio output is looked up as music; a video is never searched in MusicBrainz by accident (D-246).
+            if choice.format == "OGG" { return .doesNotApply(musicLookupNoOGG) } // OGG tagging is #395
+            if !facts.musicBrainzOn { return .doesNotApply(musicLookupOff) } // the Settings tick is the global switch
+            return OptionRules.musicFormats.contains(choice.format) ? .applies : .doesNotApply(musicLookupAudioOnly) // only M4A, MP3 and FLAC outputs are searched as music
+        case .trickplay: // Jellyfin trickplay previews
+            if !facts.hasMotionVideo { return .doesNotApply(noVideoForPreviews) } // needs a moving video
+            // Previews are made only as part of the package (the worker builds them with the tags and sidecars).
+            if facts.trimmed || !choice.package { return .doesNotApply(trickplayNeedsPackage) }
+            return .applies // all conditions passed
+        case .channels: // Channels
+            return facts.programmeCount > 1 ? .applies : .doesNotApply(oneChannel) // only recordings with several
+        case .pictureShape: // Picture shape
+            return choice.format == "MKV" ? .applies : .doesNotApply(shapeMKVOnly) // only MKV states a shape
+        case .speakerFallback: // Speaker fallback
+            return speakerChoice(facts: facts, choice: choice) // rule 22
+        }
+    }
+
+    /// True when the output format is exactly the source container, which is the job's own test (`plannedOutput`). An
+    /// empty container (the worker sends one for every .m4v, for example) is never the same, so nothing is replaced.
+    private static func sameContainer(_ facts: OptionFacts, _ choice: OptionChoice) -> Bool {
+        return !facts.container.isEmpty && facts.container == choice.format // exact match, as the job decides
+    }
+
+    // MARK: Captions (rows 6 and 7)
+
+    /// CEA-608 or CEA-708 for one file: MP4/MOV/M4V make separate caption tracks, MKV embeds them in the video.
+    private static func captions(kind: Int, facts: OptionFacts, choice: OptionChoice) -> Applicability {
+        let format = choice.format // the output format being judged
+        if format == "MKV" { return mkvCaptions(facts: facts, choice: choice) } // embedded rule
+        guard format == "MP4" || format == "MOV" || format == "M4V" else { return .doesNotApply(noCaptionsInFormat) } // others
+        // Separate caption tracks. The plan for this kind (nil when an older worker sent none).
+        let plan = kind == 608 ? facts.ceaPlans?.c608 : facts.ceaPlans?.c708
+        // guard-let that also unwraps `plan` (shorthand `let plan`): it fails for an older worker with no plan at all
+        guard facts.ceaPlans != nil, let plan else {
+            // Older worker: today's rule, a subtitle the worker can make captions from.
+            if !facts.capabilities.contains("cea-source") { return .doesNotApply(noSubtitlesForCaptions) } // nothing to use
+            return choice.keepSubtitles ? .unknown("") : .doesNotApply(keepOffForCaptions) // cannot tell more
+        }
+        // Reasons in the plan's order: no subtitles, no video, Keep off, everything covered.
+        if plan.sourceCount == 0 { return .doesNotApply(noSubtitlesForCaptions) } // no source subtitle at all
+        if !facts.hasMotionVideo { return .doesNotApply(noVideoForCaptions) } // MP4 captions need a moving video
+        if !choice.keepSubtitles { return .doesNotApply(keepOffForCaptions) } // captions come from kept subtitles
+        let from = plan.from ?? [] // streams that would get a caption track
+        // from is empty when every source subtitle is already covered or cannot be a source
+        if from.isEmpty {
+            // Every source is covered (or is a track that cannot be a source).
+            if let covered = plan.covered, !covered.isEmpty { return .doesNotApply(Self.covered(kind, covered)) } // named
+            return .doesNotApply("No subtitle in this file can be made into CEA-\(kind) captions.") // no language to name
+        }
+        // Something would be made. Say what is uncertain, but stay enabled.
+        let unsure = Set(plan.unsure ?? []) // streams the app cannot be sure about
+        // every candidate is a guess when all streams in `from` are also in `unsure`
+        if !unsure.isEmpty && from.allSatisfy({ unsure.contains($0) }) {
+            // Every candidate is a guess: a bitmap needing recognition, or a missing language.
+            let allBitmap = from.allSatisfy { plan.kinds?[String($0)] == "bitmap" } // all of them need recognition
+            return .unknown(allBitmap ? bitmapNote : languageNote) // pick the matching note
+        }
+        // Captions inside the picture data do not count as an equivalent; keep enabled with a note.
+        if facts.ceaPlans?.embedded == "present" { return .unknown(embeddedNote) }
+        return .applies // all checks passed: a caption track would be made
+    }
+
+    /// MKV: captions are written into the video; one scan decides, so there is no per-language matching.
+    private static func mkvCaptions(facts: OptionFacts, choice: OptionChoice) -> Applicability {
+        let caps = facts.capabilities // capability words
+        // No subtitles is said first: Keep Subtitles is itself greyed for such a file, so "turn it on" would be a dead end.
+        if !caps.contains("subtitle") { return .doesNotApply(noSubtitlesForCaptions) } // says so first
+        if !choice.keepSubtitles { return .doesNotApply(keepOffForCaptions) } // needs Keep on
+        if !facts.hasMotionVideo { return .doesNotApply(noVideoForCaptions) } // needs a moving video
+        // mkv-cea-source means the worker found one compatible H.264/HEVC video and text subtitles
+        if caps.contains("mkv-cea-source") {
+            // Eligible. If the short scan failed, the full scan at run time protects existing captions.
+            return caps.contains("cea-scan-unavailable") ? .unknown(scanNote) : .applies
+        }
+        if caps.contains("embedded-cea") { return .doesNotApply(mkvEmbeddedPresent) } // captions already inside
+        return .doesNotApply(mkvNeedsSource) // video or subtitles not suitable
+    }
+
+    // MARK: HDR (row 8 and 19)
+
+    /// One HDR operation across the file's video tracks.
+    private static func hdr(_ action: String, facts: OptionFacts, choice: OptionChoice) -> Applicability {
+        if facts.videoHdr.isEmpty { return .doesNotApply(noHDRVideo) } // nothing to convert
+        // the file qualifies if any one video track can take the operation
+        if facts.videoHdr.contains(where: { $0.eligible.contains(action) }) {
+            // Eligible. The existing clash with embedded MKV captions still applies.
+            if choice.format == "MKV" && choice.keepSubtitles {
+                // wantsCEA: the person ticked a caption option that is actually offered for this file
+                let wantsCEA = (choice.cea608 && captions(kind: 608, facts: facts, choice: choice).isEnabled)
+                    || (choice.cea708 && captions(kind: 708, facts: facts, choice: choice).isEnabled) // a chosen, offered CEA
+                if wantsCEA { return .doesNotApply(hdrWithCEA) } // cannot be combined yet
+            }
+            return .applies // no clash found: the HDR change applies
+        }
+        // None of the tracks can take it: the common worker reason if they agree, else a general one.
+        let reasons = Set(facts.videoHdr.compactMap { $0.reasons[action] }) // the distinct reasons given
+        let silent = facts.videoHdr.contains { $0.reasons[action] == nil } // a track gave no reason
+        if reasons.count == 1 && !silent, let only = reasons.first { return .doesNotApply(only) } // everyone agrees
+        return .doesNotApply(hdrNotApplicable) // no common reason, so the general sentence is used
+    }
+
+    // MARK: AAC (rows 9 and 10)
+
+    /// Add AAC Companions When Needed: some AAC track would be made under the person's own choice of "Allow AAC
+    /// Parameter Changes", which is the list the job uses (`queued_aac_companions` with `audio_changes`).
+    private static func aac(facts: OptionFacts, choice: OptionChoice) -> Applicability {
+        if !facts.capabilities.contains("audio") { return .doesNotApply(noAudio) } // no audio, no companion
+        // guard-let unwraps the plan and both lists; any of them missing means the worker did not check
+        guard let plan = facts.aacPlan, let withChanges = plan.withChanges, let withoutChanges = plan.withoutChanges else {
+            return .unknown("") // not checked
+        }
+        if !(choice.audioChanges ? withChanges : withoutChanges).isEmpty { return .applies } // something to add
+        // Empty for this choice. If allowing changes would add a copy, say that instead of "every language is covered".
+        if !choice.audioChanges && !withChanges.isEmpty { return .doesNotApply(noAACWithoutChange) }
+        return .doesNotApply(plan.skipReason ?? noAACNeeded) // the worker's own reason when it gave one
+    }
+
+    /// Allow AAC Parameter Changes: the plan differs when changes are allowed.
+    private static func audioChanges(facts: OptionFacts, choice: OptionChoice) -> Applicability {
+        if !facts.capabilities.contains("audio") { return .doesNotApply(noAudio) } // no audio
+        if !choice.aac { return .doesNotApply("Turn on Add AAC Companions to allow parameter changes.") } // needs AAC on
+        // guard-let unwraps the plan and both lists (named `with` and `without`); any missing means not checked
+        guard let plan = facts.aacPlan, let with = plan.withChanges, let without = plan.withoutChanges else {
+            return .unknown("") // not checked
+        }
+        return Set(with) != Set(without) ? .applies : .doesNotApply(noAACChange) // does allowing changes add anything?
+    }
+
+    // MARK: Lossless companions (rows 11, 12 and 22)
+
+    /// ALAC or FLAC companions for one file in the chosen format.
+    private static func lossless(_ codec: String, facts: OptionFacts, choice: OptionChoice) -> Applicability {
+        // only FLAC has format limits; ALAC is offered wherever companions are made
+        if codec == "flac" {
+            if choice.format == "MOV" { return .doesNotApply(flacNotInMOV) } // MOV cannot hold FLAC
+            if choice.format != "MKV" && choice.format != "MP4" { return .doesNotApply(flacNotInFormat) } // no FLAC elsewhere
+        }
+        let none = codec == "alac" ? noALACNeeded : noFLACNeeded // the reason when nothing is added
+        // plans for the chosen output format, or nil for an older worker
+        guard let plans = facts.companionPlans?[choice.format] else {
+            // No plan for this format (older worker): fall back to the capability word.
+            return facts.capabilities.contains("companion-\(codec)") ? .unknown("") : .doesNotApply(none)
+        }
+        let outcomes = codec == "alac" ? (plans.alac[choice.speakerFallback] ?? []) : plans.flac // the plan to read
+        if outcomes.contains(where: { !$0.adds.isEmpty }) { return .applies } // a copy would be made
+        // Nothing is added. Use the plan's single reason when every skipped copy gives the same one.
+        let reasons = Set(outcomes.flatMap(\.skipped).filter { $0.codec == codec }.map(\.reason)) // distinct reasons
+        if reasons.count == 1, let only = reasons.first { return .doesNotApply(only) } // everyone agrees
+        return .doesNotApply(none) // no single shared reason, so the generic one is used
+    }
+
+    /// When ALAC cannot hold the speakers: only meaningful when the plan differs between the settings.
+    private static func speakerChoice(facts: OptionFacts, choice: OptionChoice) -> Applicability {
+        if !choice.addALAC { return .doesNotApply(fallbackNeedsALAC) } // nothing to choose without ALAC
+        guard let plans = facts.companionPlans?[choice.format] else { return .unknown("") } // no plan: enabled
+        // A short text for what each setting adds, so the settings can be compared.
+        let signatures = Set(plans.alac.values.map { outcomes in
+            outcomes.map { "\($0.track):" + $0.adds.map { "\($0.codec)/\($0.layout)" }.sorted().joined(separator: ",") }
+                .sorted().joined(separator: ";")
+        })
+        return signatures.count > 1 ? .applies : .doesNotApply(noSpeakerChoice) // do the settings differ?
+    }
+
+    // MARK: What is actually sent
+
+    /// The choices a job is built from: a copy of `choice` with every on/off choice that does not apply switched off.
+    /// The stored choice is never changed, so it comes back into force for a file (or format) where it applies.
+    /// Choices are judged in order, so a choice that depends on another sees that one's effective value.
+    /// HDR is not covered: the job builder already sends only operations a track is eligible for.
+    static func effective(_ choice: OptionChoice, facts: OptionFacts) -> OptionChoice {
+        var sent = choice // the copy that is returned
+        /// Switches `value` off when `option` does not apply to this file with the choices settled so far.
+        func gate(_ option: RemuxOption, _ value: WritableKeyPath<OptionChoice, Bool>) {
+            if !applicability(of: option, facts: facts, choice: sent).isEnabled { sent[keyPath: value] = false } // off
+        }
+        gate(.renameVideo, \.renameVideo) // needs a moving video
+        gate(.renameAudio, \.renameAudio) // needs audio
+        gate(.keepSubtitles, \.keepSubtitles) // needs a subtitle track
+        gate(.renameSubtitles, \.renameSubtitles) // needs subtitles and Keep on
+        gate(.cea608, \.cea608) // judged on its own
+        gate(.cea708, \.cea708) // judged on its own
+        gate(.aac, \.aac) // needs audio and something to add
+        gate(.audioChanges, \.audioChanges) // needs AAC and a change to make
+        gate(.alac, \.addALAC) // needs a lossless track that gets a copy
+        gate(.flac, \.addFLAC) // as ALAC
+        gate(.replaceSources, \.overwrite) // same format, no trim
+        gate(.trashSource, \.trashSource) // a new file, no trim
+        gate(.package, \.package) // no trim
+        gate(.lookup, \.lookup) // needs the package
+        gate(.catalogArtwork, \.catalogArtwork) // needs lookup
+        gate(.musicLookup, \.musicLookup) // needs an audio output
+        gate(.trickplay, \.trickplay) // needs a moving video
+        return sent // the copy with unusable choices switched off
+    }
+
+    // MARK: Batch
+
+    /// The files the batch panel judges: the inspected files that use the defaults. If every inspected file has its own
+    /// options, all inspected files count, so the panel still means something for a file reset to the defaults. Files
+    /// still being inspected are left out. Empty when nothing is inspected (then everything stays enabled).
+    static func counted(_ files: [BatchFile]) -> [BatchFile] {
+        let inspected = files.filter { $0.facts != nil } // files whose inspection has arrived
+        let following = inspected.filter(\.usesDefaults) // those that follow the batch defaults
+        return following.isEmpty ? inspected : following // fall back to all inspected files
+    }
+
+    /// Judges an option for the batch panel: every counted file is judged with the batch choice (its format included).
+    static func batchApplicability(of option: RemuxOption, files: [BatchFile], choice: OptionChoice) -> BatchApplicability {
+        // judged holds (file name, answer) pairs; compactMap drops entries that return nil
+        let judged: [(name: String, applicability: Applicability)] = counted(files).compactMap { file in
+            guard let facts = file.facts else { return nil } // never happens for counted files; kept for safety
+            return (file.name, applicability(of: option, facts: facts, choice: choice)) // judged with the batch format
+        }
+        return batch(judged) // combine the answers
+    }
+
+    /// Combines one answer per file into what the batch panel shows.
+    /// - Returns: enabled when at least one file applies or is unknown; "Applies to 2 of 5 files." when only some do,
+    ///   with the others and their reasons in the tooltip (at most 5 names, then "and N more"); the common reason when
+    ///   none apply and the files agree, else a general sentence. No files means enabled and silent.
+    static func batch(_ perFile: [(name: String, applicability: Applicability)]) -> BatchApplicability {
+        if perFile.isEmpty { return BatchApplicability(enabled: true, caption: nil, tooltip: nil) } // nothing inspected yet
+        let total = perFile.count // how many files are judged
+        let enabledFiles = perFile.filter { $0.applicability.isEnabled } // applies or cannot tell
+        let blocked = perFile.filter { !$0.applicability.isEnabled } // the files it does not apply to
+        // nothing is enabled, so the option will be greyed out
+        if enabledFiles.isEmpty {
+            // Greyed. A common reason when every file gives the same one.
+            let reasons = Set(blocked.compactMap { $0.applicability.text }) // the distinct reasons
+            let text = reasons.count == 1 ? reasons.first! : batchNone // one shared reason, or the general one
+            return BatchApplicability(enabled: false, caption: text, tooltip: text) // greyed: the caption and the tooltip both carry the reason
+        }
+        // every counted file is enabled, so no per-file list is needed
+        if enabledFiles.count == total {
+            // Applies to all. Only a note shared by every file is worth showing.
+            let notes = Set(enabledFiles.compactMap { $0.applicability.text }) // distinct notes
+            let silent = enabledFiles.contains { $0.applicability.text == nil } // some file has nothing to say
+            let note = (notes.count == 1 && !silent) ? notes.first : nil // a shared note, if all agree
+            return BatchApplicability(enabled: true, caption: note, tooltip: note) // enabled; the note appears only when every file shares it
+        }
+        // Applies to some: say how many and list the others with their reasons.
+        let shown = blocked.prefix(5).map { "\($0.name): \($0.applicability.text ?? "")" } // up to five lines
+        let more = blocked.count > 5 ? ["and \(blocked.count - 5) more"] : [] // the rest as a count
+        let caption = "Applies to \(enabledFiles.count) of \(total) files." // the line under the option
+        return BatchApplicability(enabled: true, caption: caption, tooltip: ([caption] + shown + more).joined(separator: "\n")) // enabled for some files; the tooltip lists the first line (caption), then the blocked files
+    }
+}

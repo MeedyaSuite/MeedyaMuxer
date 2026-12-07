@@ -1,0 +1,112 @@
+{
+ "_note": "Hand-written sample in the documented shape of the MusicBrainz reply (IDs are made up). Not a recording.",
+ "id": "00000302-0000-4000-8000-000000000302",
+ "title": "Live Set",
+ "status": "Official",
+ "country": "XE",
+ "date": "2011-03-07",
+ "barcode": "5099902988320",
+ "artist-credit": [
+  {
+   "name": "Pink Floyd",
+   "artist": {
+    "id": "00000201-0000-4000-8000-000000000201",
+    "name": "Pink Floyd"
+   }
+  }
+ ],
+ "label-info": [
+  {
+   "catalog-number": "PFRD 25",
+   "label": {
+    "id": "00000601-0000-4000-8000-000000000601",
+    "name": "Pink Floyd Records"
+   }
+  }
+ ],
+ "release-group": {
+  "id": "00000401-0000-4000-8000-000000000401",
+  "title": "Live Set",
+  "primary-type": "Album",
+  "secondary-types": [
+   "Live"
+  ],
+  "first-release-date": "2011-03-07",
+  "genres": [
+   {
+    "name": "rock",
+    "count": 3
+   }
+  ],
+  "tags": [
+   {
+    "name": "folksonomy",
+    "count": 1
+   }
+  ]
+ },
+ "genres": [
+  {
+   "name": "rock",
+   "count": 3
+  },
+  {
+   "name": "psychedelic rock",
+   "count": 5
+  }
+ ],
+ "media": [
+  {
+   "position": 1,
+   "format": "CD",
+   "track-count": 3,
+   "tracks": [
+    {
+     "id": "00000701-0000-4000-8000-000000000701",
+     "position": 1,
+     "number": "1",
+     "title": "Intro",
+     "length": 30000,
+     "recording": {
+      "id": "00000111-0000-4000-8000-000000000111",
+      "title": "Intro",
+      "length": 30000,
+      "isrcs": [
+       "GBAYE7900111"
+      ]
+     }
+    },
+    {
+     "id": "00000702-0000-4000-8000-000000000702",
+     "position": 2,
+     "number": "2",
+     "title": "Money",
+     "length": 382000,
+     "recording": {
+      "id": "00000112-0000-4000-8000-000000000112",
+      "title": "Money",
+      "length": 382000,
+      "isrcs": [
+       "GBAYE7900112"
+      ]
+     }
+    },
+    {
+     "id": "00000703-0000-4000-8000-000000000703",
+     "position": 3,
+     "number": "3",
+     "title": "Time",
+     "length": 410000,
+     "recording": {
+      "id": "00000113-0000-4000-8000-000000000113",
+      "title": "Time",
+      "length": 410000,
+      "isrcs": [
+       "GBAYE7900113"
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}
