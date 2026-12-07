@@ -672,11 +672,12 @@ def details(kind, facts, reply, limit_text, svg_notes=()):
     elif frames > 1 and (facts.get('type') in MOVING_TYPES or kind in ('png', 'webp', 'avif', 'jxl')):
         # Say only the first frame is used.
         lines.append('This is a moving picture; only its first frame is used.')
-    # NOTE: a PNG source prepared with fmt='png' still gets this line, so the person is told "Converted from PNG to PNG."; the test looks only at the source kind.
-    # Anything that was not a JPEG was converted.
-    if kind not in ('jpeg',):
-        # The target name comes from the helper's reply, default JPEG.
-        lines.append(f'Converted from {NAMES[kind]} to {reply.get("format", "JPEG")}.')
+    # The format the helper wrote, default JPEG.
+    written = reply.get('format', 'JPEG')
+    # Anything that was not a JPEG was converted, except a PNG re-saved as PNG (a chapter picture), which is not a conversion (#440).
+    if kind not in ('jpeg',) and NAMES[kind].upper() != str(written).upper():
+        # The target name comes from the helper's reply.
+        lines.append(f'Converted from {NAMES[kind]} to {written}.')
     # Original size from the helper, else 0.
     sw, sh = reply.get('sourceWidth') or 0, reply.get('sourceHeight') or 0
     # Smaller than the source (and not an SVG, which has no pixel source): say so.
