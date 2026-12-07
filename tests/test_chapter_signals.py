@@ -581,10 +581,14 @@ class Refusals(Base):
         # The only quotes allowed are those of the fixed scene expression.
         # Apart from the fixed scene expression, there are no quotes.
         self.assertNotIn("'", graph.replace("'gte(scene,0)'", ''))
-        # NOTE: the text after the semicolon is cut off by the test itself ('3; evil'.split(';')[0] is just '3'), so this line compares
-        # picture_graph('3') with picture_graph(3) and does not test hostile input; it can hardly fail.
-        # Text after a semicolon would be a second filter; the module only ever takes numbers.
-        self.assertEqual(signals.picture_graph('3; evil'.split(';')[0]), graph)
+        # Text after a semicolon would be a second filter. The stream number goes through int(), so hostile text is refused
+        # outright (the old form of this test cut the text off itself and so could not fail).
+        for hostile in ('3; evil', '3]; movie=/etc/passwd', '3.5e0 '):
+            # Each one must raise ValueError instead of reaching the filter text.
+            with self.assertRaises(ValueError, msg=hostile):
+                signals.picture_graph(hostile)
+        # A plain number written as text is the same stream number, so it gives the same graph as the number.
+        self.assertEqual(signals.picture_graph('3'), graph)
         # No movie source filter can be named.
         self.assertNotIn('movie', graph)
 
@@ -803,9 +807,21 @@ class StopAndStall(Base):
         time.sleep(0.2)
         # No working folder is left.
         self.assertEqual(self.leftovers(), [])
-        # pgrep -f lists any process whose command line contains the fake's path.
-        # pgrep -f lists any process whose command line contains the fake's path.
-        listed = subprocess.run(['/usr/bin/pgrep', '-f', fake], capture_output=True, text=True).stdout.split()
+        # pgrep -f lists any process whose command line contains the fake's path (the folder is unique to this test). A killed
+        # program can take a moment to leave the process list, so look for up to five seconds before calling it still running.
+        listed = []
+        # Deadline for the fake to disappear.
+        gone_by = time.monotonic() + 5
+        # Look, wait a little and look again until nothing is listed or the time is up.
+        while True:
+            # The process numbers listed now, minus our own child (its command line holds the fake's path too).
+            listed = [number for number in subprocess.run(['/usr/bin/pgrep', '-f', fake], capture_output=True,
+                                                          text=True).stdout.split() if number != str(process.pid)]
+            # Stop once none is left or the five seconds are used.
+            if not listed or time.monotonic() > gone_by:
+                break
+            # Wait a tenth of a second between looks.
+            time.sleep(0.1)
         # None must be running.
         self.assertEqual(listed, [], 'the fake FFmpeg is still running')
 
