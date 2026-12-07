@@ -47,27 +47,32 @@ TOLERANCE = Fraction(1, 10)
 # Returns the audio streams of a probe result.
 # movie is the dictionary from ffprobe's JSON output (https://ffmpeg.org/ffmpeg.html names the tools); 'streams' is its list of streams.
 def audio_tracks(movie):
+    # List comprehension: keep only the streams whose codec_type is 'audio'.
     return [stream for stream in movie['streams'] if stream['codec_type'] == 'audio']
 
 
 # Returns the streams that are cover pictures: video streams whose disposition says attached_pic (a still image stored as a track, as in M4A and MP3 files).
 def cover_pictures(movie):
+    # List comprehension: video streams flagged attached_pic are cover pictures; .get(..., {}) copes with a missing disposition.
     return [stream for stream in movie['streams']
             if stream['codec_type'] == 'video' and stream.get('disposition', {}).get('attached_pic')]
 
 
 # Words for a track's codec in messages: the codec name in capitals, underscores as spaces, or UNKNOWN.
 def _format_name(track):
+    # str() guards a missing or non-text name; upper() and replace() make it readable in a message, e.g. 'EAC3' or 'APPLE APAC'.
     return str(track.get('codec_name', 'unknown')).upper().replace('_', ' ')
 
 
 # True for an Apple spatial audio (APAC) track, recognised by FFmpeg's codec name or the 'apac' tag.
 def is_apac(track):
+    # True by codec name or by the 'apac' codec tag (either may be missing).
     return track.get('codec_name') == 'apple_apac' or track.get('codec_tag_string') == 'apac'
 
 
 # True when any audio track is APAC. map() applies is_apac to each track and any() stops at the first True.
 def has_apac(movie):
+    # map() applies is_apac to each audio track; any() is True at the first match.
     return any(map(is_apac, audio_tracks(movie)))
 
 
@@ -82,22 +87,26 @@ def plan(movie, extension, source_type=None):
     tracks = audio_tracks(movie)
     # A file with no audio cannot make an audio file.
     if not tracks:
+        # No audio track: the person is told the file cannot become an audio file.
         raise RuntimeError(f'{name} needs an audio track.')
     # Spatial audio needs special handling.
     if has_apac(movie):
         # Only Apple's copy keeps spatial audio playable. It takes every audio track together.
         # The Apple copy tool can only write M4A and only reads Apple-family sources.
         if extension != '.m4a' or source_type not in APPLE_SOURCES:
+            # APAC can only be copied by the Apple tool, so other targets or sources are refused.
             raise RuntimeError('Apple spatial audio (APAC) can only be copied to M4A, from M4A, MP4, MOV or QTA.')
         # Other audio tracks beside the spatial one must be of a kind M4A can hold, because the Apple tool copies them together.
         others = [track for track in tracks if not is_apac(track) and track.get('codec_name') not in formats]
         # One that cannot be held blocks the whole export (the first is named).
         if others:
+            # Name the first track the target cannot hold.
             raise RuntimeError(f'M4A cannot hold the {_format_name(others[0])} track beside the spatial audio.')
         # Allow the APAC codec name(s) found in this file for the kept-track test below.
         formats = formats + tuple(track.get('codec_name') for track in tracks if is_apac(track))
     # A format with a one-track limit (MP3, FLAC) cannot take a multi-track file.
     if limit == 1 and len(tracks) > 1:
+        # Tell the person how many tracks the one-track format would have to take.
         raise RuntimeError(f'{name} holds one audio track, and this file has {len(tracks)}.')
     # The tracks that can be copied as they are.
     kept = [track for track in tracks if track.get('codec_name') in formats]
@@ -107,6 +116,7 @@ def plan(movie, extension, source_type=None):
         found = ', '.join(sorted({_format_name(track) for track in tracks}))
         # The formats the target accepts, in capitals.
         takes = ', '.join(value.upper() for value in formats)
+        # State which codecs the target accepts and which this file has.
         raise RuntimeError(f'{name} takes {takes} without re-encoding. This file has {found}.')
     # Names of audio tracks that cannot be kept (number from 1, with format).
     left_out = [f'audio track {number} ({_format_name(track)})'
@@ -119,10 +129,12 @@ def plan(movie, extension, source_type=None):
         left_out.insert(0, 'the picture')
     # Subtitles are not kept.
     if any(stream['codec_type'] == 'subtitle' for stream in movie['streams']):
+        # Record that subtitles will not be copied, for the report to the person.
         left_out.append('subtitles')
     # FLAC keeps the cover as a picture block and OGG as a METADATA_BLOCK_PICTURE comment (D-131); one cover each.
     # Only one cover picture is written, so say the rest are left out.
     if len(covers) > 1:
+        # Record that extra pictures are dropped.
         left_out.append('all but the first cover picture')
     # The chapter list is kept in a text track of the movie, so that track is not left out.
     # Chapters are kept in M4A in a text track; this is true (non-empty) only for M4A files that have chapters.
@@ -130,6 +142,7 @@ def plan(movie, extension, source_type=None):
     # Other streams (attachments, timed data) are left out, except the chapter text track kept for M4A (tagged 'text' or 'tx3g').
     if any(stream['codec_type'] not in {'video', 'audio', 'subtitle'}
            and not (chapters and stream.get('codec_tag_string') in {'text', 'tx3g'}) for stream in movie['streams']):
+        # Record that other stream kinds (attachments, data) are dropped; text tracks that carry chapters are not counted.
         left_out.append('attachments and data tracks')
     # The tracks to copy and the plain-words list of what is left out.
     return kept, left_out
@@ -146,7 +159,9 @@ def global_tags(movie, tracks):
                      if key.lower() not in CONTAINER_TAGS and not key.startswith('_')})
     # Remove facts about the track that are not tags the person set.
     for key in ('language', 'handler_name', 'vendor_id', 'duration'):
+        # dict.pop with a default removes the key without an error when it is absent.
         tags.pop(key, None)
+    # The remaining tags are the ones the person set.
     return tags
 
 
@@ -178,6 +193,7 @@ def picture_type(stream):
     for number, known in enumerate(PICTURE_TYPES):
         # A match ignoring capitals.
         if name == known.lower():
+            # Return the matching picture type number.
             return number
     # Front cover, the default.
     return 3
@@ -220,6 +236,7 @@ def command(ffmpeg, source, partial, movie, extension, cover=None):
     # FFmpeg's M4A writer refuses Dolby Digital Plus, which its MP4 writer accepts.
     # Use the 'mp4' muxer in this case.
     if extension == '.m4a' and any(track.get('codec_name') == 'eac3' for track in kept):
+        # Switch to the 'mp4' muxer for this case.
         muxer = 'mp4'
     # True when the caller asked for no cover at all.
     omit = bool(cover and cover.get('omit'))   # a cover that could not be read is left out, not copied
@@ -231,19 +248,24 @@ def command(ffmpeg, source, partial, movie, extension, cover=None):
     from_file = bool(cover and extension in ('.flac', '.m4a') and cover.get('path'))
     # Add the image as input 1 and do not copy the source's picture track.
     if from_file:
+        # Add a second input: the cover image file.
         arguments.extend(('-i', str(cover['path'])))
+        # Do not also copy a picture stream from the source.
         covers = []
     # OGG carries the cover in a comment too long for a command line (a megabyte), so it goes in through a metadata file.
     # True when the OGG cover is given as a metadata file.
     comment = bool(cover and extension == '.ogg' and cover.get('comment'))
     # Read that file as input 1 in ffmetadata format.
     if comment:
+        # Add the metadata file as input 1 (the OGG cover comment).
         arguments.extend(('-f', 'ffmetadata', '-i', str(cover['comment'])))
     # Map (select) each kept audio stream and any copied cover stream from input 0 by stream index.
     for stream in kept + covers:
+        # -map 0:N copies input 0 stream with index N.
         arguments.extend(('-map', f'0:{stream["index"]}'))
     # Map the image file's first video stream as the cover.
     if from_file:
+        # Map the first video stream of input 1 (the image) as the cover.
         arguments.extend(('-map', '1:v:0'))
         # Remember that a cover will be written, for the disposition step.
         covers = [cover]
@@ -251,12 +273,15 @@ def command(ffmpeg, source, partial, movie, extension, cover=None):
     arguments.extend(('-c', 'copy', '-map_metadata', '0', '-map_chapters', '0'))
     # Mark the first video stream of the output as an attached picture (a cover), not a video.
     if covers:
+        # Mark output video stream 0 as an attached picture.
         arguments.extend(('-disposition:v:0', 'attached_pic'))
     # ID3 version 2.3, which the widest range of players reads.
     if extension == '.mp3':
+        # -id3v2_version 3 selects ID3v2.3.
         arguments.extend(('-id3v2_version', '3'))
     # Take the OGG file-level tags (including the picture) from the metadata file onto the first audio stream.
     if comment:
+        # Copy the global tags from input 1 onto the first audio stream (-map_metadata:s:a:0 1:g).
         arguments.extend(('-map_metadata:s:a:0', '1:g'))
     # OGG keeps tags on each stream, so write the file's tags onto every kept track.
     if extension == '.ogg':
@@ -264,6 +289,7 @@ def command(ffmpeg, source, partial, movie, extension, cover=None):
         for position in range(len(kept)):
             # One -metadata option per tag.
             for key, value in global_tags(movie, kept).items():
+                # Write the tag onto this audio track (stream specifier s:a:N).
                 arguments.extend((f'-metadata:s:a:{position}', f'{key}={value}'))
     # FFmpeg does not write OGG chapters for FLAC, so give them in the usual comment form.
     # Chapters for FLAC-in-OGG are written as CHAPTERnnn= and CHAPTERnnnNAME= comments on the track.
@@ -280,6 +306,7 @@ def command(ffmpeg, source, partial, movie, extension, cover=None):
             title = chapter.get('tags', {}).get('title', f'Chapter {number + 1}')
             # Write the chapter on every kept track.
             for position in range(len(kept)):
+                # CHAPTERnnn is the Vorbis-comment chapter timestamp and CHAPTERnnnNAME its title; both are written for this track.
                 arguments.extend((f'-metadata:s:a:{position}', f'CHAPTER{number:03}={stamp}',
                                   f'-metadata:s:a:{position}', f'CHAPTER{number:03}NAME={title}'))
     # Finish: output format, and -n so FFmpeg never overwrites an existing file; the output is the temporary name.
@@ -295,6 +322,7 @@ def verify(before, after, extension, source_hashes, output_hashes, source_type=N
     written = audio_tracks(after)
     # The count must match.
     if len(written) != len(kept):
+        # The output must hold as many audio tracks as were kept.
         raise RuntimeError('The output does not have the expected number of audio tracks.')
     # Pair each source track with its output track, numbering from 1 for messages.
     for number, (old, new) in enumerate(zip(kept, written), 1):
@@ -303,9 +331,11 @@ def verify(before, after, extension, source_hashes, output_hashes, source_type=N
         for field in ('codec_name', 'sample_rate') + (() if is_apac(old) else ('channels',)):
             # A changed field means the audio was altered.
             if old.get(field) != new.get(field):
+                # Name the track and the field that changed (underscores shown as spaces).
                 raise RuntimeError(f'Audio track {number} changed its {field.replace("_", " ")}.')
         # The compressed audio of the track must hash the same before and after; a missing hash also fails, so nothing passes unchecked.
         if source_hashes.get(old['index']) is None or source_hashes[old['index']] != output_hashes.get(new['index']):
+            # Either hash is missing or they differ: not provably the same audio.
             raise RuntimeError(f'Audio track {number} does not hold the same compressed audio.')
     # Durations of source and output as exact numbers; one that is missing is skipped.
     lengths = [Fraction(value) for value in (before['format'].get('duration'), after['format'].get('duration')) if value]
@@ -324,7 +354,9 @@ def verify(before, after, extension, source_hashes, output_hashes, source_type=N
     lost = [key for key in KEPT_TAGS if key in old_tags and old_tags[key] != new_tags.get(key)]
     # Report them by name.
     if lost:
+        # List the tag names that vanished.
         raise RuntimeError(f'The output lost these tags: {", ".join(lost)}.')
     # MP3 and FLAC cannot hold chapters; for the others the output must have at least as many as the source.
     if extension not in {'.mp3', '.flac'} and len(after.get('chapters', [])) < len(before.get('chapters', [])):
+        # Fewer chapters than the source.
         raise RuntimeError('The output lost chapters.')
