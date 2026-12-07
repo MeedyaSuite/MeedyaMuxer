@@ -378,7 +378,7 @@ def retargeted(targets, primary, others, known):
 # tag_document(root, identifiers, known, attachments=None, renamed=None): build the Tags XML tree the new file should hold.
 # root is the parsed XML of the source's tags (or None); identifiers is the (primary, others) result of track_identifiers; known
 # is the set of source track UIDs; renamed maps chapter UIDs to new chapter names (so a TITLE tag about a renamed chapter follows
-# it). attachments is not used by the current code. Returns an ElementTree element named Tags. Pure: nothing is written.
+# it). NOTE: the attachments parameter is accepted but never used by the current code. Returns an ElementTree element named Tags. Pure: nothing is written.
 def tag_document(root, identifiers, known, attachments=None, renamed=None):
     """The source's tags as the new file should hold them, aimed at its own tracks."""
     # Unpack the two UID mappings.
@@ -585,6 +585,7 @@ def _restore_attachments(source, written, edit, scratch, run):
 # ---------------------------------------------------------------------------------------------------------
 # Comparing
 
+# NOTE: the name parameter is never used inside the function (only the value matters).
 # _normal(name, value): make a value comparable. Floats are rounded to 6 significant digits so tiny rewriting differences do not look like changes; name is unused but kept for the call signature.
 def _normal(name, value):
     # Only floating-point numbers need rounding.

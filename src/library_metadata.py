@@ -4280,6 +4280,7 @@ def vsmeta(record, artwork):
     if record.get('certification'):
         # Text field.
         fields.append(vsmeta_field(0x5a, record['certification']))
+    # NOTE: the meaning of key 0x60 is not recorded anywhere in this repository.
     # Key 0x60 is always written with the maximum 64-bit value (2**64 - 1), copying what the documented layout shows; its meaning is not documented here.
     fields.append(vsmeta_field(0x60, (1 << 64) - 1))
     # Only a JPEG poster is embedded in this sidecar; a PNG poster is not used here.
