@@ -87,35 +87,59 @@ enum InstallProblem: Equatable {
     var message: String {
         // One sentence per case; the compiler insists that every case is covered.
         switch self {
+        // The app is not in a place from which it offers a move.
         case .notOffered:
+            // Says where it may move itself from.
             return "MeedyaMuxer can only move itself when it is opened from directly inside the Applications folder. Nothing was changed."
+        // Other work started while the question was on screen.
         case .busy:
+            // Says it was held back.
             return "MeedyaMuxer has started other work meanwhile, so it was not moved. Nothing was changed."
+        // The MeedyaSuite place is not an ordinary folder.
         case .folderIsNotAFolder(let path):
+            // Names the path and why it is unusable.
             return "\(path) is not an ordinary folder (it is a file or a link, or on another disk). Nothing was changed."
+        // Another app or file occupies the destination.
         case .somethingElseThere(let path):
+            // Names the path.
             return "Something other than MeedyaMuxer is already at \(path). Nothing was changed."
+        // The copy is open elsewhere.
         case .running(let path):
+            // Asks the person to quit it first.
             return "The copy at \(path) is open. Quit it and try again. Nothing was changed."
+        // Something appeared during the move.
         case .appeared(let path):
+            // Names the path.
             return "Something appeared at \(path) while the move was being made. Nothing was changed."
+        // The copy being replaced is not the one agreed.
         case .changed:
+            // Asks the person to try again.
             return "The copies changed while you were deciding. Nothing was changed. Try again."
+        // The suite folder is on another disk.
         case .otherDisk:
+            // Explains why a rename is impossible.
             return "The MeedyaSuite folder is on another disk, so MeedyaMuxer cannot move itself there. Nothing was changed."
+        // The account may not change the folder.
         case .noPermission:
             // The long sentence is joined with + across two lines only to keep the source lines short.
             return "Your account cannot change the Applications folder. An administrator can move MeedyaMuxer into the "
                 + "MeedyaSuite folder in the Finder. Nothing was changed."
+        // The staged copy failed.
         case .copyIncomplete(let reason):
             // usualWay points the person at the Finder route after a failed copy.
             return "MeedyaMuxer could not be copied completely (\(reason)). Nothing was installed. " + InstallPlace.usualWay
+        // A swap could not be undone.
         case .swappedNotBack(let first, let second):
+            // Names both paths and says both still exist.
             return "The copies at \(first) and \(second) changed places and could not be put back. Both are still there; "
                 + "nothing was deleted."
+        // The Trash refused the old copy.
         case .notTrashed(let name, let reason):
+            // Names the copy; it stays where it was.
             return "\"\(name)\" could not be put in the Trash (\(reason)). It is where it was."
+        // Any other error.
         case .failed(let reason):
+            // Includes the system's reason.
             return "MeedyaMuxer could not be moved: \(reason). Nothing was changed."
         }
     }
@@ -511,6 +535,7 @@ enum InstallPlace {
         guard look(place) != nil else { return .move }
         // Both copies must read as our app and have comparable versions; otherwise something else is there and it is left alone.
         guard let there = read(place), let here = read(bundle), let newer = isNewer(there, than: here) else {
+            // Something else is at the destination: say where.
             return .refuse(.somethingElseThere(path(place)))
         }
         // Equal versions count as "not newer", so they come out as `.older` (replaced only if the person agrees).
@@ -658,6 +683,7 @@ enum InstallPlace {
         guard system.signed(copy) else { return "the copy's signature or notarisation does not check" }
         // Then it must be the same bundle ID, version, build number and build ID as the running app.
         guard let one = identity(copy), let two = identity(bundle), one == two else {
+            // Says the version or build differs.
             return "the copy is not the same version and build"
         }
         // The file where the sealed bundle keeps its resource list; the notarisation ticket is compared through it.
@@ -667,6 +693,7 @@ enum InstallPlace {
         // has already needed that file, so this is unlikely, but the comparison does not itself rule it out.
         guard (try? Data(contentsOf: copy.appendingPathComponent(ticket)))
                 == (try? Data(contentsOf: bundle.appendingPathComponent(ticket))) else {
+            // Says the ticket differs.
             return "the copy's notarisation ticket differs"
         }
         // All checks passed.
@@ -1113,6 +1140,7 @@ enum InstallFlow {
             switch InstallPlace.situation(bundle: bundle, applications: applications, system: system) {
             // Nothing there: go ahead.
             case .move:
+                // Nothing to do: the destination is free.
                 break
             // An older copy is there: ask what to do.
             case .older(let there):
@@ -1157,20 +1185,25 @@ enum InstallFlow {
                 switch result {
                 // Done.
                 case .moved:
+                    // Mark success.
                     done = true
                 // Done, with the old copy in the Trash, or left at `left` when the Trash failed.
                 case .replaced(let left):
+                    // Mark success.
                     done = true
                     // Tell the person where the old copy is.
                     if let left { questions.reportOldCopyLeft(at: left) }
                 // A choice was still needed although it was asked: something changed, so say so.
                 case .needsChoice:
+                    // Something changed meanwhile.
                     questions.report(.changed, bundle: bundle)
                 // A newer copy appeared meanwhile: offer to open it.
                 case .newer(let there):
+                    // Offer the newer copy.
                     if questions.newerCopyThere(there) { open = target }
                 // It failed: tell the person why.
                 case .failed(let reason):
+                    // Show the reason.
                     questions.report(reason, bundle: bundle)
                 }
                 // Installed or moved.
