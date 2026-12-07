@@ -50,8 +50,10 @@ enum OutputNameRules {
         // The name as Unicode scalars, to test single characters by value.
         let scalars = name.unicodeScalars
         guard let dot = scalars.lastIndex(of: "."), scalars[..<dot].contains(where: { $0 != "." }) else {
+            // No extension: the whole name is the stem.
             return (name, "")
         }
+        // The stem is everything before the last dot; the suffix is the dot and what follows.
         return (String(scalars[..<dot]), String(scalars[dot...]))
     }
 
@@ -63,7 +65,9 @@ enum OutputNameRules {
         let stem = split(name).stem
         // For each kind, look up its suffixes (an unknown kind gives an empty list) and build the names: file suffixes after the whole name, stem suffixes after the stem.
         return [name] + derived.flatMap { kind -> [String] in
+            // Look up the suffixes for this kind; an unknown kind gives no extra names.
             guard let suffixes = derivedSuffixes[kind] else { return [] }
+            // The whole-name suffixes appended to the name, then the stem suffixes appended to the stem.
             return suffixes.file.map { name + $0 } + suffixes.stem.map { stem + $0 }
         }
     }
@@ -79,17 +83,21 @@ enum OutputNameRules {
         var warnings: [String] = []
         // The part before the extension; the extension itself is not needed here.
         let (stem, _) = split(name)
+        // The whole name as Unicode scalars.
         let scalars = name.unicodeScalars
         // An empty or blank stem, or the special names . and .., is no usable name.
         if stem.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name == "." || name == ".." {
+            // No usable name.
             errors.append("Type a file name.")
         }
         // A slash would make a path, a colon is shown as a slash by Finder, and NUL ends a C string: refused on every drive.
         if scalars.contains(where: { $0 == "/" || $0 == ":" || $0.value == 0 }) {
+            // Slash, colon or NUL.
             errors.append("A file name cannot contain \"/\", \":\" or a null character.")
         }
         // Control characters 1-31 and 127 (DEL) are refused: they are invisible and break scripts and listings.
         if scalars.contains(where: { $0.value > 0 && $0.value < 32 || $0.value == 127 }) {
+            // Control characters.
             errors.append("A file name cannot contain control characters such as a tab or a line break.")
         }
         // The longest of the name and its derived names, by UTF-8 bytes: if that one fits, they all do.
@@ -99,10 +107,12 @@ enum OutputNameRules {
             // Empty when the name itself is the longest.
             let more = longest == name ? ""
                 : " (counting the file saved beside it, \"…\(longest.dropFirst(stem.count))\")"
+            // Report the length in bytes (and the extra file when it is the longest), then the limit.
             errors.append("The name is too long: \(longest.utf8.count) bytes\(more), and a file name holds at most "
                           + "\(nameBytes). Shorten it.")
         // Otherwise check the whole path: the folder plus the longest name against the path limit (appendingPathComponent adds the slash).
         } else if (folder as NSString).appendingPathComponent(longest).utf8.count > pathBytes {
+            // Report that the path as a whole is too long.
             errors.append("The folder and name together are longer than \(pathBytes) bytes. Shorten the name or "
                           + "choose a folder higher up.")
         }
@@ -110,22 +120,27 @@ enum OutputNameRules {
         if fat {
             // The forbidden characters this name contains, each once and in a stable order, for the message.
             let found = Set(name.filter { fatCharacters.contains($0) }).map(String.init).sorted()
+            // Some forbidden character was found.
             if !found.isEmpty {
+                // List the characters found.
                 errors.append("This drive (FAT or exFAT) cannot keep \(found.joined(separator: " ")) in a file name.")
             }
             // FAT drops a trailing dot or space; checking the stem too catches a name like "name .mkv".
             if name.hasSuffix(".") || name.hasSuffix(" ") || stem.hasSuffix(".") || stem.hasSuffix(" ") {
+                // A trailing dot or space is not kept on these drives.
                 errors.append("This drive (FAT or exFAT) cannot keep a name that ends in a dot or a space.")
             }
             // The part before the first dot: Windows treats CON.mkv as the device CON.
             let first = String(name.prefix { $0 != "." })
             // Compare in capitals after removing spaces, because the match ignores case and surrounding spaces.
             if fatReserved.contains(first.trimmingCharacters(in: CharacterSet(charactersIn: " ")).uppercased()) {
+                // Reserved device name.
                 errors.append("\"\(first)\" is a reserved name on this drive (FAT or exFAT).")
             }
         }
         // A leading dot is allowed but hides the file in Finder; warn only when nothing worse was found.
         if name.hasPrefix("."), errors.isEmpty { warnings.append("A name that starts with a dot is hidden in Finder.") }
+        // The errors and warnings found.
         return (errors, warnings)
     }
 
@@ -138,6 +153,7 @@ enum OutputNameRules {
         guard statfs(folder, &found) == 0 else { return false }
         // f_fstypename is a fixed C array of characters; read its bytes, stop at the first 0 (the C string end) and decode as UTF-8.
         let type = withUnsafeBytes(of: &found.f_fstypename) { bytes in
+            // Decode the bytes up to the first 0 as UTF-8 text.
             String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
         }
         // FAT is reported as "msdos", exFAT as "exfat".
@@ -155,10 +171,15 @@ enum OutputWorkflow: String, CaseIterable, Identifiable {
     /// The words shown for this kind in the Output names pane.
     var title: String {
         switch self {
+        // Pane title for a joined output.
         case .join: return "Joined clips"
+        // Pane title for a remux.
         case .remux: return "Remux or copy in the same format"
+        // Pane title for a format change.
         case .convert: return "Change of format"
+        // Pane title for an audio export.
         case .audio: return "Audio export in another format"
+        // Pane title for a trimmed remux.
         case .trim: return "Trimmed remux (a section cut out)"
         }
     }
@@ -166,9 +187,13 @@ enum OutputWorkflow: String, CaseIterable, Identifiable {
     /// The pattern used when the person has set none; {name} stands for the source's name. Joined, remuxed and trimmed results are marked so they do not collide with the source; a format change or audio export changes the extension, so it needs no mark.
     var defaultPattern: String {
         switch self {
+        // Joined clips get _joined added.
         case .join: return "{name}_joined"
+        // Remuxes get _remux added.
         case .remux: return "{name}_remux"
+        // Trimmed remuxes get _trimmed added.
         case .trim: return "{name}_trimmed"
+        // A format change or audio export keeps the source's name; the extension differs, so nothing is overwritten.
         case .convert, .audio: return "{name}"
         }
     }
@@ -192,6 +217,7 @@ enum OutputWorkflow: String, CaseIterable, Identifiable {
     func pattern(in store: SettingsStore) -> String {
         // guard-let takes the saved value only if it is a String and is valid; otherwise the default is used.
         guard let saved = store.object(forKey: settingsKey) as? String, Self.patternProblem(saved) == nil else {
+            // The saved value is missing or unusable: use the built-in pattern.
             return defaultPattern
         }
         // The saved pattern is valid.
@@ -255,24 +281,29 @@ enum OutputNamer {
                             derived: [String] = [], fat: Bool = false, taken: (String) -> Bool) -> OutputNamePlan {
         // The source name that is put into {name}; shortened below if the result would be too long.
         var part = source
+        // A message for the person when the default had to be changed.
         var note: String?
         /// Local helper: the pattern with {name} replaced by `part`.
         func stem(_ part: String) -> String { pattern.replacingOccurrences(of: "{name}", with: part) }
         // Room for " 9999" is kept, so that a numbered name still fits.
         /// Local helper: does the name, with room for a number suffix, break a length rule? Only errors that mention "bytes" count (the length messages), not other problems.
         func tooLong(_ part: String) -> Bool {
+            // Run the length rules on the name with a long number suffix, and take the errors (the length ones are the ones that mention bytes).
             OutputNameRules.problems("\(stem(part)) 9999.\(ext)", folder: folder, derived: derived).errors
                 .contains { $0.contains("bytes") }
         }
         // Cut one character at a time from the end of the source name until the result fits, keeping at least one. It removes Swift Characters, so a letter with its accents is never split.
         while part.count > 1, tooLong(part) {
+            // Remove the last character.
             part.removeLast()
+            // Say so, so the person is told why the name is not simply the pattern.
             note = "The source's name is too long for this pattern, so it is shortened."
         }
         // The name before numbering.
         let wanted = stem(part)
         // Find the first free name; if all are taken, return a plan with an error (nothing is ever overwritten).
         guard let free = nextFree(wanted, extension: ext, taken: taken) else {
+            // No free name: return a plan with an error and the name that would have been tried.
             return OutputNamePlan(name: "\(wanted).\(ext)", errors: ["Every numbered name from \(wanted) 2 to \(wanted) \(OutputNamer.attempts) is already taken. Choose another name."])
         }
         // A number was added: tell the person which name will be used.
@@ -301,6 +332,7 @@ enum OutputNamer {
         if plan.errors.isEmpty, taken(name) {
             // A typed name is never changed or replaced: say so, and offer the next free one.
             plan.errors = ["\(name) is already taken. Nothing is ever replaced."]
+            // Offer the next free name for the person to accept.
             plan.suggestion = nextFree(stem, extension: ext, taken: taken)
         }
         // The finished plan.
@@ -317,18 +349,22 @@ enum OutputNamer {
         // With `listing`, the case- and normalisation-folded names already in the folder; otherwise empty.
         let present = listing
             ? Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.map(OutputNameRules.key) ?? [])
+            // Without listing: no names are preloaded; each is asked of the file system.
             : []
         // The returned test: a name is taken if a queued job reserved it, the listing holds it, or the file exists.
         return { name in
             // The comparison key for this name.
             let key = OutputNameRules.key(name)
+            // Taken if a queued job reserved it, or the listing has it (case-folded).
             return reserved.contains(folderKey + "/" + key) || present.contains(key)
+                // Or if a file of that name exists in the folder.
                 || FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path)
         }
     }
 
     /// The key under which a queued job's output is remembered in `reserved`: the folder's real path, a slash and the name's comparison key. It must match what taken(in:) builds.
     static func reservationKey(folder: URL, name: String) -> String {
+        // Real folder path plus slash plus the comparison key.
         folder.resolvingSymlinksInPath().standardizedFileURL.path + "/" + OutputNameRules.key(name)
     }
 }

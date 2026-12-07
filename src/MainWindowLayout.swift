@@ -130,6 +130,7 @@ extension View {
                         var heights = MainHeights()
                         // Write the measured height into the chosen field using the key path.
                         heights[keyPath: field] = box.size.height
+                        // Hand the filled-in heights back to the preference system.
                         return heights
                     }())
                 }
@@ -194,11 +195,17 @@ struct ThreePartColumn<Header: View, Rows: View, Batch: View, Controls: View, Lo
          @ViewBuilder log: () -> Log) {
         // Store the plain values first, then the views built by the closures.
         self.generation = generation
+        // Store the test hook.
         self.report = report
+        // Run the header closure once and keep its view.
         self.header = header()
+        // Same for the rows.
         self.rows = rows()
+        // Same for Batch Defaults.
         self.batch = batch()
+        // Same for the bottom controls.
         self.controls = controls()
+        // Same for the Run Log.
         self.log = log()
     }
 
@@ -220,8 +227,11 @@ struct ThreePartColumn<Header: View, Rows: View, Batch: View, Controls: View, Lo
             }, side: {
                 // The bottom block: controls, a divider line (1 point, matched in bottomMinimum) and the Run Log below.
                 VStack(spacing: 0) {
+                    // The bottom controls at their natural height (fixedSize on the vertical axis), reporting that height as `controls`.
                     controls.fixedSize(horizontal: false, vertical: true).measured(\.controls)
+                    // A thin line between the controls and the Run Log; it is the 1 point counted in bottomMinimum.
                     Divider()
+                    // The Run Log takes all the remaining space.
                     log.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .reportFrame("bottom")
@@ -229,9 +239,11 @@ struct ThreePartColumn<Header: View, Rows: View, Batch: View, Controls: View, Lo
         }, side: {
             // The Input Files part: heading on top (fixed height, measured) and the rows in a scroll area.
             VStack(alignment: .leading, spacing: 0) {
+                // The heading at its natural height, reporting that height as `chrome`.
                 header.fixedSize(horizontal: false, vertical: true).measured(\.chrome)
                 // The scrolling rows; the padding is half of listPadding on each side, so the two add up to listPadding as inputRule assumes.
                 ScrollView {
+                    // The rows, one under another with 6 points between them; reported as `list` once the padding is added by the modifiers below.
                     VStack(alignment: .leading, spacing: 6) { rows }
                         .padding(.vertical, MainLayout.listPadding / 2)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -248,6 +260,7 @@ struct ThreePartColumn<Header: View, Rows: View, Batch: View, Controls: View, Lo
         .onPreferenceChange(FrameKey.self) { found in
             // No hook (the normal app case): nothing to report.
             guard let report else { return }
+            // Pass the three parts' rectangles, found by name, and the heights to the hook; a part that has not reported gives .zero.
             report(MainFrames(input: found["input"] ?? .zero, batch: found["batch"] ?? .zero,
                               bottom: found["bottom"] ?? .zero, heights: heights))
         }
@@ -266,9 +279,11 @@ struct ScrollsWhenCramped<Content: View>: View {
     init(minimumHeight: CGFloat, @ViewBuilder content: () -> Content) {
         // Store the height and run the content closure once.
         self.minimumHeight = minimumHeight
+        // Run the content closure once and keep its view.
         self.content = content()
     }
 
+    // The wrapper's layout: see the comments in the body.
     var body: some View {
         // The space this wrapper is given, read as `box`: the content gets the larger of that height and minimumHeight, so a short window scrolls and a tall one fills.
         GeometryReader { box in

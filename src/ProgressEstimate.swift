@@ -228,15 +228,18 @@ struct ProgressEstimator {
             var current: Double?
             // Use the step's own speed when at least 8 seconds of measurements show the bytes falling: seconds = bytes left / (bytes a second).
             if let first = stepSamples.first, let last = stepSamples.last, last.time - first.time >= 8, first.left > last.left {
+                // Seconds left = bytes left / (bytes a second the step has managed in the measured window).
                 current = left / ((first.left - last.left) / (last.time - first.time))
             // Otherwise use the speed learned for this kind of step on earlier steps or jobs.
             } else if let kind = report.kind, let rate = rates[kind] {
+                // Seconds left = bytes left / the learned bytes a second for this kind.
                 current = left / rate
             }
             // The steps after this one (an empty list when none were sent).
             let later = report.later ?? []
             // Only when every later step's kind has a learned speed; otherwise any total would be a guess. `$0` and `$1` are Swift's names for the closure's arguments; `!` is safe here because allSatisfy just proved each rate exists.
             if let current, later.allSatisfy({ rates[$0.kind] != nil }) {
+                // Add each later step's bytes at its kind's learned speed to the current step's seconds.
                 return later.reduce(current) { $0 + $1.bytes / rates[$1.kind]! }
             }
         }
@@ -272,6 +275,7 @@ struct ProgressEstimator {
     /// What to show now. Order of tests: stalled, a smoothed estimate, a step that cannot be timed, otherwise still estimating.
     /// - Parameter rawNow: the time on the caller's clock.
     func timeLeft(now rawNow: Double) -> TimeLeft {
+        // Time never goes back, as elsewhere.
         let now = max(rawNow, latest)
         // Nothing has advanced for over a minute: say so, with how long. The job may still be running.
         if now - advanced > Self.stallAfter { return .stalled(now - advanced) }
