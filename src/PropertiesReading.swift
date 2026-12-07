@@ -178,10 +178,12 @@ enum PropertiesWorker {
               let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= fileLimit,
               // The third condition: the file must be readable as bytes.
               let data = try? Data(contentsOf: url) else { return nil }
-        // Delete a `run-` file now that it is in memory; try? ignores a failed delete.
-        if url.lastPathComponent.hasPrefix("run-") { try? FileManager.default.removeItem(at: url) }
         // Decode the JSON model; try? turns a decoding error into nil.
-        return try? PropertiesModel.decode(data)
+        let model = try? PropertiesModel.decode(data)
+        // Delete a `run-` file now that it has been read and decoded; try? ignores a failed delete.
+        if url.lastPathComponent.hasPrefix("run-") { try? FileManager.default.removeItem(at: url) }
+        // The decoded model, or nil.
+        return model
     }
 }
 

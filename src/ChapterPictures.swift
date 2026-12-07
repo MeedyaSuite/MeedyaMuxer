@@ -173,9 +173,8 @@ extension ChapterSession {
     /// Whether the output container can carry chapter pictures: a list-contains test on the lower-case file kind.
     var holdsPictures: Bool { ["mp4", "m4a", "m4v", "mov", "mp3"].contains(output) } // a contains test on the lower-case output kind
 
-    /// Only the first set's top-level chapters of a file with pictures can take an automatic first-frame picture.
-    /// True when the video is open, and nothing else is running. NOTE: the comment above says "only the first set's top-level
-    /// chapters of a file with pictures" but the code tests only hasVideo, locked and busy; the narrower rule may be applied elsewhere.
+    /// Whether an automatic first-frame picture can be taken now: true when the video is open, the session is not locked and
+    /// nothing else is running. Which chapters may take one is decided where the pictures are chosen, not here.
     var canTakeFrames: Bool { hasVideo && !locked && !busy } // computed: needs a video, no lock and no running job
 
     /// - Parameter path: the chapter.

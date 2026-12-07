@@ -193,8 +193,6 @@ struct ThreePartColumn<Header: View, Rows: View, Batch: View, Controls: View, Lo
     @Environment(\.paneStore) private var store
     // The latest measured heights; changing it makes SwiftUI recompute the layout.
     @State private var heights = MainHeights()
-    // Declared for the reported frames but never read or written in this file (the report closure gets them directly); reason not recorded.
-    @State private var frames = MainFrames()
 
     // - Parameter generation: change it to make the dividers re-read the remembered sizes; `report`: the test hook; the others are @ViewBuilder closures that build each part. @ViewBuilder lets callers write several views in a closure; each closure is run once here and the result stored.
     /// Creates the column from five @ViewBuilder closures (header, rows, batch, controls, log) plus the test hook and the reset counter.

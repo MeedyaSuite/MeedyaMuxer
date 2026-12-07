@@ -15,10 +15,11 @@ import Foundation
 /// byte that is not valid UTF-8, which the window showed as a replacement box. Asking for a UTF-8 locale fixes the
 /// cause; the reader below handles whatever still arrives.
 enum WorkerText {
-    /// Build the environment for a child program. Input: the starting environment (default: this app's own). Output: a copy of it
-    /// in which LC_ALL and LANG are both en_US.UTF-8. LC_ALL overrides every other locale variable, so setting both makes sure
-    /// the program prints UTF-8 even if the app was started by Finder with no language at all. Side effects: none.
     /// The environment to start a text-printing tool with: the current one, with a UTF-8 language setting.
+    ///
+    /// Input: the starting environment (default: this app's own). Output: a copy of it in which LC_ALL and LANG are both
+    /// en_US.UTF-8. LC_ALL overrides every other locale variable, so setting both makes sure the program prints UTF-8 even
+    /// if the app was started by Finder with no language at all. Side effects: none.
     static func environment(_ base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
         // A copy to change (dictionaries are values, so the caller's own is untouched).
         var found = base
@@ -30,13 +31,14 @@ enum WorkerText {
         return found
     }
 
-    /// Whether a character is shown as a visible <U+XXXX> marker. Hidden: C0 controls except tab, line feed and carriage return
+    /// Whether a character is invisible or changes how the text around it is drawn, so it is shown as a visible <U+XXXX> marker.
+    /// Hidden: C0 controls except tab, line feed and carriage return
     /// (0x00-0x1F), DEL and the C1 controls (0x7F-0x9F), line and paragraph separators (U+2028, U+2029), bidirectional
     /// embedding and override marks (U+202A-U+202E), bidirectional isolates (U+2066-U+2069) and the byte-order mark (U+FEFF).
-    /// The point is that file names or tags cannot hide text or reverse how the line is drawn. NOTE: the zero-width space
-    /// (U+200B), the left-to-right and right-to-left marks (U+200E, U+200F) and the word joiner (U+2060) are not in the list.
-    /// Characters that are invisible or change how the text around them is drawn, shown as <U+XXXX> so that they can
-    /// be seen. Tab, line feed and carriage return are text layout, and joiners inside emoji are kept.
+    /// The point is that file names or tags cannot hide text or reverse how the line is drawn. The zero-width space
+    /// (U+200B), the left-to-right and right-to-left marks (U+200E, U+200F) and the word joiner (U+2060) are deliberately not
+    /// in the list: they cannot reverse a line and they occur in real Hebrew, Arabic and Thai text. Tab, line feed and carriage
+    /// return are text layout, and joiners inside emoji are kept.
     private static func isHidden(_ scalar: Unicode.Scalar) -> Bool {
         // Test the numeric value of the character against the lists below.
         switch scalar.value {
@@ -49,11 +51,11 @@ enum WorkerText {
         }
     }
 
-    /// Turn the bytes a program printed into safe text. Input: ALL the bytes (read the pipe to the end first, so a character is
-    /// never split in two). Output: a String where invalid UTF-8 bytes become U+FFFD (the replacement character) and each hidden
-    /// character is written as <U+XXXX> (four or more hex digits). Side effects: none.
-    /// The text of `data` read as UTF-8 in one piece (so no character is cut between reads). Bytes that are not valid
-    /// UTF-8 show as the replacement character, and control or direction-changing characters show as <U+XXXX>.
+    /// The text of `data` read as UTF-8 in one piece (so no character is cut between reads), made safe to show.
+    ///
+    /// Input: ALL the bytes (read the pipe to the end first, so a character is never split in two). Output: a String where
+    /// invalid UTF-8 bytes become U+FFFD (the replacement character) and each hidden character, meaning control or
+    /// direction-changing characters, is written as <U+XXXX> (four or more hex digits). Side effects: none.
     static func text(_ data: Data) -> String {
         // Build the result as a sequence of Unicode scalars (single code points).
         var out = String.UnicodeScalarView()

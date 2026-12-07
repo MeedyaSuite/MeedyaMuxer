@@ -33,8 +33,10 @@ final class OutputBatcher: @unchecked Sendable {
         var dropped = 0 // a count; the lines themselves are gone
     }
 
-    // The four line kinds that are replaced by newer ones or only flagged. NOTE: nothing in src or tests reads this list (add(_:) repeats the prefixes as string literals), so the two can drift apart.
-    static let coalesced = ["MEEDYA_PROGRESS=", "MEEDYA_STEP=", "MEEDYA_STATISTICS=", "MEEDYA_BEAT="]
+    // The four line kinds that are replaced by newer ones or only flagged; `add(_:)` tests for these same names, so the list and the code cannot drift apart.
+    private static let progressPrefix = "MEEDYA_PROGRESS=", stepPrefix = "MEEDYA_STEP=", statisticsPrefix = "MEEDYA_STATISTICS=", beatPrefix = "MEEDYA_BEAT="
+    // The same four prefixes as a list.
+    static let coalesced = [progressPrefix, stepPrefix, statisticsPrefix, beatPrefix]
     // Guards all the mutable state below.
     private let lock = NSLock()
     // Smallest time (seconds) between two batches.
@@ -69,13 +71,13 @@ final class OutputBatcher: @unchecked Sendable {
         // defer unlocks when the function exits by any path.
         lock.lock(); defer { lock.unlock() }
         // Replace any earlier progress line.
-        if line.hasPrefix("MEEDYA_PROGRESS=") { pending.progress = line }
+        if line.hasPrefix(Self.progressPrefix) { pending.progress = line }
         // Replace any earlier step line.
-        else if line.hasPrefix("MEEDYA_STEP=") { pending.step = line }
+        else if line.hasPrefix(Self.stepPrefix) { pending.step = line }
         // Replace any earlier statistics line.
-        else if line.hasPrefix("MEEDYA_STATISTICS=") { pending.statistics = line }
+        else if line.hasPrefix(Self.statisticsPrefix) { pending.statistics = line }
         // A beat just proves the worker is alive.
-        else if line.hasPrefix("MEEDYA_BEAT=") { pending.alive = true }
+        else if line.hasPrefix(Self.beatPrefix) { pending.alive = true }
         // Any other protocol line must never be lost or reordered.
         else if line.hasPrefix("MEEDYA_") { pending.lines.append(line) }
         // Ordinary log text, while room remains.

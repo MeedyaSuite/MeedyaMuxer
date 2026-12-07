@@ -113,7 +113,6 @@ struct ProgressEstimator {
     /// Seconds since the job began; `max(now, latest)` ignores a clock set back, and the outer max keeps it at least 0.
     func elapsed(now: Double) -> Double { max(0, max(now, latest) - started) }
 
-    /// The whole job's fraction. It never goes back.
     /// The worker said it is alive.
     /// Records the time of a heartbeat; used by beatAge to tell a worker that is quiet but alive from one that has died.
     mutating func alive(now: Double) { beat = max(now, latest) }
@@ -122,9 +121,8 @@ struct ProgressEstimator {
     /// `beat.map` runs only when a heartbeat exists, so the result is nil otherwise.
     func beatAge(now: Double) -> Double? { beat.map { max(0, max(now, latest) - $0) } }
 
-    /// The worker reported the whole job's fraction.
+    /// The worker reported the whole job's fraction. It never goes back.
     /// - Parameter value: 0 to 1; a value that is not finite is ignored, and one lower than before is raised to the old value, so it never goes back. `rawNow`: the time on the caller's clock.
-    // NOTE: the doc line "The whole job's fraction. It never goes back." above alive() is a leftover that belongs to this function; reason not recorded.
     /// Records the whole job's fraction at time `rawNow`; it never goes back (a lower value is raised to the old one).
     mutating func progress(_ value: Double, now rawNow: Double) {
         // Time only moves forward: a clock set back, or a Mac that slept, counts as no time passing.
@@ -220,8 +218,8 @@ struct ProgressEstimator {
     }
 
     /// The unsmoothed estimate, or nil where there is nothing measured to go on.
-    /// Order of preference: (1) the current step's own recent speed (or the learned one for its kind) plus each later step priced at its kind's learned speed; (2) the whole job's recent speed. Returns seconds. Note: the `now` parameter is not used in the body.
-    private func measured(now: Double) -> Double? {
+    /// Order of preference: (1) the current step's own recent speed (or the learned one for its kind) plus each later step priced at its kind's learned speed; (2) the whole job's recent speed. Returns seconds.
+    private func measured() -> Double? {
         // Defensive: a bad fraction gives no estimate.
         if !fraction.isFinite { return nil }
         // Approach (1) needs a step report that says how many bytes are left.
@@ -260,7 +258,7 @@ struct ProgressEstimator {
     /// - Parameter now: the time of this measurement. Does nothing when nothing is measured yet.
     private mutating func reconsider(now: Double) {
         // A new raw estimate, or leave the shown one as it is.
-        guard let value = measured(now: now) else { return }
+        guard let value = measured() else { return }
         // A value is already shown: first count it down by the time passed, then move it part of the way to the new estimate.
         if let shown {
             // What the shown value would be now, if no new measurement had come.
@@ -306,8 +304,7 @@ struct ProgressEstimator {
     /// - Parameter seconds: the time; a number that is not finite is treated as 0.
     /// - Returns: the text; bad numbers are made safe first.
     static func duration(_ seconds: Double) -> String {
-        // A number that is not finite, or absurdly large, is shown as a day, never allowed to crash.
-        // NOTE: the clamp below is 99 days (86_400 * 99 seconds), not one day as the comment above says.
+        // A number that is not finite, or absurdly large, is shown as 99 days at most, never allowed to crash.
         // NaN or infinity counts as 0; the value is clamped to 0...99 days and rounded, because Int(...) of a huge or NaN Double would crash.
         let total = Int(min(max(seconds.isFinite ? seconds : 0, 0), 86_400 * 99).rounded())
         // An hour or more: h:mm:ss (%d is a number, %02d a number padded to two digits).

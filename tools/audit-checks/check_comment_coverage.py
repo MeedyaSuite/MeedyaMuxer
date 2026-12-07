@@ -487,8 +487,6 @@ def scan_python(text):
                 docs[stmt.lineno] = stmt.end_lineno
     # True while no token has been seen yet on the current statement; used to tell a new statement from a continuation.
     at_start = True
-    # Bracket depth; it is calculated below but not used for any decision (see the report).
-    depth = 0
     # Rows already classified as code, so a second token on the same row does not reset it.
     seen = set()
     # Walk the tokens; generate_tokens reads one line at a time from the string.
@@ -529,16 +527,10 @@ def scan_python(text):
             info.kind = 'code'
             # A row is a continuation when the previous statement was not finished before this token.
             info.cont = not at_start
-            # Keep the line's text (the slices together equal the whole line).
-            info.code = lines[srow - 1][:scol] + lines[srow - 1][scol:]
+            # Keep the line's text.
+            info.code = lines[srow - 1]
         # Any further token belongs to the same statement.
         at_start = False
-        # Operator tokens include the brackets.
-        if kind == tokenize.OP:
-            # A comparison gives True or False, which add as 1 or 0: an opening bracket deepens by one.
-            depth += string in '([{'
-            # A closing bracket makes the depth shallower by one.
-            depth -= string in ')]}'
         # Rows after the first of a multi-line token (a triple-quoted string)...
         for row in range(srow + 1, erow + 1):
             # Rows after the first of a multi-line token (a triple-quoted string) are string text, not code.

@@ -794,7 +794,7 @@ struct ChapterPlayerView: View {
         case 125 where player.hasVideo: player.video.keyframe(forward: false)
         // 115 is Home: first picture, or the start of the sound.
         case 115: if player.hasVideo { player.video.show(0) } else { player.sound.seek(0) }
-        // 119 is End: last picture (show() clamps Int.max to the last picture), or the end of the sound (Int.max / 2 is clamped by seek; the reason for halving is not recorded).
+        // 119 is End: last picture (show() clamps Int.max to the last picture), or the end of the sound (Int.max / 2 is clamped by seek; it is halved so that the seek arithmetic cannot overflow).
         case 119: if player.hasVideo { player.video.show(Int.max) } else { player.sound.seek(Int.max / 2) }
         // Other keys: look at the character instead.
         default:

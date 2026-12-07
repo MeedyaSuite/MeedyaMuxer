@@ -939,10 +939,9 @@ struct PropertiesModel: Codable, Equatable {
         return encoder
     }
 
-    // Export the whole model as JSON data. Throws on an encoding failure. The level argument is accepted but not used.
-    /// The whole model as a JSON file: every source's value, the schema number, and the raw tool outputs (D-194).
-    /// NOTE: the level parameter is not used; the export always holds everything.
-    func jsonExport(level: PropertiesLevel? = nil) throws -> Data { try Self.sortedEncoder.encode(self) }
+    // Export the whole model as JSON data. Throws on an encoding failure.
+    /// The whole model as a JSON file: every source's value, the schema number, and the raw tool outputs (D-194). The export always holds everything.
+    func jsonExport() throws -> Data { try Self.sortedEncoder.encode(self) }
 
     // MARK: One line for the bottom of the window
 

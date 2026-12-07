@@ -268,7 +268,7 @@ struct LanguageSuggestionField: NSViewRepresentable {
         /// Close the panel and forget it, so the next show builds a fresh one.
         func hide() {
             // Remove and hide the window.
-            panel?.close(from: field)
+            panel?.closePanel()
             // Release it.
             panel = nil
         }
@@ -408,8 +408,8 @@ private final class SuggestionPanel: NSPanel, NSTableViewDataSource, NSTableView
         orderFront(nil)
     }
 
-    /// Remove the panel from its parent window and hide it. The `field` argument is not used.
-    func close(from field: NSTextField?) {
+    /// Remove the panel from its parent window and hide it.
+    func closePanel() {
         // Detach from the window.
         parent?.removeChildWindow(self)
         // Hide it.
