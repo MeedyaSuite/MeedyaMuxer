@@ -1130,7 +1130,7 @@ class ProtectionTests(unittest.TestCase):
         with patch.dict(os.environ, {'MEEDYA_PROTECT_UNCHECKED_AURO': '0'}):
             # With the setting off the track is queued like any other.
             self.assertEqual(list(worker.queued_aac_companions({'streams': [dict(source)]}, {'5.1'}, True,
-                                                                lambda line: None)), [0 + source['index']])
+                                                                lambda line: None)), [source['index']])
             # With the setting off, a lossy target is not blocked.
             self.assertIsNone(worker.auro_blocker(Path('a.mkv'), source, {'codec_name': 'ac3'}))
             # holds_auro is false, since the track is only unchecked.

@@ -4,6 +4,8 @@
 """Small synthetic files only: MP4 files built box by box (no picture data), and Matroska files made with FFmpeg and
 mkvmerge when those programs are installed. Real MV-HEVC encoding is not attempted, so the MV-HEVC cases test the box
 layout measured on an Apple-style file, not a decoder."""
+# json parses FFprobe's output.
+import json
 # os.environ is read to find the tools.
 import os
 # struct packs the big-endian box fields.
@@ -232,8 +234,6 @@ class StereoFacts(unittest.TestCase):
             subprocess.run(['mkvmerge', '-o', str(out), '--stereo-mode', f'0:{number}', str(plain)], check=True, capture_output=True)
             # ffprobe reads the stream description of the new file as JSON, the same input the real Properties code receives.
             probe = subprocess.run(['ffprobe', '-v', 'error', '-show_streams', '-of', 'json', str(out)], check=True, capture_output=True)
-            # json is imported here, inside the loop; the later code after the loop relies on this import having run.
-            import json
             # Parse FFprobe's JSON text into a dictionary.
             movie = json.loads(probe.stdout)
             # Ask our check for the facts and take stream 0.

@@ -424,8 +424,6 @@ class AutomaticTests(Base):
         worker.catalog_settings['episode'] = ['tvdb']
         # A show named with a dash, so the colon retry is needed.
         record = self.episode('Law & Order - Special Victims Unit', 6, 4)
-        # NOTE: 'shows' is computed before the lookup runs (so always empty) and then deleted; dead code.
-        shows = [row for row in self.router.requests if row[1] == '/search']
         # Run the lookup, ignoring its printed output.
         self.run_quiet(worker.lookup_automatic, record, Path('Law & Order - Special Victims Unit S06E04.mkv'), None)
         # Search texts actually sent, in order.
@@ -437,8 +435,6 @@ class AutomaticTests(Base):
         # The Run Log must say that the second spelling was tried.
         self.assertTrue(any("Searched 'Law & Order - Special Victims Unit' then 'Law & Order: Special Victims Unit'" in line
                             for line in self.lines))
-        # Silence the unused-variable warning for the dead assignment above.
-        del shows
 
     # Scenario: 'Ghosts - US' with nothing found anywhere. Apple and TMDb must
     # each be searched with the dash name and then the colon name. A failure
@@ -534,21 +530,6 @@ class AutomaticTests(Base):
         self.assertEqual(len(self.dialogs), 1)
         # It got a different series from the second file, so its own pick was honoured.
         self.assertNotEqual(third['ids'].get('tmdb_series'), second['ids'].get('tmdb_series'))
-
-    # Scenario: look up Ghosts S01E01 with no show memory of any kind. It must
-    # still ask, because two shows share the name. NOTE: despite the test name,
-    # no remembered show from an old app is passed in, so it does not itself
-    # exercise the old-app message. A failure means the worker answered for the user.
-    def test_the_worker_ignores_a_remembered_show_sent_by_an_old_app(self):
-        # A fake token makes TMDb available.
-        worker.tmdb_credential = 'token'
-        # Only TMDb is ticked.
-        worker.catalog_settings['episode'] = ['tmdb']
-        # A fresh record with no memory of any earlier show.
-        record = self.episode('Ghosts', 1, 1)
-        # Run the lookup; nothing is passed in that could pre-answer it.
-        self.run_quiet(worker.lookup_automatic, record, Path('Ghosts S01E01.mkv'), None)
-        self.assertEqual(len(self.dialogs), 1)      # still asks: two shows are called Ghosts
 
     # Scenario: the file name has '(2021)'. The year picks the 2021 Ghosts (TMDb
     # series 200) with no dialog. A failure means a year in the name stops being used.
