@@ -42,7 +42,7 @@ def installed_version(path):
                                     stdin=subprocess.DEVNULL)
             _versions[path] = (parse_version(result.stdout.splitlines()[0] if result.stdout else ''),
                                result.stdout.splitlines()[0] if result.stdout else '')
-        except (OSError, subprocess.SubprocessError):
+        except Exception:  # reading the version must never stop a job (for example a UnicodeDecodeError)
             _versions[path] = (None, '')
     return _versions[path][0]
 

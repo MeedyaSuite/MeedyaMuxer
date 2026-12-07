@@ -7502,7 +7502,7 @@ def install_brew_formula(brew, formula, action='install'):
 def report_ffmpeg_choice():
     try:
         lines = ffmpeg_choice.describe(tool('ffmpeg'))
-    except RuntimeError:
+    except Exception:  # naming the FFmpeg version is only a note; it must never stop a job
         return
     for line in lines:
         progress(line)

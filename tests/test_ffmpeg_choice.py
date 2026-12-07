@@ -52,6 +52,15 @@ class VersionTests(unittest.TestCase):
             worker.report_ffmpeg_choice()
         self.assertIn('has not been tested', ' '.join(call.args[0] for call in said.call_args_list))
 
+    def test_an_unreadable_version_banner_never_stops_a_job(self):
+        broken = UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')
+        with patch.object(ffmpeg_choice.subprocess, 'run', side_effect=broken):
+            ffmpeg_choice._versions.clear()
+            self.assertIsNone(ffmpeg_choice.installed_version('/no/ffmpeg'))
+        with patch.object(ffmpeg_choice, 'describe', side_effect=broken), patch.object(worker, 'tool', lambda name: '/x'):
+            worker.report_ffmpeg_choice()  # must return quietly, not raise
+        ffmpeg_choice._versions.clear()
+
 
 class OverrideTests(unittest.TestCase):
     def test_the_override_folder_is_used_first_by_the_worker_and_the_analysis(self):
