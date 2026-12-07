@@ -112,10 +112,13 @@ struct AnyKey: CodingKey {
     // JSON objects here never use numeric keys, so there is no integer form.
     var intValue: Int? { nil }
     // The convenient form used throughout this file: AnyKey("uid").
+    /// Makes a key from plain text; the convenient form used as AnyKey("uid").
     init(_ text: String) { stringValue = text }
     // Required by CodingKey: build from the key text the decoder found.
+    /// Required by CodingKey: builds a key from the text the decoder found; never fails.
     init?(stringValue: String) { self.stringValue = stringValue }
     // Required by CodingKey: always fails, because integer keys are never used.
+    /// Required by CodingKey: always fails, because integer keys are never used.
     init?(intValue: Int) { return nil }
 }
 
@@ -160,7 +163,7 @@ enum ChapterTime: Equatable, Codable {
     // An exact time in nanoseconds from the start of the file (1 second = 1,000,000,000).
     case nanoseconds(Int64)
     /// Picture number, counted from 0 in the order the pictures are shown.
-    case frame(Int)
+    case frame(Int) // the Int is the picture's number, counted from 0
     // A time typed or computed in milliseconds; fractions are allowed. Converted by the worker.
     case milliseconds(Double)
 
@@ -200,17 +203,17 @@ enum ChapterTime: Equatable, Codable {
     func encode(to encoder: Encoder) throws {
         // Pick the JSON shape by case.
         switch self {
-        case .nanoseconds(let value):
+        case .nanoseconds(let value): // a time stored as exact nanoseconds is written as one plain integer
             // Exact times are written as a bare integer.
             var single = encoder.singleValueContainer()
             // Write the integer.
             try single.encode(value)
-        case .frame(let number):
+        case .frame(let number): // a time stored as a picture number is written as an object with a "frame" key
             // A picture number is written as {"frame": N}.
             var keyed = encoder.container(keyedBy: AnyKey.self)
             // Write the one key.
             try keyed.encode(number, forKey: AnyKey("frame"))
-        case .milliseconds(let value):
+        case .milliseconds(let value): // a millisecond time is written as an object with its own key
             // Milliseconds are written as {"ms": T}.
             var keyed = encoder.container(keyedBy: AnyKey.self)
             // Write the one key.
@@ -314,6 +317,7 @@ enum ChapterClock {
         let count = units(nanoseconds, perSecond: per)
         // Whole seconds first, so 2 * leftover * second cannot overflow.
         let whole = count / per, rest = count % per
+        // Add half the divisor before dividing (2 * rest * second + per) / (2 * per), which rounds to nearest instead of cutting; the leftover is small, so nothing overflows.
         return whole * second + (2 * rest * second + per) / (2 * per)
     }
 
@@ -341,15 +345,18 @@ enum ChapterClock {
     static func roundingNote(_ nanoseconds: Int64, output: String) -> String? {
         // Rounding changes nothing for an exact unit, an unknown output or a negative time.
         let kept = saved(nanoseconds, output: output)
+        // The rounding note is needed only when the saved time differs and the output has a known unit.
         guard kept != nanoseconds, let per = perSecond(output) else { return nil }
         // The format's name as the worker prints it in messages.
         let names = ["mp3": "MP3", "flac": "FLAC", "ogg": "Ogg", "ogm": "OGM", "mp4": "MP4", "m4a": "M4A", "m4b": "M4B",
                      "m4v": "M4V", "mov": "MOV"]
+        // The output's display name, such as "MP3" or "Ogg"; an unknown output falls back to its upper-case text.
         let name = names[output.lowercased()] ?? output.uppercased()
         // The unit in words.
         let unit = per == 1000 ? "thousandths of a second" : "1/90,000 of a second"
         // The time as saved, to the places the output shows, and the stored time in full.
         let savedText = label(kept, places: savedPlaces(for: output))
+        // The note: the output keeps the unit, so the stored time is saved as the rounded text (and the exact time is shown in full).
         return "\(name) files keep \(unit), so this is saved as \(savedText) (exactly \(label(nanoseconds, places: 9)))."
     }
 
@@ -369,6 +376,7 @@ enum ChapterClock {
         // Only "mm:ss" (2 pieces) and "h:mm:ss" (3 pieces) are times; anything else is not.
         guard (2...3).contains(pieces.count) else { return nil }
         // Local helper: the number in `text` if it is all ASCII digits and has a permitted length.
+        /// Local helper: the number in `text` if it is all ASCII digits and has a permitted length.
         func digits(_ text: String, _ counts: ClosedRange<Int>) -> Int64? {
             // `isASCII && isNumber` stops non-Western digits (for example Arabic-Indic) that Int64() would refuse anyway.
             guard counts.contains(text.count), text.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
@@ -379,6 +387,7 @@ enum ChapterClock {
         let secondsText = pieces[pieces.count - 1].split(separator: ".", omittingEmptySubsequences: false).map(String.init)
         // Needs at most one point; seconds exactly two digits and below 60; minutes one or two digits.
         guard secondsText.count <= 2, let seconds = digits(secondsText[0], 2...2), seconds <= 59,
+              // The second condition: the minutes piece, one or two digits.
               let minutes = digits(pieces[pieces.count - 2], 1...2) else { return nil }
         // Fraction of a second, in nanoseconds, zero when there is no point.
         var fraction: Int64 = 0
@@ -417,7 +426,7 @@ struct ChapterName: Codable, Equatable {
     // A BCP 47 language tag such as "en" or "pt-BR"; "und" means undetermined.
     var language: String
     /// Kept as read (a Matroska country code); the editor does not change it.
-    var country: String?
+    var country: String? // kept as read (a Matroska country code)
     // Fields of the name that the app does not know, kept for writing back.
     var rest: [String: JSONValue] = [:]
 
@@ -433,8 +442,8 @@ struct ChapterName: Codable, Equatable {
     init(name: String, language: String = "und", country: String? = nil) {
         // Store each argument.
         self.name = name
-        self.language = language
-        self.country = country
+        self.language = language // keep the language
+        self.country = country // keep the country
     }
 
     /// Reads a name from the worker's JSON, with defaults for missing fields.
@@ -484,11 +493,11 @@ struct ChapterPicture: Codable, Equatable {
     // Size of the picture file in bytes.
     var bytes: Int
     /// "kept" (read from the file), "file" (chosen by the person), "frame" (taken from the player) or "automatic".
-    var origin: String
+    var origin: String // where the picture came from
     // A short text for where it came from (for example the chosen file's name); used in the spoken description.
     var label: String
     /// "jpeg" or "png": a picture already in a file is kept in the form it has (a PNG in a MOV stays a PNG).
-    var format: String
+    var format: String // the file format of the picture
 
     /// Makes a picture description in code.
     ///
@@ -503,7 +512,7 @@ struct ChapterPicture: Codable, Equatable {
     init(sha256: String, width: Int, height: Int, bytes: Int, origin: String, label: String, format: String = "jpeg") {
         // Semicolons keep these one-line assignments together; each stores one argument.
         self.sha256 = sha256; self.width = width; self.height = height; self.bytes = bytes
-        self.origin = origin; self.label = label; self.format = format
+        self.origin = origin; self.label = label; self.format = format // then the origin, label and format
     }
 
     /// Reads a picture description with defaults for anything missing.
@@ -517,8 +526,8 @@ struct ChapterPicture: Codable, Equatable {
         sha256 = try c.value("sha256", "")
         // Size fields default to zero.
         width = try c.value("width", 0)
-        height = try c.value("height", 0)
-        bytes = try c.value("bytes", 0)
+        height = try c.value("height", 0) // height defaults to 0
+        bytes = try c.value("bytes", 0) // byte count defaults to 0
         // A picture with no stated origin is treated as one chosen from a file.
         origin = try c.value("origin", "file")
         // No label by default.
@@ -540,7 +549,7 @@ struct ChapterPicture: Codable, Equatable {
         try c.encode(format, forKey: AnyKey("format"))
         // The pixel size.
         try c.encode(width, forKey: AnyKey("width"))
-        try c.encode(height, forKey: AnyKey("height"))
+        try c.encode(height, forKey: AnyKey("height")) // and the height
         // The file size.
         try c.encode(bytes, forKey: AnyKey("bytes"))
         // Where it came from.
@@ -562,7 +571,7 @@ struct ChapterPicture: Codable, Equatable {
     /// "1280 by 720, 154 KB" for the details.
     ///
     /// The byte count is rounded to the nearest kilobyte (adding 512 before integer division by 1024) and never shown as less than 1 KB.
-    var sizeText: String { "\(width) by \(height), \(max(1, (bytes + 512) / 1024)) KB" }
+    var sizeText: String { "\(width) by \(height), \(max(1, (bytes + 512) / 1024)) KB" } // computed: "width by height, N KB"
 }
 
 /// One chapter: a start (and optional end) time, names, optional picture, and chapters nested inside it.
@@ -601,6 +610,7 @@ struct Chapter: Codable, Equatable {
                                      "segmentEditionUid", "extra", "children", "picture"]
 
     // An empty chapter at time zero, for `makeChapter` to fill in.
+    /// An empty chapter at time zero, for `makeChapter` to fill in.
     init() {}
 
     /// Reads a chapter from the worker's JSON.
@@ -614,6 +624,7 @@ struct Chapter: Codable, Equatable {
         uid = try c.value("uid", 0)
         // A chapter without a start time is meaningless, so unlike other fields this one is required.
         guard c.contains(AnyKey("start")) else {
+            // The error says the chapter has no start time, so the reply is rejected.
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "A chapter has no start time."))
         }
         // Decode the start (a bare integer, a frame or milliseconds).
@@ -628,7 +639,7 @@ struct Chapter: Codable, Equatable {
         names = try c.value("names", [])
         // Optional link to another segment.
         segmentUid = try c.decodeIfPresent(String.self, forKey: AnyKey("segmentUid"))
-        segmentEditionUid = try c.decodeIfPresent(UInt64.self, forKey: AnyKey("segmentEditionUid"))
+        segmentEditionUid = try c.decodeIfPresent(UInt64.self, forKey: AnyKey("segmentEditionUid")) // the link to another segment's edition, optional
         // No extra lines by default.
         extra = try c.value("extra", [])
         // Sub-chapters, decoded recursively.
@@ -659,12 +670,12 @@ struct Chapter: Codable, Equatable {
         try c.encode(end, forKey: AnyKey("end"))
         // The two flags.
         try c.encode(hidden, forKey: AnyKey("hidden"))
-        try c.encode(enabled, forKey: AnyKey("enabled"))
+        try c.encode(enabled, forKey: AnyKey("enabled")) // the enabled flag
         // The names.
         try c.encode(names, forKey: AnyKey("names"))
         // The segment link fields (null when nil).
         try c.encode(segmentUid, forKey: AnyKey("segmentUid"))
-        try c.encode(segmentEditionUid, forKey: AnyKey("segmentEditionUid"))
+        try c.encode(segmentEditionUid, forKey: AnyKey("segmentEditionUid")) // the segment edition link, null when nil
         // The extra lines.
         try c.encode(extra, forKey: AnyKey("extra"))
         // The sub-chapters, each encoding itself.
@@ -676,12 +687,12 @@ struct Chapter: Codable, Equatable {
     /// The first name that has any text.
     ///
     /// - Returns: that name, or an empty string when every name is empty.
-    var firstName: String { names.first { !$0.name.isEmpty }?.name ?? "" }
+    var firstName: String { names.first { !$0.name.isEmpty }?.name ?? "" } // computed: the first name that is not empty, or ""
 
     /// This chapter and everything inside it, counted.
     ///
     /// - Returns: 1 plus the totals of all sub-chapters, at every depth (reduce adds up the children's own totals).
-    var total: Int { 1 + children.reduce(0) { $0 + $1.total } }
+    var total: Int { 1 + children.reduce(0) { $0 + $1.total } } // computed: this chapter plus all of its descendants
 }
 
 /// One set of chapters, called an "edition" in Matroska (the EditionEntry element): a complete chapter list, of which
@@ -703,11 +714,11 @@ struct ChapterEdition: Codable, Equatable {
     // The set's top-level chapters.
     var chapters: [Chapter] = []
     /// A set that plays parts of the file, or of other files, in a set order: kept exactly, not editable (D-119).
-    var readOnly = false
+    var readOnly = false // false for an ordinary editable set
     // A plain-English reason shown to the person for why the set is read-only.
     var readOnlyReason: String?
     /// The set's XML as it was read, written back unchanged when `readOnly` is true. Never shown or edited.
-    var raw: String?
+    var raw: String? // the set's XML kept so a save can write it back exactly
     // XML text of set-level child elements the worker does not model; kept and written back.
     var extra: [String] = []
     // Fields of the set that the app does not know, kept for writing back.
@@ -718,6 +729,7 @@ struct ChapterEdition: Codable, Equatable {
                                      "readOnlyReason", "raw", "extra"]
 
     // An empty set, for `addEdition` to fill in.
+    /// An empty set, for `addEdition` to fill in.
     init() {}
 
     /// Reads a set from the worker's JSON, with defaults for missing fields.
@@ -733,14 +745,14 @@ struct ChapterEdition: Codable, Equatable {
         isDefault = try c.value("default", false)
         // Plain flags default to false.
         hidden = try c.value("hidden", false)
-        ordered = try c.value("ordered", false)
+        ordered = try c.value("ordered", false) // ordered sets play their chapters in the stored order
         // Names and chapters default to empty lists.
         names = try c.value("names", [])
-        chapters = try c.value("chapters", [])
+        chapters = try c.value("chapters", []) // the set's chapters
         // Read-only information.
         readOnly = try c.value("readOnly", false)
-        readOnlyReason = try c.decodeIfPresent(String.self, forKey: AnyKey("readOnlyReason"))
-        raw = try c.decodeIfPresent(String.self, forKey: AnyKey("raw"))
+        readOnlyReason = try c.decodeIfPresent(String.self, forKey: AnyKey("readOnlyReason")) // why the set is read-only, if it is
+        raw = try c.decodeIfPresent(String.self, forKey: AnyKey("raw")) // the preserved XML
         // Unmodelled XML pieces.
         extra = try c.value("extra", [])
         // Keep every field the app does not name.
@@ -760,14 +772,14 @@ struct ChapterEdition: Codable, Equatable {
         try c.encode(isDefault, forKey: AnyKey("default"))
         // The other flags.
         try c.encode(hidden, forKey: AnyKey("hidden"))
-        try c.encode(ordered, forKey: AnyKey("ordered"))
+        try c.encode(ordered, forKey: AnyKey("ordered")) // the ordered flag
         // Names and chapters (each element encodes itself).
         try c.encode(names, forKey: AnyKey("names"))
-        try c.encode(chapters, forKey: AnyKey("chapters"))
+        try c.encode(chapters, forKey: AnyKey("chapters")) // the chapters, each encoding itself
         // The read-only flag, its reason and the preserved XML (null when nil).
         try c.encode(readOnly, forKey: AnyKey("readOnly"))
-        try c.encode(readOnlyReason, forKey: AnyKey("readOnlyReason"))
-        try c.encode(raw, forKey: AnyKey("raw"))
+        try c.encode(readOnlyReason, forKey: AnyKey("readOnlyReason")) // why the set is read-only, or null
+        try c.encode(raw, forKey: AnyKey("raw")) // the preserved XML, or null
         // The unmodelled XML pieces.
         try c.encode(extra, forKey: AnyKey("extra"))
         // Write back every unknown field exactly as read.
@@ -777,7 +789,7 @@ struct ChapterEdition: Codable, Equatable {
     /// The first name that has any text.
     ///
     /// - Returns: that name, or an empty string when every name is empty.
-    var firstName: String { names.first { !$0.name.isEmpty }?.name ?? "" }
+    var firstName: String { names.first { !$0.name.isEmpty }?.name ?? "" } // computed: the first name that is not empty, or ""
 }
 
 /// Where a row is: a set (empty `chapter`) or a chapter inside it, by position at each level.
@@ -793,7 +805,7 @@ struct ChapterPath: Hashable {
     // True when this path names a set rather than a chapter.
     var isEdition: Bool { chapter.isEmpty }
     /// 0 for a set, 1 for a chapter at the top level of its set, and so on.
-    var depth: Int { chapter.count }
+    var depth: Int { chapter.count } // computed: 0 for a set, 1 for a top-level chapter and so on
     // A text identifier such as "e0/2/1", stable for one position, for use as a SwiftUI row id.
     var id: String { "e\(edition)" + chapter.map { "/\($0)" }.joined() }
 
@@ -843,9 +855,10 @@ struct ChapterDocument: Codable, Equatable {
     static let known: Set<String> = ["origin", "editions"]
 
     /// The interface limit on nesting (the same as the worker's `MAX_DEPTH`).
-    static let deepest = 8
+    static let deepest = 8 // 8, the worker's MAX_DEPTH
 
     // An empty document, with no sets.
+    /// An empty document with no sets.
     init() {}
 
     /// Reads the document from the worker's JSON.
@@ -859,6 +872,7 @@ struct ChapterDocument: Codable, Equatable {
         origin = try c.value("origin", "mkv")
         // An absent list of sets is an error (an empty list is fine), because it means the reply is not a chapter document.
         guard c.contains(AnyKey("editions")) else {
+            // The error says the document has no sets, so the reply is rejected.
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "The chapter document has no sets."))
         }
         // Decode every set.
@@ -933,6 +947,7 @@ struct ChapterDocument: Codable, Equatable {
         // The list being built.
         var found: [ChapterPath] = []
         // Local recursive helper: add every chapter of `list` and then its sub-chapters, depth first.
+        /// Local recursive helper: adds every chapter of `list` and then its sub-chapters, depth first.
         func visit(_ list: [Chapter], _ base: ChapterPath) {
             // enumerated() gives the position of each chapter.
             for (position, chapter) in list.enumerated() {
@@ -975,6 +990,7 @@ struct ChapterDocument: Codable, Equatable {
         // Different numbers of sets cannot be matched up.
         guard editions.count == other.editions.count else { return nil }
         // Local recursive helper: copy times from `theirs` onto `mine`, level by level.
+        /// Local recursive helper: copies the times of the worker's list onto ours, level by level.
         func copy(_ mine: [Chapter], _ theirs: [Chapter]) -> [Chapter]? {
             // Lists of different lengths cannot be paired.
             guard mine.count == theirs.count else { return nil }
@@ -986,7 +1002,7 @@ struct ChapterDocument: Codable, Equatable {
                 var chapter = a
                 // Take only the times from the worker's copy.
                 chapter.start = b.start
-                chapter.end = b.end
+                chapter.end = b.end // and the end
                 // Do the same for the sub-chapters; any mismatch below makes the whole result nil.
                 guard let children = copy(a.children, b.children) else { return nil }
                 // Store the sub-chapters with their new times.
@@ -1011,7 +1027,7 @@ struct ChapterDocument: Codable, Equatable {
     }
 
     /// How many chapters the document has, at every depth, not counting sets.
-    var chapterCount: Int { editions.reduce(0) { $0 + $1.chapters.reduce(0) { $0 + $1.total } } }
+    var chapterCount: Int { editions.reduce(0) { $0 + $1.chapters.reduce(0) { $0 + $1.total } } } // computed: counts chapters at every depth, not sets
 
     /// Every UID in use, so that a new one never clashes.
     ///
@@ -1020,6 +1036,7 @@ struct ChapterDocument: Codable, Equatable {
         // The set being built.
         var used = Set<UInt64>()
         // Local recursive helper: record each chapter's UID (when set) and then those of its sub-chapters.
+        /// Local recursive helper: records each chapter's UID (when set) and then the UIDs of its sub-chapters.
         func visit(_ list: [Chapter]) { for chapter in list { if chapter.uid != 0 { used.insert(chapter.uid) }; visit(chapter.children) } }
         // Record each set's UID, then every chapter inside it.
         for edition in editions { if edition.uid != 0 { used.insert(edition.uid) }; visit(edition.chapters) }
@@ -1054,6 +1071,7 @@ struct ChapterDocument: Codable, Equatable {
         // Refuse read-only or missing sets, and refuse set paths (use `updateEdition` for those).
         guard isEditable(path), !path.isEdition else { return false }
         // Local recursive helper: follow `positions` down through the lists and apply `change` at the end.
+        /// Local recursive helper: follows `positions` down through the lists and applies `change` at the end.
         func apply(_ list: inout [Chapter], _ positions: ArraySlice<Int>) -> Bool {
             // Stop when there is no position left or it is out of range.
             guard let first = positions.first, list.indices.contains(first) else { return false }
@@ -1141,6 +1159,7 @@ struct ChapterDocument: Codable, Equatable {
         // Refuse read-only sets and anything that would nest deeper than `deepest` (the worker's limit).
         guard isEditable(parent), parent.depth + 1 <= Self.deepest else { return nil }
         // Local helper: clamp the index, insert into the given list and report where it landed.
+        /// Local helper: clamps the index, inserts into the given list and reports where it landed.
         func put(_ list: inout [Chapter]) -> Int {
             // Keep the index inside 0...count.
             let place = min(max(index, 0), list.count)
@@ -1153,7 +1172,7 @@ struct ChapterDocument: Codable, Equatable {
         var place = 0
         // Parent is a set: insert into its top-level list.
         if parent.isEdition {
-            place = put(&editions[parent.edition].chapters)
+            place = put(&editions[parent.edition].chapters) // insert into the set's own chapter list
         } else {
             // Parent is a chapter: insert into its children through `update`, which also checks it exists.
             guard update(parent, { place = put(&$0.children) }) else { return nil }
@@ -1185,8 +1204,9 @@ struct ChapterDocument: Codable, Equatable {
         guard let parent = path.parent, let position = path.chapter.last else { return false }
         // Top-level chapter: remove from the set's list. NOTE: a position past the end of the list traps (crashes); only the set is range-checked, not the chapter position.
         if parent.isEdition {
+            // Remove the chapter at that position.
             editions[path.edition].chapters.remove(at: position)
-            return true
+            return true // report that the removal happened
         }
         // Sub-chapter: remove from the parent chapter's children, via `update` (returns false when the parent cannot be found).
         return update(parent) { $0.children.remove(at: position) }
@@ -1221,28 +1241,31 @@ struct ChapterDocument: Codable, Equatable {
     mutating func moveChapter(_ path: ChapterPath, by step: Int) -> ChapterPath? {
         // Only a chapter in an editable, ordered set.
         guard !path.isEdition, isEditable(path), editions[path.edition].ordered,
+              // The second part of the guard: the chapter needs a parent and a position in it.
               let parent = path.parent, let position = path.chapter.last else { return nil }
         // Where it would end up.
         let target = position + step
         // Local helper: swap two neighbours in a list when both exist.
+        /// Local helper: swaps two neighbours in a list when both exist.
         func swap(_ list: inout [Chapter]) -> Bool {
             // Both places must exist.
             guard list.indices.contains(position), list.indices.contains(target) else { return false }
             // Neighbours change places; a step of one is the only use.
             list.swapAt(position, target)
-            return true
+            return true // report that the swap happened
         }
         // The result, set inside the branch below.
         var moved = false
         // A top-level chapter lives in the set's list.
         if parent.isEdition {
-            moved = swap(&editions[path.edition].chapters)
+            moved = swap(&editions[path.edition].chapters) // the chapter is at the top level of its set
         // A nested chapter lives in its parent's children.
         } else {
             // `update` finds the parent and lets the closure change its children; it returns false when the parent is missing.
             var done = false
+            // `_ =` discards the result; the closure does the swap and records whether it happened.
             _ = update(parent) { done = swap(&$0.children) }
-            moved = done
+            moved = done // keep the outcome
         }
         // The new path, or nil when nothing moved.
         return moved ? parent.child(target) : nil
@@ -1256,6 +1279,7 @@ struct ChapterDocument: Codable, Equatable {
         // UIDs already taken; every UID handed out below is added to it so copies never clash with each other.
         var used = usedUIDs
         // Local recursive helper: copy a chapter and all its sub-chapters with new UIDs.
+        /// Local recursive helper: copies a chapter and all its sub-chapters with new UIDs.
         func renew(_ chapter: Chapter) -> Chapter {
             // Structs are copied by value, so this is an independent copy.
             var clone = chapter
@@ -1305,6 +1329,7 @@ struct ChapterDocument: Codable, Equatable {
         // UIDs already taken in this document; each pasted UID is added.
         var used = usedUIDs
         // Local recursive helper: keep a chapter's UID unless it is missing or clashes, then do the same below it.
+        /// Local recursive helper: keeps a chapter's UID unless it is missing or clashes, then does the same below it.
         func renew(_ chapter: Chapter) -> Chapter {
             // An independent copy.
             var clone = chapter
@@ -1319,7 +1344,7 @@ struct ChapterDocument: Codable, Equatable {
         }
         // A clip is either a set or a chapter.
         switch clip {
-        case .edition(var edition):
+        case .edition(var edition): // a clip holding a whole set
             // Same UID rule for the set itself.
             edition.uid = edition.uid == 0 || used.contains(edition.uid) ? Self.newUID(avoiding: &used) : edition.uid
             // Record it.
@@ -1332,7 +1357,7 @@ struct ChapterDocument: Codable, Equatable {
             editions.append(edition)
             // Its path is the last position.
             return ChapterPath(edition: editions.count - 1)
-        case .chapter(let chapter):
+        case .chapter(let chapter): // a clip holding one chapter
             // The first set that is not read-only.
             var number = editions.firstIndex { !$0.readOnly }
             // None found (or no sets at all): make a new set at the end.
@@ -1365,6 +1390,7 @@ struct ChapterDocument: Codable, Equatable {
     /// - Parameter nanoseconds: a function that gives a chapter time in nanoseconds, or nil when it cannot be known yet.
     mutating func sortByTime(_ nanoseconds: (ChapterTime) -> Int64?) {
         // Local recursive helper: return `list` sorted, with every sub-list sorted first.
+        /// Local recursive helper: returns `list` sorted, with every sub-list sorted first.
         func sorted(_ list: [Chapter]) -> [Chapter] {
             // Sort each chapter's children first (this one-line closure copies the chapter, replaces its children and returns it).
             let ordered = list.map { chapter -> Chapter in var copy = chapter; copy.children = sorted(chapter.children); return copy }
@@ -1392,6 +1418,7 @@ struct ChapterDocument: Codable, Equatable {
         // UIDs already taken.
         var used = usedUIDs
         // Local recursive helper: give a UID to each chapter that has none, then to its sub-chapters.
+        /// Local recursive helper: gives a UID to each chapter that has none, then to its sub-chapters.
         func fill(_ list: inout [Chapter]) {
             // Work by position so the changes are made in place.
             for position in list.indices {
@@ -1454,7 +1481,7 @@ struct ChapterProblem: Decodable, Equatable, Identifiable {
         level = try c.value("level", "warning")
         // Empty code and message when missing.
         code = try c.value("code", "")
-        message = try c.value("message", "")
+        message = try c.value("message", "") // empty text when missing
         // Optional place.
         edition = try c.decodeIfPresent(Int.self, forKey: AnyKey("edition"))
         // No chapter positions by default.
@@ -1526,8 +1553,8 @@ struct ChapterFileInfo: Decodable, Equatable {
         format = try c.value("format", "")
         // Optional numbers and text stay nil when absent.
         duration = try c.decodeIfPresent(Int64.self, forKey: AnyKey("duration"))
-        frameRate = try c.decodeIfPresent(String.self, forKey: AnyKey("frameRate"))
-        frameNs = try c.decodeIfPresent(Int64.self, forKey: AnyKey("frameNs"))
+        frameRate = try c.decodeIfPresent(String.self, forKey: AnyKey("frameRate")) // optional text, nil when absent
+        frameNs = try c.decodeIfPresent(Int64.self, forKey: AnyKey("frameNs")) // optional frame length in nanoseconds
         // No video unless stated.
         hasVideo = try c.value("hasVideo", false)
         // No notes unless given.
@@ -1561,7 +1588,7 @@ struct ChapterReadReply: Decodable {
         let c = try decoder.container(keyedBy: AnyKey.self)
         // The document and info are required.
         document = try c.decode(ChapterDocument.self, forKey: AnyKey("document"))
-        info = try c.decode(ChapterFileInfo.self, forKey: AnyKey("info"))
+        info = try c.decode(ChapterFileInfo.self, forKey: AnyKey("info")) // required: without the info the reply is rejected
         // No problems unless listed.
         problems = try c.value("problems", [])
         // Decode each loss through `Lenient` so one unreadable item is dropped (compactMap removes the nils) instead of failing the whole reply.
@@ -1583,7 +1610,7 @@ struct ChapterCheckReply: Decodable {
     var hasErrors: Bool
     /// The tag frames (or parts of one) of an MP3 that saving would leave out; the save is sent this list back as the one
     /// the person agreed to, and refuses to leave out anything else.
-    var tagLost: [String]
+    var tagLost: [String] // the lost tag frames the person agreed to
 
     /// Reads the reply.
     ///
@@ -1596,11 +1623,11 @@ struct ChapterCheckReply: Decodable {
         document = try c.decode(ChapterDocument.self, forKey: AnyKey("document"))
         // Everything else defaults to empty or false.
         tagLost = try c.value("tagLost", [])
-        problems = try c.value("problems", [])
+        problems = try c.value("problems", []) // problems default to an empty list
         // As in ChapterReadReply, unreadable loss items are dropped one by one.
         losses = (try c.value("losses", [Lenient<LossItem>]())).compactMap(\.value)
-        notes = try c.value("notes", [])
-        hasErrors = try c.value("hasErrors", false)
+        notes = try c.value("notes", []) // notes default to an empty list
+        hasErrors = try c.value("hasErrors", false) // hasErrors defaults to false
     }
 }
 
@@ -1617,7 +1644,7 @@ struct ChapterCheckJob: Encodable {
     // True to also check that times fall on picture boundaries.
     var checkFrames: Bool
     /// The session's picture folder, and the setting that adds first-frame pictures at a save (D-127).
-    var pictureFolder: String?
+    var pictureFolder: String? // the folder the worker reads pictures from; nil when not used
     // Whether the "automatic pictures" setting is on; nil leaves the worker's own default.
     var automaticPictures: Bool?
 }
@@ -1685,7 +1712,7 @@ struct ChapterModifyJob: Encodable {
     var parts: Int?
     /// For "first-frames": the file to take the frames from and the picture folder.
     var source: String?
-    var pictureFolder: String?
+    var pictureFolder: String? // the folder for new pictures
 }
 
 /// `--chapter-picture`: store a chapter picture from a picture number of the file, or from a picture file.
@@ -1718,6 +1745,7 @@ extension ChapterDocument {
     /// - Returns: the chosen chapter's path, or nil.
     func pictureTarget(atNanoseconds time: Int64, selected: ChapterPath?, endOfFile: Int64?) -> ChapterPath? {
         // Local helper: the time range chapter `position` of `list` covers, or nil when its start is a picture number.
+        /// Local helper: the time range chapter `position` of `list` covers, or nil when its start is a picture number.
         func span(_ list: [Chapter], _ position: Int) -> Range<Int64>? {
             // The start must be known in nanoseconds.
             guard let start = list[position].start.knownNanoseconds else { return nil }
@@ -1733,6 +1761,7 @@ extension ChapterDocument {
             return start..<stop
         }
         // Local helper: the list of chapters that contains the one at `path`.
+        /// Local helper: the list of chapters that contains the one at `path`.
         func siblings(_ path: ChapterPath) -> [Chapter]? {
             // Needs an existing set and a path that goes below it.
             guard let holder = edition(path), !path.chapter.isEmpty else { return nil }
@@ -1750,6 +1779,7 @@ extension ChapterDocument {
         }
         // First choice: the selected chapter, when it exists and its range contains the time (a multi-line `if` condition; every clause must hold).
         if let selected, !selected.isEdition, let list = siblings(selected), let position = selected.chapter.last,
+           // The remaining clauses: the position exists, a range could be worked out, and it contains the time.
            list.indices.contains(position), let range = span(list, position), range.contains(time) {
             // Keep the selection.
             return selected
@@ -1771,7 +1801,7 @@ extension ChapterDocument {
     }
 
     /// How many chapters of the document hold a picture.
-    var pictureCount: Int { allPaths.filter { chapter(at: $0)?.picture != nil }.count }
+    var pictureCount: Int { allPaths.filter { chapter(at: $0)?.picture != nil }.count } // computed: counts chapters that have a picture
 }
 
 /// What each kind of output cannot hold, for the marks in the tree (plan section 6.1). The words of the loss list
@@ -1819,8 +1849,8 @@ enum ChapterOutput {
         case "mp4", "m4a", "mov": return "MP4 and MOV"
         // Proper capitalisation for the others.
         case "mp3": return "MP3"
-        case "ogg": return "Ogg"
-        case "flac": return "FLAC"
+        case "ogg": return "Ogg" // Ogg is written with a lower-case "gg"
+        case "flac": return "FLAC" // FLAC is written in capitals
         // Anything else is shown in capitals (for example "MKV").
         default: return output.uppercased()
         }
@@ -1846,7 +1876,7 @@ enum ChapterOutput {
         if path.depth > 1 { return "sub-chapter, left out of \(name)" }
         // A hidden or disabled top-level chapter is dropped as well (the `||` binds inside the pattern's where-clause).
         if let chapter = document.chapter(at: path), chapter.hidden || !chapter.enabled {
-            return "hidden or disabled, left out of \(name)"
+            return "hidden or disabled, left out of \(name)" // a chapter the saver would drop
         }
         // Otherwise the row is kept.
         return nil
@@ -1873,7 +1903,7 @@ struct LanguageTagLists: Decodable {
         // Region subtags usually used with it, if known.
         var regions: [String]?
         /// The old three-letter codes files store for a two-letter language ("eng", "chi" and "zho" for en and zh).
-        var codes: [String]?
+        var codes: [String]? // optional list of three-letter codes
         // The code identifies the row.
         var id: String { subtag }
     }
@@ -1911,7 +1941,7 @@ struct LanguageTagLists: Decodable {
     // The date of the registry file the lists came from.
     var fileDate: String
     /// Absent from a worker that predates the suggestions; the picker then offers languages only.
-    var tags: [FullTag]?
+    var tags: [FullTag]? // nil from an older worker
     // Every registered language.
     var languages: [Language]
     // Every registered script.
@@ -1989,14 +2019,17 @@ enum LanguageTagComposer {
         var script = "", region = "", variant = ""
         // Exactly four letters: a script (written with a capital first letter).
         if let first = pieces.first, first.count == 4, first.allSatisfy(\.isLetter) {
+            // Script: first letter capital, the rest lower case; then take the piece off the list.
             script = first.prefix(1).uppercased() + first.dropFirst().lowercased(); pieces.removeFirst()
         }
         // Two letters, or three digits: a region (written in capitals).
         if let first = pieces.first, (first.count == 2 && first.allSatisfy(\.isLetter)) || (first.count == 3 && first.allSatisfy(\.isNumber)) {
+            // Region: upper case; then take the piece off the list.
             region = first.uppercased(); pieces.removeFirst()
         }
         // Five to eight characters: a variant. The test is `>= 4`, which also lets a four-character piece through; four-letter pieces were already taken as scripts above, so this matters only for four-character pieces that start with a digit.
         if let first = pieces.first, first.count >= 4, first.count <= 8 {
+            // The variant in lower case; then take the piece off the list.
             variant = first.lowercased(); pieces.removeFirst()
         }
         // Whatever remains in `pieces` did not fit.
@@ -2036,6 +2069,7 @@ enum LanguageTagComposer {
         for language in lists.languages {
             // The name and native name, folded the same way as the search text.
             let name = language.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            // The native name, folded the same way (case and accents ignored).
             let native = language.native.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
             // Best: the code, the whole name, or an old three-letter code equals the text.
             if language.subtag == needle || name == needle || (language.codes ?? []).contains(needle) { exact.append(language) }
@@ -2051,21 +2085,22 @@ enum LanguageTagComposer {
     /// One row of the suggestions under the Language box.
     struct Suggestion: Identifiable, Equatable {
         /// The tag the row puts in the box.
-        var tag: String
+        var tag: String // the tag the row puts in the box
         /// The name in words ("Portuguese (Brazil)").
-        var name: String
+        var name: String // the name in words
         /// The language's own name for itself, empty when it is the same as `name`.
-        var native: String
+        var native: String // the language's own name for itself
         // The tag identifies the row.
         var id: String { tag }
         /// What the row shows on the left.
-        var title: String { native.isEmpty ? name : "\(name) · \(native)" }
+        var title: String { native.isEmpty ? name : "\(name) · \(native)" } // computed: "name · native", or just the name when they match
     }
 
     /// Trims and folds text for comparing (ignoring case and accents).
     ///
     /// - Parameter text: the text to fold.
     private static func fold(_ text: String) -> String {
+        // Trim, then fold case and accents so "Francais" and "français" match.
         text.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }
 
@@ -2090,6 +2125,7 @@ enum LanguageTagComposer {
         // Recent tags in lower case, for quick lookup.
         let recentSet = Set(recent.map { $0.lowercased() })
         // A row plus the old three-letter codes that should also match it.
+        /// A search row plus the old three-letter codes that should also match it.
         struct Candidate { var row: Suggestion; var codes: [String] }
         // Start the pool with "und", which the worker's lists do not include as a language.
         var pool: [Candidate] = [Candidate(row: Suggestion(tag: "und", name: "Undetermined", native: ""), codes: [])]
@@ -2102,6 +2138,7 @@ enum LanguageTagComposer {
         }
         // Add the full tags (pt-BR and so on); `?? []` copes with a worker that does not send them.
         for full in lists.tags ?? [] {
+            // Add a row; the native name is left empty when it equals the name.
             pool.append(Candidate(row: Suggestion(tag: full.tag, name: full.name, native: full.native == full.name ? "" : full.native), codes: []))
         }
         // Five buckets, one per match quality (0 best).
@@ -2136,6 +2173,7 @@ enum LanguageTagComposer {
             groups[group].append(item.row)
         }
         // Local helper: order one bucket, recently used tags first and then by name.
+        /// Local helper: orders one bucket, recently used tags first and then by name.
         func ordered(_ rows: [Suggestion]) -> [Suggestion] {
             // enumerated() keeps the original position so equal names stay in their listed order (sorted(by:) is not guaranteed stable).
             rows.enumerated().sorted { a, b in
@@ -2222,6 +2260,7 @@ enum LanguageTagComposer {
         let lower = tag.lowercased()
         // Keep a variant when it has no prefix rule, or the tag equals a prefix or continues one with a hyphen.
         return lists.variants.filter { variant in
+            // The condition: no prefix rule, or the tag equals a prefix, or continues it with a hyphen.
             variant.prefixes.isEmpty || variant.prefixes.contains { lower == $0 || lower.hasPrefix($0 + "-") }
         }
     }
@@ -2346,6 +2385,7 @@ struct EditionRule: Codable, Equatable, Identifiable {
     var to: Int64?
 
     // The JSON keys this type writes and reads.
+    /// The JSON keys this type writes and reads.
     private enum Keys: String, CodingKey { case op, items, kind, text, caseSensitive, languages, value, from, to }
 
     /// A group with these items.
@@ -2355,7 +2395,7 @@ struct EditionRule: Codable, Equatable, Identifiable {
     init(group combine: Combine, items: [EditionRule] = []) {
         // Store both values.
         self.combine = combine
-        self.items = items
+        self.items = items // store the items
     }
 
     /// A condition of this kind with the first test that kind offers and a sensible starting value.
@@ -2367,9 +2407,9 @@ struct EditionRule: Codable, Equatable, Identifiable {
         op = Self.operations(for: kind).first?.op ?? "is"
         // A depth starts at 1 (a top-level chapter) and a skip type at 1; a length starts at one minute.
         switch kind {
-        case .depth: number = 1
-        case .skipType: number = 1
-        case .length: number = 60 * ChapterClock.second
+        case .depth: number = 1 // a depth starts at 1
+        case .skipType: number = 1 // a skip type starts at 1
+        case .length: number = 60 * ChapterClock.second // a length starts at one minute
         // The other kinds start from the defaults above.
         default: break
         }
@@ -2385,31 +2425,33 @@ struct EditionRule: Codable, Equatable, Identifiable {
         guard c.contains(.kind) else {
             // Read the joining word; anything else is not a group the worker would accept either.
             guard let word = Combine(rawValue: try c.decode(String.self, forKey: .op)) else {
+                // The error says a group must be all, any or not.
                 throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "A rule group must be all, any or not."))
             }
-            combine = word
+            combine = word // the joining word
             // The items, each decoded recursively.
             items = try c.decodeIfPresent([EditionRule].self, forKey: .items) ?? []
-            return
+            return // a group needs no more fields
         }
         // A condition: the kind and the test.
         guard let found = Kind(rawValue: try c.decode(String.self, forKey: .kind)) else {
+            // The error says the kind is not known.
             throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "This rule kind is not known."))
         }
-        kind = found
-        op = try c.decodeIfPresent(String.self, forKey: .op) ?? op
-        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
-        caseSensitive = try c.decodeIfPresent(Bool.self, forKey: .caseSensitive) ?? false
-        languages = try c.decodeIfPresent([String].self, forKey: .languages) ?? []
+        kind = found // the kind
+        op = try c.decodeIfPresent(String.self, forKey: .op) ?? op // the test, keeping the default when absent
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? "" // the text, empty when absent
+        caseSensitive = try c.decodeIfPresent(Bool.self, forKey: .caseSensitive) ?? false // false unless the JSON says true
+        languages = try c.decodeIfPresent([String].self, forKey: .languages) ?? [] // the languages, empty when absent
         // The value is a true or false for the two flag kinds and a whole number for the others.
         if found == .hidden || found == .enabled {
-            flag = try c.decodeIfPresent(Bool.self, forKey: .value) ?? true
+            flag = try c.decodeIfPresent(Bool.self, forKey: .value) ?? true // true unless the JSON says false
         } else {
-            number = try c.decodeIfPresent(Int64.self, forKey: .value) ?? 0
+            number = try c.decodeIfPresent(Int64.self, forKey: .value) ?? 0 // a whole number, 0 when absent
         }
         // The two limits of a start condition.
         from = try c.decodeIfPresent(Int64.self, forKey: .from)
-        to = try c.decodeIfPresent(Int64.self, forKey: .to)
+        to = try c.decodeIfPresent(Int64.self, forKey: .to) // the upper limit, nil when absent
     }
 
     /// Writes exactly the fields the worker reads for this kind of node, and no others.
@@ -2420,37 +2462,41 @@ struct EditionRule: Codable, Equatable, Identifiable {
         var c = encoder.container(keyedBy: Keys.self)
         // A group is only "op" and "items".
         if let combine {
-            try c.encode(combine.rawValue, forKey: .op)
-            try c.encode(items, forKey: .items)
-            return
+            try c.encode(combine.rawValue, forKey: .op) // the joining word
+            try c.encode(items, forKey: .items) // the group's items
+            return // a group needs no other fields
         }
         // A condition always has its kind and its test.
         try c.encode(kind.rawValue, forKey: .kind)
-        try c.encode(op, forKey: .op)
+        try c.encode(op, forKey: .op) // the test
+        // Only the fields that belong to the kind are written.
         switch kind {
-        case .name:
+        case .name: // a name test
             // The text; the case flag only when it is on (the worker's default is off, which keeps the preset JSON identical to the worker's).
             try c.encode(text, forKey: .text)
-            if caseSensitive { try c.encode(true, forKey: .caseSensitive) }
+            if caseSensitive { try c.encode(true, forKey: .caseSensitive) } // written only when on
             // The language limit only when there is one.
             if !languages.isEmpty { try c.encode(languages, forKey: .languages) }
-        case .skipType, .depth, .length:
+        case .skipType, .depth, .length: // numbers: skip type, depth and length
             // A whole number (nanoseconds for a length).
             try c.encode(number, forKey: .value)
-        case .hidden, .enabled:
+        case .hidden, .enabled: // flags
             // A true or false value.
             try c.encode(flag, forKey: .value)
-        case .start:
+        case .start: // a start range
             // The limits that are set; nil means no limit on that side.
             if let from { try c.encode(from, forKey: .from) }
-            if let to { try c.encode(to, forKey: .to) }
+            if let to { try c.encode(to, forKey: .to) } // the upper limit
         }
     }
 
     /// Compares two nodes by what they say, not by their list ids.
     static func == (left: EditionRule, right: EditionRule) -> Bool {
+        // Every field is compared; the list ids are left out on purpose.
         left.combine == right.combine && left.items == right.items && left.kind == right.kind && left.op == right.op
+            // The text, case and languages.
             && left.text == right.text && left.caseSensitive == right.caseSensitive && left.languages == right.languages
+            // The number, flag and the two limits.
             && left.number == right.number && left.flag == right.flag && left.from == right.from && left.to == right.to
     }
 
@@ -2458,28 +2504,30 @@ struct EditionRule: Codable, Equatable, Identifiable {
     /// - Parameter kind: what the condition looks at.
     /// - Returns: the (worker word, shown words) pairs in menu order; empty for the flag kinds and the start range.
     static func operations(for kind: Kind) -> [(op: String, title: String)] {
+        // One list of choices per kind.
         switch kind {
-        case .name:
+        case .name: // name tests
+            // The six choices for a name test: the worker's word and the words the person sees.
             return [("contains", "contains"), ("notContains", "does not contain"), ("startsWith", "starts with"),
                     ("endsWith", "ends with"), ("equals", "is exactly"), ("regex", "matches the pattern")]
-        case .skipType:
-            return [("is", "is"), ("isNot", "is not")]
-        case .depth:
-            return [("is", "is"), ("atMost", "is at most"), ("atLeast", "is at least")]
-        case .length:
-            return [("atLeast", "is at least"), ("atMost", "is at most")]
-        case .hidden, .enabled, .start:
-            return []
+        case .skipType: // skip type tests
+            return [("is", "is"), ("isNot", "is not")] // is, is not
+        case .depth: // depth tests
+            return [("is", "is"), ("atMost", "is at most"), ("atLeast", "is at least")] // is, at most, at least
+        case .length: // length tests
+            return [("atLeast", "is at least"), ("atMost", "is at most")] // at least, at most
+        case .hidden, .enabled, .start: // flags and the start range offer no choice
+            return [] // an empty list
         }
     }
 
     /// The plain words for each skip type number of the Matroska element list (ChapterSkipType), shown in the menu.
-    static let skipTypes: [(number: Int64, title: String)] = [
+    static let skipTypes: [(number: Int64, title: String)] = [ // a list of (number, title) pairs for the menu
         (0, "Not skippable"), (1, "Opening credits"), (2, "End credits"), (3, "Recap"), (4, "Next-episode preview"),
         (5, "Preview"), (6, "Advertisement"), (7, "Intro")]
 
     /// How many conditions and groups this node holds, itself included. The worker refuses more than 200.
-    var nodeCount: Int { 1 + items.reduce(0) { $0 + $1.nodeCount } }
+    var nodeCount: Int { 1 + items.reduce(0) { $0 + $1.nodeCount } } // computed: this node plus all nodes below it
 }
 
 /// A saved set of rules and settings that the sheet can load: the built-in "Songs" preset, and any the person saves.
@@ -2500,11 +2548,12 @@ struct EditionPreset: Codable, Equatable {
     static func songs(extraSymbols: Bool = false) -> EditionPreset {
         // One "name contains" condition per symbol.
         let symbols = ["\u{266B}"] + (extraSymbols ? ["\u{266A}", "\u{1F3B5}"] : [])
+        // Make one condition per symbol: a "name contains" test.
         let conditions = symbols.map { symbol -> EditionRule in
-            var rule = EditionRule(kind: .name)
-            rule.op = "contains"
-            rule.text = symbol
-            return rule
+            var rule = EditionRule(kind: .name) // a new name condition
+            rule.op = "contains" // the test is "contains"
+            rule.text = symbol // the text is the symbol
+            return rule // the finished condition
         }
         // Any of the symbols joins them with "or".
         return EditionPreset(title: "Songs", rules: EditionRule(group: .any, items: conditions), strategy: "outermost", cutInner: false)
@@ -2533,22 +2582,23 @@ struct EditionFilterRequest: Encodable, Equatable {
     var makeDefault = false
 
     // The JSON keys; `makeDefault` is written as "default" (a Swift keyword cannot be a property name).
+    /// The JSON keys; `makeDefault` is written as "default" because the Swift word `default` cannot be a property name.
     private enum Keys: String, CodingKey { case rules, source, strategy, cutInner, overrides, workedOutEnds, order, names, `default` }
 
     /// Writes the request with the worker's key names, leaving out the fields that are nil.
     /// - Parameter encoder: the encoder to write into.
     /// - Throws: whatever the underlying encoder throws.
     func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: Keys.self)
-        try c.encode(rules, forKey: .rules)
-        try c.encodeIfPresent(source, forKey: .source)
-        try c.encode(strategy, forKey: .strategy)
-        try c.encode(cutInner, forKey: .cutInner)
-        try c.encode(overrides, forKey: .overrides)
-        try c.encode(workedOutEnds, forKey: .workedOutEnds)
-        try c.encodeIfPresent(order, forKey: .order)
-        try c.encode(names, forKey: .names)
-        try c.encode(makeDefault, forKey: .default)
+        var c = encoder.container(keyedBy: Keys.self) // a keyed container for writing
+        try c.encode(rules, forKey: .rules) // the rule tree
+        try c.encodeIfPresent(source, forKey: .source) // the source set number, only when it is set
+        try c.encode(strategy, forKey: .strategy) // the nesting strategy
+        try c.encode(cutInner, forKey: .cutInner) // whether inner parts are cut out
+        try c.encode(overrides, forKey: .overrides) // the hand-chosen chapters
+        try c.encode(workedOutEnds, forKey: .workedOutEnds) // whether worked-out ends are allowed
+        try c.encodeIfPresent(order, forKey: .order) // the play order, only when it is set
+        try c.encode(names, forKey: .names) // the new set's names
+        try c.encode(makeDefault, forKey: .default) // whether the new set is the default
     }
 }
 
@@ -2575,11 +2625,11 @@ struct EditionPreviewRow: Codable, Equatable, Identifiable {
     var path: [Int]
     // Where the range starts and ends in the file, and how long it is (all exact nanoseconds).
     var sourceStart: Int64
-    var sourceEnd: Int64
-    var length: Int64
+    var sourceEnd: Int64 // exact nanoseconds in the file
+    var length: Int64 // exact nanoseconds
     // Where the range starts and ends on the new set's own clock (the sum of the lengths before it).
     var virtualStart: Int64
-    var virtualEnd: Int64
+    var virtualEnd: Int64 // on the new set's own clock
     // Why the row is there: rule matched, always included, merged with, worked-out end, part n of a cut.
     var reasons: [String]
     // The row's number is its identity within one preview.
@@ -2669,17 +2719,20 @@ extension ChapterDocument {
         guard editions.indices.contains(number), editions[number].ordered else { return nil }
         // The result and the running total.
         var result = OrderedTimeline()
-        var running: Int64 = 0
+        var running: Int64 = 0 // the clock position, in nanoseconds, where the next range will start
         // Walk the chapters in stored order, visiting a chapter's children before the next sibling.
+        /// Local recursive helper: visits a list of chapters in stored order, a chapter's children before the next sibling.
         func visit(_ list: [Chapter], _ base: [Int]) {
+            // One pass per chapter, with its position in the list.
             for (position, chapter) in list.enumerated() {
-                let here = base + [position]
+                let here = base + [position] // this chapter's path
                 // A chapter is at the clock where its first leaf starts, which is the running total now.
                 result.starts[here] = running
+                // A chapter with no children is a leaf and plays its own range.
                 if chapter.children.isEmpty {
                     // A leaf plays from its start to its end; both must be known and the end must not be before the start.
                     if let start = resolve(chapter.start), let end = chapter.end.flatMap(resolve) {
-                        running += max(end - start, 0)
+                        running += max(end - start, 0) // add the leaf's length (never negative) to the running total
                     } else {
                         // No usable end: it plays nothing, and the total is marked as possibly short.
                         result.complete = false
@@ -2690,8 +2743,9 @@ extension ChapterDocument {
                 }
             }
         }
+        // Start the walk at the set's top-level chapters.
         visit(editions[number].chapters, [])
-        result.total = running
-        return result
+        result.total = running // the total length of the set
+        return result // the finished clock
     }
 }

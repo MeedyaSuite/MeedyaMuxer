@@ -19,6 +19,7 @@ enum ChapterPictureFolder {
     static var root: URL {
         // The user's Caches folder: urls(for:in:) returns an array and the first entry is the one for this user. The appended path part (MeedyaMuxer/ChapterPictures) is this app's own picture area.
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            // The folder is named "MeedyaMuxer/ChapterPictures" inside this user's Caches folder, and is created when needed.
             .appendingPathComponent("MeedyaMuxer/ChapterPictures", isDirectory: true)
     }
 
@@ -53,6 +54,7 @@ enum ChapterPictureFolder {
     /// - Parameter id: the session's identifier.
     static func markClosed(_ id: UUID) { open.remove(id.uuidString) }
     // Whether this folder belongs to an open session (compared by its last path part, the identifier).
+    /// True when the folder item belongs to a session that is still open; compared by its last path part, the session id.
     private static func isOpen(_ item: URL) -> Bool { open.contains(item.lastPathComponent) }
 
     /// Removes folders a crash left behind (older than a day), except those of open sessions.
@@ -91,7 +93,7 @@ enum ChapterThumbnails {
         guard let image = NSImage(contentsOf: folder.appendingPathComponent("\(picture.sha256).jpg")) else { return nil }
         // Keep it for next time.
         cache.setObject(image, forKey: key)
-        return image
+        return image // the loaded picture, which is now cached
     }
 }
 
@@ -165,15 +167,16 @@ enum WebOptimisedSetting {
 
 // Extension (methods added to an existing type) of the chapter editor's session type, ChapterSession, defined in
 // ChapterEditor.swift. This part holds the picture actions: set, remove, take a frame, choose a file, find bars.
+/// Picture actions of a chapter session: set, remove, take a frame, choose a file and find black bars.
 extension ChapterSession {
     /// MP4, M4A, M4V, MOV and MP3 hold chapter pictures; MKV, WebM, FLAC and Ogg do not (D-126).
     /// Whether the output container can carry chapter pictures: a list-contains test on the lower-case file kind.
-    var holdsPictures: Bool { ["mp4", "m4a", "m4v", "mov", "mp3"].contains(output) }
+    var holdsPictures: Bool { ["mp4", "m4a", "m4v", "mov", "mp3"].contains(output) } // a contains test on the lower-case output kind
 
     /// Only the first set's top-level chapters of a file with pictures can take an automatic first-frame picture.
     /// True when the video is open, and nothing else is running. NOTE: the comment above says "only the first set's top-level
     /// chapters of a file with pictures" but the code tests only hasVideo, locked and busy; the narrower rule may be applied elsewhere.
-    var canTakeFrames: Bool { hasVideo && !locked && !busy }
+    var canTakeFrames: Bool { hasVideo && !locked && !busy } // computed: needs a video, no lock and no running job
 
     /// - Parameter path: the chapter.
     /// - Returns: text such as "chapter 2.1, Title", counting from 1 (the stored path counts from 0).
@@ -211,7 +214,7 @@ extension ChapterSession {
         message = "The chapter was changed or removed while its picture was being made, so no picture was set."
         // Show the message as an error.
         messageIsError = true
-        return nil
+        return nil // nothing is returned, so the caller sees a failure
     }
 
     /// Take the shown picture of the video as the chapter's picture (the frame is found by its number, D-127).
@@ -240,7 +243,7 @@ extension ChapterSession {
             setPicture(reply.picture, at: target, name: "Use Frame as Chapter Picture")
             // Tell the person what happened.
             message = "Picture set for \(chapterLabel(target))."
-            messageIsError = false
+            messageIsError = false // a success is not an error
         // The worker or the helper failed.
         } catch {
             // Give the reason in the person's words.
@@ -276,7 +279,7 @@ extension ChapterSession {
             setPicture(reply.picture, at: target, name: "Choose Chapter Picture")
             // The message is the first sentence plus any extra details the worker gave (for example, that a picture was made smaller).
             message = (["Picture set for \(chapterLabel(target))."] + (reply.details ?? [])).joined(separator: " ")
-            messageIsError = false
+            messageIsError = false // a success is not an error
         // The worker refused or failed.
         } catch {
             // Say why in the person's words.
@@ -359,6 +362,7 @@ extension ChapterSession {
             for path in reply.document.allPaths where !path.isEdition {
                 // Take only chapters with a UID and a picture in the reply, that existed in what was sent, and had no picture then.
                 guard let theirs = reply.document.chapter(at: path), theirs.uid != 0, let picture = theirs.picture,
+                      // The second condition of the guard: the chapter must exist in what was sent and have had no picture then, so a picture the person set meanwhile is kept.
                       let mine = sent.path(ofChapter: theirs.uid), sent.chapter(at: mine)?.picture == nil else { continue }
                 // Remember this one by UID.
                 wanted.append((theirs.uid, picture))
@@ -377,7 +381,7 @@ extension ChapterSession {
         } catch {
             // Say why in the person's words.
             message = "No pictures were taken: \(error.localizedDescription)"
-            messageIsError = true
+            messageIsError = true // shown in the error colour
         }
     }
 }
@@ -393,6 +397,7 @@ struct ChapterThumbnail: View {
     let chapter: Chapter?
 
     // The view's content.
+    /// The thumbnail cell: the chapter's picture with an "A" badge when automatic, a warning when the output cannot keep it, or a dash.
     var body: some View {
         // Group lets the frame below apply to whichever branch is chosen.
         Group {
@@ -416,24 +421,25 @@ struct ChapterThumbnail: View {
                         Text("A").font(.system(size: 8, weight: .bold)).padding(1).background(.thinMaterial, in: Capsule())
                     }
                 }
+                // The overlay draws a warning on top of the stack at the bottom-left.
                 .overlay(alignment: .bottomLeading) {
                     // When the output cannot keep chapter pictures.
                     if !session.holdsPictures {
                         // An orange warning triangle.
                         Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9)).foregroundStyle(.orange)
-                            .help("Not kept in \(session.output.uppercased()) files: chapter pictures are listed as left out before saving.")
+                            .help("Not kept in \(session.output.uppercased()) files: chapter pictures are listed as left out before saving.") // a tooltip for the warning
                     }
                 }
-                .accessibilityLabel(picture.spoken)
+                .accessibilityLabel(picture.spoken) // VoiceOver reads the picture's spoken description
             // A chapter with no picture.
             } else if chapter != nil {
                 // An en dash (U+2013), with a spoken label.
                 Text("\u{2013}").foregroundStyle(.secondary).accessibilityLabel("No chapter picture")
             } else {
-                Color.clear
+                Color.clear // no chapter selected: an empty cell
             }
         }
-        .frame(width: 44, height: 26, alignment: .leading)
+        .frame(width: 44, height: 26, alignment: .leading) // the cell is always 44 by 26 points, so rows line up
     }
 }
 
@@ -450,11 +456,12 @@ struct ChapterPictureSection: View {
     // Whether the person may change it.
     let editable: Bool
     /// Takes the picture shown in the player now; nil when the player has none for this file.
-    let useShownFrame: (() -> Void)?
+    let useShownFrame: (() -> Void)? // nil when the player has no picture for this file
     // True while a file is dragged over the preview (https://developer.apple.com/documentation/swiftui/state).
     @State private var dropping = false
 
     // The view's content.
+    /// The picture part of the details pane: the picture, buttons to set, choose or remove it, and the note about the output format.
     var body: some View {
         // The chapter's picture, if any.
         let picture = session.document.chapter(at: path)?.picture
@@ -477,7 +484,7 @@ struct ChapterPictureSection: View {
                         if !session.holdsPictures {
                             // Say so.
                             Label("Not kept in \(session.output.uppercased()) files.", systemImage: "exclamationmark.triangle")
-                                .font(.caption).foregroundStyle(.orange)
+                                .font(.caption).foregroundStyle(.orange) // small orange text
                         }
                     // Without a picture.
                     } else {
@@ -493,11 +500,12 @@ struct ChapterPictureSection: View {
                             // Take the player's shown frame; disabled when there is none.
                             // Its tooltip says to open the player when no frame is available.
                             Button("Use Frame at Marker") { useShownFrame?() }.disabled(useShownFrame == nil)
+                                // The help text changes with whether a frame is available.
                                 .help(useShownFrame == nil ? "Open the player on this file to use its shown picture." :
                                     "Use the picture shown in the player as this chapter's picture.")
                         }
                     }
-                    HStack {
+                    HStack { // a row for the remove and reset buttons
                         // Remove the picture; disabled when there is none.
                         Button("Remove Picture") { session.removePicture(at: path) }.disabled(picture == nil)
                         // Offer a way back to the automatic picture when it is on, there is a video, and the picture is not already automatic.
@@ -505,11 +513,12 @@ struct ChapterPictureSection: View {
                         if ChapterPictureSettings.automatic, session.hasVideo, let picture, picture.origin != "automatic" {
                             // Reset button.
                             Button("Reset to Automatic") { session.useAutomatic(at: path) }
-                                .help("Take this picture away, so that the first frame of the chapter is added when the file is saved.")
+                                .help("Take this picture away, so that the first frame of the chapter is added when the file is saved.") // tooltip
                         }
                     }
                 }
             }
+            // Everything here is greyed out when the chapter is read-only or a job is running.
             .disabled(!editable || session.locked || session.picturesWorking)
             // A small spinner while the helper works.
             if session.picturesWorking { ProgressView().controlSize(.small) }
@@ -534,10 +543,11 @@ struct ChapterPictureSection: View {
                 Image(systemName: "photo").font(.largeTitle).foregroundStyle(.secondary)
             }
         }
-        .frame(minWidth: 160, idealWidth: 160, maxWidth: 300)
-        .aspectRatio(1.6, contentMode: .fit)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(picture?.spoken ?? "No chapter picture")
+        .frame(minWidth: 160, idealWidth: 160, maxWidth: 300) // width 160 to 300 points
+        .aspectRatio(1.6, contentMode: .fit) // a 1.6 to 1 shape
+        .accessibilityElement(children: .ignore) // VoiceOver sees one element, not the pieces
+        .accessibilityLabel(picture?.spoken ?? "No chapter picture") // the picture's spoken text, or "No chapter picture"
+        // Accept a dropped file; `dropping` turns on while a drag is over the box.
         .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
             // Hand the dropped items to the session.
             session.dropPicture(providers, on: path)
@@ -562,14 +572,17 @@ struct ChapterPictureSection: View {
 }
 
 // Another extension of the same type, for the drag and drop.
+/// Drag and drop of picture files onto a chapter row or the preview.
 extension ChapterSession {
     /// - Parameter providers: the dragged items.
     /// - Parameter path: the chapter dropped on.
     /// A picture file dropped on a row or on the preview. Returns true when a file was taken.
     // Leave (false) unless the target is an editable chapter, the editor is not locked, and one item is a file.
+    /// Takes the first dropped file as the chapter's picture; returns true when a file was taken.
     func dropPicture(_ providers: [NSItemProvider], on path: ChapterPath) -> Bool {
         // Read the first item as a file URL; the work runs on a system thread afterwards.
         guard !path.isEdition, isEditable(path), !locked, let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else { return false }
+        // Load the dropped item as a file URL on a system thread.
         provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
             // The file's location.
             var url: URL?
@@ -589,12 +602,14 @@ extension ChapterSession {
 
 
 // Extension of the same type for black bars.
+/// Black bars: finding them in a chapter's picture and the person's choice to remove them or keep the picture.
 extension ChapterSession {
     /// Look for black bars on a chapter's picture. Nothing is changed: when there is something to offer the sheet shows the
     /// picture before and after, and only "Remove Bars" there changes the chapter (D-133).
     func findBlackBars(at path: ChapterPath) async {
         // Stop if locked, busy, or the target is not an editable chapter with a picture.
         guard !locked, !picturesWorking, isEditable(path), !path.isEdition,
+              // The second condition of the guard: the chapter needs a picture to look at.
               let chapter = document.chapter(at: path), let picture = chapter.picture else { return }
         // Show that picture work is running.
         picturesWorking = true
@@ -614,7 +629,7 @@ extension ChapterSession {
                 message = "No black bars were found above and below, or on both sides of, this chapter's picture."
                 // Not an error.
                 messageIsError = false
-                return
+                return // leave without showing the sheet
             }
             // Show the before-and-after sheet; nothing has changed yet.
             barsPreview = BarsPreview(path: path, uid: uid, offer: offer)
@@ -638,11 +653,12 @@ extension ChapterSession {
         setPicture(preview.offer.after, at: target, name: "Remove Black Bars")
         // Tell the person.
         message = "Black bars removed from the picture of \(chapterLabel(target))."
-        messageIsError = false
+        messageIsError = false // a success is not an error
     }
 
     /// "Keep as It Is" (the default button): nothing changes.
     // Close the sheet without changing anything.
+    /// Closes the sheet without changing anything (the default choice).
     func keepBars() { barsPreview = nil }
 }
 
@@ -661,7 +677,7 @@ struct BlackBarsSheet: View {
     private func panel(_ title: String, _ picture: ChapterPicture) -> some View {
         // Vertical stack of the heading, the picture and its size.
         VStack(spacing: 6) {
-            Text(title).font(.headline)
+            Text(title).font(.headline) // the heading
             // Load the picture.
             if let image = ChapterThumbnails.image(folder: session.pictureFolder, picture: picture) {
                 // The picture is drawn inside a clear box of flexible size, so its own size never decides the size of the sheet.
@@ -669,7 +685,8 @@ struct BlackBarsSheet: View {
                 // An invisible box.
                 // The modifiers give it a flexible width and a height of at least 150 points, and draw the picture over it, scaled to fit with a thin border.
                 Color.clear
-                    .frame(minWidth: 1, idealWidth: 1, maxWidth: .infinity, minHeight: 150, idealHeight: 150, maxHeight: .infinity)
+                    .frame(minWidth: 1, idealWidth: 1, maxWidth: .infinity, minHeight: 150, idealHeight: 150, maxHeight: .infinity) // width and height flexible, at least 150 points high
+                    // The picture drawn over the box, fitted and with a thin grey border.
                     .overlay(Image(nsImage: image).resizable().scaledToFit().border(Color.secondary.opacity(0.4)))
             // The picture could not be loaded.
             } else {
@@ -682,31 +699,32 @@ struct BlackBarsSheet: View {
     }
 
     // The sheet's content.
+    /// The sheet's layout: heading, description, before and after panels, a note and the two buttons.
     var body: some View {
         // Vertical stack of the title, text, pictures, note and buttons.
         // Modifiers after the stack: 20 points of padding, and a resizable sheet that remembers its size (D-136).
         VStack(alignment: .leading, spacing: 14) {
-            Text("Remove Black Bars").font(.title3.bold())
+            Text("Remove Black Bars").font(.title3.bold()) // the sheet heading
             // The worker's description of the offer.
             Text(preview.offer.text)
             // Before and after side by side.
             HStack(alignment: .top, spacing: 20) {
-                panel("Before", preview.offer.before)
-                panel("After", preview.offer.after)
+                panel("Before", preview.offer.before) // the "Before" panel with the original picture
+                panel("After", preview.offer.after) // the "After" panel with the cropped picture
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxHeight: .infinity) // the pictures take the spare height
             // Why nothing is cropped without a choice.
             Text("Dark pictures can look like bars, so nothing is cropped unless you choose Remove Bars.")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                Spacer()
+                .font(.callout).foregroundStyle(.secondary) // small grey text
+            HStack { // the button row
+                Spacer() // pushes the buttons to the right
                 // Remove the bars.
                 Button("Remove Bars") { session.removeBars(preview) }
                 // Keep, the default button (the Return key).
                 Button("Keep as It Is") { session.keepBars() }.keyboardShortcut(.defaultAction)
             }
         }
-        .padding(20)
+        .padding(20) // space around the sheet
         // Resizable (D-136): the two pictures take the spare room. The minimum is the old fixed width; the height is what the content needs.
         .resizableSheet(minWidth: 780, minHeight: 560, autosaveName: "blackBars")
     }
