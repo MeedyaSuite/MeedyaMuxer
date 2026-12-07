@@ -55,6 +55,12 @@ struct HeldLookup: Identifiable, Codable, Equatable {
     private enum CodingKeys: String, CodingKey { case file, path, kind, reason, name }
 }
 
+/// The one switch for looking a joined file up in the catalogs (D-218). Off by default, as for remuxing.
+enum JoinLookup {
+    static let key = "join.lookup"
+    static func isOn(in store: SettingsStore) -> Bool { store.object(forKey: key) as? Bool ?? false }
+}
+
 enum CatalogChoices {
     static let modeKey = "catalog.mode"
     static let uncertainKey = "catalog.uncertain"

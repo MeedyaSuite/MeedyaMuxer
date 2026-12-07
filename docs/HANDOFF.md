@@ -3,17 +3,21 @@
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
 read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 6 December 2026.
 
-- **Branch:** `fix/join-space-and-output-names` (from `main` at build 70), pushed, **not yet reviewed**, no PR. `main`
-  holds everything through build 70.
-- **On this branch:** join space estimated stage by stage, said before the join and re-checked, and staging released
-  early (#308, #188, D-141, D-142; plan [join-space-and-output-names.md](plans/join-space-and-output-names.md));
-  output names shown and editable, joins `_joined`, same-format remuxes `_remux` (#306, D-143); exact starts keep the
-  source's pixel shape, predicted and asked, failures said (#309, D-144); DMG window instruction by pinned dmgbuild and
-  one-step install (#301, D-145; plan [dmg-one-step-install.md](plans/dmg-one-step-install.md)); percentage, step and
-  time left for long jobs, realtime and bounded (#310, D-146, D-150); leftover working folders (#315, D-147); the Mac kept awake and an optional finish action (#317, #318, D-148, D-149). Type-checked, tested on generated files and made-up folders; the app was not
-  launched and nothing was clicked, played or built as a release.
-- **Next:** Opus review of this branch; a release build after it (D-134), looking at the DMG window first; click-throughs
-  (#303 H1 to H10, #312); #311 (working-space drive), #313, #314.
+- **Branch:** `feature/metadata-lookups` (from `main` at `a6f2cfd`), pushed, **not yet reviewed**, no PR. Plan:
+  [plans/metadata-lookups.md](plans/metadata-lookups.md) (P1 to P4 built here; P5 language box and P6 Source tag are
+  another builder's branch).
+- **On this branch:** P1 no "(Side)" in generated audio titles (D-210, #369), a stored `eng` is valid in the language
+  box (D-211, #374), TheTVDB credit as caption plus Metadata-tab link and first result pre-selected (D-212, #372);
+  P2 the ": " retry for every catalog (D-213, #371); P3 automatic lookup, new `src/catalog_lookup.py` and
+  `src/CatalogChoices.swift`, Settings, Catalogs, Automatic Lookup: when a lookup runs, which catalogs, and when it is
+  not sure (ask and wait = default, hold for review, skip), sure and close matches with the thresholds in one place,
+  a confident show remembered, Always Use These, a Needs review list in the Queue tab (D-214 to D-217, #370);
+  P4 joins look up too, tags inside the joined file only (D-218, #370). Tests: `test_catalog_auto.py`,
+  `test_catalog_choices.py`, `test_lookup_quick_fixes.py`, `test_join_lookup.py` (no network; stored replies in
+  `tests/catalog_responses/`). Not run: the whole suite (this Mac's FFmpeg 9.1 breaks about 85 join and picture tests,
+  #361); the app was never launched, no dialog or Settings window was clicked.
+- **Next:** Opus review (P3 fully, P4, P1 and P2 short); owner click-through of the Settings choices, the pause
+  question and the Needs review list; follow-up issue: library package (sidecars, NFO, artwork) for joined files.
 - **Newest build:** v0.23.0 build 71 (build ID `20261206-192725`, source commit `0769fb5`), notarised and stapled on
   6 Dec 2026: app submission `907598d1-d26e-4b2d-8724-ff078b73b6b6`, DMG submission
   `2db94801-169e-4e34-ad61-6c5d71342be9`, both Accepted. `MeedyaMuxer-0.23.0-build71-macOS-arm64.dmg` SHA-256

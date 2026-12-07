@@ -217,6 +217,8 @@ Every new file shows its name before the job starts, and you can change it.
 6. Check **File name**. The line under it shows the whole name the file will be saved as. See **Output names**.
 7. Click **Join Clips**.
 
+**Look Up Catalog Metadata**, beside **Output** (also in **Settings**, under **Joining**), looks the joined file up in the catalogs and writes the tags into the joined file itself, after the join has passed its checks. It is off by default. It uses the choices under **Catalogs** in Settings, including what happens when a lookup is not sure (see **Automatic catalog lookup** under Metadata). Only tags go into the file: no sidecar files, NFO or artwork are made for a join, and the pictures and sound are checked to be unchanged. A lookup that fails or finds nothing never stops the join: the file is saved without the tags and the Run Log says why. The name of the first clip, then the tags in the joined file, tell the lookup what to look for.
+
 The Run Log shows what was joined and the result of the checks. **Add Output to Remuxing** passes the new file on for further work. **Show in Finder** reveals it.
 
 ### Details a join cannot keep

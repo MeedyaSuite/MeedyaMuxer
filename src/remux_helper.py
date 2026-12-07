@@ -15844,6 +15844,36 @@ def hidden_join_notice(count):
             'you may want to join again.')
 
 
+# Look the joined file up in the catalogs and write the tags into the joined file only (D-218). The lookup is the same
+# one every other job uses (the Settings choices apply, including what happens when it is not sure), run on the first
+# clip's file name and then the joined file's own tags. No sidecar files, NFO or artwork are made for a join. The tags
+# go in through the same writer the Metadata tab uses, which checks that the picture and sound packets are unchanged.
+# Nothing here can fail the join: on any problem the checked, untagged file is the one that is published.
+def tag_joined_file(output, first_clip, destination, scratch, extension):
+    try:
+        matroska = matroska_package_tools() if extension == '.mkv' else None
+        record = library.from_embedded(output, probe, matroska[1] if matroska else None)
+        hint = library.episode_from_filename(first_clip)
+        apply_filename_episode(record, hint)
+        before = json.dumps(record, sort_keys=True, default=str)
+        lookup_for_job(record, first_clip, hint, destination, False)
+        record.pop('catalog_artwork', None)
+        if json.dumps(record, sort_keys=True, default=str) == before:
+            progress('Catalog lookup for the joined file: no tags were added.')
+            return output
+        require_room(scratch, file_bytes(output), 'writing the catalog tags')
+        tagged = scratch / 'tagged'
+        faststart = None if matroska else layout_step(keep_fast_start=library.movie_layout(output)['fast_start'])
+        library.package(output, tagged, record, probe, None, faststart=faststart, matroska_tools=matroska,
+                        media_only=True)
+        progress('Wrote the catalog tags into the joined file. The pictures and sound are unchanged.')
+        return tagged / output.name
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, LookupError, subprocess.CalledProcessError) as error:
+        progress(f'Catalog tags could not be written to the joined file ({type(error).__name__}: {error}). '
+                 'The join is published without them.')
+        return output
+
+
 def run_join_job(job, nested=False):
     # A join made inside another job (the parts of a spliced recording) writes to that job's log, and leaves that
     # job's approvals and crash logging as they were (#178).
@@ -16141,6 +16171,9 @@ def run_join_job(job, nested=False):
                 require_room(scratch, file_bytes(output), 'arranging the file for web use')
                 job_progress.step('web', size=file_bytes(output), watch=scratch)
             optimise_layout(output, progress, job_progress.inner if extension in QUICKTIME_EXTENSIONS else None)
+            if job.get('lookup') is True and not nested:
+                at('Looking up catalog metadata')
+                output = tag_joined_file(output, originals[0], destination, scratch, extension)
             # A request to stop waits while the file is put under its name.
             with job_control.unstoppable():
                 library.publish_file(output, destination)

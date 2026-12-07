@@ -279,9 +279,15 @@ private struct RemuxSettings: View {
 private struct JoiningSettings: View {
     @AppStorage(StartChoice.mp4Key) private var mp4 = "automatic"
     @AppStorage(StartChoice.mkvKey) private var mkv = "automatic"
+    @AppStorage(JoinLookup.key) private var lookup = false
 
     var body: some View {
         Form {
+            Toggle("Look up catalog metadata for joined files", isOn: $lookup)
+            Text("When on, a joined file is looked up in the catalogs chosen under Catalogs and the tags are written into the joined file only (no sidecar files or artwork). A lookup that is not sure follows the Catalogs choice. A lookup that fails never stops the join.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Picker("Exact starts in MP4 and MOV", selection: $mp4) {
                 Text("Automatic (Recommended)").tag("automatic")
                 Text("Prefer hidden lead-in").tag("lead-in")
@@ -3587,7 +3593,8 @@ final class Workflow: ObservableObject {
                                       "auro": clips.map { (joinAuro[$0.id] ?? [:]).keys.sorted() },
                                       "auroDetected": clips.map { auroDetected($0.url).sorted() },
                                       "auroUnchecked": clips.map { auroNotChecked($0.url).sorted() },
-                                      "auroUnexamined": clips.map { auroUnchecked.contains($0.url) }]
+                                      "auroUnexamined": clips.map { auroUnchecked.contains($0.url) },
+                                      "lookup": JoinLookup.isOn(in: UserDefaults.standard)]
         clearStop()
         prepareNotifications()
         running = true
@@ -5137,6 +5144,7 @@ struct MacRemuxHelperApp: App {
     @ObservedObject private var automation = AutomationModel.shared
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var workflow = Workflow.shared
+    @AppStorage(JoinLookup.key) private var joinLookup = false
     // Read here so that the Auro-3D lines follow the setting as soon as it changes.
     @AppStorage(AudioSettings.protectUncheckedKey) private var protectUnchecked = true
 
@@ -5757,6 +5765,9 @@ struct MacRemuxHelperApp: App {
                 .pickerStyle(.segmented)
                 .fixedSize()
                 .disabled(workflow.joining)
+                Toggle("Look Up Catalog Metadata", isOn: $joinLookup)
+                    .disabled(workflow.joining)
+                    .help("Tag the joined file from the catalogs chosen in Settings, under Catalogs. Tags go into the joined file only.")
                 Spacer()
                 if workflow.joining { stopButton }
                 primaryWorkflowButton(Button("Join Clips", action: workflow.joinClips))
