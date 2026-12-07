@@ -19133,6 +19133,7 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
             align_join_tracks(source, movie, first)
         # All clips already match: nothing to ask the user.
         return {'ready': True, 'differences': [], 'options': []}
+    # A clip does not match as it is (align_join_tracks raised).
     except ValueError:
         # Some clip does not match; carry on to work out what the user may choose.
         pass
@@ -19149,7 +19150,7 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
     # Compare the clips without audio; any difference there (picture, subtitles) cannot be fixed by converting audio, so it blocks everything.
     other_blocks = [line for source, movie in zip(sources, movies)
                     for line in compare_join_clip(source, without_audio(movie), without_audio(movies[majority]))[1]]
-    # All difference lines, the options that match a reference clip, and the blocking messages already seen.
+    # All difference lines, the options that match a reference clip, and the sets of changes already offered.
     differences, matches, seen = [], [], set()
     # The option that converts to the majority format, if it exists.
     majority_option = None
@@ -19291,12 +19292,12 @@ def pcm_quality_note(plans):
     # Otherwise PCM keeps every bit of the decoded sound, so no further quality is lost.
     return 'Loses no further quality.'
 
-# Estimate how many bytes the PCM form of one track needs: used to tell the user how much disk space the conversion adds.
 
-# Bytes per sample: 3 for 24-bit, otherwise 2 (16-bit). Other widths are not produced here.
+# Estimate how many bytes the PCM form of one track needs: used to tell the user how much disk space the conversion adds.
 def pcm_bytes(track, seconds):
-    # Samples per second times channels times bytes per sample times seconds, as a whole number of bytes.
+    # Bytes per sample: 3 for 24-bit, otherwise 2 (16-bit). Other widths are not produced here.
     width = 3 if track['codec_name'] == 'pcm_s24le' else 2
+    # Samples per second times channels times bytes per sample times seconds, as a whole number of bytes.
     return int(int(track['sample_rate']) * int(track['channels']) * width * seconds)
 
 
@@ -19850,6 +19851,7 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
         try:
             # Frame size and sample rate of the track; may fail for codecs with no fixed frame.
             frame, rate = sound_frame_length(sources[segment], track), int(track['sample_rate'])
+        # No usable frame size (an unknown codec, or missing probe fields).
         except (ValueError, KeyError, TypeError):
             # When the frame size cannot be found, do not accept the difference.
             return False
@@ -19864,6 +19866,7 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
         # Equal within the tolerance means the same samples play.
         return abs(played(stored, padding) - played(arrived, kept_padding)) <= tolerance
 
+    # ExitStack closes every scratch file when the block ends, even after an error.
     with ExitStack() as stack:
         # One scratch text file per output track, holding one JSON line for each source packet.
         records = [stack.enter_context((scratch / f'packets-{i}').open('w+t')) for i in range(count)]
@@ -20038,82 +20041,123 @@ def note_section_packet(held, kind, packet):
     held['padding'] = int(packet.get('discard_padding', 0))
     # The packet size in bytes.
     size = int(packet.get('size', 0))
+    # Runs of equal packet sizes are stored as [count, size] pairs. The same size as the last pair extends it...
     if held['sizes'] and held['sizes'][-1][1] == size:
+        # ...by one more packet.
         held['sizes'][-1][0] += 1
     else:
+        # A different size starts a new pair. These pairs let the layout writer rebuild how the sound was grouped without keeping every size.
         held['sizes'].append([1, size])
 
 
 # One section of a join: its pictures, how long it lasts and where each sound track sits against them. Times
 # come from the source's own packets where they were noted, since a Matroska copy rounds them to milliseconds.
 def section_facts(movie, held):
+    # The slot of the first video track of the clip.
     video = next(slot for slot, track in enumerate(movie['streams']) if track['codec_type'] == 'video')
+    # The video packets' times in seconds, in showing order (they are stored in decoding order, and B-frames reorder them).
     times = sorted(held[video]['times'])
+    # How often each gap between neighbouring picture times occurs; equal times (gap 0) are ignored.
     steps = Counter(later - earlier for earlier, later in zip(times, times[1:]) if later > earlier)
+    # The usual picture length: the most common gap, or 1/25 second when there is only one picture.
     picture = steps.most_common(1)[0][0] if steps else Fraction(1, 25)
     # lead_in counts the pictures kept before the section's first shown one; its length and its sound's lead then
     # count from that picture.
     lead_in = movie.get('lead_in', 0)
+    # One entry per sound track.
     sound = []
+    # Go through the tracks with their slot numbers.
     for slot, track in enumerate(movie['streams']):
+        # Only sound tracks have sound facts.
         if track['codec_type'] != 'audio':
+            # Go to the next track.
             continue
+        # The packet facts noted for this slot by note_section_packet.
         found = held[slot]
+        # The track's facts for the layout writer: codec, sample rate, the run-length list of packet sizes, the packet count, the start skip, the end padding, whether the sound was cut, and where it starts against the first shown picture.
         sound.append({'codec': track.get('codec_name'), 'rate': int(track['sample_rate']), 'sizes': found['sizes'],
                       'packets': sum(count for count, _ in found['sizes']), 'skip': found['skip'],
                       'padding': found['padding'], 'cut': track.get('source_cut', False),
                       'lead': track.get('source_lead', found['first'] - times[lead_in])})
+    # How long the section lasts: the source's own length when known, otherwise from the first picture to the end of the last one.
     length = movie.get('source_length') or times[-1] - times[0] + picture
     # How long the last picture is shown, counted as the length is from the first shown picture.
+    # The facts of one section: picture count, one picture's length, hidden lead-in pictures, length, how long the last picture is shown, and the sound tracks.
     return {'pictures': len(times), 'picture': picture, 'lead_in': lead_in, 'length': length,
             'last': length - (times[-1] - times[lead_in]), 'sound': sound}
 
 
 # Note an untrimmed MP4 or MOV clip's own times, before anything copies it into MKV.
 def note_source_times(source, movie):
+    # Only an MP4 or MOV original has times worth reading; the others are skipped.
     if source.suffix.lower() not in ORIGINAL_CLIP_TYPES:
+        # Nothing to note.
         return
 
+    # Read the presentation times of the first count packets of one stream, as exact fractions. -read_intervals %+#N means "the first N packets".
     def times(index, count):
+        # Run ffprobe on that stream and take the pts_time of each packet.
         text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-read_intervals', f'%+#{count}',
                    '-show_entries', 'packet=pts_time', '-of', 'compact=p=0', str(source))
+        # Keep only valid times: packet_fields splits the line and 'N/A' or missing times are dropped.
         return [Fraction(value) for line in text.splitlines()
                 if (value := packet_fields(line).get('pts_time')) not in (None, 'N/A')]
 
+    # The video track of the clip.
     video = next(track for track in movie['streams'] if is_motion_video(track))
+    # The first 64 picture times, enough to find the earliest picture shown.
     shown = times(video['index'], 64)
+    # Without pictures or a duration the original's times cannot be used.
     if not shown or not video.get('duration'):
+        # Leave the clip as it is.
         return
+    # The video's own duration, in seconds, is the clip's length in the source.
     movie['source_length'] = Fraction(video['duration'])
+    # Go through each track.
     for track in movie['streams']:
+        # For a sound track whose first packet time is known (walrus assignment keeps the list)...
         if track['codec_type'] == 'audio' and (first := times(track['index'], 1)):
+            # ...record how much later than the first shown picture its sound starts, in the source's own timing.
             track['source_lead'] = first[0] - min(shown)
 
 
 # How many samples one packet of a track of fixed-length frames holds (1 for PCM, where each packet's size gives
 # its count). Raise when that cannot be relied on.
 def sound_frame_length(path, track):
+    # FFprobe's own name of the codec, as text.
     codec = str(track.get('codec_name'))
+    # PCM packets have no fixed sample count, so 1 is returned and the packet's byte size gives the count (see pcm_block).
     if codec.startswith('pcm_'):
+        # Return 1.
         return 1
+    # Codecs whose every packet holds the same number of samples.
     if codec in FIXED_FRAME_SOUND:
         # FFprobe prints no frame length for a track, so the decoder's first frames give it. With skip_manual it
         # shows whole frames, rather than cutting the start-up samples off the first.
         text = run(tool('ffprobe'), '-v', 'error', '-flags2', '+skip_manual', '-select_streams', str(track['index']),
                    '-read_intervals', '%+#16', '-show_entries', 'frame=nb_samples', '-of', 'compact=p=0', str(path))
+        # The set of different nb_samples values seen in the first frames; isdigit drops 'N/A' and empty text.
         found = {int(value) for line in text.splitlines()
                  if (value := packet_fields(line).get('nb_samples', '')).isdigit()}
+        # One value means all frames agree.
         if len(found) == 1:
+            # Return that one number.
             return found.pop()
+        # Different sizes would not line up: refuse, naming the codec.
         raise ValueError(f'its {sound_name(track)} sound packets do not each hold the same number of samples')
+    # Other codecs cannot be lined up at all: refuse.
     raise ValueError(f'its {sound_name(track)} sound cannot be lined up')
 
 
 # The bytes one sample of each channel takes in a PCM track.
 def pcm_block(track):
+    # Bits per sample of the PCM track, 0 if unknown.
     bits = int(track.get('bits_per_sample') or 0)
+    # Refuse unknown or odd sizes (not whole bytes) or an unknown channel count.
     if bits <= 0 or bits % 8 or not track.get('channels'):
+        # Raise a plain-English message.
         raise ValueError('The size of its PCM sound samples cannot be read')
+    # Bytes per sample times channels is the size of one sample frame.
     return bits // 8 * int(track['channels'])
 
 
@@ -20127,20 +20171,33 @@ def ac3_frame_length(path, track):
     text = run(tool('ffprobe'), '-v', 'error', '-flags2', '+skip_manual', '-select_streams', str(track['index']),
                '-count_packets',
                '-show_entries', 'stream=nb_read_packets:frame=nb_samples', '-of', 'compact', str(path))
+    # The nb_samples text of each frame, and the packet count the stream reports (None until read).
     samples, packets = [], None
+    # Each output line starts with a section name: frame or stream.
     for line in text.splitlines():
+        # Split at the first bar: the section name, and the key=value fields after it.
         section, _, rest = line.partition('|')
+        # A frame line.
         if section == 'frame':
+            # Remember the frame's sample count.
             samples.append(packet_fields(rest).get('nb_samples'))
+        # The stream line.
         elif section == 'stream':
+            # Remember how many packets ffprobe read in total.
             packets = packet_fields(rest).get('nb_read_packets')
+    # Refuse if there are no frames, if frames do not match the packet count (so every packet was decoded), or if any frame holds another number of samples than 1536.
     if not samples or str(len(samples)) != packets or set(samples) != {str(AC3_FRAME)}:
+        # Say which codec.
         raise ValueError(f'its {sound_name(track)} sound packets do not each hold {AC3_FRAME} samples')
+    # Every packet holds 1536 samples.
     return AC3_FRAME
 
 
+# A readable name of a sound codec for messages (AC-3, E-AC-3, TrueHD, Opus, PCM), otherwise the codec name in capitals with underscores as spaces.
 def sound_name(track):
+    # The codec name as text.
     codec = str(track.get('codec_name'))
+    # Look up the friendly name; a PCM codec such as pcm_s16le is shown as PCM.
     return {'ac3': 'AC-3', 'eac3': 'E-AC-3', 'truehd': 'TrueHD', 'opus': 'Opus'}.get(
         codec, 'PCM' if codec.startswith('pcm_') else codec.upper().replace('_', ' '))
 
@@ -20150,20 +20207,27 @@ def sound_name(track):
 FIXED_FRAME_SOUND = {'aac', 'mp3', 'mp2', 'ac3', 'eac3', 'dts'}
 
 
+# True when the MP4 and MOV layout can line up this codec's sound: a fixed-frame codec or PCM.
 def can_line_up(codec):
+    # Any PCM codec name starts with 'pcm_'.
     return codec in FIXED_FRAME_SOUND or str(codec).startswith('pcm_')
 
 
+# An error that says why an MP4 or MOV join was not saved, with a short reason for a notice about trying again.
 class JoinNotSaved(ValueError):
     """An MP4 or MOV join that failed a check. reason says why in a few words, for a notice about trying again."""
 
+    # Build the error with the user-facing message and the short reason.
     def __init__(self, message, reason):
+        # The message is shown to the user.
         super().__init__(message)
+        # The short reason, for the retry notice.
         self.reason = reason
 
 
 # Notice I: why a join cannot go into MP4 or MOV.
 def sound_out_of_step(reason):
+    # Build (not raise) the error: join into MP4 or MOV is refused, because the sound would play out of step, and MKV is offered instead.
     return JoinNotSaved(f'Joining into MP4 or MOV would put the sound out of step, because {reason}. Choose MKV, '
                         'which keeps it in step. Nothing was saved.', str(reason))
 
@@ -20171,305 +20235,473 @@ def sound_out_of_step(reason):
 # The sections of a join in the form the layout writer takes. path holds the joined sound, as the joined MKV or
 # the exported file does.
 def join_layout_sections(path, facts, sources):
+    # The sound tracks of the joined file.
     tracks = [track for track in probe(path)['streams'] if track['codec_type'] == 'audio']
+    # Every section must hold one sound fact per track of the file.
     if any(len(section['sound']) != len(tracks) for section in facts):
+        # Refuse.
         raise ValueError('The file does not hold the expected sound tracks')
+    # One layout section per clip: its name, picture count, hidden lead-in pictures, length and last picture's time, sound filled in below.
     sections = [{'name': source.name, 'pictures': section['pictures'], 'lead_in': section.get('lead_in', 0),
                  'length': section['length'], 'last': section['last'], 'sound': []} for source, section in zip(sources, facts)]
+    # Go through each sound track of the joined file.
     for number, track in enumerate(tracks):
+        # The codec of the joined file's track.
         codec = track.get('codec_name')
+        # Each clip, counted from 1 for messages.
         for clip, (source, section) in enumerate(zip(sources, facts), 1):
+            # The codec this clip's track had.
             held = section['sound'][number]['codec']
+            # All clips must hold the same codec on a track and the layout must support it.
             if held != codec or not can_line_up(codec):
+                # Refuse and name the clip and its codec.
                 raise mp4_edits.LayoutError(f'clip {clip} ({source.name}) has {sound_name({"codec_name": held})} '
                                             'sound, which this app cannot yet line up in MP4 or MOV')
+        # PCM is laid out in sample frames, not in codec frames.
         pcm = str(codec).startswith('pcm_')
         # Every AC-3 and E-AC-3 packet is checked, since their frames may hold fewer samples than usual.
         frame = ac3_frame_length(path, track) if codec in {'ac3', 'eac3'} else sound_frame_length(path, track)
         # The exported file's usual sample length must agree.
         if (not pcm and path.suffix.lower() in QUICKTIME_EXTENSIONS
                 and abs(mp4_edits.typical_sample(path, number) - frame) > Fraction(int(track['sample_rate']), 1000) + 1):
+            # Refuse: the sound packets of the exported file are not the expected length.
             raise ValueError(f'Its sound packets do not each hold {frame} samples')
+        # The bytes of one PCM sample frame, or None for coded sound.
         block = pcm_block(track) if pcm else None
+        # Go through each clip's section.
         for section, wanted in zip(facts, sections):
+            # A copy of this clip's facts for the track.
             sound = dict(section['sound'][number])
+            # PCM only.
             if pcm:
                 # PCM packets hold different numbers of samples, and the file may regroup them.
                 if any(size % block for _, size in sound['sizes']):
+                    # Refuse: a PCM packet would have to be cut inside a sample.
                     raise ValueError('A PCM sound packet does not hold whole samples')
+                # The packet count in samples: bytes divided by the sample frame size.
                 sound['packets'] = sum(count * size for count, size in sound['sizes']) // block
+            # Pass on codec, rate, packet count, lead and cut, with the frame length.
             wanted['sound'].append(dict({key: sound[key] for key in ('codec', 'rate', 'packets', 'lead', 'cut')},
                                         frame=frame))
+    # Return the sections for the layout writer.
     return sections
 
 
 # Refuse before the export a join whose sound cannot be placed: a codec the layout cannot line up, or sound that
 # stops a picture or more before its pictures do.
 def check_join_sound(joined, facts, sources):
+    # Plan the layout without writing it, to find out whether it can be done.
     try:
         # A millisecond is the coarsest clock the export gives its pictures.
         mp4_edits.section_starts(join_layout_sections(joined, facts, sources), 1000)
+    # Not possible: the layout raised LayoutError.
     except mp4_edits.LayoutError as error:
+        # Refuse the join with a notice, keeping the original error as the cause.
         raise sound_out_of_step(error) from error
 
 
 # Write the sound-led layout into the exported file and check it (4.12).
 def write_join_layout(exported, facts, sources):
+    # A hidden working name next to the export, with a random suffix so it never clashes.
     output = exported.with_name(f'.mm-aligned-{secrets.token_hex(6)}{exported.suffix}')
+    # Write and check; on any failure, remove the working file.
     try:
+        # The sections from the exported file.
         sections = join_layout_sections(exported, facts, sources)
+        # Write the edited copy and keep the plan it used.
         plan = mp4_edits.write_join_edits(exported, output, sections)
+        # Check the written file against the plan using ffprobe.
         mp4_edits.verify_join_edits(exported, output, plan, sections, tool('ffprobe'))
+    # Catches every exception, including Ctrl-C, so no half-written file is left.
     except BaseException:
+        # Remove the working file; missing_ok avoids an error if it was never created.
         output.unlink(missing_ok=True)
+        # Raise the original error.
         raise
+    # Return the new file, the plan and the sections.
     return output, plan, sections
 
 
+# The kinds of error the layout writing and checking can raise; all are treated as "the check failed" rather than a crash.
 LAYOUT_ERRORS = (ValueError, RuntimeError, OSError, KeyError, IndexError, StopIteration, struct.error,
                  subprocess.CalledProcessError)
 
 
+# Turn an error into text that fits in the middle of a sentence: the reason without a final full stop, with a lower case first letter unless the second letter is a capital too (FFmpeg keeps its capital).
 def failed_check(error):
+    # The message with any trailing full stop removed.
     reason = str(error).rstrip('.')
     # A name such as FFmpeg keeps its capital.
+    # Return it with the first letter lowered when appropriate.
     return reason if reason[1:2].isupper() else reason[:1].lower() + reason[1:]
 
 
 # Place the pictures of an MP4 or MOV join where their sound plays, and hide any lead-in pictures. This is used for
 # two or more sections, and for one section that hides pictures. Nothing that fails a check is published.
+# Lay out an MP4 or MOV join so that each clip's pictures sit where its sound plays, and hide lead-in pictures. Output: the file to use (a new file or the export itself). Raises JoinNotSaved when a check fails.
 def lay_out_join(exported, facts, sources, parts=None, runs=()):
+    # True when any clip has lead-in pictures to hide.
     hiding = any(section.get('lead_in') for section in facts)
+    # Tell the user.
     if hiding:
+        # Say what is going on.
         progress('Hiding lead-in frames and checking the edit lists…')
     try:
+        # Write the layout and keep the plan used.
         output, plan, sections = write_join_layout(exported, facts, sources)
+        # Check hidden lead-ins only when there are any.
         if hiding:
+            # The extra check (lead-in checks).
             check_lead_ins(parts, exported, output, plan, sections)
+        # Check re-compressed starts only when there are runs.
         if any(runs):
+            # Their extra check.
             check_recompressions(parts, exported, output, plan, runs)
+    # A failed lead-in or recompression check.
     except lead_in_checks.CheckFailed as error:
+        # Refuse with a notice that says which kind of check failed.
         raise JoinNotSaved(f'The {"re-compressed pictures" if any(runs) and not hiding else "hidden lead-in frames"} '
                            f'could not be checked, because {error}. Nothing was saved.', str(error)) from error
+    # Sound would be out of step.
     except mp4_edits.LayoutError as error:
+        # Refuse with the sound notice.
         raise sound_out_of_step(error) from error
+    # Any other failure of the layout code.
     except LAYOUT_ERRORS as error:
+        # Log the full error for support.
         LOG.warning('The join layout could not be written and checked.', exc_info=True)
+        # Refuse with a notice that includes the cause.
         raise sound_out_of_step(f'the new file could not be written and checked ({failed_check(error)})') from error
+    # Tell the user what was checked.
     progress(f'Sound and pictures are lined up and checked at the start of each of {len(sections)} section(s).')
+    # A single section has no joins to describe.
     if len(sections) == 1:
+        # Return the new file.
         return output
     # A hold, or an early end, shorter than a tick of the file's clock is rounding.
+    # One tick of the file's clock in seconds: smaller differences are rounding.
     tick = Fraction(1, plan['scale'])
+    # Clips whose last picture ends early: negative holds beyond a tick, as (clip number, seconds early).
     early = [(number, -hold) for number, hold in enumerate(plan['holds'], 1) if hold < -tick]
+    # Tell the user for each of them.
     for number, short in early:
+        # Say which clip, and how many milliseconds (rounded up).
         progress(f'The last picture of clip {number} ({sources[number - 1].name}) ends {math.ceil(short * 1000)} ms '
                  'early, because its sound stops that much before its pictures do. The picture stays in the file, but '
                  'it may be too brief to see. Sound and pictures stay in step.')
+    # The longest hold of a last picture at a join, in seconds (0 if there are none).
     longest = max((hold for hold in plan['holds']), default=Fraction(0))
+    # Above rounding.
     if longest > tick:
+        # Tell the user that the last picture stays on screen up to that long.
         progress('At each join the last picture of the section before stays on screen for up to '
                  f'{math.ceil(longest * 1000)} ms while its sound ends and the next section\'s sound starts. Sound '
                  'and pictures stay in step.')
+    # Otherwise, if nothing ended early either...
     elif not early:
+        # ...say that no picture is held.
         progress('No picture is held at any join. Sound and pictures stay in step.')
+    # The joined file's sound tracks.
     tracks = [track for track in probe(output)['streams'] if track['codec_type'] == 'audio']
+    # Tracks that had to be lined up with edit lists, with how far the sound can overrun.
     for number, overrun in plan['aligned']:
+        # Tell the user which track and the possible drift; players differ in how they treat edit lists.
         progress(f'In this join the {sound_name(tracks[number])} sound track runs longer than the others, so it is '
                  'lined up with edit lists. Apple\'s players keep it in step, and players that follow the file\'s '
                  'timing do too, though FFmpeg-based players can lose about the first fiftieth of a second of that '
                  'track after each join. A player that plays sound as one continuous run could let that track drift up to about '
                  f'{max(math.ceil(overrun * 1000), 1)} ms late by the end. Choose MKV if you use such a player.')
+    # If any track used edit lists...
     if plan['aligned']:
+        # ...say what that stops the file being used for later.
         progress('Because of those edit lists, this app cannot yet use this file in another join or remux it to MKV. '
                  'It can be remuxed to MP4 or MOV. Keep the original clips if you may want to join again.')
+    # Return the new file.
     return output
 
 
 # Checks 5 and 6 of a file with hidden lead-in pictures: what FFmpeg and Apple's decoder show where its sections
 # start. The new file is removed when either fails.
 def check_lead_ins(parts, exported, output, plan, sections):
+    # Remove the new file if a check fails.
     try:
+        # The picture times of each clip without the hidden lead-in pictures, sorted.
         expected = [(part, sorted(packet['pts'] for packet in window_packets(part, 'V:0'))[section['lead_in']:])
                     for part, section in zip(parts, sections)]
+        # Check with FFmpeg that the right pictures show where each section starts.
         lead_in_checks.check_seams(tool('ffmpeg'), expected, output, plan)
+        # Find the Apple decoder helper, if this copy of the app includes it.
         helper = lead_in_checks.apple_helper()
+        # When it exists...
         if helper:
+            # Sections with hidden pictures.
             hidden = [number for number, section in enumerate(sections) if section['lead_in']]
+            # Check with Apple's decoder too.
             lead_in_checks.check_apple(helper, exported, output, plan, hidden)
+            # Tell the user.
             progress('FFmpeg and Apple\'s decoder show the planned pictures where the sections start.')
         else:
+            # Tell the user the Apple check was skipped.
             progress('FFmpeg shows the planned pictures where the sections start. The check with Apple\'s decoder '
                      'was skipped, because this copy of the app does not include its helper.')
+    # Any failure, including Ctrl-C.
     except BaseException:
+        # Remove the new file.
         output.unlink(missing_ok=True)
+        # Raise the original error.
         raise
 
 
 # Notice J of the join (#139), given before the join from the tracks' own lengths: a later sound track that runs longer
 # than the first is lined up with edit lists in an MP4 or MOV join, and FFmpeg-based players can lose about the first
 # fiftieth of a second of it after each join. The join's own Run Log line says it exactly; this says it may happen.
+# Return a track's length in seconds as an exact fraction.
 def track_length(track):
     """A track's length in seconds: its own, or the DURATION tag that Matroska files carry, or 0."""
+    # Use the stream's own duration when it is known.
     if track.get('duration') not in (None, 'N/A'):
+        # As exact fraction.
         return Fraction(track['duration'])
+    # Otherwise the DURATION tag Matroska files carry, matched case-insensitively.
     text = next((value for key, value in track.get('tags', {}).items() if key.lower() == 'duration'), '')
+    # The tag looks like hours:minutes:seconds.fraction.
     found = re.fullmatch(r'(\d+):(\d\d):(\d\d(?:\.\d+)?)', text)
+    # Convert it to seconds, or 0 when there is no usable tag.
     return (int(found[1]) * 3600 + int(found[2]) * 60 + Fraction(found[3])) if found else Fraction(0)
 
 
+# The notices alone, without the clips they belong to.
 def join_longer_sound_notices(sources, movies, extension):
+    # Take the second part of each pair.
     return [notice for _, notice in join_longer_sound_pairs(sources, movies, extension)]
 
 
 # The clips whose later sound track runs longer than their first, each with its notice.
 def join_longer_sound_pairs(sources, movies, extension):
+    # Only an MP4 or MOV join, and only with two or more clips, can show this.
     if extension not in QUICKTIME_EXTENSIONS or len(sources) < 2:
+        # No notices.
         return []
+    # The result list.
     found = []
+    # Every clip except the last (the last clip has no join after it).
     for source, movie in list(zip(sources, movies))[:-1]:
+        # The lengths of the clip's sound tracks.
         lengths = [track_length(track) for track in movie['streams'] if track['codec_type'] == 'audio']
+        # More than one sound track, and a later one at least 1/50 second longer than the first.
         if len(lengths) > 1 and max(lengths[1:]) > lengths[0] + Fraction(1, 50):
+            # Add the clip with its notice.
             found.append((source, f'{source.name}: a later sound track runs longer than the first. In the joined '
                          f'{extension[1:].upper()} it is lined up with edit lists, which Apple\'s players keep in step, but '
                          'FFmpeg-based players can lose about the first fiftieth of a second of that track after each '
                          'join. Choose MKV if you use such a player.'))
+    # Return the clips and notices.
     return found
 
 
 # Checks 1 to 3 of exact-starts 4.11 for an MP4 or MOV join with re-compressed starts: what FFmpeg and Apple's
 # decoder show at each run, and that every keyframe carries its setup data. The new file is removed when one fails.
 def check_recompressions(parts, exported, output, plan, runs):
+    # Say that checks are running.
     try:
+        # Same.
         progress('Checking the re-compressed pictures with FFmpeg…')
+        # The pictures' times of each clip.
         times = [(part, sorted(packet['pts'] for packet in window_packets(part, 'V:0'))) for part in parts]
+        # Check with FFmpeg that the original pictures show where the sections start.
         lead_in_checks.check_runs(tool('ffmpeg'), times, output, plan, runs)
+        # The video track of the exported file.
         video = next(track for track in probe(exported)['streams'] if is_motion_video(track))
+        # Every keyframe must carry its video setup data, or a player could not start there.
         if not setup_is_complete(setup_coverage(exported, video['index'])):
+            # Refuse.
             raise lead_in_checks.CheckFailed('a keyframe of the new file lacks its video setup data')
+        # The Apple decoder helper, if present.
         helper = lead_in_checks.apple_helper()
+        # When it exists...
         if helper:
+            # Tell the user.
             progress('Checking the re-compressed pictures with Apple\'s decoder…')
+            # Check with Apple's decoder too.
             lead_in_checks.check_apple_runs(helper, tool('ffmpeg'), tool('ffprobe'), output, plan, runs,
                                             exported.parent)
+            # Tell the user.
             progress('FFmpeg and Apple\'s decoder show the original pictures where the sections start.')
         else:
+            # Tell the user the check was skipped.
             progress('FFmpeg shows the original pictures where the sections start. The check with Apple\'s decoder '
                      'was skipped, because this copy of the app does not include its helper.')
+    # Any failure, including Ctrl-C.
     except BaseException:
+        # Remove the new file.
         output.unlink(missing_ok=True)
+        # Raise the original error.
         raise
 
 
 # A single section has no join. AAC is lined up with its pictures as before; otherwise, and when that fails, the
 # export is kept only if its sound is within half a picture of them.
 def line_up_single_section(exported, facts, sources):
+    # Names of non-AAC sound tracks in the export.
     others = sorted({sound_name(track) for track in probe(exported)['streams']
                      if track['codec_type'] == 'audio' and track.get('codec_name') != 'aac'})
+    # Non-AAC sound is not edited, so keep it only if it is within half a picture.
     if others:
+        # Return the check of the unedited sound.
         return keep_single_section(exported, facts, f'its {" and ".join(others)} sound is not edited')
     try:
+        # Write the layout for the AAC sound and check it.
         output, plan, _ = write_join_layout(exported, facts, sources)
+    # The layout failed.
     except LAYOUT_ERRORS as error:
+        # Log the full error.
         LOG.warning('The edits could not be written and checked.', exc_info=True)
+        # Fall back to the unedited export if its sound is close enough.
         return keep_single_section(exported, facts, failed_check(error))
+    # Tell the user the result.
     progress('Sound and pictures are lined up and checked at the start of each of 1 section(s). Largest rounding '
              f'{float(plan["rounding"] * 1000):.3f} ms.')
+    # Return the new file.
     return output
 
 
+# Keep the plain export (no edits) when its sound plays within half a picture of the pictures; otherwise refuse. reason says why no edits were written.
 def keep_single_section(exported, facts, reason):
     try:
+        # How late each sound track plays against its first picture, in seconds.
         lags = mp4_edits.plain_export_lags(exported, facts[0])
+    # Reading the file's tables failed.
     except LAYOUT_ERRORS as error:
+        # Log the full error.
         LOG.warning('The sound position of the plain export could not be measured.', exc_info=True)
+        # Refuse and say the position could not be checked.
         raise sound_out_of_step(f'the position of its sound could not be checked ({reason}; '
                                 f'{failed_check(error)})') from error
+    # The largest lag in either direction.
     drift = max(map(abs, lags), default=Fraction(0))
+    # The drift in milliseconds, rounded up, at least 1.
     late = max(math.ceil(drift * 1000), 1)
+    # More than half a picture is too far.
     if drift > facts[0]['picture'] / 2:
+        # Refuse with the amount.
         raise sound_out_of_step(f'its sound would play up to {late} ms from its pictures ({reason})')
+    # Tell the user the sound was kept.
     progress(f'The sound is kept where the export placed it ({reason}). It is within {late} ms of its pictures.')
+    # Return the unchanged export.
     return exported
 
 
 # HEVC setup data is the video, sequence and picture parameter sets (unit types 32, 33 and 34). SEI is 39.
 HEVC_SETUP_UNITS = (32, 33, 34)
+# NAL unit type 39 is a prefix SEI message.
 HEVC_SEI_UNIT = 39
+# The ffmpeg filter that removes the video, sequence and picture parameter sets (types 32 to 34).
 HEVC_SETUP_REMOVAL = 'filter_units=remove_types=' + '|'.join(map(str, HEVC_SETUP_UNITS))
 # Also takes out the SEI messages that hevc_mp4toannexb copies from the setup data into each keyframe.
 HEVC_SETUP_AND_SEI_REMOVAL = f'{HEVC_SETUP_REMOVAL}|{HEVC_SEI_UNIT}'
 # H.264 setup data is the sequence and picture parameter sets (unit types 7 and 8).
 H264_SETUP_UNITS = (7, 8)
+# The ffmpeg filter that removes the H.264 sequence and picture parameter sets (types 7 and 8).
 H264_SETUP_REMOVAL = 'filter_units=remove_types=' + '|'.join(map(str, H264_SETUP_UNITS))
+# File types of clips that are read as originals (MP4, MOV and M4V).
 ORIGINAL_CLIP_TYPES = {'.mp4', '.mov', '.m4v'}
 
 
 # Read a copied video stream's keyframes through bitstream filters, without decoding anything.
 def keyframe_command(path, video_index, filters, muxer):
+    # Drop the packets that are not keyframes, then apply the extra filters.
     chain = 'noise=drop=not(key)' + (f',{filters}' if filters else '')
+    # The command: quiet, no questions, the one video stream, copied, with the filters as a bitstream filter chain, then the output options.
     return (tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{video_index}', '-c', 'copy',
             '-bsf:v', chain, *muxer)
 
 
 # One hash for each packet of a copied stream that has anything left after the filters, in stored order.
 def packet_framehashes(path, video_index, filters=''):
+    # Run ffmpeg to copy the stream through the filters and print a SHA-256 hash of each packet.
     text = run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{video_index}', '-c', 'copy',
                *(('-bsf:v', filters) if filters else ()), '-f', 'framehash', '-hash', 'sha256', '-')
+    # Each hash line is "stream, dts, pts, duration, size, hash": take the last comma-separated value, skipping comment lines starting with '#'.
     return [line.rsplit(',', 1)[1].strip() for line in text.splitlines() if line and not line.startswith('#')]
 
 
 # How many packets carry an SEI unit.
 def sei_packet_count(path, video_index):
+    # The number of packets that contain a prefix SEI unit: those still present after keeping only type 39.
     return len(packet_framehashes(path, video_index, f'filter_units=pass_types={HEVC_SEI_UNIT}'))
 
 
 # One hash for each keyframe that has anything left after the filters, in stored order.
 def keyframe_hashes(path, video_index, filters=''):
+    # Run the keyframe command to print a hash of each keyframe.
     text = run(*keyframe_command(path, video_index, filters, ('-f', 'framehash', '-hash', 'sha256', '-')))
+    # Take the hash column, skipping comment lines.
     return [line.rsplit(',', 1)[1].strip() for line in text.splitlines() if line and not line.startswith('#')]
 
 
 # Count the keyframes, and those that carry each kind of setup data inside the video.
 def setup_coverage(path, video_index):
+    # Count the keyframes that remain after a filter.
     count = lambda filters: len(keyframe_hashes(path, video_index, filters))
+    # The total keyframes, then the keyframes that still hold each of the parameter sets (vps, sps, pps).
     return {'keyframes': count(''), **{name: count(f'filter_units=pass_types={kind}')
                                        for name, kind in zip(('vps', 'sps', 'pps'), HEVC_SETUP_UNITS)}}
 
 
+# True when every keyframe carries all three HEVC parameter sets (video, sequence and picture).
 def setup_is_complete(coverage):
+    # Setup data is complete when every keyframe has all three parameter sets.
     return coverage['keyframes'] == coverage['vps'] == coverage['sps'] == coverage['pps']
 
 
 # The same for H.264 (sequence and picture parameter sets), which a join across picture shapes needs inside each
 # keyframe, so that every clip's own setup data survives the append (D-101).
 def h264_setup_coverage(path, video_index):
+    # Count keyframes that remain after a filter.
     count = lambda filters: len(keyframe_hashes(path, video_index, filters))
+    # The total keyframes, and those holding each H.264 parameter set (sps, pps).
     return {'keyframes': count(''), **{name: count(f'filter_units=pass_types={kind}')
                                        for name, kind in zip(('sps', 'pps'), H264_SETUP_UNITS)}}
 
 
+# True when every keyframe carries both H.264 parameter sets.
 def h264_setup_is_complete(coverage):
+    # Complete when every keyframe has both.
     return coverage['keyframes'] == coverage['sps'] == coverage['pps']
 
 
 # The units listed in H.264 setup data (avcC), as (type, bytes) in the order stored.
 def avcc_units(data):
+    # A record shorter than 7 bytes or not version 1 is not a usable avcC.
     if len(data) < 7 or data[0] != 1:
+        # Treat as no setup units.
         return []
+    # The units found, and the position after the 5-byte header (version, profile, compatibility, level, length size).
     units, position = [], 5
     try:
+        # Two lists of units follow: sequence parameter sets (count in the low 5 bits, type 7), then picture parameter sets (count in 8 bits, type 8).
         for mask, kind in ((0x1f, 7), (0xff, 8)):
+            # The unit count for this list.
             count = data[position] & mask
+            # Move past the count byte.
             position += 1
+            # Read each unit.
             for _ in range(count):
+                # A 2-byte big-endian length.
                 size = int.from_bytes(data[position:position + 2], 'big')
+                # A length that runs past the data means the record is damaged.
                 if position + 2 + size > len(data):
+                    # Jump to the error handler below.
                     raise ValueError
+                # Keep the unit's type and its bytes.
                 units.append((kind, bytes(data[position + 2:position + 2 + size])))
+                # Move past the length and the bytes.
                 position += 2 + size
+    # Out-of-range reads or bad lengths.
     except (IndexError, ValueError):
+        # Raise the plain message; "from None" hides the internal error.
         raise ValueError('The video setup data could not be read.') from None
+    # Return the units in stored order.
     return units
 
 
