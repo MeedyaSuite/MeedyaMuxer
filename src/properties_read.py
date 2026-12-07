@@ -25,14 +25,23 @@ pieces. Python 3.9 compatible (the app runs /usr/bin/python3).
 # files, signal for ending tool process groups, subprocess to run the tools, threading for the output readers,
 # time for limits, concurrent.futures for running our own checks side by side.
 import hashlib
+# json parses JSON text (https://docs.python.org/3/library/json.html).
 import json
+# os gives environment and process-group calls (https://docs.python.org/3/library/os.html).
 import os
+# Path builds file paths as objects (https://docs.python.org/3/library/pathlib.html).
 from pathlib import Path
+# signal sends the stop signals to a tool's process group (https://docs.python.org/3/library/signal.html).
 import signal
+# stat reads file mode bits (https://docs.python.org/3/library/stat.html).
 import stat
+# subprocess starts the external tools (https://docs.python.org/3/library/subprocess.html).
 import subprocess
+# tempfile makes temporary folders and files (https://docs.python.org/3/library/tempfile.html).
 import tempfile
+# threading runs the readers of tool output (https://docs.python.org/3/library/threading.html).
 import threading
+# time measures the limits (https://docs.python.org/3/library/time.html).
 import time
 # ThreadPoolExecutor runs functions on a small pool of threads.
 from concurrent.futures import ThreadPoolExecutor
@@ -119,6 +128,7 @@ class TrackedPopen(_real_popen):
         options.setdefault('start_new_session', True)
         # If the caller did not give an environment, use the fixed locale one.
         if options.get('env') is None:
+            # tool_env() gives the fixed-locale environment, so tool output is always in the same language and number format.
             options['env'] = tool_env()
         # Start the program with the real Popen code.
         super().__init__(args, *more, **options)
@@ -126,6 +136,7 @@ class TrackedPopen(_real_popen):
         with children_lock:
             # Forget programs that have ended (poll() is None while still running).
             children[:] = [c for c in children if c.poll() is None]
+            # Add this new process to the tracked list so stop_all can end it.
             children.append(self)
 
 
@@ -133,6 +144,7 @@ class TrackedPopen(_real_popen):
 def worker_mode():
     """The `--properties` command is a program that ends by itself with os._exit: from here on every program is tracked
     until it ends, and none is started once stopping has begun."""
+    # Switch tracking on for the whole run: this command ends the worker with os._exit, so nothing else would clean up.
     _tracking['worker'] = True
     # Start tracking and never stop it, because the process ends with os._exit.
     track_programs(True)
@@ -149,6 +161,7 @@ def track_programs(on):
             _tracking['stopping'] = False
         # In worker mode, ending a read does not switch tracking off.
         if not on and _tracking['worker']:
+            # Leave tracking on.
             return
         # One more or one fewer read running.
         _tracking['count'] += 1 if on else -1
@@ -197,11 +210,13 @@ def stop_all():
     finally:
         # Only release a lock that was taken.
         if got:
+            # Release it so other threads can use the list.
             children_lock.release()
     # Stop each program that is still running.
     for process in running:
         # poll() is None while a program is running.
         if process.poll() is None:
+            # Stop the program and any children in its process group.
             stop_group(process)
 
 
@@ -235,6 +250,7 @@ def run_tool(argv, limit=TOOL_LIMIT, cap=OUTPUT_CAP, env=None, name='The program
         return ToolResult('failed', message=f'{name} could not start: {error.strerror or error}')
     # Record it so stop_all can end it.
     with children_lock:
+        # Add the process to the tracked list.
         children.append(process)
     # chunks holds output blocks, errors holds error blocks, over is non-empty when the output cap was passed.
     chunks, errors, over = [], [], []
@@ -252,6 +268,7 @@ def run_tool(argv, limit=TOOL_LIMIT, cap=OUTPUT_CAP, env=None, name='The program
                 block = stream.read(65536)
                 # Empty bytes mean the end of the pipe.
                 if not block:
+                    # End of the pipe: the reader is finished.
                     return
                 # Add the block to the running total.
                 total += len(block)
@@ -263,11 +280,13 @@ def run_tool(argv, limit=TOOL_LIMIT, cap=OUTPUT_CAP, env=None, name='The program
                         over.append(True)
                         # Stop the program so it cannot fill memory.
                         stop_group(process)
+                    # Stop reading: the output limit was reached.
                     return
                 # Keep the block.
                 into.append(block)
         # The pipe was closed (during a stop) or is unreadable.
         except (OSError, ValueError):
+            # Leave the reader quietly; there is nothing more to read.
             return
 
     # One reader thread per pipe, as daemon threads so they never keep the program alive.
@@ -275,6 +294,7 @@ def run_tool(argv, limit=TOOL_LIMIT, cap=OUTPUT_CAP, env=None, name='The program
                threading.Thread(target=drain, args=(process.stderr, errors, ERROR_CAP, False), daemon=True)]
     # Start both readers.
     for reader in readers:
+        # Start the reader thread.
         reader.start()
     # Becomes True if the time limit passes.
     timed_out = False
@@ -284,22 +304,26 @@ def run_tool(argv, limit=TOOL_LIMIT, cap=OUTPUT_CAP, env=None, name='The program
         process.wait(timeout=limit)
     # It did not end in time.
     except subprocess.TimeoutExpired:
+        # Remember that the time limit ran out so the result can say so.
         timed_out = True
         # Stop the program and its children.
         stop_group(process)
     finally:
         # Give each reader up to two seconds to finish what is left in its pipe.
         for reader in readers:
+            # join waits for the reader thread, at most two seconds.
             reader.join(timeout=2)
         # Take the program out of the list.
         with children_lock:
             # Only if it is still there (stop_all may have copied but not removed).
             if process in children:
+                # Remove the finished program from the tracked list.
                 children.remove(process)
         # Close both pipes to release file handles.
         for stream in (process.stdout, process.stderr):
             # Closing may fail.
             try:
+                # Close the pipe.
                 stream.close()
             # Ignore a pipe that cannot close.
             except OSError:
@@ -333,6 +357,7 @@ def parse_json(result, name):
     """The parsed JSON of a finished tool, or (None, a result that says why not)."""
     # A tool that did not finish gives nothing to parse.
     if result.state != 'done':
+        # Return no data and the result that explains why.
         return None, result
     # Parsing can fail.
     try:
@@ -420,6 +445,7 @@ def prune(folder, entries=CACHE_ENTRIES, size=CACHE_BYTES, keep=()):
             try:
                 # Delete the file (a single file; never a folder).
                 os.unlink(path)
+                # Count the deleted file.
                 removed += 1
             # Could not delete.
             except OSError:
@@ -438,7 +464,9 @@ def prune(folder, entries=CACHE_ENTRIES, size=CACHE_BYTES, keep=()):
         modified, length, path = entries_only.pop(0)
         # Removal may fail.
         try:
+            # Delete the file.
             os.unlink(path)
+            # Count it.
             removed += 1
         # Could not delete.
         except OSError:
@@ -459,6 +487,7 @@ def write_json(folder, name, data):
     folder = Path(folder)
     # Make the folder (and parents) if it is missing.
     folder.mkdir(parents=True, exist_ok=True)
+    # The full path of the file to write.
     final = folder / name
     # Make a unique temporary file in the same folder (so the rename stays on one disk); mkstemp returns an open handle and
     # its path.
@@ -527,6 +556,7 @@ def merge_ours(parts):
     for part in parts:
         # Ignore a check that returned nothing useful.
         if not isinstance(part, dict):
+            # Skip it.
             continue
         # Merge file-level facts (later checks win on the same key).
         result['file'].update(part.get('file') or {})
@@ -536,6 +566,7 @@ def merge_ours(parts):
             result['streams'].setdefault(str(index), {}).update(facts)
         # Chapters are joined in order.
         result['chapters'].extend(part.get('chapters') or [])
+    # The combined result.
     return result
 
 
@@ -599,6 +630,7 @@ def _read(path, plan, publish, say, limits, started, status, tool_limit, overall
         target = Path(folder) if folder else Path(tempfile.gettempdir()) / 'MeedyaProperties'
         # The name carries the process ID and revision number.
         written = write_json(target, f'run-{os.getpid()}-{model["revision"]}.json', model)
+        # Remember the file so it can be removed later.
         revision_files.append(written)
         # Hand its path to the caller (see D-150: one short line, not the data).
         publish(str(written))
@@ -631,6 +663,7 @@ def _read(path, plan, publish, say, limits, started, status, tool_limit, overall
                                          'FFprobe' if name == 'ffprobe' else 'MediaInfo')
             # The program is not installed.
             else:
+                # No future for this tool: the result will be empty.
                 jobs[name] = None
         # Results of the two JSON tools.
         results = {}
@@ -711,6 +744,7 @@ def _read(path, plan, publish, say, limits, started, status, tool_limit, overall
             checks = list(plan['make_checks'](parsed['ffprobe'], parsed['mediainfo']))
         # A failing hook just means no checks.
         except Exception:  # noqa: BLE001
+            # No checks.
             checks = []
     # parts: results of our checks; notes: problems for the person; finished: count done; state: the overall state.
     parts, notes, finished, state = [], [], 0, 'done'
@@ -732,6 +766,7 @@ def _read(path, plan, publish, say, limits, started, status, tool_limit, overall
             try:
                 # future.result(timeout=...) waits for the check's answer, raising FutureTimeout when the time is up.
                 parts.append(future.result(timeout=wait))
+                # Count the check that answered in time.
                 finished += 1
             # Did not finish in time.
             except FutureTimeout:

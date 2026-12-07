@@ -35,6 +35,7 @@ import chapter_files
 import chapter_pictures
 # The strict reader and the writer.
 import meedyameta as reader
+# meedyameta_write is imported under the name `writer`; it writes the .meedyameta file.
 import meedyameta_write as writer
 
 # The three choices of the setting (spec 17.2, D-249).
@@ -305,6 +306,7 @@ class Plan:
         try:
             # The identity the entry will have: the destination's name, the staged file's size and fingerprint.
             staged = Path(staged)
+            # Build the identity record (file name, container, size, duration and fingerprint) that ties the entry to the staged media file.
             identity = writer.make_identity(Path(destination).name, container_of(staged), staged.stat().st_size,
                                             duration_ns(probe(staged)), reader.fingerprint_file(staged))
             # Ask the writer.

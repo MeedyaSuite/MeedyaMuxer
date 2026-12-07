@@ -30301,6 +30301,8 @@ def meedyameta_generator():
     return generator
 
 
+# The paths of the tools every chapter command needs. Output: a dict with ffprobe, ffmpeg, mkvextract, mkvpropedit and mkvmerge.
+# The FFmpeg tools come from tool(); the MKVToolNix ones are None when not installed, so callers must test them before use.
 def chapter_tools():
     # The two FFmpeg tools every chapter command needs.
     tools = {'ffprobe': tool('ffprobe'), 'ffmpeg': tool('ffmpeg')}
