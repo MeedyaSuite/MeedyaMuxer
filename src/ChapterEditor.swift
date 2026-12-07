@@ -22,6 +22,7 @@
 // Swift language reference: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/
 // AppKit and SwiftUI are Apple's macOS user interface frameworks, imported on the next two lines.
 // Imports AppKit: Process, NSAlert, panels and other desktop classes used further down.
+// AppKit is imported here for Process users such as NSAlert, NSOpenPanel and NSApp, which SwiftUI does not provide on its own.
 import AppKit
 // Imports SwiftUI, the declarative view framework (https://developer.apple.com/documentation/swiftui).
 import SwiftUI
@@ -61,6 +62,7 @@ enum ChapterWorker {
         // Set to true by `Registry.stop` so the caller can tell "stopped at the person's request" from a real failure.
         var stopped = false
         // Plain initialiser: stores both values.
+        /// Stores the process and its owner; `stopped` starts false and is set later by the registry.
         init(_ process: Process, _ owner: ObjectIdentifier?) { self.process = process; self.owner = owner }
     }
 
@@ -75,6 +77,7 @@ enum ChapterWorker {
         private var items: [Running] = []
         /// Add a run to the list.
         // Lock, change the list, unlock; the three statements share one line because each is a single short step.
+        /// Add a run to the list under the lock (see the line below for why it is one line).
         func add(_ item: Running) { lock.lock(); items.append(item); lock.unlock() }
         /// Take a run off the list once it has finished. `removeAll { $0 === item }` removes by object identity
         /// (`===`), not by value, because `Running` objects have no notion of equality.
@@ -102,6 +105,7 @@ enum ChapterWorker {
     /// Ask the helper runs of one tab (or all, with nil) to stop. Returns at once.
     /// - Parameter owner: the tab that started the runs, or nil for all tabs.
     // `owner.map(ObjectIdentifier.init)` turns an optional object into an optional identity; nil stays nil.
+    /// Stop one tab's helper runs, or all of them when `owner` is nil.
     static func stop(owner: AnyObject?) { registry.stop(owner: owner.map(ObjectIdentifier.init)) }
 
     /// Stop every helper run and give them up to `seconds` to finish; a save in its publish step needs a moment.
@@ -203,6 +207,7 @@ enum ChapterWorker {
             if let line = lines.last(where: { $0.hasPrefix("Stopped at your request") }) { throw Failure(message: line) }
             // Last resort: show the final non-empty line the helper printed, or a generic message if there was nothing.
             throw Failure(message: lines.last { !$0.isEmpty && !$0.hasPrefix(prefix) } ?? "The chapter helper stopped without an answer.")
+        // `.value` waits for the detached task and rethrows what it threw; the whole closure is the blocking read of one helper run.
         }.value
     }
 
@@ -224,64 +229,77 @@ enum ChapterWorker {
         let ownerID = owner.map(ObjectIdentifier.init)
         // The same size guard as `reply`.
         guard argument.utf8.count < 900_000 else {
+            // Same early refusal as `reply`, so a huge list never reaches the operating system's argument limit.
             throw Failure(message: "There are too many chapters to send to the helper in one go.")
         }
+        // Run the blocking work off the main thread, exactly as `reply` does.
         return try await Task.detached(priority: .userInitiated) {
             // The child process and the pipe its output flows into (standard output and error together, as in `reply`).
             let worker = Process()
-            let output = Pipe()
-            worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, mode, argument]
+            let output = Pipe() // the pipe that carries the helper's output
+            worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3") // the system Python 3, as in `reply`
+            worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, mode, argument] // same flags as `reply`: no .pyc files, unbuffered output, crash tracebacks, then script, mode and argument
             // The same environment as `reply`: the app's own, the version, the web-optimised setting and the picture limits.
             var environment = ProcessInfo.processInfo.environment
-            let info = Bundle.main.infoDictionary ?? [:]
-            environment["MEEDYA_APP_VERSION"] = "v" + (info["CFBundleShortVersionString"] as? String ?? "unknown")
-            environment["MEEDYA_WEB_OPTIMISED"] = WebOptimisedSetting.isOn ? "1" : "0"
-            environment.merge(PictureSettings.environment) { _, new in new }
-            worker.environment = environment
-            worker.currentDirectoryURL = script.deletingLastPathComponent()
-            worker.standardOutput = output
-            worker.standardError = output
+            let info = Bundle.main.infoDictionary ?? [:] // the app's Info.plist as a dictionary, empty if unreadable
+            environment["MEEDYA_APP_VERSION"] = "v" + (info["CFBundleShortVersionString"] as? String ?? "unknown") // the helper writes the app version into its log
+            environment["MEEDYA_WEB_OPTIMISED"] = WebOptimisedSetting.isOn ? "1" : "0" // "1" when the web-optimised setting is on, "0" when off
+            environment.merge(PictureSettings.environment) { _, new in new } // merge the picture settings in; on a duplicate key the new value wins
+            worker.environment = environment // hand the finished environment to the process
+            worker.currentDirectoryURL = script.deletingLastPathComponent() // run in the script's folder, as `reply` does (reason not recorded)
+            worker.standardOutput = output // standard output goes into the pipe
+            worker.standardError = output // standard error goes into the same pipe
             // Register the run so a stop request can find it, and take it off the list however this closure ends.
             let running = Running(worker, ownerID)
-            registry.add(running)
-            defer { registry.remove(running) }
-            do { try worker.run() } catch { throw Failure(message: "The chapter helper could not be started.") }
+            registry.add(running) // add the run to the shared list so a stop request can find it
+            defer { registry.remove(running) } // take the run off the list however this closure ends
+            do { try worker.run() } catch { throw Failure(message: "The chapter helper could not be started.") } // start the process; a failure to start is turned into a plain message
             // Close our copy of the write end so that reading ends when the helper does.
             try? output.fileHandleForWriting.close()
             // Lines go to the batcher (for the window) and to the reader (for the final answer); one lock guards the
             // splitter and the reader because the read loop is the only writer but `finish` runs after it.
             let batcher = OutputBatcher()
-            var splitter = ChapterLineSplitter()
-            var reader = ChapterReplyReader()
-            let handle = output.fileHandleForReading
+            var splitter = ChapterLineSplitter() // cuts the byte stream into whole lines, even when a piece ends mid-line
+            var reader = ChapterReplyReader() // keeps only the answer, failure, stop and last plain lines (see ChapterReplyReader)
+            let handle = output.fileHandleForReading // the read end of the pipe
             // A second thread hands batches to the window while this one reads: `drain` returns nil when it is too soon.
             let pump = Task.detached(priority: .utility) {
+                // Keep draining until the reader side has called finish().
                 while !batcher.isFinished {
+                    // Hand over a batch if enough time has passed since the last one (drain returns nil when it is too soon).
                     if let batch = batcher.drain(now: Date().timeIntervalSinceReferenceDate) { onBatch(batch) }
+                    // Sleep 60 ms (60,000,000 nanoseconds) between checks, about 16 checks a second; the batcher itself limits calls to about eight a second.
                     try? await Task.sleep(nanoseconds: 60_000_000)
                 }
             }
             // Read until the pipe closes. `availableData` returns an empty value only at the end of the stream.
             while true {
+                // Blocks until bytes arrive; an empty value means the helper closed the pipe.
                 let piece = handle.availableData
+                // End of output: leave the read loop.
                 if piece.isEmpty { break }
+                // Send each finished line to the window's batcher and to the answer reader.
                 for line in splitter.add(piece) { batcher.add(line); reader.add(line) }
             }
+            // The helper may end without a final line break; process the leftover text as a line too.
             if let last = splitter.finish() { batcher.add(last); reader.add(last) }
-            worker.waitUntilExit()
-            batcher.finish()
+            worker.waitUntilExit() // wait for the exit status so terminationStatus is valid
+            batcher.finish() // tell the pump task there is no more output so its loop ends
+            // Wait for the pump task to finish; `_ =` discards the unused result.
             _ = await pump.value
             // What arrived after the last periodic batch.
             if let batch = batcher.drain(now: Date().timeIntervalSinceReferenceDate, force: true) { onBatch(batch) }
             // An answer printed before or because of a stop (a partial result) is still returned; a stop without an
             // answer is reported as the person's request, not as a helper fault.
             switch reader.outcome(status: worker.terminationStatus) {
-            case .answer(let data): return data
-            case .failure(let message):
+            case .answer(let data): return data // a clean exit with an answer line: return the JSON bytes
+            case .failure(let message): // everything else is a failure with a plain sentence
+                // A stop the person asked for is reported as such, whichever last line the helper printed.
                 if running.stopped { throw Failure(message: "Stopped at your request.") }
+                // Otherwise show the helper's own sentence.
                 throw Failure(message: message)
             }
+        // `.value` waits for the detached task, as in `reply`.
         }.value
     }
 
@@ -305,7 +323,7 @@ enum ChapterWorker {
         // Decode the reply with JSONDecoder (https://developer.apple.com/documentation/foundation/jsondecoder); if the
         // shape is not what we expect, say so in plain words instead of showing a decoding error.
         do { return try JSONDecoder().decode(Reply.self, from: answer) } catch {
-            throw Failure(message: "The helper's answer could not be read.")
+            throw Failure(message: "The helper's answer could not be read.") // a reply that does not decode is reported in plain words, not as a decoding error
         }
     }
 
@@ -323,6 +341,7 @@ enum ChapterWorker {
         var argument = path
         // `if let pictureFolder,` is the Swift 5.7 shorthand for `if let pictureFolder = pictureFolder`.
         if let pictureFolder,
+           // The JSON form is used only when the folder could be encoded; otherwise the plain path argument stays.
            let data = try? JSONSerialization.data(withJSONObject: ["path": path, "pictureFolder": pictureFolder.path]) {
             // When a folder was given, switch to the JSON form so the helper gets both values.
             argument = String(decoding: data, as: UTF8.self)
@@ -331,7 +350,7 @@ enum ChapterWorker {
         let answer = try await reply(script: script, mode: "--read-chapters", argument: argument, owner: owner)
         // Decode into the typed reply, with a plain message if the shape is wrong.
         do { return try JSONDecoder().decode(ChapterReadReply.self, from: answer) } catch {
-            throw Failure(message: "The helper's answer could not be read.")
+            throw Failure(message: "The helper's answer could not be read.") // same plain wording as `call` when the reply does not fit ChapterReadReply
         }
     }
 }
@@ -350,8 +369,10 @@ struct ChapterSaveReply: Decodable {
 struct ChapterModifyReply: Decodable { var document: ChapterDocument }
 // What `--import-chapters` prints: the imported list and the kind of file it came from. `private` because
 // only this file uses it.
+/// What `--import-chapters` prints: the imported list and the kind of file it came from.
 private struct ChapterImportReply: Decodable { var document: ChapterDocument; var kind: String }
 // What `--export-chapters` prints: the path of the file the helper wrote.
+/// What `--export-chapters` prints: the path of the file the helper wrote.
 private struct ChapterExportReply: Decodable { var path: String }
 
 // MARK: - Languages
@@ -377,6 +398,7 @@ enum ChapterLanguages {
     static let listed: Set<String> = {
         // Find the text file inside the app bundle; guard-let leaves with an empty set if it is missing or unreadable.
         guard let url = Bundle.main.url(forResource: "language-names", withExtension: "txt"),
+              // Second condition of the guard: the file must also be readable as UTF-8 text.
               let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
         // The tags found so far; a Set removes duplicates.
         var tags = Set<String>()
@@ -397,11 +419,13 @@ enum ChapterLanguages {
         }
         // Hand back the finished set; the closing `()` after the brace runs the closure now.
         return tags
+    // The trailing `()` runs the closure once, the first time `listed` is read.
     }()
 
     /// True when the worker has said the tag is valid (D-123); until it has answered, the common languages and the
     /// app's own list stand in. The worker checks every tag again when the chapters are checked.
     // One-line wrapper: the shared service owns the answers.
+    /// Asks the shared service whether a tag is valid; see the service for how answers are collected.
     static func isValid(_ tag: String) -> Bool { LanguageTagService.shared.isValid(tag) }
 }
 
@@ -454,6 +478,7 @@ final class LanguageTagService: ObservableObject {
                 let decoded = try JSONDecoder().decode(LanguageTagLists.self, from: data)
                 // Published values must change on the main thread, so hop there to store the result and clear any old problem.
                 await MainActor.run { self.lists = decoded; self.listsProblem = nil }
+            // The catch clause receives any error thrown by the language-list request or its decoding.
             } catch {
                 // On any failure, remember a plain-English reason: the helper's own message if it gave one, otherwise a generic one.
                 let text = (error as? ChapterWorker.Failure)?.message ?? "The language lists could not be read."
@@ -562,7 +587,7 @@ struct ChapterTarget: Identifiable {
     // The helper script file to use.
     let script: URL
     /// Chapters chosen earlier for this remux, shown again when the editor is reopened.
-    var existing: ChapterDocument?
+    var existing: ChapterDocument? // optional: nil when no earlier choice exists and the file's own list is used
 }
 
 /// How the editor ended, passed back to whoever opened it.
@@ -595,13 +620,13 @@ enum ChapterBulkKind: String, CaseIterable, Identifiable {
     var title: String {
         // One title per case, in plain words.
         switch self {
-        case .shift: return "Shift all times"
-        case .stretch: return "Stretch or squeeze times"
-        case .language: return "Set the language of all names"
-        case .rename: return "Rename by pattern"
-        case .sort: return "Sort by start time"
-        case .generate: return "Generate sub-chapters"
-        case .renumber: return "Renumber sub-chapters"
+        case .shift: return "Shift all times" // menu text for the shift change
+        case .stretch: return "Stretch or squeeze times" // menu text for the stretch change
+        case .language: return "Set the language of all names" // menu text for the language change
+        case .rename: return "Rename by pattern" // menu text for the rename change
+        case .sort: return "Sort by start time" // menu text for the sort change
+        case .generate: return "Generate sub-chapters" // menu text for the generate change
+        case .renumber: return "Renumber sub-chapters" // menu text for the renumber change
         }
     }
 }
@@ -715,6 +740,7 @@ final class ChapterSession: ObservableObject, Identifiable {
     /// Stop a read, import or check that is running for this tab. A save or use-check holds the lock and is left to the
     /// quit question instead.
     // Only a read, import or check is stopped; the lock means a save or use-check is running, which is not stopped here.
+    /// Stops this tab's reads, imports and checks; skipped while a save or use-check holds the lock, so a save is never cut short.
     func stopReading() { if !locked { ChapterWorker.stop(owner: self) } }
     /// Turns a picture number into nanoseconds from the player's table, when it has one for this file.
     // A closure that turns a picture (frame) number into nanoseconds using the player's table; the default knows only
@@ -750,6 +776,7 @@ final class ChapterSession: ObservableObject, Identifiable {
     }
 
     // Runs when the session is destroyed.
+    /// Runs when the session is destroyed: marks its picture folder closed and deletes it, so no temporary pictures remain.
     deinit {
         // Say the folder is no longer in use.
         ChapterPictureFolder.markClosed(id)
@@ -808,12 +835,13 @@ final class ChapterSession: ObservableObject, Identifiable {
     }
 
     /// The width of a time column: wide enough for nine decimal places ("0:00:41.174000000"), the only form shown (D-278).
-    var timeColumnWidth: CGFloat { 148 }
+    var timeColumnWidth: CGFloat { 148 } // a fixed width in points; 148 fits "0:00:41.174000000" in the table's font
 
     /// Text for a length or position that is never written to the file as a chapter time (the file's length, a position on
     /// an ordered set's own clock): cut, not rounded, to nine places like the chapter times (D-278).
     /// - Parameter nanoseconds: the length or position.
     func lengthText(_ nanoseconds: Int64) -> String {
+        // ChapterClock.label with places 9 cuts (does not round) the time to nine decimals, so what is shown matches what a save keeps.
         ChapterClock.label(nanoseconds, places: 9)
     }
 
@@ -822,6 +850,7 @@ final class ChapterSession: ObservableObject, Identifiable {
     func roundingNote(_ time: ChapterTime?) -> String? {
         // Needs a time that is known.
         guard let time, let value = knownNs(time) else { return nil }
+        // The note says when the output format would round this time; it needs the format name (`output`) to decide.
         return ChapterClock.roundingNote(value, output: output)
     }
 
@@ -984,16 +1013,18 @@ final class ChapterSession: ObservableObject, Identifiable {
     /// - Parameter fromTimer: true for the delayed check that follows an edit, which must not rewrite a list that a
     ///   save or a check for use has already copied.
     @discardableResult
-    // Not read yet: nothing to check.
+    /// Does nothing (returns nil) until the file has been read, because the checks need the file's facts.
     func check(fromTimer: Bool = false) async -> ChapterCheckReply? {
-        // Remember exactly which list was sent.
+        // Not read yet: nothing to check.
         guard info != nil else { return nil }
-        // The job: file, list, output format, whether picture numbers can be checked, and the picture settings.
+        // Remember exactly which list was sent, so a later change to the working copy can be detected.
         let sent = document
+        // The job: file, list, output format, whether picture numbers can be checked (only with video), and the picture settings.
         let job = ChapterCheckJob(source: source.path, document: sent, output: output, checkFrames: hasVideo,
-                                  // Hand the helper the job and wait for the checked list.
+                                  // The picture folder and the automatic-pictures setting, which the helper needs for picture checks.
                                   pictureFolder: pictureFolder.path, automaticPictures: ChapterPictureSettings.automatic)
         do {
+            // Hand the helper the job and wait for the checked list; call() decodes the JSON reply into ChapterCheckReply.
             let reply: ChapterCheckReply = try await ChapterWorker.call(ChapterCheckReply.self, script: script,
                                                                        mode: "--check-chapters", job: job, owner: self)
             // Only use the answer if the list has not changed while the helper was working; otherwise a newer check is coming.
@@ -1008,7 +1039,7 @@ final class ChapterSession: ObservableObject, Identifiable {
                 // Adopt the exact times the helper worked out (picture numbers and milliseconds turned into the times it will
                 // write). This writes `document` directly, not through `set`, so it is not an undo step.
                 if !(fromTimer && locked), let exact = document.takingTimes(from: reply.document), exact != document {
-                    document = exact
+                    document = exact // adopt the exact times; assigned directly, so it is not an undo step
                 }
                 // Clear an old "checks could not run" message now that a check has worked.
                 if messageIsError, message.hasPrefix("The checks could not") { message = "" }
@@ -1021,7 +1052,7 @@ final class ChapterSession: ObservableObject, Identifiable {
             if sent == document {
                 // Say plainly that the checks did not run.
                 message = "The checks could not run: \(error.localizedDescription)"
-                messageIsError = true
+                messageIsError = true // shown in the error colour
             }
             // nil tells the caller the check did not happen.
             return nil
@@ -1089,6 +1120,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         // The rows collected so far, in display order.
         var rows: [Row] = []
         // A local recursive function that adds a list of chapters and, unless folded, their children.
+        /// Local recursive function: adds each chapter of `list` as a row and, unless it is folded shut, its children below it.
         func visit(_ list: [Chapter], _ base: ChapterPath) {
             // `enumerated()` gives each chapter and its position in the list.
             for (position, chapter) in list.enumerated() {
@@ -1121,6 +1153,7 @@ final class ChapterSession: ObservableObject, Identifiable {
 
     /// The language new names are written in: the one the first chapter's first name has.
     // The first name found on any chapter, or "und" (undetermined) when there are no names yet.
+    /// The language new names are written in (the first name found on any chapter, or "und").
     var mainLanguage: String {
         // Paths of chapters only (not sets).
         for path in document.allPaths where !path.isEdition {
@@ -1235,6 +1268,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         let others = list(in: parent).filter { $0.uid != chapter.uid }
         // True when any other has the same start.
         return others.contains { knownNs($0.start) == mine }
+            // The ternary's true branch: the warning text; the other branch is nil (no warning).
             ? "The new chapter starts at the same time as another one. Change one of the times." : nil
     }
 
@@ -1313,6 +1347,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         add("Add Chapter at Player Position", in: parent, at: at, time: time)
     }
 
+    /// Adds a chapter at time 0 of an editable set, creating the first set when the list has none.
     func addAtStart() {
         // Create the first set if there is none.
         if document.editions.isEmpty { change("Add Chapter") { $0.addEdition(at: 0) } }
@@ -1322,6 +1357,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         add("Add Chapter at Start", in: ChapterPath(edition: number), at: 0, time: .nanoseconds(0))
     }
 
+    /// Adds a chapter a short step before the end of the file, creating the first set when the list has none.
     func addAtEnd() {
         // Without the file's length there is no "end" to add at.
         guard let duration = info?.duration else { return }
@@ -1419,6 +1455,7 @@ final class ChapterSession: ObservableObject, Identifiable {
     func canMoveChapter(_ path: ChapterPath, by step: Int) -> Bool {
         // Only a chapter in an editable ordered set.
         guard !path.isEdition, document.isEditable(path), document.edition(path)?.ordered == true,
+              // The second condition: the chapter needs a parent path and a position inside it, otherwise it cannot move.
               let parent = path.parent, let position = path.chapter.last else { return false }
         // The size of the list the chapter sits in.
         let count = parent.isEdition ? document.editions[path.edition].chapters.count : (document.chapter(at: parent)?.children.count ?? 0)
@@ -1485,22 +1522,22 @@ final class ChapterSession: ObservableObject, Identifiable {
         let path = ChapterPath(edition: edition, chapter: problem.path)
         // Each fix name is a string the helper puts in the problem.
         switch fix {
-        case "remove-edition":
+        case "remove-edition": // fix offered for an empty or unwanted set
             // Remove the empty or unwanted set.
             remove(ChapterPath(edition: edition))
-        case "remove-picture":
+        case "remove-picture": // fix offered for one unusable picture
             // Remove the picture of one chapter.
             removePicture(at: path)
-        case "remove-pictures":
+        case "remove-pictures": // fix offered when every picture should go
             // Remove the pictures of every chapter.
             removeAllPictures()
-        case "first-frames":
+        case "first-frames": // fix that makes pictures for chapters that have none
             // Get first pictures for the chapters that have none (a background task).
             Task { await firstFramesForOthers() }
-        case "new-uid":
+        case "new-uid": // fix that replaces a duplicate or missing UID
             // Give the item a new unique UID.
             newUID(path)
-        case "end-at-next-start":
+        case "end-at-next-start": // fix that ends a chapter where the next one starts
             // Needs a chapter with a following sibling.
             guard let parent = path.parent, let position = path.chapter.last else { return }
             // The chapters that share a list with the one being fixed.
@@ -1511,7 +1548,7 @@ final class ChapterSession: ObservableObject, Identifiable {
             let next = siblings[position + 1].start
             // End this chapter where the next starts.
             change("End Where the Next Starts") { $0.update(path) { $0.end = next } }
-        case "name-it":
+        case "name-it": // fix that numbers an unnamed chapter
             // Needs a chapter, because a set has no position to number.
             guard let position = path.chapter.last else { return }
             // A default name from its position.
@@ -1524,7 +1561,7 @@ final class ChapterSession: ObservableObject, Identifiable {
                     if chapter.names.isEmpty { chapter.names = [ChapterName(name: text, language: "und")] } else { chapter.names[0].name = text }
                 }
             }
-        case "fit-in-parent":
+        case "fit-in-parent": // fix that squeezes a chapter inside its parent's range
             // Needs a parent that is a chapter (a top-level chapter has the set as its parent and cannot be fitted).
             guard let parentPath = path.parent, !parentPath.isEdition, let parent = document.chapter(at: parentPath) else { return }
             // The earliest start the child may have: the parent's start.
@@ -1545,7 +1582,7 @@ final class ChapterSession: ObservableObject, Identifiable {
                     if let end = chapter.end, let high { chapter.end = .nanoseconds(min(ns(end), high)) }
                 }
             }
-        case "snap-to-frame":
+        case "snap-to-frame": // fix that moves a time onto a picture boundary
             // Needs the chapter, the player and a picture at that time.
             guard let chapter = document.chapter(at: path), let player, let found = player.frame(atNanoseconds: ns(chapter.start)) else {
                 // Tell the person why nothing happened; the picture list comes from the player.
@@ -1591,6 +1628,7 @@ final class ChapterSession: ObservableObject, Identifiable {
             set(changed, name: name)
             // nil tells the caller there was no failure to report.
             return nil
+        // The helper's failure is returned as text for the caller to show; nothing was changed.
         } catch {
             // Hand the plain message back to the caller to show.
             return error.localizedDescription
@@ -1661,6 +1699,7 @@ final class ChapterSession: ObservableObject, Identifiable {
             importDocument(reply.document, adding: adding)
             // nil tells the caller it worked.
             return nil
+        // The helper's failure is returned as text for the caller to show.
         } catch {
             // Hand the plain message back to the caller to show.
             return error.localizedDescription
@@ -1685,6 +1724,7 @@ final class ChapterSession: ObservableObject, Identifiable {
             importDocument(reply.document, adding: adding)
             // nil tells the caller it worked.
             return nil
+        // The helper's failure is returned as text for the caller to show.
         } catch {
             // Hand the plain message back to the caller to show.
             return error.localizedDescription
@@ -1725,6 +1765,7 @@ final class ChapterSession: ObservableObject, Identifiable {
             }
             // nil tells the caller it worked.
             return nil
+        // The helper's failure is returned as text for the caller to show.
         } catch {
             // Hand the plain message back to the caller to show.
             return error.localizedDescription
@@ -1817,6 +1858,7 @@ final class ChapterSession: ObservableObject, Identifiable {
             alert.messageText = "Replace the original file?"
             // The alert's body: says what is replaced and that the original goes to the Trash, not deleted.
             alert.informativeText = "The chapters are saved in a copy of \(source.lastPathComponent), which is checked and then takes its place. "
+                // The second string of the `+` concatenation: the original goes to the Trash and the media itself is untouched.
                 + "The original moves to the system Trash. The sound and pictures are not changed."
             // The warning icon marks this as a serious step.
             alert.alertStyle = .warning
@@ -1869,6 +1911,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         if messageIsError { return true }
         // Say it is saved and where the old file went; add a note when edits made meanwhile are not saved yet.
         message = newer ? "Saved. The changes made while saving are kept in the window and are not saved yet. The previous file is in the Trash."
+                        // The false branch of the ternary: the plain "Saved" sentence when nothing changed during the save.
                         : "Saved. The previous file is in the Trash."
         // An information message, not an error.
         messageIsError = false
@@ -1955,9 +1998,9 @@ extension ChapterSession {
                          edition.firstName.isEmpty ? "no name" : edition.firstName]
             // Add each flag that is set.
             if edition.isDefault { parts.append("default") }
-            if edition.hidden { parts.append("hidden") }
-            if edition.ordered { parts.append("ordered") }
-            if edition.readOnly { parts.append("cannot be edited") }
+            if edition.hidden { parts.append("hidden") } // add "hidden" for a set that players do not list
+            if edition.ordered { parts.append("ordered") } // add "ordered" for a set that plays its chapters in order
+            if edition.readOnly { parts.append("cannot be edited") } // add "cannot be edited" for a read-only set
             // End with how many chapters it holds.
             parts.append("\(edition.chapters.count) chapters")
             // One sentence, parts separated by commas, which VoiceOver reads well.
@@ -1976,7 +2019,7 @@ extension ChapterSession {
         if let end = chapter.end { parts.append("ends \(timeText(end))") }
         // Add "hidden" when the chapter is hidden.
         if chapter.hidden { parts.append("hidden") }
-        if !chapter.enabled { parts.append("disabled") }
+        if !chapter.enabled { parts.append("disabled") } // add "disabled" for a chapter switched off in the list
         // Say if something would be left out.
         if let mark = ChapterOutput.leftOut(document, path, output: output) { parts.append(mark) }
         // One sentence, parts separated by commas.
@@ -2023,6 +2066,7 @@ extension ChapterSession {
 /// Holds the files open in the editor (one tab each, so a chapter can be copied to another file) and the one player.
 @MainActor
 // MainActor keeps all use on the main thread; `ObservableObject` lets views refresh.
+/// Holds the open editor tabs and the one shared player; it is created once per editor window.
 final class ChapterEditorModel: ObservableObject {
     // What the editor was opened for.
     let target: ChapterTarget
@@ -2040,12 +2084,14 @@ final class ChapterEditorModel: ObservableObject {
     // Weak references to every open editor.
     private static var open: [WeakEditor] = []
     // A holder that does not keep the model alive.
+    /// A holder whose reference to an editor is weak, so the list of open editors never keeps a closed one alive.
     private final class WeakEditor { weak var model: ChapterEditorModel?; init(_ model: ChapterEditorModel) { self.model = model } }
 
     /// What quitting would lose or interrupt: chapter changes not saved, and what is running that matters (`saving`: a save or
     /// a check before the list is used, said in words, nil when there is none). A read in progress is not work: it only
     /// reads, so quitting stops it.
     // Called when the app wants to quit.
+    /// True when any open editor has unsaved changes or a save running, with the save described in words.
     static var unsavedWork: (dirty: Bool, saving: String?) {
         // Forget editors that have been closed (their weak reference is now nil).
         open.removeAll { $0.model == nil }
@@ -2057,6 +2103,7 @@ final class ChapterEditorModel: ObservableObject {
 
     /// Stop everything the helper is doing for any open editor and wait a moment for it to end.
     // Wait up to 5 seconds for helpers to finish.
+    /// Stops every helper run of every tab, waiting up to five seconds; used when the app quits.
     static func stopWorkers() { ChapterWorker.stopAll(waitingUpTo: 5) }
 
     /// Create the model for one chapter job. The first tab is the target's own file, the model registers itself
@@ -2093,6 +2140,7 @@ final class ChapterEditorModel: ObservableObject {
     var lockedWhat: String? { sessions.first { $0.locked }.map { $0.lockReason.isEmpty ? "saving chapters" : $0.lockReason } }
     /// Stop the reads and imports that are running (never a save).
     // Ask every tab to stop a read that is running.
+    /// Asks every tab to stop a read or import that is running.
     func stopReads() { sessions.forEach { $0.stopReading() } }
 
     /// Let a session turn a picture number into a time using the player, when the player shows that session's file.
@@ -2132,7 +2180,7 @@ final class ChapterEditorModel: ObservableObject {
         // Give the player the file, whether it has video and how long it is.
         // The player's readout follows the output's decimal places (D-235).
         player.output = session.output
-        player.load(session.source, hasVideo: info.hasVideo, durationNanoseconds: info.duration)
+        player.load(session.source, hasVideo: info.hasVideo, durationNanoseconds: info.duration) // loads the file into the shared player
     }
 
     /// The player's position, when it is showing this session's file.
@@ -2437,6 +2485,7 @@ private struct ChapterActionsKey: FocusedValueKey { typealias Value = ChapterAct
 /// Adds the `chapterActions` property to SwiftUI's `FocusedValues` so views can publish it and the menu can read it.
 extension FocusedValues {
     // The published actions, or nil when no editor window is in front.
+    /// The chapter editor's actions as seen from the menu bar; nil when no editor window has the keyboard.
     var chapterActions: ChapterActions? {
         // Read the value stored under our key.
         get { self[ChapterActionsKey.self] }
@@ -2448,6 +2497,7 @@ extension FocusedValues {
 /// The Chapters menu: every action of the editor, with a shortcut, for people who do not use the mouse. The single
 /// letters I, O, N and G work in the player too; these use Option and Command so that they never clash with typing.
 // `Commands` adds items to the app's menu bar (https://developer.apple.com/documentation/swiftui/scene).
+/// The Chapters menu and its shortcuts.
 struct ChapterCommands: Commands {
     // The actions of the editor window that has focus; nil when none (`@FocusedValue` fills this in automatically).
     @FocusedValue(\.chapterActions) private var actions
@@ -2458,6 +2508,7 @@ struct ChapterCommands: Commands {
     /// Undo and redo through the responder chain, as the system's own items do.
     // `NSApp.sendAction` sends an Objective-C message (such as "undo:") up the responder chain, starting with whatever has focus.
     // Passing nil for `to` means "the first responder that understands it", which is how the system's own Undo item works.
+    /// Sends a responder-chain action such as "undo:" to whichever view has the keyboard.
     private func sendToResponders(_ name: String) { NSApp.sendAction(Selector((name)), to: nil, from: nil) }
 
     /// True when a text field is being typed in and has something of its own to undo.
@@ -2470,6 +2521,7 @@ struct ChapterCommands: Commands {
     }
 
     // The menu items this scene contributes.
+    /// The menu items: undo and redo, then every chapter action.
     var body: some Commands {
         // One undo list per open file: Command-Z undoes the file in front, never one in a hidden tab. Typing in a field still
         // undoes its own text first, and outside the chapter editor this behaves as the system's Undo and Redo do.
@@ -2592,6 +2644,7 @@ struct ChapterCommands: Commands {
 /// The right-click menu on the tree, and the same actions under the Edit button, so that they can be reached without a
 /// mouse. `path` is the row it was opened on (nil for the empty part of the tree).
 // A `View` is SwiftUI's building block: a value describing part of the screen (https://developer.apple.com/documentation/swiftui/view).
+/// The menu of tree actions (add, move, duplicate, remove, bars, bulk changes), shared by the right-click menu and the Edit button.
 private struct ChapterMenuContent: View {
     // Observed so the menu items refresh when the session changes.
     @ObservedObject var session: ChapterSession
@@ -2610,12 +2663,14 @@ private struct ChapterMenuContent: View {
     private var player: Int64? { model.playerPosition(for: session) }
 
     // SwiftUI calls `body` to get the menu's content whenever the session changes.
+    /// The menu's content: a stack of the items below.
     var body: some View {
         // All items are disabled while a save or check is running.
         Group { items }.disabled(session.locked || session.busy)
     }
 
     // `@ViewBuilder` lets the property list several views without wrapping them in a container.
+    /// All the menu items; each is disabled when the row, the lock or the edition does not allow it.
     @ViewBuilder private var items: some View {
         // Add a set before the row; not offered on the empty part.
         Button("Add New Edition Before") { session.addEdition(before: true, relativeTo: path) }.disabled(path == nil)
@@ -2645,10 +2700,11 @@ private struct ChapterMenuContent: View {
             .disabled(session.document.editions.isEmpty)
         // Move the chapter up or down: only in an ordered set, where the order is the play order.
         Button("Move Chapter Up") { if let path { session.moveChapter(path, by: -1) } }
-            .disabled(path.map { !session.canMoveChapter($0, by: -1) } ?? true)
+            .disabled(path.map { !session.canMoveChapter($0, by: -1) } ?? true) // greyed with no row, or when the chapter cannot move that way (first or last, or not in an ordered set)
+        // Move the chapter one place later in the play order.
         Button("Move Chapter Down") { if let path { session.moveChapter(path, by: 1) } }
-            .disabled(path.map { !session.canMoveChapter($0, by: 1) } ?? true)
-        Divider()
+            .disabled(path.map { !session.canMoveChapter($0, by: 1) } ?? true) // same rule as Move Up
+        Divider() // a thin separator line in the menu
         // Duplicate the selected set or chapter just after itself.
         Button("Duplicate Selected Edition or Chapter") { if let path { session.duplicate(path) } }
             // Needs a row that can be edited.
@@ -2660,6 +2716,7 @@ private struct ChapterMenuContent: View {
         // The black-bar tool is a setting the person turns on in Settings. Choosing the item finds black bars in the
         // chapter's picture in a background task; the conditions for enabling it follow the button.
         if PictureSettings.offerBars {
+            // The "..." in the title (a single ellipsis character) follows the macOS convention for an item that opens a sheet or asks for more input.
             Button("Remove Black Bars…") { if let path { Task { await session.findBlackBars(at: path) } } }
                 // Needs a chapter with a picture, no picture work running, and an editable row.
                 .disabled(!isChapter || !editable || session.picturesWorking
@@ -2691,7 +2748,7 @@ private struct ChapterMenuContent: View {
             .disabled(!isChapter || !hasChildren || !editable)
         // Open the bulk sheet with the "shift" tab.
         Button("Additional Modifications…") { session.bulk = ChapterBulkRequest(kind: .shift, selection: path) }
-        Divider()
+        Divider() // separator between the bulk item and the fold items
         // Unfold every row of the chapter tree.
         Button("Expand All") { session.expandAll() }
         // Fold every row that has children.
@@ -2715,6 +2772,7 @@ private struct ChapterRowView: View {
     var showPlays = false
 
     // SwiftUI calls `body` to get the row's content whenever the session changes.
+    /// One row of the tree: a chapter set or a chapter, with its times, name and flags.
     var body: some View {
         // The row's path, used for every lookup below.
         let path = row.path
@@ -2806,6 +2864,7 @@ private struct ChapterTreeView: View {
     @AppStorage(ChapterPictureSettings.showKey) private var showPictures = true
 
     // SwiftUI's List selects a set of paths; this adapter turns the session's single selection into a set and back.
+    /// Adapts the session's single selected path to the Set SwiftUI's List wants, and back.
     private var selection: Binding<Set<ChapterPath>> {
         // Reading: the one selected path as a set, or an empty set.
         Binding(get: { session.selection.map { [$0] } ?? [] },
@@ -2814,7 +2873,9 @@ private struct ChapterTreeView: View {
     }
 
     // For each chapter set, its clock when it is an ordered set (nil otherwise), worked out once for the whole tree.
+    /// One clock per chapter set (nil for sets that are not ordered), worked out once per redraw rather than once per row.
     private var timelines: [OrderedTimeline?] {
+        // map over the set numbers: orderedTimeline(of:) builds the set's clock; the closure resolves each chapter time to nanoseconds.
         session.document.editions.indices.map { number in session.document.orderedTimeline(of: number) { session.knownNs($0) } }
     }
 
@@ -2833,10 +2894,11 @@ private struct ChapterTreeView: View {
     }
 
     // SwiftUI calls `body` to get the tree's content whenever the session changes.
+    /// The chapter tree: a header row, the list of rows and an optional hint.
     var body: some View {
         // The sets' clocks, once for the whole tree, and whether any set needs the extra column.
         let clocks = timelines
-        let showPlays = clocks.contains { $0 != nil }
+        let showPlays = clocks.contains { $0 != nil } // true when any set is ordered, so the "Plays at" column is drawn
         // The header row, the list and the optional hint, stacked with no gap.
         VStack(spacing: 0) {
             // The column titles, matching the widths in the row view.
@@ -2851,8 +2913,8 @@ private struct ChapterTreeView: View {
                 Text("End").frame(width: session.timeColumnWidth, alignment: .leading)
                 // The "Plays at" column of an ordered set, drawn only when some set is ordered (#392).
                 if showPlays {
-                    Text("Plays at").frame(width: session.timeColumnWidth, alignment: .leading)
-                        .help("Where the chapter starts on an ordered set's own clock, which counts only the parts that play. The set's own row shows its total length.")
+                    Text("Plays at").frame(width: session.timeColumnWidth, alignment: .leading) // column heading; the width matches the time columns
+                        .help("Where the chapter starts on an ordered set's own clock, which counts only the parts that play. The set's own row shows its total length.") // tooltip: explains the ordered set's own clock
                 }
                 // Flags column: 130 points, the same width as the row's flags text.
                 Text("Flags").frame(width: 130, alignment: .leading)
@@ -2937,6 +2999,7 @@ enum TypedValueSetting {
 /// A time typed as text, with Set from Player. Committed on Return, or (setting, on by default, D-237) when the field loses
 /// the keyboard. Escape cancels and puts the old value back. A bad value gets the same message either way.
 // A text box for a time with an optional "Set from Player" button.
+/// A text box for a time with a "Set from Player" button; it applies on Return or when the box loses the keyboard.
 private struct ChapterTimeField: View {
     // The field's label, also used for VoiceOver.
     let title: String
@@ -2968,13 +3031,16 @@ private struct ChapterTimeField: View {
     // commit the text; a refused value shows the message and keeps what was typed.
     // Text identical to the shown value is not a change. This matters since the shown value of a time can be rounded for
     // the output (D-235): pressing Return on an untouched box must not turn the exact stored time into the rounded one.
+    /// Applies the typed text unless it equals the shown text, so a rounded display never overwrites an exact stored time.
     private func submit() {
         // Nothing was changed, so nothing is applied and any old error goes.
         if draft == text { bad = false; return }
+        // Ask the owner's closure to store the value; false means refused, which shows the message.
         bad = !commit(draft)
     }
 
     // SwiftUI calls `body` to get the field's content.
+    /// The field's content: the box, the Set from Player button and the messages.
     var body: some View {
         // A stack with the field and its messages.
         VStack(alignment: .leading, spacing: 2) {
@@ -3026,14 +3092,15 @@ private struct ChapterTimeField: View {
             guard !now else { return }
             // Apply (same path as Return, so a bad value shows the same message), drop it, or do nothing.
             switch TypedValueSetting.onFocusLoss(typed: draft, stored: text, setting: applyOnFocusLoss) {
-            case .apply: submit()
-            case .revert: draft = text; bad = false
-            case .nothing: break
+            case .apply: submit() // apply the typed text, as Return does
+            case .revert: draft = text; bad = false // put the shown text back and clear the refusal
+            case .nothing: break // nothing differs, so nothing to do
             }
         }
         // If the view goes away while still holding the keyboard (another chapter chosen, the window closed), apply the
         // edit now, from this view's own chapter, so it is not lost; the closure still holds the chapter it was made for.
         .onDisappear {
+            // Apply the half-typed edit now, so it is not lost when the view goes away with the keyboard still in the box.
             if focused, applyOnFocusLoss, draft != text { submit() }
         }
     }
@@ -3053,6 +3120,7 @@ struct LanguageTagField: View {
     @State private var showing = false
 
     // SwiftUI calls `body` to get the field's content.
+    /// The language field's content: the text box, a validity mark and a button that opens the tag builder.
     var body: some View {
         // Text field, check mark and button in a row.
         HStack(spacing: 4) {
@@ -3122,6 +3190,7 @@ struct LanguageTagPopover: View {
     @State private var typed = ""
 
     // The tag made by the choices, or the typed text in custom mode.
+    /// The tag made by the menu choices, or the typed text (trimmed) in custom mode.
     private var composed: String {
         // In custom mode use the typed text, with spaces removed from both ends.
         custom ? typed.trimmingCharacters(in: .whitespaces)
@@ -3130,6 +3199,7 @@ struct LanguageTagPopover: View {
     }
 
     // Use a tag: store it, remember it and close the popover.
+    /// Uses a tag: hands it back, remembers it as recent and closes the popover.
     private func choose(_ chosen: String) {
         // Hand the tag back to the caller.
         tag = chosen
@@ -3158,6 +3228,7 @@ struct LanguageTagPopover: View {
     }
 
     // Fill the menus from the current tag when the popover opens.
+    /// Fills the menus from the current tag when the popover opens.
     private func start() {
         // The tag as it stands, without surrounding spaces.
         let current = tag.trimmingCharacters(in: .whitespaces)
@@ -3168,6 +3239,7 @@ struct LanguageTagPopover: View {
     }
 
     // SwiftUI calls `body` to get the popover's content.
+    /// The popover's content: menus for language, script and region, or a custom box.
     var body: some View {
         // A column; the content depends on custom mode.
         VStack(alignment: .leading, spacing: 8) {
@@ -3329,12 +3401,12 @@ struct LanguageTagPopover: View {
             if check.valid {
                 // A green tick with the tag and its name.
                 Label("\(check.tag ?? composed) · \(check.name ?? "")", systemImage: "checkmark.circle.fill")
-                    .font(.callout).foregroundStyle(.green).accessibilityLabel("\(check.tag ?? composed), \(check.name ?? "")")
+                    .font(.callout).foregroundStyle(.green).accessibilityLabel("\(check.tag ?? composed), \(check.name ?? "")") // green, with the tag and its name spoken for VoiceOver
             // An invalid tag: show why in red.
             } else {
                 // A red cross with the reason.
                 Label(check.reason ?? "This is not a valid language tag.", systemImage: "xmark.circle.fill")
-                    .font(.callout).foregroundStyle(.red)
+                    .font(.callout).foregroundStyle(.red) // red for an invalid tag
             }
         // The helper has not answered yet.
         } else {
@@ -3390,6 +3462,7 @@ private struct ChapterNamesView: View {
     }
 
     // SwiftUI calls `body` to get the list's content.
+    /// The list's content: one row per name and the Add Name button.
     var body: some View {
         // One column of name rows and the Add Name button.
         VStack(alignment: .leading, spacing: 4) {
@@ -3496,6 +3569,7 @@ private struct ChapterDetailView: View {
     private func joined(_ first: String?, _ second: String?) -> String? {
         // Only the notes that exist, separated by a space.
         let parts = [first, second].compactMap { $0 }
+        // The notes joined by a space, or nil when neither exists (nothing to show).
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
@@ -3503,12 +3577,14 @@ private struct ChapterDetailView: View {
     private func hint(_ chapter: Chapter, _ time: ChapterTime?) -> String? {
         // Needs video, a time that is known, a picture there, and the player on this file.
         guard session.hasVideo, let time, let value = session.knownNs(time), let found = player.frame(atNanoseconds: value),
+              // The second part of the guard: the player must hold the same file as this tab, otherwise its pictures are not this file's.
               player.source == session.source else { return nil }
         // A picture that is not exact needs a note.
         return found.exact ? nil : "This time is not on a picture. Use Snap to Picture in the checks to move it."
     }
 
     // SwiftUI calls `body` to get the pane's content.
+    /// The details pane's content: a form for the selected set or chapter, or nothing when nothing is selected.
     var body: some View {
         // Only when something that exists is selected.
         if let path = session.selection, session.document.exists(path) {
@@ -3543,6 +3619,7 @@ private struct ChapterDetailView: View {
     ///   - editable: false for a read-only set.
     @ViewBuilder
     // A `@ViewBuilder` function can list several views as its result.
+    /// The form sections for one chapter set (names, flags, UID); `editable` is false for a read-only set.
     private func editionSection(_ path: ChapterPath, _ editable: Bool) -> some View {
         // The set, or an empty one.
         let edition = session.document.edition(path) ?? ChapterEdition()
@@ -3582,6 +3659,7 @@ private struct ChapterDetailView: View {
     ///   - editable: false for a read-only chapter.
     @ViewBuilder
     // A `@ViewBuilder` function can list several views as its result.
+    /// The form sections for one chapter (names, times, flags, picture, UID, play order); `editable` is false for a read-only chapter.
     private func chapterSections(_ path: ChapterPath, _ editable: Bool) -> some View {
         // The chapter, or an empty one.
         let chapter = session.document.chapter(at: path) ?? Chapter()
@@ -3659,11 +3737,11 @@ private struct ChapterDetailView: View {
         }
         // In an ordered set the order is the play order, so the chapter can be moved up or down.
         if session.document.edition(path)?.ordered == true {
-            Section("Play order") {
+            Section("Play order") { // a form section shown only for chapters of an ordered set
                 // The two move buttons side by side.
                 HStack {
-                    Button("Move Up") { session.moveChapter(path, by: -1) }.disabled(!session.canMoveChapter(path, by: -1))
-                    Button("Move Down") { session.moveChapter(path, by: 1) }.disabled(!session.canMoveChapter(path, by: 1))
+                    Button("Move Up") { session.moveChapter(path, by: -1) }.disabled(!session.canMoveChapter(path, by: -1)) // moves the chapter one place earlier; greyed when it cannot move that way
+                    Button("Move Down") { session.moveChapter(path, by: 1) }.disabled(!session.canMoveChapter(path, by: 1)) // moves the chapter one place later; greyed when it cannot move that way
                 }
             }
         }
@@ -3684,6 +3762,7 @@ private struct ChapterDetailView: View {
     }
 
     // A row showing a UID with a button to make a new one.
+    /// A labelled row showing a UID and a "New UID" button; the button is greyed when the row is read-only.
     private func uidRow(_ title: String, _ uid: UInt64, _ path: ChapterPath, _ editable: Bool) -> some View {
         // A labelled row.
         LabeledContent(title) {
@@ -3714,6 +3793,7 @@ private struct ChapterChecksView: View {
     let toggle: () -> Void
 
     // A one-line summary of the counts.
+    /// A one-line summary of the problem counts, such as "2 errors (they stop Save), 1 warning".
     private var summary: String {
         // How many problems are errors (errors stop Save).
         let errors = session.problems.filter(\.isError).count
@@ -3727,6 +3807,7 @@ private struct ChapterChecksView: View {
     }
 
     // The Show/Hide button, shared by both layouts.
+    /// The Show/Hide Checks button, used by both the collapsed line and the full list.
     private var toggleButton: some View {
         // The label says what pressing it will do.
         Button(hidden ? "Show Checks" : "Hide Checks", action: toggle)
@@ -3737,6 +3818,7 @@ private struct ChapterChecksView: View {
     }
 
     // SwiftUI calls `body` to get the pane's content.
+    /// The checks pane's content: one line when hidden, the full list otherwise.
     var body: some View {
         // Hidden: only one line (heading, summary, button) so an error is never out of sight.
         if hidden {
@@ -3763,6 +3845,7 @@ private struct ChapterChecksView: View {
     }
 
     // The full list: heading, summary, then the problems, what the format cannot keep, and the notes.
+    /// The full list: heading, summary, the problems, what the output format cannot keep, and the helper's notes.
     private var list: some View {
         // One column.
         VStack(alignment: .leading, spacing: 4) {
@@ -3854,29 +3937,37 @@ private struct ChapterChecksView: View {
 /// The chapter list above the details on the left; the player above the checks on the right (D-139). The left column,
 /// the details and the checks keep the size the person gave them; the player takes every other point.
 struct ChapterEditorPanes<Chapters: View, Details: View, Player: View, Checks: View>: View {
-    let listHidden: Bool
-    let checksHidden: Bool
+    let listHidden: Bool // true when the left column (chapter list and details) is folded away
+    let checksHidden: Bool // true when the checks under the player are folded to their heading
     /// Changed when the remembered sizes were reset, so that they are read again.
-    var generation = 0
-    @ViewBuilder let chapters: () -> Chapters
-    @ViewBuilder let details: () -> Details
-    @ViewBuilder let player: () -> Player
-    @ViewBuilder let checks: () -> Checks
+    var generation = 0 // bumped to make PaneSplit read its remembered sizes again after a reset
+    @ViewBuilder let chapters: () -> Chapters // builds the chapter tree view
+    @ViewBuilder let details: () -> Details // builds the details pane
+    @ViewBuilder let player: () -> Player // builds the player
+    @ViewBuilder let checks: () -> Checks // builds the checks pane
 
+    /// The two nested splits: list column beside (player over checks), with the chapter list over the details on the left.
     var body: some View {
+        // The outer split puts the left column beside the right column; sideFirst: true means the first content block is the main one.
         PaneSplit(.sideBySide, rule: PaneLayout.listColumn, sideFirst: true, state: listHidden ? .hidden : .shown,
                   label: "Divider between the chapter list and the player", generation: generation) {
+            // The right column: the player with the checks stacked under it, which can be collapsed to a heading.
             PaneSplit(.stacked, rule: PaneLayout.checks, sideFirst: false, state: checksHidden ? .collapsed : .shown,
                       label: "Divider between the player and the checks", generation: generation) {
+                // The main (first) block of the right split: the player.
                 player()
-            } side: {
+            } side: { // `side:` is the trailing-closure label for the second block of this split.
+                // The checks pane, under the player.
                 checks()
             }
-        } side: {
+        } side: { // `side:` for the outer split: the left column.
+            // The left column: the chapter list above the details.
             PaneSplit(.stacked, rule: PaneLayout.details, sideFirst: false,
                       label: "Divider between the chapter list and the details", generation: generation) {
+                // The main block of the left split: the chapter tree.
                 chapters()
-            } side: {
+            } side: { // `side:` for the left split: the details pane.
+                // The details pane, under the tree.
                 details()
             }
         }
@@ -3887,159 +3978,196 @@ struct ChapterEditorPanes<Chapters: View, Details: View, Player: View, Checks: V
 
 /// The questions for Generate, Renumber and Additional Modifications. The worker does the change.
 private struct ChapterBulkSheet: View {
-    @ObservedObject var session: ChapterSession
-    let request: ChapterBulkRequest
-    let close: () -> Void
+    @ObservedObject var session: ChapterSession // the tab being edited, observed so the sheet follows it
+    let request: ChapterBulkRequest // which change was asked for and which chapter was selected
+    let close: () -> Void // called to close the sheet
 
-    @State private var kind: ChapterBulkKind
-    @State private var inside = false
-    @State private var offset = "0"
-    @State private var stretchBy = "factor"
-    @State private var factor = "1.001"
-    @State private var newLength = ""
-    @State private var language = "en"
-    @State private var pattern = "Chapter {n}"
-    @State private var generateBy = "step"
-    @State private var minutes = "5"
-    @State private var parts = "4"
-    @State private var working = false
-    @State private var problem = ""
+    @State private var kind: ChapterBulkKind // the change chosen in the menu, starting from the requested one
+    @State private var inside = false // "Apply to" choice: false for the whole set, true for inside the selected chapter
+    @State private var offset = "0" // shift amount in seconds, as typed (a comma is accepted as the decimal mark)
+    @State private var stretchBy = "factor" // "factor" or "length": how the stretch is given
+    @State private var factor = "1.001" // the stretch factor, as typed
+    @State private var newLength = "" // the new total length, as typed (h:mm:ss)
+    @State private var language = "en" // language tag for the Language change and for Generate
+    @State private var pattern = "Chapter {n}" // name pattern; {n} is the position, {nn} two digits, {nnn} three
+    @State private var generateBy = "step" // "step" or "parts": how Generate divides the chapter
+    @State private var minutes = "5" // the step length in minutes, as typed
+    @State private var parts = "4" // the number of equal parts, as typed
+    @State private var working = false // true while the worker is running the change
+    @State private var problem = "" // the refusal message shown in red; empty when there is none
 
+    /// Sets up the sheet's state from the request: Generate and Renumber start with "Inside the selected chapter" chosen.
     init(session: ChapterSession, request: ChapterBulkRequest, close: @escaping () -> Void) {
-        self.session = session
-        self.request = request
-        self.close = close
+        self.session = session // keep the tab
+        self.request = request // keep the request
+        self.close = close // keep the close closure
+        // `_kind` is the State property wrapper's storage; its initial value is the requested change.
         _kind = State(initialValue: request.kind)
+        // Generate and Renumber work on a chapter's children, so they begin in "inside" mode.
         _inside = State(initialValue: request.kind == .generate || request.kind == .renumber)
     }
 
     // Sorting by start time is not offered for an ordered set: its stored order is its play order (D-278).
+    /// The changes offered in the menu; Sort is left out for an ordered set.
     private var chosenKinds: [ChapterBulkKind] {
         // The set the sheet works on (the first one when nothing is selected).
         let orderedSet = session.document.edition(request.selection ?? ChapterPath(edition: 0))?.ordered == true
+        // Ordered sets keep their stored order as their play order, so Sort is left out of their menu (D-278).
         return orderedSet ? [.shift, .stretch, .language, .rename] : [.shift, .stretch, .language, .rename, .sort]
     }
-    private var fixedKind: Bool { request.kind == .generate || request.kind == .renumber }
-    private var selectedChapter: ChapterPath? { request.selection.flatMap { $0.isEdition ? nil : $0 } }
+    private var fixedKind: Bool { request.kind == .generate || request.kind == .renumber } // Generate and Renumber have no menu: the kind is fixed by how the sheet was opened
+    private var selectedChapter: ChapterPath? { request.selection.flatMap { $0.isEdition ? nil : $0 } } // the chapter the request selected, or nil when a set (or nothing) was selected
 
+    /// Checks the typed values, builds the worker job and runs it; a refused value shows a message and nothing changes.
     private func run() {
+        // Use the selected path, else the first set; with no sets at all there is nothing to change.
         guard let selection = request.selection ?? (session.document.editions.isEmpty ? nil : ChapterPath(edition: 0)) else {
-            problem = "There is no chapter set to change."
-            return
+            problem = "There is no chapter set to change." // the refusal shown in the sheet
+            return // stop without sending anything to the worker
         }
+        // The change works inside a chapter only when that is chosen (or fixed) and a chapter is actually selected.
         let useChapter = (fixedKind || inside) && selectedChapter != nil
+        // The job with a default action that each case below overwrites; the path points at the chapter's children, or is empty for the whole set.
         var job = ChapterModifyJob(document: session.document, action: "sort", edition: selection.edition,
                                    path: useChapter ? selection.chapter : [])
+        // Build the rest of the job according to the chosen change.
         switch kind {
-        case .shift:
+        case .shift: // shift every time by an offset
+            // Accept a comma as the decimal mark, require a finite number and refuse absurd values (an offset of 10 million seconds or more).
             guard let seconds = Double(offset.replacingOccurrences(of: ",", with: ".")), seconds.isFinite, abs(seconds) < 1e7 else {
-                problem = "Enter the shift in seconds, such as 2.5 or -1."
-                return
+                problem = "Enter the shift in seconds, such as 2.5 or -1." // the refusal for a bad shift
+                return // stop without sending anything to the worker
             }
-            job.action = "shift"
+            job.action = "shift" // the worker action name
+            // The worker takes milliseconds, so seconds are multiplied by 1000.
             job.offsetMs = seconds * 1000
-        case .stretch:
-            job.action = "stretch"
+        case .stretch: // stretch or squeeze all times
+            job.action = "stretch" // the worker action name
+            // The factor can be typed directly, or worked out from a wanted new length.
             if stretchBy == "factor" {
+                // A factor must be a finite number above zero.
                 guard let value = Double(factor.replacingOccurrences(of: ",", with: ".")), value > 0, value.isFinite else {
-                    problem = "Enter a factor above zero, such as 1.001."
-                    return
+                    problem = "Enter a factor above zero, such as 1.001." // the refusal for a bad factor
+                    return // stop without sending anything to the worker
                 }
+                // Sent as text (comma turned into a point) so the worker can read it exactly.
                 job.factor = factor.replacingOccurrences(of: ",", with: ".")
             } else {
+                // The new length must parse as a time and the file's own length must be known and above zero.
                 guard let wanted = ChapterClock.parse(newLength), wanted > 0, let length = session.info?.duration, length > 0 else {
-                    problem = "Enter the new length as hours:minutes:seconds, with up to nine decimal places, such as 1:30:00.000."
-                    return
+                    problem = "Enter the new length as hours:minutes:seconds, with up to nine decimal places, such as 1:30:00.000." // the refusal for a bad length
+                    return // stop without sending anything to the worker
                 }
+                // The factor is sent as a fraction "wanted/length" in nanoseconds, so the worker can work it out exactly with no rounding on this side.
                 job.factor = "\(wanted)/\(length)"
             }
-        case .language:
+        case .language: // set every name's language
+            // The tag must be one the app (or the worker) accepts as valid.
             guard ChapterLanguages.isValid(language) else { problem = "That is not a language in the list."; return }
-            job.action = "language"
-            job.language = language
+            job.action = "language" // the worker action name
+            job.language = language // the tag to write on every name
+        // Rename and Renumber use the same worker action.
         case .rename, .renumber:
-            job.action = "renumber"
-            job.pattern = pattern
-        case .sort:
-            job.action = "sort"
-        case .generate:
+            job.action = "renumber" // the worker action name
+            job.pattern = pattern // the pattern with {n} placeholders
+        case .sort: // sort by start time
+            job.action = "sort" // the worker action name
+        case .generate: // add evenly spaced sub-chapters inside the chosen chapter
+            // A chapter must be selected: sub-chapters need a parent that has an end time.
             guard selectedChapter != nil else { problem = "Choose the chapter to add sub-chapters to."; return }
-            job.action = "generate"
-            job.pattern = pattern
+            job.action = "generate" // the worker action name
+            job.pattern = pattern // the name pattern for the new chapters
+            // An invalid tag falls back to "und" (undetermined) rather than refusing.
             job.language = ChapterLanguages.isValid(language) ? language : "und"
+            // Either a fixed step in minutes or a number of equal parts.
             if generateBy == "step" {
+                // The step must be a number above zero.
                 guard let value = Double(minutes.replacingOccurrences(of: ",", with: ".")), value > 0 else {
-                    problem = "Enter the step in minutes, such as 5."
-                    return
+                    problem = "Enter the step in minutes, such as 5." // the refusal for a bad step
+                    return // stop without sending anything to the worker
                 }
+                // The worker takes milliseconds, so minutes are multiplied by 60,000.
                 job.stepMs = value * 60_000
             } else {
+                // Parts must be a whole number from 1 to 10000, so a typing slip cannot create millions of chapters.
                 guard let count = Int(parts), (1...10_000).contains(count) else { problem = "Enter a number of parts from 1 to 10000."; return }
-                job.parts = count
+                job.parts = count // the number of equal parts
             }
         }
-        working = true
-        problem = ""
+        working = true // show the progress spinner and disable Apply
+        problem = "" // clear an old refusal
+        // Run the job without blocking the screen.
         Task {
+            // The session runs the worker and makes the result one undo step named after the change; it returns a message on failure or nil.
             let failure = await session.runBulk(job, name: kind.title)
-            working = false
+            working = false // work is over
+            // A failure stays on the sheet for the person to read; success closes it.
             if let failure { problem = failure } else { close() }
         }
     }
 
+    /// The sheet's layout: a title, the change picker, the inputs for that change, any refusal message and the buttons.
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) { // the whole sheet is one column
+            // The title: the fixed kind's own title, or the general one when a menu follows.
             Text(fixedKind ? request.kind.title : "Additional Modifications").font(.headline)
+            // Only sheets opened from the menu offer a choice of change.
             if !fixedKind {
+                // The menu of changes allowed for this set.
                 Picker("Change", selection: $kind) { ForEach(chosenKinds) { Text($0.title).tag($0) } }
+                // "Apply to" is offered only when a chapter is selected.
                 if selectedChapter != nil {
-                    Picker("Apply to", selection: $inside) {
-                        Text("The whole chapter set").tag(false)
-                        Text("Inside the selected chapter").tag(true)
+                    Picker("Apply to", selection: $inside) { // whole set or inside the selected chapter
+                        Text("The whole chapter set").tag(false) // choice for the whole set
+                        Text("Inside the selected chapter").tag(true) // choice for the selected chapter's children
                     }
-                    .pickerStyle(.radioGroup)
+                    .pickerStyle(.radioGroup) // radio buttons so both choices are visible
                 }
             }
+            // The inputs change with the chosen change; Group lets one modifier style them all.
             Group {
+                // Choose the inputs that fit the change.
                 switch kind {
-                case .shift:
-                    TextField("Move every time by (seconds, negative for earlier)", text: $offset)
-                case .stretch:
-                    Picker("By", selection: $stretchBy) { Text("A factor").tag("factor"); Text("Fit a new length").tag("length") }
-                        .pickerStyle(.segmented)
-                    if stretchBy == "factor" {
-                        TextField("Multiply every time by", text: $factor)
+                case .shift: // shift
+                    TextField("Move every time by (seconds, negative for earlier)", text: $offset) // a text box for the offset in seconds
+                case .stretch: // stretch
+                    Picker("By", selection: $stretchBy) { Text("A factor").tag("factor"); Text("Fit a new length").tag("length") } // choose between giving a factor and fitting a new length
+                        .pickerStyle(.segmented) // a segmented control
+                    if stretchBy == "factor" { // the box shown depends on the choice
+                        TextField("Multiply every time by", text: $factor) // a text box for the factor
                     } else {
-                        TextField("New length of the file (h:mm:ss, up to nine decimal places)", text: $newLength)
+                        TextField("New length of the file (h:mm:ss, up to nine decimal places)", text: $newLength) // a text box for the new length
                     }
-                case .language:
-                    HStack { Text("Language of every name"); LanguageTagField(language: $language) }
-                case .rename, .renumber:
-                    TextField("Name pattern", text: $pattern)
-                    Text("{n} is the position, {nn} with two digits, {nnn} with three. Only the first name of each chapter is renamed.")
-                        .font(.caption).foregroundStyle(.secondary)
-                case .sort:
-                    Text("Puts the chapters of each list in order of their start times.").foregroundStyle(.secondary)
-                case .generate:
-                    Picker("Make", selection: $generateBy) { Text("One every").tag("step"); Text("Equal parts").tag("parts") }
-                        .pickerStyle(.segmented)
+                case .language: // language
+                    HStack { Text("Language of every name"); LanguageTagField(language: $language) } // the language tag box next to its label
+                case .rename, .renumber: // rename and renumber share the same inputs
+                    TextField("Name pattern", text: $pattern) // the name pattern
+                    Text("{n} is the position, {nn} with two digits, {nnn} with three. Only the first name of each chapter is renamed.") // explains the placeholders
+                        .font(.caption).foregroundStyle(.secondary) // small grey text
+                case .sort: // sort
+                    Text("Puts the chapters of each list in order of their start times.").foregroundStyle(.secondary) // explains what sort does; there is nothing to type
+                case .generate: // generate
+                    Picker("Make", selection: $generateBy) { Text("One every").tag("step"); Text("Equal parts").tag("parts") } // choose between a step length and a number of parts
+                        .pickerStyle(.segmented) // a segmented control
+                    // One box or the other, matching the choice.
                     if generateBy == "step" { TextField("Step in minutes", text: $minutes) } else { TextField("Number of parts", text: $parts) }
-                    TextField("Name pattern", text: $pattern)
-                    HStack { Text("Language of the names"); LanguageTagField(language: $language) }
-                    Text("The chapter needs an end time. Existing sub-chapters stay.").font(.caption).foregroundStyle(.secondary)
+                    TextField("Name pattern", text: $pattern) // the name pattern for the new chapters
+                    HStack { Text("Language of the names"); LanguageTagField(language: $language) } // the language of the new names
+                    Text("The chapter needs an end time. Existing sub-chapters stay.").font(.caption).foregroundStyle(.secondary) // a reminder that the chapter needs an end time
                 }
             }
-            .textFieldStyle(.roundedBorder)
+            .textFieldStyle(.roundedBorder) // bordered text boxes for every field in the group
+            // The refusal message, in red, with a warning icon.
             if !problem.isEmpty { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout) }
-            HStack {
-                if working { ProgressView().controlSize(.small) }
-                Spacer()
-                Button("Cancel", action: close).keyboardShortcut(.cancelAction)
-                Button("Apply", action: run).keyboardShortcut(.defaultAction).disabled(working)
+            HStack { // the button row
+                if working { ProgressView().controlSize(.small) } // progress spinner while the worker runs
+                Spacer() // pushes the buttons right
+                Button("Cancel", action: close).keyboardShortcut(.cancelAction) // Cancel closes the sheet; it is also bound to Escape
+                Button("Apply", action: run).keyboardShortcut(.defaultAction).disabled(working) // Apply runs the change; it is also bound to Return and greyed while working
             }
         }
-        .padding(18)
-        .resizableSheet(minWidth: 440, minHeight: 320, autosaveName: "chapterBulk")
+        .padding(18) // space around the whole sheet
+        .resizableSheet(minWidth: 440, minHeight: 320, autosaveName: "chapterBulk") // a resizable sheet with a remembered size (autosaveName), as other sheets do
     }
 }
 
@@ -4047,17 +4175,23 @@ private struct ChapterBulkSheet: View {
 
 /// The chapter editor sheet. Open it with `ChapterTarget`; `finish` is called once when it closes.
 struct ChapterEditorView: View {
-    @StateObject private var model: ChapterEditorModel
-    let finish: (ChapterOutcome) -> Void
+    @StateObject private var model: ChapterEditorModel // created once for the sheet's lifetime and shared with the body
+    let finish: (ChapterOutcome) -> Void // called once when the sheet closes, with how it ended
 
+    /// Creates the model for the target; the sheet's lifetime owns it.
     init(target: ChapterTarget, finish: @escaping (ChapterOutcome) -> Void) {
+        // StateObject(wrappedValue:) creates the model once; the underscore sets the wrapper's storage.
         _model = StateObject(wrappedValue: ChapterEditorModel(target: target))
-        self.finish = finish
+        self.finish = finish // keep the closure that reports the outcome
     }
 
+    /// The sheet's content: the body view, started and shut down with the sheet.
     var body: some View {
+        // The body for the model's active tab.
         ChapterEditorBody(model: model, session: model.active, finish: finish)
+            // Read the file when the sheet appears.
             .task { await model.start() }
+            // Stop everything running when the sheet closes.
             .onDisappear { model.shutdown() }
     }
 }
@@ -4065,229 +4199,287 @@ struct ChapterEditorView: View {
 /// How big the editor opens, kept here so that the layout test uses the same numbers (D-136, D-139): at least the size
 /// the sheet had before it could be resized, about 80% of the visible screen, and at most 2800 × 1700 points.
 enum ChapterEditorOpening {
-    static let minimum = CGSize(width: 1000, height: 760)
-    static let ideal = CGSize(width: 1100, height: 760)
-    static let screenShare: CGFloat = 0.8
-    static let largest = CGSize(width: 2800, height: 1700)
+    static let minimum = CGSize(width: 1000, height: 760) // smallest the sheet may be, in points
+    static let ideal = CGSize(width: 1100, height: 760) // size it opens at when no size was remembered
+    static let screenShare: CGFloat = 0.8 // share of the visible screen the default size takes
+    static let largest = CGSize(width: 2800, height: 1700) // largest the default size may be, in points
 }
 
+/// The editor's content for one tab: header, panes, footer and the actions behind every button.
 struct ChapterEditorBody: View {
-    @ObservedObject var model: ChapterEditorModel
-    @ObservedObject var session: ChapterSession
-    let finish: (ChapterOutcome) -> Void
+    @ObservedObject var model: ChapterEditorModel // the shared model of all tabs
+    @ObservedObject var session: ChapterSession // this tab
+    let finish: (ChapterOutcome) -> Void // called once, when the sheet ends
 
-    @Environment(\.paneStore) private var store
+    @Environment(\.paneStore) private var store // where the remembered pane sizes and choices are stored
     /// Not remembered: the editor always opens with the list, because that is where most editing is done.
-    @State private var listHidden = false
+    @State private var listHidden = false // the chapter list column is shown at first
     /// What this window shows; nil until it is changed here, so that the remembered choice is used.
-    @State private var checksChoice: Bool?
-    @State private var layoutGeneration = 0
+    @State private var checksChoice: Bool? // a choice made in this window only; nil means "use the remembered setting"
+    @State private var layoutGeneration = 0 // bumped on reset so the panes re-read their sizes
 
-    private var checksHidden: Bool { checksChoice ?? PaneLayout.checksHidden(in: store) }
+    private var checksHidden: Bool { checksChoice ?? PaneLayout.checksHidden(in: store) } // this window's choice if there is one, otherwise the remembered one
 
+    /// Stores the model, the tab, the finish closure and whether the list starts hidden.
     init(model: ChapterEditorModel, session: ChapterSession, finish: @escaping (ChapterOutcome) -> Void, listHidden: Bool = false) {
-        self.model = model
-        self.session = session
-        self.finish = finish
-        _listHidden = State(initialValue: listHidden)
+        self.model = model // keep the model
+        self.session = session // keep the tab
+        self.finish = finish // keep the finish closure
+        _listHidden = State(initialValue: listHidden) // the starting state of the list column
     }
 
+    /// Shows or hides the checks pane, and remembers the choice.
     private func toggleChecks() {
-        let hidden = !checksHidden
-        checksChoice = hidden
-        store.set(hidden, forKey: PaneLayout.checksHiddenKey)
+        let hidden = !checksHidden // the new state is the opposite of the current one
+        checksChoice = hidden // this window uses it at once
+        store.set(hidden, forKey: PaneLayout.checksHiddenKey) // and the setting keeps it for later editors
     }
 
     /// Hide or show the chapter list and details. A field being typed in is left first, so that it keeps what was typed:
     /// the list takes effect on the next turn, after the field has had its say.
     private func toggleList() {
+        // If a text field has the keyboard, take it away first so its typed text is committed before the list disappears.
         if NSApp.keyWindow?.firstResponder is NSTextView { NSApp.keyWindow?.makeFirstResponder(nil) }
+        // Toggle on the next turn of the main loop, after the field has applied its text.
         DispatchQueue.main.async { listHidden.toggle() }
     }
 
+    /// Puts every pane back to its default size and shows the list and the checks again.
     private func resetLayout() {
-        PaneLayout.resetAll(in: store)
-        checksChoice = nil
-        listHidden = false
-        layoutGeneration += 1
+        PaneLayout.resetAll(in: store) // forget all the remembered pane sizes
+        checksChoice = nil // use the remembered checks setting again
+        listHidden = false // show the chapter list
+        layoutGeneration += 1 // make the panes read their sizes again
     }
 
-    private var undoManager: UndoManager { session.undoManager }
+    private var undoManager: UndoManager { session.undoManager } // this tab's own undo manager, so Undo in one tab never touches another
 
-    private var player: ChapterPlayerModel { model.player }
-    private var isOutput: Bool { if case .newOutput = session.purpose { return true } else { return false } }
-    private var outputName: String { if case .newOutput(let format) = session.purpose { return format } else { return "" } }
+    private var player: ChapterPlayerModel { model.player } // the player shared by all tabs
+    private var isOutput: Bool { if case .newOutput = session.purpose { return true } else { return false } } // true when the editor chooses chapters for a new output file
+    private var outputName: String { if case .newOutput(let format) = session.purpose { return format } else { return "" } } // the output format name for the header, or empty for an in-place edit
 
     // MARK: Actions
 
+    /// Closes the editor, asking first if a change would be lost; refused while a save or use-check is running.
     private func close() {
         guard !model.anyLocked else { return }   // only a save, or the check before using the list, blocks closing
+        // Ask only when some tab has unsaved changes.
         if model.anyDirty {
-            let alert = NSAlert()
-            alert.messageText = "Close the chapter editor?"
-            alert.informativeText = "Your chapter changes have not been saved. They are lost if you close now."
-            alert.addButton(withTitle: "Keep Editing")
-            alert.addButton(withTitle: "Close Without Saving").hasDestructiveAction = true
+            let alert = NSAlert() // a native macOS alert
+            alert.messageText = "Close the chapter editor?" // the question
+            alert.informativeText = "Your chapter changes have not been saved. They are lost if you close now." // says plainly that the changes are lost
+            alert.addButton(withTitle: "Keep Editing") // the safe choice comes first, so it is the default button
+            alert.addButton(withTitle: "Close Without Saving").hasDestructiveAction = true // the second button is marked as destructive
+            // Go on only if the second button (Close Without Saving) was pressed.
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
+        // Tell the caller: closed with nothing saved, or the files that were saved.
         finish(model.savedFiles.isEmpty ? .closed : .saved(model.savedFiles))
     }
 
+    /// Saves the current tab's chapters into a checked copy that replaces the file, then reloads and activates it.
     private func save() {
-        Task {
+        Task { // run without blocking the screen
+            // save() returns true on success.
             if await session.save() {
-                model.noteSaved(session)
-                model.activate(session)
+                model.noteSaved(session) // remember the file as saved, so closing reports it
+                model.activate(session) // make this tab the active one
             }
         }
     }
 
+    /// Finishes the editor for a remux: with the file's own chapters, or the checked chosen list.
     private func use(own: Bool) {
-        Task {
-            if own {
-                finish(.use(nil))
-                return
+        Task { // run without blocking the screen
+            if own { // the person chose the file's own chapters
+                finish(.use(nil)) // report that no list is chosen (nil)
+                return // nothing more to do
             }
+            // Run the check that is needed before using the list; nil means it failed or was refused.
             guard let reply = await session.approve(goOnTitle: "Use These Chapters") else { return }
             // Chapters equal to the file's own are not sent: the remux then copies them as it always did.
             finish(.use(reply.document == session.fileDocument ? nil : reply.document))
         }
     }
 
+    /// Asks before undoing every change in this window, then goes back to the file's own list (an undo step).
     private func revert() {
+        // Nothing to ask when nothing changed.
         guard session.dirty else { return }
-        let alert = NSAlert()
-        alert.messageText = "Go back to the chapters in the file?"
-        alert.informativeText = "Your changes in this window are undone. You can undo this."
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Revert")
+        let alert = NSAlert() // a native macOS alert
+        alert.messageText = "Go back to the chapters in the file?" // the question
+        alert.informativeText = "Your changes in this window are undone. You can undo this." // says the revert can itself be undone
+        alert.addButton(withTitle: "Cancel") // the safe choice first
+        alert.addButton(withTitle: "Revert") // the confirming button
+        // Revert only if the second button was pressed.
         if alert.runModal() == .alertSecondButtonReturn { session.revert() }
     }
 
+    /// Shows a failure message in the status line, or does nothing for nil.
     private func report(_ failure: String?) {
+        // nil means success: nothing to show.
         guard let failure else { return }
-        session.message = failure
-        session.messageIsError = true
+        session.message = failure // the message text
+        session.messageIsError = true // in the error colour
     }
 
+    /// Asks for a file, asks whether to replace or add, and imports its chapters.
     private func importChapters() {
-        let panel = NSOpenPanel()
-        panel.title = "Import chapters from a chapter file or another media file"
-        panel.message = "Matroska chapter XML, an OGM text file, a CUE sheet, a plain list of times and names, or any media file."
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
+        let panel = NSOpenPanel() // a native file-open dialog
+        panel.title = "Import chapters from a chapter file or another media file" // dialog title
+        panel.message = "Matroska chapter XML, an OGM text file, a CUE sheet, a plain list of times and names, or any media file." // explains which files can be imported
+        panel.allowsMultipleSelection = false // one file at a time
+        panel.canChooseDirectories = false // files only, not folders
+        // Leave if the person cancelled.
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        // Chapter-file extensions are read as text kinds; any other file is treated as a media file.
         let ordinary = ["xml", "txt", "cue", "chapters", "ogm", "text"].contains(url.pathExtension.lowercased())
-        let alert = NSAlert()
-        alert.messageText = "Import these chapters"
+        let alert = NSAlert() // a native alert asking how to import
+        alert.messageText = "Import these chapters" // alert title
+        // Adding as a new set is possible only in Matroska and WebM, which hold several chapter sets.
         let canAdd = session.output == "mkv" || session.output == "webm"
+        // The alert's body depends on whether adding is possible.
         alert.informativeText = canAdd
+            // If adding is possible, offer both choices in the text.
             ? "Replace the chapters in this window, or add them as a new chapter set next to the ones you have?"
+            // Otherwise say that the imported chapters replace the current ones.
             : "This format keeps one chapter set, so the imported chapters replace the ones in this window."
-        alert.addButton(withTitle: "Replace")
-        if canAdd { alert.addButton(withTitle: "Add as New Set") }
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Replace") // first button: replace the chapters in this window
+        if canAdd { alert.addButton(withTitle: "Add as New Set") } // second button, offered only when adding is possible
+        alert.addButton(withTitle: "Cancel") // cancel is last
+        // Run the alert; the response says which button was pressed.
         let answer = alert.runModal()
+        // "Add as New Set" is the second button.
         let adding = canAdd && answer == .alertSecondButtonReturn
+        // Leave on Cancel.
         guard answer == .alertFirstButtonReturn || adding else { return }
+        // Import without blocking the screen.
         Task {
+            // Chapter files (xml, txt, cue...) are imported as text kinds; any other file is read as a media file and its chapters taken.
             report(ordinary ? await session.importFile(path: url.path, kind: nil, adding: adding)
                    : await session.importFromOtherFile(url, adding: adding))
         }
     }
 
+    /// Asks for an export format and a place, then writes the chapters there.
     private func exportChapters() {
-        let alert = NSAlert()
-        alert.messageText = "Export the chapters"
-        alert.informativeText = "Matroska XML keeps everything. The OGM text file and the plain list keep the first set's top-level chapters, one name each."
-        alert.addButton(withTitle: "Matroska XML")
-        alert.addButton(withTitle: "OGM Text")
-        alert.addButton(withTitle: "Plain List")
-        alert.addButton(withTitle: "Cancel")
+        let alert = NSAlert() // a native alert asking for the format
+        alert.messageText = "Export the chapters" // alert title
+        alert.informativeText = "Matroska XML keeps everything. The OGM text file and the plain list keep the first set's top-level chapters, one name each." // says what each format keeps
+        alert.addButton(withTitle: "Matroska XML") // first button
+        alert.addButton(withTitle: "OGM Text") // second button
+        alert.addButton(withTitle: "Plain List") // third button
+        alert.addButton(withTitle: "Cancel") // cancel is last
+        // Pairs of (the worker's name for the format, the file extension to suggest).
         let kinds: [(String, String)] = [("xml", "xml"), ("ogm", "txt"), ("plain", "txt")]
+        // Button number counted from the first button; Cancel gives an index outside `kinds`.
         let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        // Leave on Cancel.
         guard kinds.indices.contains(index) else { return }
-        let panel = NSSavePanel()
-        panel.title = "Save the chapters"
+        let panel = NSSavePanel() // a native save dialog
+        panel.title = "Save the chapters" // dialog title
+        // The suggested file name: the source's name plus " chapters." and the extension.
         panel.nameFieldStringValue = session.source.deletingPathExtension().lastPathComponent + " chapters." + kinds[index].1
+        // Leave if the person cancelled.
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        // Export without blocking the screen; a failure is shown in the status line.
         Task { report(await session.export(kind: kinds[index].0, to: url)) }
     }
 
+    /// Builds the set of actions the Chapters menu uses, from the current state of the session and player.
     private func menuActions() -> ChapterActions {
-        let chosen = model.actions(for: session)
-        var actions = ChapterActions()
-        actions.canUse = session.loaded && !session.busy && !session.locked
-        actions.canAdd = chosen.canAdd && !session.busy && !session.locked
-        actions.canSet = chosen.canSet && player.isReady && !session.locked
-        actions.canGo = chosen.canGo && player.isReady
-        actions.canSave = !isOutput && session.dirty && !session.hasErrors && !session.busy && !session.locked
-        actions.canUndo = session.undoManager.canUndo && !session.locked
-        actions.canRedo = session.undoManager.canRedo && !session.locked
-        actions.undo = { session.undoManager.undo() }
-        actions.redo = { session.undoManager.redo() }
-        actions.addAtPlayer = { chosen.addHere() }
-        actions.addAtStart = { session.addAtStart() }
-        actions.addAtEnd = { session.addAtEnd() }
-        actions.setStart = { chosen.setStart() }
-        actions.setEnd = { chosen.setEnd() }
-        actions.goToStart = { chosen.goToStart() }
-        actions.playPause = { player.togglePlay() }
-        actions.stepBack = { player.step(forward: false, shift: false, option: false) }
-        actions.stepForward = { player.step(forward: true, shift: false, option: false) }
-        actions.bigStepBack = { player.step(forward: false, shift: true, option: false) }
-        actions.bigStepForward = { player.step(forward: true, shift: true, option: false) }
-        actions.expandAll = { session.expandAll() }
-        actions.collapseAll = { session.collapseAll() }
-        actions.importChapters = { importChapters() }
-        actions.exportChapters = { exportChapters() }
-        actions.revert = { revert() }
-        actions.save = { save() }
+        let chosen = model.actions(for: session) // what the player and selection currently allow
+        var actions = ChapterActions() // start from the default (everything disabled)
+        actions.canUse = session.loaded && !session.busy && !session.locked // the file is read and nothing is running
+        actions.canAdd = chosen.canAdd && !session.busy && !session.locked // adding needs a place to add and no running work
+        actions.canSet = chosen.canSet && player.isReady && !session.locked // setting a time needs the player to be ready
+        actions.canGo = chosen.canGo && player.isReady // going to a chapter needs the player to be ready
+        actions.canSave = !isOutput && session.dirty && !session.hasErrors && !session.busy && !session.locked // saving applies only to an in-place edit with changes, no errors and nothing running
+        actions.canUndo = session.undoManager.canUndo && !session.locked // Undo is on when the undo manager has something and the list is unlocked
+        actions.canRedo = session.undoManager.canRedo && !session.locked // Redo likewise
+        actions.undo = { session.undoManager.undo() } // Undo through this tab's own manager
+        actions.redo = { session.undoManager.redo() } // Redo through this tab's own manager
+        actions.addAtPlayer = { chosen.addHere() } // add a chapter at the player's position
+        actions.addAtStart = { session.addAtStart() } // add a chapter at the start
+        actions.addAtEnd = { session.addAtEnd() } // add a chapter at the end
+        actions.setStart = { chosen.setStart() } // set the chosen chapter's start from the player
+        actions.setEnd = { chosen.setEnd() } // set the chosen chapter's end from the player
+        actions.goToStart = { chosen.goToStart() } // move the player to the chosen chapter's start
+        actions.playPause = { player.togglePlay() } // play or pause
+        actions.stepBack = { player.step(forward: false, shift: false, option: false) } // one picture back
+        actions.stepForward = { player.step(forward: true, shift: false, option: false) } // one picture forward
+        actions.bigStepBack = { player.step(forward: false, shift: true, option: false) } // a bigger step back
+        actions.bigStepForward = { player.step(forward: true, shift: true, option: false) } // a bigger step forward
+        actions.expandAll = { session.expandAll() } // unfold all rows
+        actions.collapseAll = { session.collapseAll() } // fold all rows
+        actions.importChapters = { importChapters() } // import chapters
+        actions.exportChapters = { exportChapters() } // export chapters
+        actions.revert = { revert() } // revert to the file's list
+        actions.save = { save() } // save
+        // Generating an edition needs a loaded list with at least one set and no running work.
         actions.canGenerateEdition = session.loaded && !session.busy && !session.locked && !session.document.editions.isEmpty
+        // Open the filter sheet with the current selection.
         actions.generateEdition = { session.editionFilter = EditionFilterOpening(selection: session.selection) }
+        // The selected chapter's path, or nil when a set is selected or nothing is.
         let picturePath = session.selection.flatMap { $0.isEdition ? nil : $0 }
+        // Whether that chapter's set can be edited.
         let editableHere = picturePath.map { session.isEditable($0) } ?? false
+        // Picture actions need an editable chapter and no running work.
         actions.canPicture = editableHere && session.loaded && !session.locked && !session.busy
+        // Removing a picture needs a chapter that actually has one.
         actions.canRemovePicture = actions.canPicture && picturePath.flatMap { session.document.chapter(at: $0)?.picture } != nil
+        // Open the picture chooser for the selected chapter.
         actions.choosePicture = { if let picturePath { session.chooseImage(for: picturePath) } }
+        // Use the player's current picture.
         actions.usePicture = { chosen.usePicture() }
+        // Remove the chapter's picture.
         actions.removePicture = { if let picturePath { session.removePicture(at: picturePath) } }
+        // Tell the menu whether the list is hidden, so it can say Show or Hide.
         actions.listHidden = listHidden
-        actions.toggleList = { toggleList() }
-        actions.resetLayout = { resetLayout() }
-        return actions
+        actions.toggleList = { toggleList() } // toggle the list column
+        actions.resetLayout = { resetLayout() } // put the panes back to their default sizes
+        return actions // all actions, ready to publish to the menu
     }
 
     // MARK: Layout
 
+    /// The top of the window: title, file facts, the file picker for several tabs and an explanation.
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
+        VStack(alignment: .leading, spacing: 6) { // the header stack
+            HStack { // title row
+                // The title says whether chapters are for a new file or for this file.
                 Text(isOutput ? "Chapters for the new \(outputName) file" : "Chapters of \(session.name)").font(.headline)
-                Spacer()
+                Spacer() // pushes the facts right
+                // Show facts only once the file is read.
                 if let info = session.info {
+                    // Format and chapter count, then the file's length when known.
                     Text("\(info.format.uppercased()) · \(session.document.chapterCount) chapters"
                          + (info.duration.map { " · " + session.lengthText($0) } ?? ""))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.secondary) // small grey text
                 }
             }
+            // The file picker appears only when more than one file is open.
             if model.sessions.count > 1 {
-                HStack {
+                HStack { // picker and close button side by side
+                    // The picker is bound to the active tab; the setter activates the tab with the chosen id.
                     Picker("File", selection: Binding(get: { model.activeID ?? session.id },
                                                       set: { id in if let next = model.sessions.first(where: { $0.id == id }) { model.activate(next) } })) {
+                        // Each tab is named by its file, with a bullet when it has unsaved changes.
                         ForEach(model.sessions) { Text($0.name + ($0.dirty ? " •" : "")).tag($0.id) }
                     }
-                    .pickerStyle(.segmented).labelsHidden()
+                    .pickerStyle(.segmented).labelsHidden() // a segmented control with no label
+                    // Close a tab (the first file cannot be closed this way).
                     Button("Close This File") { model.close(session) }
-                        .disabled(session.id == model.sessions.first?.id || session.busy || session.locked)
+                        .disabled(session.id == model.sessions.first?.id || session.busy || session.locked) // greyed for the first file, and while busy or locked
                 }
             }
+            // Different explanations for chapters chosen for a remux and chapters saved into the file.
             if isOutput {
-                Text("These chapters are written into the new file the remux makes. The file you are remuxing is not changed.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text("These chapters are written into the new file the remux makes. The file you are remuxing is not changed.") // explains that the file being remuxed is untouched
+                    .font(.caption).foregroundStyle(.secondary) // small grey text
             } else {
-                Text("Saving puts the new chapters in a checked copy that replaces this file. The pictures and sound are not changed, and the old file goes to the Trash.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text("Saving puts the new chapters in a checked copy that replaces this file. The pictures and sound are not changed, and the old file goes to the Trash.") // explains that saving replaces the file via a checked copy and sends the old one to the Trash
+                    .font(.caption).foregroundStyle(.secondary) // small grey text
             }
         }
     }
@@ -4295,134 +4487,156 @@ struct ChapterEditorBody: View {
     /// The row of buttons above the chapters. When the window is too narrow for the full row, the compact one is used:
     /// the same buttons with only their icons or shorter names, so that none disappears (D-136).
     private var toolbar: some View {
+        // ViewThatFits picks the first layout that fits the width.
         ViewThatFits(in: .horizontal) {
-            toolbarRow(compact: false).labelStyle(.titleAndIcon)
-            toolbarRow(compact: true).labelStyle(.iconOnly)
+            toolbarRow(compact: false).labelStyle(.titleAndIcon) // full buttons with titles and icons
+            toolbarRow(compact: true).labelStyle(.iconOnly) // the same buttons shortened to icons if the full ones do not fit
         }
     }
 
+    /// One row of toolbar buttons, in the full or compact form.
     private func toolbarRow(compact: Bool) -> some View {
-        HStack(spacing: 8) {
-            Button { undoManager.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
-                .disabled(!undoManager.canUndo || session.locked).help("Undo (Command-Z) in this file")
-            Button { undoManager.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
-                .disabled(!undoManager.canRedo || session.locked).help("Redo (Shift-Command-Z) in this file")
-            Divider().frame(height: 16)
+        HStack(spacing: 8) { // buttons with 8 points between
+            Button { undoManager.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") } // Undo through this tab's manager
+                .disabled(!undoManager.canUndo || session.locked).help("Undo (Command-Z) in this file") // greyed when nothing to undo or the list is locked
+            Button { undoManager.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") } // Redo through this tab's manager
+                .disabled(!undoManager.canRedo || session.locked).help("Redo (Shift-Command-Z) in this file") // greyed when nothing to redo or the list is locked
+            Divider().frame(height: 16) // a short vertical line between button groups
+            // The label is shortened when compact.
             Button(compact ? "Add Chapter" : "Add Chapter at Player Position") { menuActions().addAtPlayer() }
-                .disabled(!session.loaded || session.locked || session.busy).help("Add Chapter at Player Position: Option-Command-N, or N in the player")
-            Menu("Edit") { ChapterMenuContent(session: session, model: model, path: session.selection) }
-                .menuStyle(.borderlessButton).fixedSize().disabled(!session.loaded || session.locked || session.busy)
-                .accessibilityLabel("Edit the chapter list: add, duplicate, remove and more")
-            Spacer(minLength: 0)
-            Button { toggleList() } label: {
+                .disabled(!session.loaded || session.locked || session.busy).help("Add Chapter at Player Position: Option-Command-N, or N in the player") // greyed until the file is read, and while a job runs
+            Menu("Edit") { ChapterMenuContent(session: session, model: model, path: session.selection) } // the Edit menu with the same items as the right-click menu
+                .menuStyle(.borderlessButton).fixedSize().disabled(!session.loaded || session.locked || session.busy) // borderless, natural size, greyed like the add button
+                .accessibilityLabel("Edit the chapter list: add, duplicate, remove and more") // VoiceOver label
+            Spacer(minLength: 0) // pushes the remaining buttons right
+            Button { toggleList() } label: { // show or hide the chapter list column
+                // The label says what pressing it will do.
                 Label(listHidden ? "Show Chapter List" : "Hide Chapter List", systemImage: "sidebar.left")
             }
-            .controlSize(.small).help("Show or hide the chapter list and details (Control-Command-S)")
-            .accessibilityLabel(listHidden ? "Show Chapter List" : "Hide Chapter List")
-            Button("Expand All") { session.expandAll() }.controlSize(.small)
-            Button("Collapse All") { session.collapseAll() }.controlSize(.small)
+            .controlSize(.small).help("Show or hide the chapter list and details (Control-Command-S)") // small, with a tooltip naming the shortcut
+            .accessibilityLabel(listHidden ? "Show Chapter List" : "Hide Chapter List") // VoiceOver label
+            Button("Expand All") { session.expandAll() }.controlSize(.small) // unfold all rows
+            Button("Collapse All") { session.collapseAll() }.controlSize(.small) // fold all rows
         }
     }
 
     /// The chapter list and details on the left, the player and checks on the right, with dividers that can be dragged;
     /// the player takes the room the others do not keep (D-139).
     private var content: some View {
-        VStack(spacing: 10) {
-            toolbar
+        VStack(spacing: 10) { // the content stack: toolbar, then the four panes
+            toolbar // the toolbar row
+            // The four panes, each built by its closure below.
             ChapterEditorPanes(listHidden: listHidden, checksHidden: checksHidden, generation: layoutGeneration) {
-                ChapterTreeView(session: session, model: model)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .disabled(session.locked || session.busy)
-            } details: {
-                ChapterDetailView(session: session, model: model, video: player.video)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .disabled(session.locked || session.busy)
-            } player: {
+                ChapterTreeView(session: session, model: model) // the chapter tree
+                    .frame(maxWidth: .infinity, maxHeight: .infinity) // fill all the room it is given
+                    .disabled(session.locked || session.busy) // greyed while a save or check runs
+            } details: { // `details:` is the trailing-closure label for the details pane.
+                ChapterDetailView(session: session, model: model, video: player.video) // the details pane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity) // fill the room
+                    .disabled(session.locked || session.busy) // greyed while a save or check runs
+            } player: { // `player:` is the label for the player pane.
+                // The player, with the chapter marks for this tab and the editor's actions.
                 ChapterPlayerView(player: player, video: player.video, sound: player.sound, marks: model.marks(for: session),
                                   actions: model.actions(for: session))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            } checks: {
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading) // fill the room, top-left aligned
+            } checks: { // `checks:` is the label for the checks pane.
+                // The checks pane, with the toggle that folds it.
                 ChapterChecksView(session: session, model: model, hidden: checksHidden, toggle: toggleChecks)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading) // fill the width, top-left aligned
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity) // the panes fill the window
         }
     }
 
+    /// The bottom row: file buttons, status message, Close and the Save or Use buttons.
     private var footer: some View {
-        HStack {
-            Button("Open Another File…") { model.openAnother() }
-                .disabled(model.anyBusy)
-                .help("Open a second file, to copy chapters between them")
-            Button("Import…") { importChapters() }.disabled(!session.loaded || session.locked || session.busy)
-            Button("Export…") { exportChapters() }.disabled(!session.loaded || session.locked || session.busy)
-            Button("Revert to File") { revert() }.disabled(!session.dirty || session.locked || session.busy)
+        HStack { // the footer row
+            Button("Open Another File…") { model.openAnother() } // open a second file in a new tab, to copy chapters between them
+                .disabled(model.anyBusy) // greyed while any tab is busy
+                .help("Open a second file, to copy chapters between them") // tooltip
+            Button("Import…") { importChapters() }.disabled(!session.loaded || session.locked || session.busy) // import chapters
+            Button("Export…") { exportChapters() }.disabled(!session.loaded || session.locked || session.busy) // export chapters
+            Button("Revert to File") { revert() }.disabled(!session.dirty || session.locked || session.busy) // revert to the file's own list
+            // Show the progress spinner while a job runs.
             if session.busy {
-                    ProgressView().controlSize(.small)
-                    ElapsedNote(what: "Working")
+                    ProgressView().controlSize(.small) // the spinner
+                    ElapsedNote(what: "Working") // a note of how long the job has run
                 }
+            // The status message, red for an error, and limited to two lines.
             Text(session.message).font(.caption).foregroundStyle(session.messageIsError ? Color.red : Color.secondary).lineLimit(2)
-                .accessibilityLabel(session.message)
-            Spacer()
-            Button("Close", action: close).keyboardShortcut(.cancelAction).disabled(model.anyLocked)
+                .accessibilityLabel(session.message) // VoiceOver reads the message
+            Spacer() // pushes the buttons right
+            Button("Close", action: close).keyboardShortcut(.cancelAction).disabled(model.anyLocked) // Close is bound to Escape, and greyed while a save or check runs
+            // The buttons differ between a remux choice and an in-place edit.
             if isOutput {
-                Button("Use the File's Own Chapters") { use(own: true) }.disabled(session.locked || session.busy)
-                Button("Use These Chapters") { use(own: false) }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!session.loaded || session.hasErrors || session.busy || session.locked)
+                Button("Use the File's Own Chapters") { use(own: true) }.disabled(session.locked || session.busy) // use the file's own chapters, no changes
+                Button("Use These Chapters") { use(own: false) } // use the chosen chapters
+                    .keyboardShortcut(.defaultAction) // Return key
+                    .disabled(!session.loaded || session.hasErrors || session.busy || session.locked) // greyed until the list is loaded and without errors
             } else {
-                Button("Save…") { save() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!session.loaded || !session.dirty || session.hasErrors || session.busy || session.locked)
-                    .help(session.hasErrors ? "Fix the errors in the checks first" : "Save the chapters in a checked copy that replaces this file")
+                Button("Save…") { save() } // save the chapters into a checked copy that replaces the file
+                    .keyboardShortcut(.defaultAction) // Return key
+                    .disabled(!session.loaded || !session.dirty || session.hasErrors || session.busy || session.locked) // greyed until there are changes and no errors
+                    .help(session.hasErrors ? "Fix the errors in the checks first" : "Save the chapters in a checked copy that replaces this file") // tooltip: says why Save is greyed when there are errors
             }
         }
     }
 
+    /// The window's content: header, then the list, a spinner or an error, then a divider and the footer.
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            header
+        VStack(alignment: .leading, spacing: 10) { // the window's column
+            header // the header
+            // Show the editor once the file is read.
             if session.loaded {
-                content
-            } else if session.busy {
-                VStack { Spacer(); ProgressView("Reading the chapters…"); ElapsedNote(what: "Reading"); Spacer() }.frame(maxWidth: .infinity, minHeight: 300)
+                content // the four panes
+            } else if session.busy { // While reading: a spinner and how long it has taken.
+                VStack { Spacer(); ProgressView("Reading the chapters…"); ElapsedNote(what: "Reading"); Spacer() }.frame(maxWidth: .infinity, minHeight: 300) // centred spinner
             } else {
+                // If the read failed, show why and that nothing changed.
                 VStack(spacing: 8) {
-                    Spacer()
+                    Spacer() // top spacer centres the message
+                    // The helper's message, or a fixed sentence.
                     Label(session.message.isEmpty ? "The chapters could not be read." : session.message, systemImage: "exclamationmark.triangle")
-                    Text("Nothing was changed.").foregroundStyle(.secondary)
-                    Spacer()
+                    Text("Nothing was changed.").foregroundStyle(.secondary) // reassures that nothing was changed
+                    Spacer() // bottom spacer
                 }
-                .frame(maxWidth: .infinity, minHeight: 300)
+                .frame(maxWidth: .infinity, minHeight: 300) // fill the width with at least 300 points of height
             }
-            Divider()
-            footer
+            Divider() // a line above the footer
+            footer // the footer
         }
-        .padding(16)
+        .padding(16) // space around the window
         // Resizable (D-136, D-139): at least today's 1000 × 760, opening at about 80% of the screen (up to 2800 × 1700) or at the remembered size.
         .resizableSheet(minWidth: ChapterEditorOpening.minimum.width, minHeight: ChapterEditorOpening.minimum.height,
                         idealWidth: ChapterEditorOpening.ideal.width, idealHeight: ChapterEditorOpening.ideal.height,
                         autosaveName: "chapterEditor", screenShare: ChapterEditorOpening.screenShare,
                         largestDefault: ChapterEditorOpening.largest)
+        // Re-show the checks when errors appear, in this window only.
         .onChange(of: session.hasErrors) { [had = session.hasErrors] now in
             // Shown again for this window, without changing what is remembered.
             if PaneLayout.revealsChecks(hadErrors: had, hasErrors: now) { checksChoice = false }
         }
+        // Publish the menu's actions so the Chapters menu can reach this window.
         .focusedSceneValue(\.chapterActions, menuActions())
+        // Watch the selected row.
         .onChange(of: session.selection) { new in
             // Clicking a chapter moves the player to its start (plan section 6.3).
             guard let new, !new.isEdition, let chapter = session.document.chapter(at: new), player.isReady,
+                  // The second part of the guard: the player must hold this file and the chapter's start must be known.
                   player.source == session.source, let time = session.knownNs(chapter.start) else { return }
-            player.seek(toNanoseconds: time)
+            player.seek(toNanoseconds: time) // jump the player to the chapter's start
         }
+        // The bulk-change sheet, shown while `session.bulk` is set.
         .sheet(item: $session.bulk) { request in
-            ChapterBulkSheet(session: session, request: request) { session.bulk = nil }
+            ChapterBulkSheet(session: session, request: request) { session.bulk = nil } // the sheet's content; its closure closes the sheet by clearing the request
         }
+        // The filter sheet, shown while `session.editionFilter` is set.
         .sheet(item: $session.editionFilter) { opening in
-            EditionFilterSheet(session: session, opening: opening) { session.editionFilter = nil }
+            EditionFilterSheet(session: session, opening: opening) { session.editionFilter = nil } // the sheet's content; its closure closes it
         }
+        // The black-bars sheet, shown while `session.barsPreview` is set.
         .sheet(item: $session.barsPreview) { preview in
-            BlackBarsSheet(session: session, preview: preview)
+            BlackBarsSheet(session: session, preview: preview) // the sheet's content
         }
     }
 }
