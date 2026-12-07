@@ -487,8 +487,12 @@ class UnevenSoundTests(unittest.TestCase):
         cls.folder = folder = Path(folder.name).resolve()
         cls.clips = []
         for number in range(3):
+            # The AC-3 track is made shorter than the AAC track on purpose: FFmpeg 9.0.x did it by losing the end of the
+            # AC-3 sound, 9.1 does not (#362, group B), and these tests need two tracks of different lengths.
             aac, ac3 = (media.make_clip(folder / f'{codec}{number}.mp4', media.H264, number, codec=codec,
-                                        bursts=True, b_frames=0) for codec in ('aac', 'ac3'))
+                                        bursts=True, b_frames=0,
+                                        sound_seconds=media.SHORT_AC3_SECONDS if codec == 'ac3' else None)
+                        for codec in ('aac', 'ac3'))
             cls.clips.append(media.add_sound(aac, ac3, folder / f'two{number}.mp4'))
         cls.joined = {}
         for extension in ('.mp4', '.mov'):

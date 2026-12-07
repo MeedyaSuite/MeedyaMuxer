@@ -159,18 +159,87 @@ private final class CatalogSettingsModel: ObservableObject {
     }
 }
 
+/// The choices for automatic lookup: how it starts, which catalogs it searches for episodes and for films, and what it
+/// does when it is not sure (D-213 to D-217). A catalog without its key or data folder is dimmed with the reason.
+private struct AutomaticLookupSettings: View {
+    let configured: [CatalogProvider: Bool]
+    @AppStorage(CatalogChoices.modeKey) private var mode = LookupMode.automatic.rawValue
+    @AppStorage(CatalogChoices.uncertainKey) private var uncertain = UncertainChoice.ask.rawValue
+    @State private var refresh = 0
+
+    private var store: UserDefaults { .standard }
+
+    /// Ticked unless the person has chosen: every configured catalog.
+    private func ticked(_ provider: CatalogProvider, episode: Bool) -> Bool {
+        _ = refresh
+        guard configured[provider] == true else { return false }
+        return CatalogChoices.providers(episode: episode, in: store).map { $0.contains(provider) } ?? true
+    }
+
+    private func toggle(_ provider: CatalogProvider, episode: Bool) -> Binding<Bool> {
+        Binding(get: { ticked(provider, episode: episode) }, set: { on in
+            var chosen = CatalogProvider.allCases.filter { ticked($0, episode: episode) }
+            chosen.removeAll { $0 == provider }
+            if on { chosen.append(provider) }
+            CatalogChoices.setProviders(CatalogProvider.allCases.filter { chosen.contains($0) }, episode: episode, in: store)
+            refresh += 1
+        })
+    }
+
+    private func reason(_ provider: CatalogProvider) -> String {
+        switch provider {
+        case .apple: return ""
+        case .tvdb: return "needs your TheTVDB key"
+        case .tmdb: return "needs your TMDB token"
+        case .imdb: return "needs the IMDb data folder"
+        }
+    }
+
+    private func column(_ title: String, episode: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.headline)
+            ForEach(CatalogProvider.allCases) { provider in
+                let available = configured[provider] == true
+                Toggle(available ? provider.title : "\(provider.title) (\(reason(provider)))",
+                       isOn: toggle(provider, episode: episode))
+                    .disabled(!available)
+            }
+        }
+    }
+
+    var body: some View {
+        Section("Automatic Lookup") {
+            Picker("When a lookup runs", selection: $mode) {
+                ForEach(LookupMode.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            .help("Automatic searches the catalogs ticked below on its own. The other asks which catalogs to search each time (it offers Always Use These).")
+            Picker("When a lookup is not sure", selection: $uncertain) {
+                ForEach(UncertainChoice.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            Text("A match is applied on its own only when it is clearly the right one. Otherwise the lookup waits and asks which entry the file is. "
+                 + "If you leave a run unattended, choose Hold for review: the run carries on and the unsure files are listed in the Queue tab at the end.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            column("TV episodes, search", episode: true)
+            column("Films, search", episode: false)
+            Text("Order of precedence: Apple TV, TheTVDB, TMDB, IMDb. Apple TV's values win; the others fill gaps and add their IDs. "
+                 + "Look Up & Tag in the Metadata tab always stays manual.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 /// Presents provider configuration and the local IMDb dataset location.
 struct CatalogSettings: View {
     @StateObject private var model = CatalogSettingsModel()
     @AppStorage("imdbDatasetDirectory") private var imdbDirectory = ""
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.catalogs.title) {
             SecureField("TheTVDB API Key", text: $model.credentials.key)
             SecureField("Subscriber PIN (Optional)", text: $model.credentials.pin)
-            Text("Enter your key to enable TheTVDB lookups. Save with an empty key to disable them.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            SettingNote(summary: "Enter your key to enable TheTVDB lookups. Save with an empty key to disable them.")
             Button("Save TheTVDB Settings", action: model.save).disabled(!model.loaded)
             if !model.status.isEmpty {
                 Text(model.status).font(.callout)
@@ -192,13 +261,14 @@ struct CatalogSettings: View {
                     }
                 }
             }
-            Text("IMDb uses local title.basics and title.episode TSV or TSV.GZ datasets.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            SettingNote(summary: "IMDb uses local title.basics and title.episode TSV or TSV.GZ datasets.")
             Link("Download IMDb datasets", destination: URL(string: "https://developer.imdb.com/non-commercial-datasets/")!)
+            AutomaticLookupSettings(configured: [
+                .apple: true,
+                .tvdb: !model.credentials.key.trimmingCharacters(in: .whitespaces).isEmpty,
+                .tmdb: !model.tmdb.key.trimmingCharacters(in: .whitespaces).isEmpty,
+                .imdb: !imdbDirectory.trimmingCharacters(in: .whitespaces).isEmpty])
         }
-        .padding(20)
-        .frame(width: 420)
         .onAppear {
             model.load()
             model.loadTMDB()
@@ -209,7 +279,7 @@ struct CatalogSettings: View {
 /// Displays catalog attribution, including the complete required TMDB notice.
 struct CatalogCredits: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        SettingsPage(title: SettingsSection.credits.title) {
             Link("Metadata provided by TheTVDB", destination: URL(string: "https://thetvdb.com/")!)
             Link(destination: URL(string: "https://www.themoviedb.org/")!) {
                 if let path = Bundle.main.url(forResource: "TMDB-Approved", withExtension: "png"),
@@ -231,7 +301,5 @@ struct CatalogCredits: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(20)
-        .frame(width: 420, alignment: .leading)
     }
 }

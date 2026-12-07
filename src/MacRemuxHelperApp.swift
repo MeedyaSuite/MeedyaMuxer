@@ -41,17 +41,13 @@ private struct SubtitleSettings: View {
     @AppStorage(SubtitleDefaults.cea708) private var cea708 = false
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.subtitles.title) {
             Toggle("Keep subtitles and captions in new batches", isOn: $keep)
             Toggle("Create CEA-608 when supported", isOn: $cea608)
             Toggle("Create CEA-708 when supported", isOn: $cea708)
-            Text("CEA choices apply to new batches and preselect eligible formats in Advanced. MP4 and MOV use separate tracks. MKV embeds captions in compatible video. Saved presets and per-file choices take precedence.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "These choices apply to new batches. Saved presets and per-file choices take precedence.",
+                        detail: "CEA choices apply to new batches and preselect eligible formats in Advanced. MP4 and MOV use separate tracks. MKV embeds captions in compatible video. Saved presets and per-file choices take precedence.")
         }
-        .padding(20)
-        .frame(width: 420)
     }
 }
 
@@ -71,45 +67,35 @@ private struct AudioSettings: View {
     }
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.audio.title) {
             Picker("Preferred AAC encoder", selection: $encoder) {
                 Text("Fraunhofer FDK AAC (Default)").tag("libfdk_aac")
                 Text("Apple AudioToolbox AAC").tag("aac_at")
             }
-            Text("The app uses the other encoder if your preferred encoder is unavailable.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            SettingNote(summary: "The app uses the other encoder if your preferred encoder is unavailable.")
             Picker("FDK AAC VBR mode", selection: $vbrMode) {
                 ForEach(1...5, id: \.self) { mode in
                     Text(mode == 3 ? "3 (Default)" : "\(mode)").tag(mode)
                 }
             }
-            Text("Applies when FDK AAC is used. Higher modes generally use more data.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            SettingNote(summary: "Applies when FDK AAC is used. Higher modes generally use more data.")
             Picker("When ALAC cannot hold the speakers", selection: Binding(
                 get: { SpeakerFallback.all.contains(speakerFallback) ? speakerFallback : SpeakerFallback.standard },
                 set: { speakerFallback = $0 })) {
                 ForEach(SpeakerFallback.all, id: \.self) { Text(SpeakerFallback.title($0)).tag($0) }
             }
-            Text("ALAC holds only some speaker layouts. An ordinary 7.1 mix does not fit, so by default the app adds a "
-                 + "FLAC copy with exactly the same speakers and an ALAC copy marked 7.1 wide, whose side surrounds "
-                 + "play from the front on Apple players. MOV cannot hold FLAC, so it gets the ALAC copy only. Nothing "
-                 + "is mixed down unless you choose that. Each file can override this in Edit Options.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "An ordinary 7.1 mix does not fit ALAC. Each file can override this in Edit Options.",
+                        detail: "ALAC holds only some speaker layouts. An ordinary 7.1 mix does not fit, so by default the app adds a "
+                        + "FLAC copy with exactly the same speakers and an ALAC copy marked 7.1 wide, whose side surrounds "
+                        + "play from the front on Apple players. MOV cannot hold FLAC, so it gets the ALAC copy only. Nothing "
+                        + "is mixed down unless you choose that. Each file can override this in Edit Options.")
             Toggle("Protect tracks that can't be checked", isOn: $protectUnchecked)
-            Text("Auro-3D is extra height sound hidden inside some lossless tracks. When on, a lossless track that "
-                 + "could not be checked for it is only copied untouched or turned into 24-bit uncompressed sound. "
-                 + "When off, it is converted as usual, and any such sound in it can be lost. Applies to work "
-                 + "started after you change it, including jobs already in the queue.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Keeps a lossless track that could not be checked for Auro-3D height sound from being converted.",
+                        detail: "Auro-3D is extra height sound hidden inside some lossless tracks. When on, a lossless track that "
+                        + "could not be checked for it is only copied untouched or turned into 24-bit uncompressed sound. "
+                        + "When off, it is converted as usual, and any such sound in it can be lost. Applies to work "
+                        + "started after you change it, including jobs already in the queue.")
         }
-        .padding(20)
-        .frame(width: 420)
     }
 }
 
@@ -120,6 +106,7 @@ private struct GeneralSettings: View {
     @AppStorage(AwakeKeeper.key) private var keepAwake = true
     @AppStorage(CompletionChoice.key) private var whenFinished = CompletionChoice.nothing.rawValue
     @AppStorage(CompletionChoice.alsoIfFailedKey) private var alsoIfFailed = false
+    @AppStorage(PropertiesLongLines.storageKey) private var longLines = PropertiesLongLines.wrap.rawValue
     @ObservedObject private var automation = AutomationModel.shared
 
     /// Why Sleep, Restart and Shut down are greyed out, with the way to allow them.
@@ -137,14 +124,15 @@ private struct GeneralSettings: View {
     }
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.general.title) {
             Toggle("Keep the Mac awake while processing", isOn: $keepAwake)
                 .onChange(of: keepAwake) { _ in AwakeKeeper.shared.settingChanged() }
                 .help("While a job runs the Mac does not go to sleep. The screen may still turn off. On by default.")
-            explain("While a join, remux, export, save or other job is running, the Mac does not go to sleep, so the work "
-                    + "finishes. The screen may still turn off and lock. An app cannot stop a shut down, restart or logout "
-                    + "you ask for (MeedyaMuxer then stops the job and removes its working files first), a forced shut down, "
-                    + "closing the lid of a Mac on battery, or a power cut. Keeping a Mac awake uses battery.")
+            SettingNote(summary: "While a job runs, the Mac does not go to sleep. The screen may still turn off.",
+                        detail: "While a join, remux, export, save or other job is running, the Mac does not go to sleep, so the work "
+                        + "finishes. The screen may still turn off and lock. An app cannot stop a shut down, restart or logout "
+                        + "you ask for (MeedyaMuxer then stops the job and removes its working files first), a forced shut down, "
+                        + "closing the lid of a Mac on battery, or a power cut. Keeping a Mac awake uses battery.")
             Picker("When all queued jobs finish", selection: $whenFinished) {
                 ForEach(CompletionChoice.allCases) { choice in
                     Text(CompletionAvailability.label(choice, automation.status)).tag(choice.rawValue)
@@ -156,49 +144,51 @@ private struct GeneralSettings: View {
             if automation.status == .denied { automationNotice }
             Toggle("Also if some jobs failed", isOn: $alsoIfFailed).disabled(whenFinished == CompletionChoice.nothing.rawValue)
                 .help("Off: the Mac is only put to sleep, restarted or shut down when every job succeeded. Never after Stop.")
-            explain("Off unless you choose it. After the whole queue has run, and only if every job succeeded (or the box "
-                    + "above is ticked), you get a countdown of \(CompletionRules.seconds) seconds with a Cancel button, "
-                    + "and then macOS is asked to sleep, restart or shut down; other apps are asked to save first and can "
-                    + "cancel it. Never after a stopped queue, and never while a chapter or metadata change is unsaved. It "
-                    + "also happens on battery. The first time, macOS asks whether MeedyaMuxer may control System Events "
-                    + "(Privacy & Security, Automation); if you say no, nothing happens and the Run Log says why.")
-            Divider()
+            SettingNote(summary: "Off unless you choose it. You get a \(CompletionRules.seconds) second countdown with a Cancel button first.",
+                        detail: "Off unless you choose it. After the whole queue has run, and only if every job succeeded (or the box "
+                        + "above is ticked), you get a countdown of \(CompletionRules.seconds) seconds with a Cancel button, "
+                        + "and then macOS is asked to sleep, restart or shut down; other apps are asked to save first and can "
+                        + "cancel it. Never after a stopped queue, and never while a chapter or metadata change is unsaved. It "
+                        + "also happens on battery. The first time, macOS asks whether MeedyaMuxer may control System Events "
+                        + "(Privacy & Security, Automation); if you say no, nothing happens and the Run Log says why.")
+            Picker("Long lines in the Properties text views", selection: $longLines) {
+                ForEach(PropertiesLongLines.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
+            }
+            .help("The MediaInfo, FFprobe and Measurements views of the Properties tab. Wrap is the default.")
+            SettingNote(summary: "Wrap is the default.", detail: "Wrap breaks a long line at spaces (and at \" / \" in encoder settings) and starts the next part under the "
+                    + "value, so nothing is cut off. Scroll sideways keeps every line whole and adds a scroll bar. Copy and Save "
+                    + "always keep each line whole. The same choice is in the Properties tab, beside View.")
             switch place {
             case .applications:
                 Button("Move into Applications/MeedyaSuite…") {
                     InstallAlerts.offerMove(asked: true)
                     check()
                 }
-                explain("Moves MeedyaMuxer into the MeedyaSuite folder in Applications, where the other MeedyaSuite apps "
-                        + "go, and opens it again from there. It works the same either way.")
+                SettingNote(summary: "Moves MeedyaMuxer into the MeedyaSuite folder in Applications and opens it again from there.",
+                            detail: "Moves MeedyaMuxer into the MeedyaSuite folder in Applications, where the other MeedyaSuite apps "
+                            + "go, and opens it again from there. It works the same either way.")
             case .copyFrom, .moveFrom:
                 Button("Install into Applications/MeedyaSuite…") {
                     InstallAlerts.offerMove(asked: true)
                     check()
                 }
-                explain("Puts MeedyaMuxer in the MeedyaSuite folder in Applications and opens it from there.")
+                SettingNote(summary: "Puts MeedyaMuxer in the MeedyaSuite folder in Applications and opens it from there.")
             case .suite:
-                explain("MeedyaMuxer is in the MeedyaSuite folder in Applications.")
+                SettingNote(summary: "MeedyaMuxer is in the MeedyaSuite folder in Applications.")
                 Button("Look for Other Copies…") {
                     InstallFlow.askAboutOtherCopies(here: Bundle.main.bundleURL, applications: InstallPlace.applications,
                                                     ignoringKept: true, store: UserDefaults.standard, system: .live,
                                                     questions: InstallAlerts())
                 }
             case .development:
-                explain("This copy is a development build, or is not a signed and notarised release, so it is not "
-                        + "offered an install into Applications.")
+                SettingNote(summary: "This copy is a development build, or is not a signed and notarised release, so it is not "
+                            + "offered an install into Applications.")
             }
         }
-        .padding(20)
-        .frame(width: 420)
         .onAppear {
             check()
             automation.refresh()
         }
-    }
-
-    private func explain(_ words: String) -> some View {
-        Text(words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func check() {
@@ -222,56 +212,44 @@ private struct RemuxSettings: View {
     @AppStorage(LossNotice.choiceKey) private var cosmeticChoice = LossNotice.askEveryTime
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.remuxing.title) {
             Picker("When only cosmetic details would be lost", selection: Binding(
                 get: { cosmeticChoice == LossNotice.continueAndList ? LossNotice.continueAndList : LossNotice.askEveryTime },
                 set: { cosmeticChoice = $0 })) {
                 Text("Ask every time (default)").tag(LossNotice.askEveryTime)
                 Text("Continue and list them in the Run Log").tag(LossNotice.continueAndList)
             }
-            Text("Cosmetic means only a name, label or tag changes. The picture, sound and subtitles stay exactly the "
-                 + "same. This never applies to details that affect playback or cannot be recovered, nor to a job "
-                 + "that moves or replaces the original. The file still shows the warning, and the Run Log lists "
-                 + "what was not kept.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Cosmetic means only a name, label or tag changes. The warning is still shown.",
+                        detail: "Cosmetic means only a name, label or tag changes. The picture, sound and subtitles stay exactly the "
+                        + "same. This never applies to details that affect playback or cannot be recovered, nor to a job "
+                        + "that moves or replaces the original. The file still shows the warning, and the Run Log lists "
+                        + "what was not kept.")
             Toggle("Move Source to Trash After Export", isOn: $trashSource)
-            Text("Applies to new batches. The app moves the source to Trash after it publishes a verified export. Same-format replacement has its own option.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Applies to new batches. The source goes to the Trash after a verified export.",
+                        detail: "Applies to new batches. The app moves the source to Trash after it publishes a verified export. Same-format replacement has its own option.")
             Toggle("Make MP4 and MOV files web-optimised", isOn: $webOptimised)
-            Text("Puts the index of every new MP4, M4A and MOV file at the front, so a player reading it over a network "
-                 + "can start at once. It takes one extra pass over the file and needs about the file's size in free "
-                 + "space; without room, the file is saved as it is and the Run Log says why. Saving an edit of an "
-                 + "existing file (chapters, Metadata, track titles) follows this setting too, even if that means "
-                 + "rewriting the file once; with it off, edits keep the layout. MKV files need no such step.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Puts the file's index at the front so a player reading it over a network can start at once.",
+                        detail: "Puts the index of every new MP4, M4A and MOV file at the front, so a player reading it over a network "
+                        + "can start at once. It takes one extra pass over the file and needs about the file's size in free "
+                        + "space; without room, the file is saved as it is and the Run Log says why. Saving an edit of an "
+                        + "existing file (chapters, Metadata, track titles) follows this setting too, even if that means "
+                        + "rewriting the file once; with it off, edits keep the layout. MKV files need no such step.")
             Toggle("Keep data a copy cannot hold in a file beside it", isOn: $dataSidecar)
-            Text("Teletext, ad markers and other data tracks of a TV recording cannot go into MKV, MP4 or MOV. They "
-                 + "are saved as the recording's own packets, copied unchanged, in a transport stream file named after the "
-                 + "copy, ending in \"- data\". The programme guide is not kept this way; its details become tags. "
-                 + "Switch this off to leave them out; the Run Log says so.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Teletext, ad markers and other data tracks are saved in a separate file ending in \"- data\".",
+                        detail: "Teletext, ad markers and other data tracks of a TV recording cannot go into MKV, MP4 or MOV. They "
+                        + "are saved as the recording's own packets, copied unchanged, in a transport stream file named after the "
+                        + "copy, ending in \"- data\". The programme guide is not kept this way; its details become tags. "
+                        + "Switch this off to leave them out; the Run Log says so.")
             Picker("When a recording changes picture shape (MKV)", selection: Binding(
                 get: { PictureShapeChoice.setting(stored: pictureShape) },
                 set: { pictureShape = $0 })) {
                 ForEach(PictureShapeChoice.all, id: \.self) { Text(PictureShapeChoice.title($0)).tag($0) }
             }
-            Text("A television recording can switch between 4:3 and 16:9. MP4 and MOV keep every shape. MKV can "
-                 + "state only one: the part shown longest, the first part, or the one you pick for each file. "
-                 + "The Run Log says where the other shape is shown.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "MP4 and MOV keep every shape. MKV can state only one.",
+                        detail: "A television recording can switch between 4:3 and 16:9. MP4 and MOV keep every shape. MKV can "
+                        + "state only one: the part shown longest, the first part, or the one you pick for each file. "
+                        + "The Run Log says where the other shape is shown.")
         }
-        .padding(20)
-        .frame(width: 420)
     }
 }
 
@@ -279,37 +257,35 @@ private struct RemuxSettings: View {
 private struct JoiningSettings: View {
     @AppStorage(StartChoice.mp4Key) private var mp4 = "automatic"
     @AppStorage(StartChoice.mkvKey) private var mkv = "automatic"
+    @AppStorage(JoinLookup.key) private var lookup = false
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.joining.title) {
+            Toggle("Look up catalog metadata for joined files", isOn: $lookup)
+            SettingNote(summary: "A joined file is looked up in the chosen catalogs; the tags go into the joined file only.",
+                        detail: "When on, a joined file is looked up in the catalogs chosen under Catalogs and the tags are written into the joined file only (no sidecar files or artwork). A lookup that is not sure follows the Catalogs choice. A lookup that fails never stops the join.")
             Picker("Exact starts in MP4 and MOV", selection: $mp4) {
                 Text("Automatic (Recommended)").tag("automatic")
                 Text("Prefer hidden lead-in").tag("lead-in")
                 Text("Prefer re-compression").tag("recompress")
                 Text("Always start at a keyframe").tag("keyframe")
             }
-            Text("A join can start a section on the exact frame you chose, even between keyframes. Automatic "
-                 + "re-compresses the few frames in between without any loss where it can, and otherwise hides a "
-                 + "lead-in. A hidden lead-in changes nothing in the pictures and plays exactly in Apple's players "
-                 + "and FFmpeg-based players, but VLC may show a frame of the hidden part. Re-compression plays "
-                 + "exactly in more players, and is slower and larger. A method that cannot be used for a section "
-                 + "gives way to the next, and the Run Log says so.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "A section can start on the exact frame you chose, even between keyframes.",
+                        detail: "A join can start a section on the exact frame you chose, even between keyframes. Automatic "
+                        + "re-compresses the few frames in between without any loss where it can, and otherwise hides a "
+                        + "lead-in. A hidden lead-in changes nothing in the pictures and plays exactly in Apple's players "
+                        + "and FFmpeg-based players, but VLC may show a frame of the hidden part. Re-compression plays "
+                        + "exactly in more players, and is slower and larger. A method that cannot be used for a section "
+                        + "gives way to the next, and the Run Log says so.")
             Picker("Exact starts in MKV", selection: $mkv) {
                 Text("Automatic (Recommended)").tag("automatic")
                 Text("Always start at a keyframe").tag("keyframe")
             }
-            Text("In MKV a section between keyframes can be started exactly by re-compressing the frames in "
-                 + "between, for HEVC video. Applies to joins started after you change it. You can also choose a "
-                 + "method for one section in the player.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Applies to joins and trims started after you change it.",
+                        detail: "In MKV a section between keyframes can be started exactly by re-compressing the frames in "
+                        + "between, for HEVC video. Applies to joins started after you change it. You can also choose a "
+                        + "method for one section in the player.")
         }
-        .padding(20)
-        .frame(width: 420)
     }
 }
 
@@ -320,19 +296,15 @@ private struct TrackTitleSettings: View {
     @AppStorage(TrackTitleDefaults.subtitle) private var subtitle = false
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.trackTitles.title) {
             Toggle("Rename video tracks", isOn: $video)
                 .help("Use resolution and detected HDR formats for video titles.")
             Toggle("Rename audio tracks", isOn: $audio)
                 .help("Name main audio tracks by language, codec and channel layout. Keep contextual secondary titles.")
             Toggle("Rename subtitle and caption tracks", isOn: $subtitle)
                 .help("Name subtitles and captions by language and role, including SDH.")
-            Text("These defaults apply to new queues and custom advanced remuxes. Saved presets use their own choices.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            SettingNote(summary: "These defaults apply to new queues and custom advanced remuxes. Saved presets use their own choices.")
         }
-        .padding(20)
-        .frame(width: 420)
     }
 }
 
@@ -342,16 +314,13 @@ private struct ChapterSettings: View {
     @AppStorage(ChapterPictureSettings.showKey) private var show = true
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.chapters.title) {
             Toggle("Give chapters without a picture the first frame of the chapter", isOn: $automatic)
                 .help("When you save an MP4, MOV or M4V, each chapter with no picture gets the frame at its start. Off by default: it adds data to the file and needs a pass through the video.")
             Toggle("Show chapter pictures in the chapter list", isOn: $show)
-            Text("Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files. MKV, WebM, FLAC and Ogg cannot hold them, and the app lists each picture it leaves out before saving.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            SettingNote(summary: "Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files.",
+                        detail: "Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files. MKV, WebM, FLAC and Ogg cannot hold them, and the app lists each picture it leaves out before saving.")
         }
-        .padding(20)
-        .frame(width: 460)
     }
 }
 
@@ -364,35 +333,27 @@ private struct PictureLimitSettings: View {
     @AppStorage(PictureSettings.locationKey) private var location = false
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.pictures.title) {
             Stepper(value: $cover, in: PictureSettings.coverFloor...PictureSettings.coverCeiling, step: 100) {
                 Text("Largest cover picture: \(cover) pixels")
             }
             Stepper(value: $chapter, in: PictureSettings.chapterFloor...PictureSettings.chapterCeiling, step: 80) {
                 Text("Largest chapter picture: \(chapter) pixels")
             }
-            Text("The longest side of a picture the app makes is at most this many pixels, and its shape is kept. The numbers "
-                 + "start at their largest, \(PictureSettings.coverCeiling) for cover art and \(PictureSettings.chapterCeiling) for "
-                 + "chapter pictures, and can only be made smaller: they keep reading a picture from running the Mac short of "
-                 + "memory. Pictures that are already inside a file are copied as they are.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "The longest side of a picture the app makes is at most this many pixels. The numbers can only be made smaller.",
+                        detail: "The longest side of a picture the app makes is at most this many pixels, and its shape is kept. The numbers "
+                        + "start at their largest, \(PictureSettings.coverCeiling) for cover art and \(PictureSettings.chapterCeiling) for "
+                        + "chapter pictures, and can only be made smaller: they keep reading a picture from running the Mac short of "
+                        + "memory. Pictures that are already inside a file are copied as they are.")
             Toggle("Offer to remove black bars from chapter pictures", isOn: $bars)
-            Text("Adds Remove Black Bars… to a chapter's menu. It shows the picture before and after, and nothing is cropped "
-                 + "unless you choose Remove Bars.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Adds Remove Black Bars… to a chapter's menu. Nothing is cropped unless you choose Remove Bars.",
+                        detail: "Adds Remove Black Bars… to a chapter's menu. It shows the picture before and after, and nothing is cropped "
+                        + "unless you choose Remove Bars.")
             Toggle("Keep the place a picture was taken", isOn: $location)
-            Text("Off by default. A picture you choose normally loses its location (GPS) and the camera's serial number, and "
-                 + "nothing else in it changes. A picture that has to be converted never keeps them.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Off by default. A picture normally loses its location (GPS) and the camera's serial number.",
+                        detail: "Off by default. A picture you choose normally loses its location (GPS) and the camera's serial number, and "
+                        + "nothing else in it changes. A picture that has to be converted never keeps them.")
         }
-        .padding(20)
-        .frame(width: 460)
     }
 }
 
@@ -445,6 +406,25 @@ private struct RemuxJob: Encodable {
     let dataSidecar: Bool
     /// The chapters the person edited for this output (docs/PROJECT_PLAN.md, chapter editor). Nil keeps the file's own.
     let chapters: ChapterDocument?
+    /// An optional section to cut out first (D-154). Nil, and so absent from the job, keeps the whole file.
+    let trim: TrimJob?
+}
+
+/// The section of one file a remux job cuts first (D-154). The details the person agreed to leave out travel with it, so
+/// that the cut stage is held to exactly what the remux was.
+private struct TrimJob: Encodable {
+    let start: String
+    let end: String
+    let unit: String
+    let method: String?
+    let acceptedLosses: [String]
+    let acceptedLossItems: [LossItem]
+}
+
+/// The file whose section is open in the trim player on the Remux tab.
+private struct RemuxTrimTarget: Identifiable {
+    let clip: JoinClip
+    var id: UUID { clip.id }
 }
 
 /// Identifies the video stream and the exact HDR operations planned for it.
@@ -638,7 +618,8 @@ private struct TrimTarget: Identifiable {
     let id: UUID
 }
 
-private struct JoinRange: Equatable {
+/// A Start and an End typed or chosen for one section: one clip of the Joining list, or one file of the Remux list.
+private struct ClipRange: Equatable {
     var start = ""
     var end = ""
     /// How this section is asked to start: "" for what Settings say, or "lead-in", "recompress" or "keyframe".
@@ -1351,6 +1332,8 @@ private struct QueuedRemux: Identifiable {
     var inspection: QueueInspection? = nil
     var override: QueueOptions? = nil
     var alacOverride: [String: Int]? = nil
+    /// The section chosen for this file (nil when none), so a stopped job comes back with its trim.
+    var trimRange: ClipRange? = nil
     /// The name the job was queued with, and the one typed for it, if any.
     var outputName = ""
     var typedName: String? = nil
@@ -1418,6 +1401,8 @@ private struct MetadataDocument: Decodable, Identifiable {
     let replaceAllowed: Bool
     /// Set for a file that is shown but not changed, such as a television recording; says why.
     let readOnlyReason: String?
+    /// True when the loaded record holds TheTVDB data, so the credit TheTVDB asks for is shown with its link (D-212).
+    let tvdbCredit: Bool?
     let kind: String
     let fields: [Field]
     let tracks: [Track]
@@ -1477,35 +1462,6 @@ private struct AnalysisChoices: Equatable {
     }
 }
 
-/// Selects the bundled MediaInfo tool’s default or expanded text output.
-private enum MediaInfoDetail: String, CaseIterable {
-    case standard = "Standard", full = "Full"
-
-    /// Run the bundled MediaInfo executable and return its report or an actionable read error.
-    func report(executable: URL, source: URL) throws -> String {
-        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "The app bundle is missing MediaInfo."])
-        }
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = executable
-        process.arguments = (self == .full ? ["--Full"] : []) + [source.path]
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        try? output.fileHandleForWriting.close()
-        let report = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-        if process.terminationStatus != 0 || report.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let reason = report.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw CocoaError(.fileReadUnknown, userInfo: [
-                NSLocalizedDescriptionKey: reason.isEmpty ? "MediaInfo returned no report for this file." : reason
-            ])
-        }
-        return report
-    }
-}
-
 /// Identifies the destination for file selection and drag-and-drop.
 private enum WorkflowTab: String {
     case remuxing, joining, queue, properties, metadata
@@ -1553,6 +1509,11 @@ private enum CatalogNeed {
             guard let json = request.dropFirst().first?.data(using: .utf8),
                   let job = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else { return false }
             return job["package"] as? Bool == true && job["lookup"] as? Bool == true
+        case "--join":
+            // A join looks a catalog up only when the person switched that on for it (D-218).
+            guard let json = request.dropFirst().first?.data(using: .utf8),
+                  let job = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else { return false }
+            return job["lookup"] as? Bool == true
         case let first?:
             // A bare file path opens the Advanced workflow, which offers lookups.
             return !first.hasPrefix("--")
@@ -1614,8 +1575,29 @@ final class Workflow: ObservableObject {
     // Keep the draft here so switching tabs does not discard unsaved edits.
     fileprivate var metadataDraft = MetadataDraft()
     @Published fileprivate var propertiesSource: URL?
-    @Published fileprivate var propertiesDetail: MediaInfoDetail = .standard
-    @Published fileprivate var propertiesReport = ""
+    // The grouped Properties view (#349): the worker's model, the whole-file measurements put into it, and the person's choices.
+    @Published fileprivate var propertiesBase: PropertiesModel?
+    @Published fileprivate var propertiesModel: PropertiesModel?
+    @Published fileprivate var propertiesProgress = ""
+    @Published fileprivate var scanDocuments: [PropScanDocument] = []
+    @Published fileprivate var propertiesLevel = PropertiesSettings.level(in: UserDefaults.standard) {
+        didSet { UserDefaults.standard.set(propertiesLevel.rawValue, forKey: PropertiesLevel.storageKey) }
+    }
+    @Published fileprivate var propertiesMode = PropertiesSettings.mode(in: UserDefaults.standard) {
+        didSet { UserDefaults.standard.set(propertiesMode.rawValue, forKey: PropertiesMode.storageKey) }
+    }
+    @Published fileprivate var propertiesSearch = ""
+    @Published fileprivate var propertiesShow = PropertiesShow.all
+    @Published fileprivate var propertiesShowSources = UserDefaults.standard.bool(forKey: PropertiesSettings.sourcesKey) {
+        didSet { UserDefaults.standard.set(propertiesShowSources, forKey: PropertiesSettings.sourcesKey) }
+    }
+    @Published fileprivate var propertiesSidebarShown = !UserDefaults.standard.bool(forKey: PropertiesSettings.sidebarHiddenKey) {
+        didSet { UserDefaults.standard.set(!propertiesSidebarShown, forKey: PropertiesSettings.sidebarHiddenKey) }
+    }
+    private var propertiesRun = 0
+    private var propertiesProcess: Process?
+    // Models of the files shown before, so that switching back is instant while the file is unchanged.
+    private var propertiesKept: [URL: (stamp: String, model: PropertiesModel)] = [:]
     @Published fileprivate var propertiesStatus = ""
     @Published private(set) fileprivate var readingProperties = false { didSet { refreshAwake() } }
     @Published fileprivate var analysisSections: [String] = []
@@ -1648,9 +1630,12 @@ final class Workflow: ObservableObject {
     @Published fileprivate var joinSelection: UUID?
     // The clip open in the trim player.
     @Published fileprivate var trimming: TrimTarget?
-    @Published fileprivate var joinRanges: [UUID: JoinRange] = [:] {
+    @Published fileprivate var joinRanges: [UUID: ClipRange] = [:] {
         didSet { if joinRanges != oldValue { joinStartNotes = [:] } }
     }
+    // An optional section for each file of the Remux list (D-154), and the file open in the trim player.
+    @Published fileprivate var remuxRanges: [URL: ClipRange] = [:]
+    @Published fileprivate var trimmingRemux: RemuxTrimTarget?
     @Published fileprivate var joinUnit = SavedChoices.choice(SavedChoices.joinUnit, from: ["time", "frames"]) {
         didSet { SavedChoices.store.set(joinUnit, forKey: SavedChoices.joinUnit) }
     }
@@ -1728,7 +1713,8 @@ final class Workflow: ObservableObject {
             || analysisProcess?.isRunning == true || auroWorker?.isRunning == true {
             return "files are still being read"
         }
-        if !sources.isEmpty || !joinList.isEmpty || !pendingJobs.isEmpty || activeJob != nil || !stoppedReviews.isEmpty {
+        if !sources.isEmpty || !joinList.isEmpty || !pendingJobs.isEmpty || activeJob != nil || !stoppedReviews.isEmpty
+            || !heldLookups.isEmpty {
             return "files are listed or queued"
         }
         if chapterTarget != nil || !editedChapters.isEmpty || ChapterEditorModel.unsavedWork.dirty
@@ -1759,6 +1745,12 @@ final class Workflow: ObservableObject {
     @Published private(set) fileprivate var activeJob: QueuedRemux?
     /// Jobs that stopped for a detail that was not on the agreed list, waiting for a person to look (D-113).
     @Published private(set) fileprivate var stoppedReviews: [StoppedReview] = []
+    /// Files whose catalog lookup was held for review, to resolve once the run has finished (D-216).
+    @Published private(set) fileprivate var heldLookups: [HeldLookup] = []
+    /// Shows matched confidently, kept for the whole session so their other episodes are not asked about again.
+    private var catalogShows: [String: [String: String]] = [:]
+    /// The person chose to skip every uncertain file in the run in progress.
+    private var catalogSkipAll = false
     /// Files whose cosmetic details the setting agreed to, for the jobs about to be made.
     private var agreedBySetting: Set<URL> = []
     @Published private(set) fileprivate var jobStatistics: JobStatistics?
@@ -1769,9 +1761,6 @@ final class Workflow: ObservableObject {
     // Reservations prevent two prepared jobs from claiming the same output path.
     private var reservedDestinations: Set<String> = []
     @Published private(set) fileprivate var inspections: [URL: QueueInspection] = [:]
-    @Published fileprivate var logHeight: CGFloat = 130
-    @Published fileprivate var destinationHeight: CGFloat = 0
-    fileprivate var logHeightAtDragStart: CGFloat?
     @Published private(set) var progressValue = 0.0
     @Published private(set) var outputFolder = SavedChoices.folder {
         didSet { SavedChoices.store.set(outputFolder?.path, forKey: SavedChoices.outputFolder) }
@@ -1907,7 +1896,7 @@ final class Workflow: ObservableObject {
     var runnable: [URL] {
         sources.filter { source in
             guard let inspection = inspections[source] else { return false }
-            return inspection.blocker(for: overrides[source] ?? options) == nil
+            return inspection.blocker(for: overrides[source] ?? options) == nil && trimBlocker(source) == nil
         }
     }
 
@@ -1926,12 +1915,45 @@ final class Workflow: ObservableObject {
     }
 
     /// Describe one file’s effective choices and compatibility limits before queueing.
+    /// The section chosen for a file, or nil when Start and End are both blank (no trim, D-011).
+    fileprivate func trimRange(_ source: URL) -> ClipRange? {
+        guard let range = remuxRanges[source] else { return nil }
+        let blank = { (text: String) in text.trimmingCharacters(in: .whitespaces).isEmpty }
+        return blank(range.start) && blank(range.end) ? nil : range
+    }
+
+    /// Why a trim that is set cannot be used with the file's current choices, or nil when it can. A trim is never
+    /// dropped quietly: a whole-file copy or a sound-only output has no section to cut, so the file is not queued
+    /// until the trim is cleared or the format is changed.
+    fileprivate func trimBlocker(_ source: URL) -> String? {
+        guard trimRange(source) != nil, let info = inspections[source] else { return nil }
+        let selected = overrides[source] ?? options
+        if selected.isAudio {
+            return "A trim needs a video format as the output. Choose MKV, MP4 or MOV, or clear the trim."
+        }
+        if info.copiesWhole(selected.format) {
+            return "This file is copied whole to \(selected.format) (Apple spatial audio or timed data), which cannot be trimmed here. Clear the trim or choose another format."
+        }
+        return nil
+    }
+
+    /// What the row says about a trim: the section, and that the file is always a new one.
+    fileprivate func trimLine(_ source: URL) -> String? {
+        guard let range = trimRange(source) else { return nil }
+        if let why = trimBlocker(source) { return "Trim set but cannot be used: \(why)" }
+        let frames = joinUnit == "frames"
+        let start = range.start.isEmpty ? (frames ? "frame 1" : "the start") : (frames ? "frame " : "") + range.start
+        let end = range.end.isEmpty ? (frames ? "the last frame" : "the end") : (frames ? "frame " : "") + range.end
+        return "Trim: \(start) to \(end) · a new file, sound copied exactly"
+    }
+
     func queueSummary(for source: URL) -> String {
         guard let info = inspections[source] else {
             return inspectionFailures.contains(source) ? "Inspection failed" : "Inspecting…"
         }
         let selected = overrides[source] ?? options
         if let blocker = info.blocker(for: selected) { return blocker }
+        if let why = trimBlocker(source) { return why }
         if info.copiesWhole(selected.format) {
             var choices = [selected.format, "Tracks copied as they are"]
             if let left = info.leftOut?[selected.format], !left.isEmpty {
@@ -1970,7 +1992,9 @@ final class Workflow: ObservableObject {
                 choices.append(codec.uppercased() + " if needed")
             }
         }
-        if selected.overwrite && info.container == selected.format {
+        if trimRange(source) != nil {
+            choices.append("Trimmed: new file only")
+        } else if selected.overwrite && info.container == selected.format {
             choices.append("Replace original via Trash")
         } else if selected.trashSourceAfterExport {
             choices.append("Trash source after export")
@@ -2129,27 +2153,45 @@ final class Workflow: ObservableObject {
         return (propertiesHistory + sources + joinSources).filter { seen.insert($0.standardizedFileURL).inserted }
     }
 
-    /// The MediaInfo report followed by whatever the whole-file analysis has finished.
-    var propertiesText: String {
-        ([propertiesReport] + analysisSections).filter { !$0.isEmpty }.joined(separator: "\n\n")
+    /// The model with the whole-file measurements put in; changed whenever either one changes.
+    fileprivate func refreshPropertiesModel() {
+        propertiesModel = propertiesBase?.applying(scan: scanDocuments)
     }
 
-    /// Save the report on screen as a text file.
-    func saveReport() {
-        guard let source = propertiesSource, !propertiesText.isEmpty else { return }
-        var text = propertiesText
-        if analysing { text += "\n\nThe whole-file analysis was still running when this report was saved." }
-        let panel = NSSavePanel()
-        panel.title = "Save Report"
-        panel.allowedContentTypes = [.plainText]
-        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + " properties.txt"
-        panel.directoryURL = source.deletingLastPathComponent()
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        do {
-            try (text + "\n").write(to: destination, atomically: true, encoding: .utf8)
-        } catch {
-            propertiesStatus = "Could not save the report. \(error.localizedDescription)"
+    /// True once there is a report to copy, save or search.
+    var hasPropertiesReport: Bool { propertiesModel != nil }
+
+    /// What Copy Report and the raw views work on: the grouped report, or the tool's own report on screen.
+    var propertiesText: String {
+        guard let model = propertiesModel else { return "" }
+        switch propertiesMode {
+        case .grouped:
+            return model.reportText(level: propertiesLevel, search: propertiesSearch, show: propertiesShow, appVersion: appVersion,
+                                    date: PropertiesExport.dateText(Date()))
+        case .mediaInfo: return propertiesLevel == .everything && !model.mediaInfoFullText.isEmpty ? model.mediaInfoFullText : model.mediaInfoText
+        case .ffprobe: return model.ffprobeText
+        case .measurements: return analysisSections.joined(separator: "\n\n")
         }
+    }
+
+    /// Save the report on screen: grouped text or JSON, or the raw text of the tool being shown.
+    func saveReport() {
+        guard let source = propertiesSource, let model = propertiesModel else { return }
+        var failure: String?
+        let name = source.deletingPathExtension().lastPathComponent
+        if propertiesMode == .grouped {
+            var whole = model
+            whole.raw["scanText"] = .array(analysisSections.map { .string($0) })
+            failure = PropertiesExport.save(model: whole, level: propertiesLevel, search: propertiesSearch, show: propertiesShow,
+                                            appVersion: appVersion, name: name, directory: source.deletingLastPathComponent(),
+                                            unfinished: analysing)
+        } else {
+            let json = propertiesMode == .ffprobe
+            failure = PropertiesExport.saveRaw(propertiesText + (analysing ? "\n\nThe whole-file analysis was still running when this report was saved." : ""),
+                                               name: name + " " + propertiesMode.rawValue.lowercased(), suffix: json ? "json" : "txt",
+                                               directory: source.deletingLastPathComponent())
+        }
+        if let failure { propertiesStatus = failure }
     }
 
     /// Accept a regular file of one of these types. Remuxing takes video and audio; other tabs take video.
@@ -2311,6 +2353,7 @@ final class Workflow: ObservableObject {
             overrides.removeValue(forKey: source)
             alacOverrides.removeValue(forKey: source)
             customNames.removeValue(forKey: source)
+            remuxRanges.removeValue(forKey: source)
         }
         releaseAuroChecks(removed)
     }
@@ -2350,6 +2393,29 @@ final class Workflow: ObservableObject {
     /// Remove a stopped job from the list without running it again.
     func dismissReview(_ stopped: UUID) {
         stoppedReviews.removeAll { $0.id == stopped }
+    }
+
+    /// Open a file whose lookup was held in the Metadata tab and start the manual lookup, where a match can be
+    /// picked, another name searched or an ID entered.
+    func resolveHeld(_ held: HeldLookup) {
+        guard !running, !inspecting, !joining, !loadingDrop else { return }
+        let url = URL(fileURLWithPath: held.path)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            queueResult = "The file \(held.file) is no longer at \(url.path)."
+            return
+        }
+        tab = .metadata
+        setMetadataSource(url)
+        heldLookups.removeAll { $0.id == held.id }
+        Task { @MainActor in
+            // Wait for the reading of the file to finish, then start the lookup the person asked for.
+            while running { try? await Task.sleep(nanoseconds: 100_000_000) }
+            searchAndTag()
+        }
+    }
+
+    func dismissHeld(_ held: UUID) {
+        heldLookups.removeAll { $0.id == held }
     }
 
     /// Reveal the folder containing worker and diagnostic logs.
@@ -2489,6 +2555,8 @@ final class Workflow: ObservableObject {
         analysisKey = key
         analysisFinished = false
         analysisSections = []
+        scanDocuments = []
+        refreshPropertiesModel()
         guard !stages.isEmpty else { return }
         guard let script = engine?.deletingLastPathComponent().appendingPathComponent("media_analysis.py") else {
             analysisStatus = "The app bundle is missing the file analysis."
@@ -2523,6 +2591,11 @@ final class Workflow: ObservableObject {
                               let text = try? JSONDecoder().decode(
                                 String.self, from: Data(line.dropFirst("MEEDYA_ANALYSIS=".count).utf8)) {
                         analysisSections.append(text)
+                    } else if line.hasPrefix("MEEDYA_ANALYSIS_FACTS="),
+                              let document = try? JSONDecoder().decode(PropScanDocument.self, from: Data(line.dropFirst("MEEDYA_ANALYSIS_FACTS=".count).utf8)) {
+                        // The same figures as the text, put into each track's section of the grouped view.
+                        scanDocuments.append(document)
+                        refreshPropertiesModel()
                     } else {
                         problem = line
                     }
@@ -2555,9 +2628,15 @@ final class Workflow: ObservableObject {
     var analysing: Bool { analysisProcess != nil }
 
     /// Let the app delegate end a measurement before quitting.
-    func stopMeasuring() { stopAnalysis() }
+    func stopMeasuring() {
+        stopAnalysis()
+        propertiesRun += 1
+        propertiesProcess?.terminate()
+        propertiesProcess = nil
+    }
 
-    /// Run MediaInfo off the main actor and publish the completed report.
+    /// Read the file with the worker's --properties command (FFprobe, MediaInfo and our own checks, D-192) and show each
+    /// revision as it arrives. A file already read and unchanged is shown again without reading it.
     fileprivate func inspectProperties(_ source: URL, changingDetail: Bool = false) {
         guard !readingProperties else { return }
         guard source.isFileURL, (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
@@ -2566,20 +2645,59 @@ final class Workflow: ObservableObject {
         }
         propertiesSource = source
         propertiesHistory = Array(([source] + propertiesHistory.filter { $0 != source }).prefix(20))
-        propertiesReport = ""
         propertiesStatus = ""
         // Choosing a file again retries a measurement that was stopped or failed.
         analyseProperties(source, again: !changingDetail && !analysisFinished && !analysing)
+        let values = try? source.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let stamp = "\(values?.fileSize ?? -1) \(values?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)"
+        if let kept = propertiesKept[source], kept.stamp == stamp {
+            propertiesBase = kept.model
+            refreshPropertiesModel()
+            showPendingFile()
+            return
+        }
+        propertiesBase = nil
+        refreshPropertiesModel()
+        guard let script = engine else {
+            propertiesStatus = "The app bundle is missing its worker."
+            return
+        }
+        propertiesProgress = "Starting…"
         readingProperties = true
-        let detail = propertiesDetail
-        let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mediainfo")
+        propertiesRun += 1
+        let current = propertiesRun
+        let mediaInfo = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mediainfo")
         Task {
+            var failure = ""
             do {
-                propertiesReport = try await Task.detached(priority: .userInitiated) {
-                    try detail.report(executable: executable, source: source)
-                }.value
+                let (process, output) = try PropertiesWorker.launch(script: script, source: source, mediaInfo: mediaInfo, build: appVersion)
+                propertiesProcess = process
+                for try await line in PropertiesWorker.lines(output.fileHandleForReading) {
+                    guard current == propertiesRun else { break }
+                    switch PropertiesLine.parse(line) {
+                    case .file(let path):
+                        if let model = await Task.detached(priority: .userInitiated, operation: { PropertiesWorker.load(path) }).value {
+                            guard current == propertiesRun else { break }
+                            propertiesBase = model
+                            refreshPropertiesModel()
+                        }
+                    case .status(let text): propertiesProgress = text
+                    case .error(let text): failure = text
+                    case .other(let text): if !text.isEmpty { failure = text }
+                    }
+                }
+                await Task.detached { process.waitUntilExit() }.value
+                if failure.isEmpty, process.terminationStatus != 0, propertiesBase == nil { failure = "The file could not be read." }
             } catch {
-                propertiesStatus = error.localizedDescription
+                failure = error.localizedDescription
+            }
+            guard current == propertiesRun else { return }
+            propertiesProcess = nil
+            propertiesProgress = ""
+            propertiesStatus = propertiesBase == nil ? failure : ""
+            if let model = propertiesBase, model.revision >= 2 {
+                propertiesKept[source] = (stamp, model)
+                for old in propertiesKept.keys where !propertiesHistory.contains(old) { propertiesKept[old] = nil }
             }
             readingProperties = false
             // A newer file may have been added while this one was being read.
@@ -2727,6 +2845,8 @@ final class Workflow: ObservableObject {
         overrides[job.source] = job.override
         alacOverrides[job.source] = job.alacOverride
         customNames[job.source] = job.typedName
+        // The trim comes back too: without it the file would be queued whole, and a replace option could then replace the original.
+        remuxRanges[job.source] = job.trimRange
         if hasLosslessAudio(job.source) { detectAuro([job.source]) }
     }
 
@@ -2996,7 +3116,9 @@ final class Workflow: ObservableObject {
                                    listing: Bool = false) -> PlannedOutput? {
         guard let info = inspections[source] else { return nil }
         let plain = chosen.isAudio || info.copiesWhole(chosen.format)
-        let replaces = !plain && chosen.overwrite && info.container == chosen.format
+        // A trimmed file is always a new file (D-156).
+        let trimmed = !plain && trimRange(source) != nil
+        let replaces = !plain && !trimmed && chosen.overwrite && info.container == chosen.format
         let sourceFolder = source.deletingLastPathComponent()
         let folder = useSourceFolder || replaces ? sourceFolder : outputFolder ?? sourceFolder
         let ext = chosen.format.lowercased()
@@ -3018,7 +3140,7 @@ final class Workflow: ObservableObject {
         if RemuxSettings.keepsDataSidecar && MediaTypes.television.contains(source.pathExtension.lowercased()) {
             derived.append("data")
         }
-        let workflow: OutputWorkflow = source.pathExtension.lowercased() == ext ? .remux
+        let workflow: OutputWorkflow = trimmed ? .trim : source.pathExtension.lowercased() == ext ? .remux
             : chosen.isAudio ? .audio : .convert
         let taken = OutputNamer.taken(in: folder, reserved: reserved, listing: listing)
         let fat = OutputNameRules.isFAT(folder.path)
@@ -3071,6 +3193,11 @@ final class Workflow: ObservableObject {
         let names = plannedOutputs(runnable, listing: true)
         let jobs: [QueuedRemux] = ready.compactMap { source in
             guard let info = inspections[source] else { return nil }
+            if let why = trimBlocker(source) {
+                status = "\(source.lastPathComponent) was not queued. \(why)"
+                transcript.append("Could not add \(source.lastPathComponent): \(why)\n")
+                return nil
+            }
             var selected = overrides[source] ?? options
             if selected.isAudio || info.copiesWhole(selected.format) {
                 // Video options have no meaning for an audio file, and nothing may be replaced in place.
@@ -3084,6 +3211,13 @@ final class Workflow: ObservableObject {
                 selected.renameAudio = false
                 selected.renameSubtitles = false
                 selected.trashSourceAfterExport = false
+            }
+            let trimmed = !selected.isAudio && !info.copiesWhole(selected.format) && trimRange(source) != nil
+            if trimmed {
+                // A trimmed file is always a new file, and the original is never moved (D-156).
+                selected.overwrite = false
+                selected.trashSourceAfterExport = false
+                selected.package = false
             }
             guard let output = names[source], output.plan.canUse else {
                 let why = names[source]?.plan.errors.joined(separator: " ") ?? "Its output name could not be worked out."
@@ -3138,7 +3272,12 @@ final class Workflow: ObservableObject {
                                    selected.pictureShape ?? PictureShapeChoice.setting(),
                                    shapes: info.pictureShapes?.count ?? 0),
                                dataSidecar: RemuxSettings.keepsDataSidecar,
-                               chapters: editedChapters[source])
+                               chapters: editedChapters[source],
+                               trim: trimmed ? trimRange(source).map {
+                                   TrimJob(start: $0.start, end: $0.end, unit: joinUnit,
+                                           method: $0.method.isEmpty ? nil : $0.method,
+                                           acceptedLosses: LossNotice.ids(agreed), acceptedLossItems: agreed)
+                               } : nil)
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 return nil
             }
@@ -3158,7 +3297,7 @@ final class Workflow: ObservableObject {
                                    .compactMap { $0 }.joined(separator: " · "),
                                arguments: ["--job", json], agreedCount: LossNotice.ids(agreed).count,
                                replacesOriginal: replacesOriginal, inspection: info, override: overrides[source],
-                               alacOverride: alacOverrides[source], outputName: filename,
+                               alacOverride: alacOverrides[source], trimRange: self.trimRange(source), outputName: filename,
                                typedName: customNames[source])
         }
         removeSources(Set(jobs.map(\.source)))
@@ -3539,7 +3678,7 @@ final class Workflow: ObservableObject {
         let clips = joinList
         let sources = clips.map(\.url)
         let trims = clips.map { clip -> [String: String] in
-            let range = joinRanges[clip.id] ?? JoinRange()
+            let range = joinRanges[clip.id] ?? ClipRange()
             var trim = ["start": range.start, "end": range.end, "unit": joinUnit]
             if !range.method.isEmpty { trim["method"] = range.method }
             return trim
@@ -3550,7 +3689,8 @@ final class Workflow: ObservableObject {
                                       "auro": clips.map { (joinAuro[$0.id] ?? [:]).keys.sorted() },
                                       "auroDetected": clips.map { auroDetected($0.url).sorted() },
                                       "auroUnchecked": clips.map { auroNotChecked($0.url).sorted() },
-                                      "auroUnexamined": clips.map { auroUnchecked.contains($0.url) }]
+                                      "auroUnexamined": clips.map { auroUnchecked.contains($0.url) },
+                                      "lookup": JoinLookup.isOn(in: UserDefaults.standard)]
         clearStop()
         prepareNotifications()
         running = true
@@ -3839,6 +3979,7 @@ final class Workflow: ObservableObject {
         progressLabel = includesWaiting ? "Queue Progress" : "Remux Progress"
         lastOutputFolders = []
         transcript = ""
+        catalogSkipAll = false
         updateQueueProgress()
         Task {
             var failures = 0
@@ -3945,6 +4086,7 @@ final class Workflow: ObservableObject {
         worker.standardOutput = pipe
         worker.standardError = pipe
         var sawUnagreed = false
+        var heldByThisJob: [HeldLookup] = []
         estimator = ProgressEstimator(now: ProcessInfo.processInfo.systemUptime, store: UserDefaults.standard)
         defer { estimator?.save(to: UserDefaults.standard) }
         // Only a stopped-job line that carries this token is the worker's (R9); a file's own text cannot know it.
@@ -3973,6 +4115,10 @@ final class Workflow: ObservableObject {
             }
             workerSettings["metadataEdits"] = metadataEdits
             workerSettings["runToken"] = runToken
+            // Not secret, so sent with every job: how lookups run, what to do when unsure, and shows already matched.
+            workerSettings["catalogs"] = jsonString(CatalogChoices.workerPayload(in: UserDefaults.standard,
+                                                                                  skipAll: catalogSkipAll))
+            workerSettings["catalogShows"] = jsonString(catalogShows)
             // The Advanced workflow is opened on a bare file path. Give it what the list showed about that file.
             if arguments.count == 1, !arguments[0].hasPrefix("--") {
                 let file = URL(fileURLWithPath: arguments[0])
@@ -4041,6 +4187,20 @@ final class Workflow: ObservableObject {
                     } else {
                         appendToTranscript("A detail was not on the agreed list, but the worker's list could not be read.\n")
                     }
+                } else if line.hasPrefix("MEEDYA_REMEMBER_CATALOGS=") || line.hasPrefix("MEEDYA_CATALOG_REVIEW=")
+                            || line.hasPrefix("MEEDYA_CATALOG_SHOW=") || line.hasPrefix("MEEDYA_CATALOG_SKIP_ALL=") {
+                    // Each of these carries this run's token. Without it the line is text from a file, and is ignored.
+                    if CatalogChoices.remember(line: line, token: runToken, in: UserDefaults.standard) {
+                        appendToTranscript("Catalog choice saved in Settings: lookups now run automatically.\n")
+                    } else if let held = CatalogChoices.held(from: line, token: runToken) {
+                        heldByThisJob.append(held)
+                    } else if let shown = CatalogChoices.show(from: line, token: runToken) {
+                        catalogShows[shown.key, default: [:]].merge(shown.series) { _, new in new }
+                    } else if CatalogChoices.skipAll(line: line, token: runToken) {
+                        catalogSkipAll = true
+                    } else {
+                        appendToTranscript("A line that looked like a catalog message was ignored.\n")
+                    }
                 } else if line.hasPrefix("MEEDYA_LEFTOVERS=") {
                     noteLeftovers(line)
                 } else if line.hasPrefix("MEEDYA_JOIN_WARNING=") {
@@ -4080,7 +4240,8 @@ final class Workflow: ObservableObject {
             if let failure = batcher.failure { throw failure }
             worker.waitUntilExit()
             try? pipe.fileHandleForReading.close()
-            guard worker.terminationStatus != 0 else { return true }
+            // Only a job that finished adds to the list of files held for review.
+            guard worker.terminationStatus != 0 else { heldLookups.append(contentsOf: heldByThisJob); return true }
             // Status 130 is the worker's own "stopped". Signal 15 means it ended before it could listen.
             if stoppable {
                 lastRunStopped = stopRequested && (worker.terminationReason == .exit
@@ -4581,8 +4742,12 @@ private struct MetadataEditor: View {
                 }
             default:
                 LabeledContent(option.label) {
-                    TextField(option.label, text: setting).labelsHidden()
+                    TextField(option.label, text: setting,
+                              prompt: option.id == "track_source" ? Text("e.g. Blu-ray, a service or a release") : nil)
+                        .labelsHidden()
                 }
+                .help(option.id == "track_source" ? "Where this track came from, for example the release or the service. "
+                    + "Saved as a track note in MKV; MP4 and MOV cannot hold it." : "")
             }
         } else {
             let value = setting.wrappedValue
@@ -4602,6 +4767,10 @@ private struct MetadataEditor: View {
     }
 
     var body: some View {
+        ScrollsWhenCramped(minimumHeight: 460) { content }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(workflow.metadataSource?.lastPathComponent ?? "Metadata")
                 .font(.headline)
@@ -4664,6 +4833,10 @@ private struct MetadataEditor: View {
                                             .textSelection(.enabled)
                                     }
                                 }
+                            }
+                            if document.tvdbCredit == true {
+                                Link("Metadata provided by TheTVDB", destination: URL(string: "https://thetvdb.com/")!)
+                                    .font(.caption)
                             }
                         }
                     }
@@ -4902,73 +5075,6 @@ private struct QueueEditorSelection: Identifiable {
     var id: URL { source }
 }
 
-/// Shows selectable worker output and follows new entries when enabled.
-/// A selectable report with the standard macOS find bar.
-private struct ReportView: NSViewRepresentable {
-    let text: String
-
-    /// The report currently on screen, for the Find command.
-    static weak var current: NSTextView?
-
-    static func find() {
-        guard let view = current else { return }
-        view.window?.makeFirstResponder(view)
-        let command = NSMenuItem()
-        command.tag = NSTextFinder.Action.showFindInterface.rawValue
-        view.performTextFinderAction(command)
-    }
-
-    /// Leaves dropped files to the window, which opens them.
-    private final class Report: NSTextView {
-        override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [] }
-        override func updateDragTypeRegistration() { unregisterDraggedTypes() }
-    }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let endless = CGFloat.greatestFiniteMagnitude
-        let view = Report(frame: .zero)
-        view.isEditable = false
-        view.isRichText = false
-        view.drawsBackground = false
-        view.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        view.textColor = .labelColor
-        view.textContainerInset = NSSize(width: 6, height: 8)
-        // Long lines scroll sideways, as report columns must not wrap.
-        view.isHorizontallyResizable = true
-        view.isVerticallyResizable = true
-        view.maxSize = NSSize(width: endless, height: endless)
-        view.textContainer?.widthTracksTextView = false
-        view.textContainer?.containerSize = NSSize(width: endless, height: endless)
-        view.usesFindBar = true
-        view.isIncrementalSearchingEnabled = true
-        view.setAccessibilityLabel("Media report")
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        scroll.documentView = view
-        Self.current = view
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let view = scroll.documentView as? NSTextView else { return }
-        Self.current = view
-        guard view.string != text else { return }
-        // Added measurements keep the reader's place. A different report starts at the top.
-        if !view.string.isEmpty, text.hasPrefix(view.string), let storage = view.textStorage {
-            let added = String(text.dropFirst(view.string.count))
-            storage.append(NSAttributedString(string: added, attributes: [
-                .font: view.font ?? .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
-                .foregroundColor: NSColor.labelColor]))
-        } else {
-            view.string = text
-            view.scroll(.zero)
-        }
-    }
-}
-
 /// Menu bar commands for opening files, moving between tabs and running jobs.
 private struct AppCommands: Commands {
     @ObservedObject var workflow: Workflow
@@ -4980,11 +5086,16 @@ private struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Open Files…") { workflow.openForCurrentTab() }.keyboardShortcut("o").disabled(editing)
             Button("Save Report…") { workflow.saveReport() }.keyboardShortcut("s")
-                .disabled(workflow.tab != .properties || workflow.propertiesText.isEmpty)
+                .disabled(workflow.tab != .properties || !workflow.hasPropertiesReport)
         }
         CommandGroup(after: .pasteboard) {
-            Button("Find in Report") { ReportView.find() }.keyboardShortcut("f")
-                .disabled(workflow.tab != .properties || workflow.propertiesText.isEmpty)
+            Button("Find in Report") {
+                // The grouped view has its own search field; the raw views use the text find bar.
+                if workflow.propertiesMode == .grouped { NotificationCenter.default.post(name: .propertiesFocusSearch, object: nil) }
+                else { PropertiesTextView.find() }
+            }
+            .keyboardShortcut("f")
+            .disabled(workflow.tab != .properties || !workflow.hasPropertiesReport)
         }
         CommandGroup(replacing: .help) { GuideCommand() }
         CommandMenu("Go") {
@@ -5059,22 +5170,15 @@ private struct RemuxLogPane: View {
     }
 }
 
-/// Carries destination-control height to the Run Log layout.
-private struct DestinationHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    /// Use the latest reported height from the destination controls.
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 /// Defines the main workflow window and macOS Settings scene.
 @main
 struct MacRemuxHelperApp: App {
+    /// Shared with the Settings choice of the same name (D-197).
+    @AppStorage(PropertiesLongLines.storageKey) private var longLines = PropertiesLongLines.wrap.rawValue
     @ObservedObject private var automation = AutomationModel.shared
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var workflow = Workflow.shared
+    @AppStorage(JoinLookup.key) private var joinLookup = false
     // Read here so that the Auro-3D lines follow the setting as soon as it changes.
     @AppStorage(AudioSettings.protectUncheckedKey) private var protectUnchecked = true
 
@@ -5146,12 +5250,6 @@ struct MacRemuxHelperApp: App {
         }
     }
 
-    private var fileListHeight: CGFloat {
-        let rows = min(workflow.sources.count, 3) * 64
-        let pickers = workflow.sources.reduce(0) { $0 + workflow.alacGroups(for: $1).count }
-        return CGFloat(min(182, rows + pickers * 28))
-    }
-
     /// Right-click actions for a listed file.
     @ViewBuilder
     private func fileMenu(_ source: URL) -> some View {
@@ -5163,12 +5261,20 @@ struct MacRemuxHelperApp: App {
         if workflow.editedChapters[source] != nil {
             Button("Use the File's Own Chapters Again") { workflow.editedChapters[source] = nil }
         }
+        Button(workflow.trimRange(source) == nil ? "Trim…" : "Trim… (set)") {
+            workflow.trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source))
+        }
+        .disabled(workflow.running || workflow.inspecting || workflow.inspections[source] == nil)
+        if workflow.trimRange(source) != nil {
+            Button("Clear Trim") { workflow.remuxRanges[source] = nil }
+        }
         Button("View Metadata") { workflow.showMetadata(of: source) }
             .disabled(workflow.metadataDraft.editing || !MediaTypes.fileTabs.contains(source.pathExtension.lowercased()))
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) }
     }
 
-    private var queueContents: some View {
+    /// Above the rows: the drop target when there are no files, and the heading with the Trim by choice (D-185).
+    private var inputHeader: some View {
         VStack(alignment: .leading, spacing: 10) {
             if workflow.sources.isEmpty || workflow.dropTargeted {
                 Label("Drop video or audio files here", systemImage: "arrow.down.to.line")
@@ -5184,150 +5290,225 @@ struct MacRemuxHelperApp: App {
                     }
             }
             if !workflow.sources.isEmpty {
-                Text("Input Files · \(workflow.sources.count)").font(.headline)
-                let names = workflow.plannedOutputs(workflow.runnable)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(workflow.sources, id: \.self) { source in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(alignment: .top) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(source.lastPathComponent)
-                                                .fontWeight(.medium)
-                                                .lineLimit(1)
-                                                .truncationMode(.middle)
-                                                .help(source.path)
-                                            Text(workflow.overrides[source] == nil ? "Batch Defaults" : "Custom")
-                                                .font(.caption2)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 2)
-                                                .background(
-                                                    workflow.overrides[source] == nil ? .secondary.opacity(0.12)
-                                                        : Color.accentColor.opacity(0.2),
-                                                    in: Capsule()
-                                                )
-                                                .fixedSize()
-                                        }
-                                        Text(workflow.queueSummary(for: source))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                            .help(workflow.queueSummary(for: source))
-                                        if let output = names[source] {
-                                            outputName(of: source, output)
-                                        }
-                                        if let note = workflow.remuxAuroNote(source, protects: protectUnchecked) {
-                                            Text(note)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                                .help(note + ". A protected track is copied untouched, and no "
-                                                      + "lossy copy is made from it. See Settings, under Audio, "
-                                                      + "for tracks that cannot be checked.")
-                                        }
-                                        if let edited = workflow.editedChapters[source] {
-                                            Text("Edited chapters (\(edited.chapterCount)) will be written")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                        if let note = workflow.hdrApplicability(for: source) {
-                                            Text(note)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                                .help(note)
-                                        }
-                                        if let warning = workflow.lossWarning(for: source) {
-                                            HStack(spacing: 4) {
-                                                Image(systemName: workflow.lossSymbol(for: source))
-                                                    .accessibilityHidden(true)
-                                                Text(warning).lineLimit(1).help(warning)
-                                                Button("Review…") { workflow.reviewLosses(for: source) }
-                                                    .buttonStyle(.link)
-                                                    .accessibilityLabel("Review the details \(source.lastPathComponent) would not keep")
-                                            }
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    Button("Chapters…") { workflow.showChapters(of: source, forRemux: true) }
-                                        .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting)
-                                        .accessibilityLabel("Edit the chapters of the new file made from \(source.lastPathComponent)")
-                                    Button("Edit Options…") {
-                                        workflow.draft = workflow.overrides[source] ?? workflow.options
-                                        workflow.editor = QueueEditorSelection(source: source)
-                                    }
-                                    .disabled(workflow.inspections[source] == nil)
-                                    .accessibilityLabel("Edit options for \(source.lastPathComponent)")
-                                    Button("Queue File") {
-                                        workflow.addFileToQueue(source)
-                                    }
-                                    .disabled(!workflow.runnable.contains(source))
-                                    .accessibilityLabel("Queue \(source.lastPathComponent)")
-                                    .help("Queue this file only")
-                                    Button {
-                                        workflow.removeSource(source)
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                    }
-                                    .accessibilityLabel("Remove \(source.lastPathComponent) from Remuxing")
-                                    .help("Remove this file from the list")
-                                }
-                                ForEach(workflow.alacGroups(for: source)) { group in
-                                    if let preferred = group.choices.first {
-                                        Picker("ALAC source · \(group.label)", selection: Binding(
-                                            get: {
-                                                let selected = workflow.alacOverrides[source]?[group.id]
-                                                return group.choices.first { $0.id == selected }?.id ?? preferred.id
-                                            },
-                                            set: { workflow.alacOverrides[source, default: [:]][group.id] = $0 }
-                                        )) {
-                                            ForEach(group.choices) { track in
-                                                Text(track.label).tag(track.id)
-                                            }
-                                        }
-                                        .pickerStyle(.menu)
-                                        .controlSize(.small)
-                                    }
-                                }
-                            }
-                            .padding(6)
-                            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
-                            .contentShape(Rectangle())
-                            .contextMenu { fileMenu(source) }
-                        }
+                HStack {
+                    Text("Input Files · \(workflow.sources.count)").font(.headline)
+                    Spacer()
+                    // Shared with Joining. Changing it clears the typed sections, which mean something else in the other unit.
+                    Picker("Trim by", selection: Binding(get: { workflow.joinUnit },
+                                                         set: { if $0 != workflow.joinUnit { workflow.remuxRanges = [:]; workflow.joinRanges = [:] }
+                                                                workflow.joinUnit = $0 })) {
+                        Text("Time").tag("time")
+                        Text("Frame").tag("frames")
                     }
-                }
-                .accessibilityLabel("Files to add")
-                .frame(height: fileListHeight)
-
-                GroupBox {
-                    let count = workflow.sources.count - workflow.overrides.count
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("\(count) of \(workflow.sources.count) input files use these defaults.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if workflow.options.hdr.dolbyVisionFromHDR10Plus || workflow.options.hdr.dolbyVisionFromHDR10 {
-                            Text("Dolby Vision is only added to eligible video tracks.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        QueueOptionControls(options: $workflow.options, mediaTypes: workflow.mediaTypes,
-                                            sameFormat: workflow.hasSameFormat, formats: workflow.batchFormats,
-                                            hdrVideos: workflow.sources.filter { workflow.overrides[$0] == nil }
-                                                .flatMap { workflow.inspections[$0]?.videoHdr ?? [] })
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } label: {
-                    Text("Batch Defaults").font(.headline)
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 200)
+                    .help("Whether a trim's Start and End are times or picture numbers.")
                 }
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, workflow.sources.isEmpty ? 10 : 4)
         .disabled(workflow.inspecting)
+    }
+
+    /// One block for every listed file. The first reports its height, so that the list never shows less than a whole row.
+    @ViewBuilder private var inputRows: some View {
+        let names = workflow.plannedOutputs(workflow.runnable)
+        ForEach(workflow.sources, id: \.self) { source in
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(source.lastPathComponent)
+                                .fontWeight(.medium)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(source.path)
+                            Text(workflow.overrides[source] == nil ? "Batch Defaults" : "Custom")
+                                .font(.caption2)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(
+                                    workflow.overrides[source] == nil ? .secondary.opacity(0.12)
+                                        : Color.accentColor.opacity(0.2),
+                                    in: Capsule()
+                                )
+                                .fixedSize()
+                        }
+                        Text(workflow.queueSummary(for: source))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(workflow.queueSummary(for: source))
+                        if let output = names[source] {
+                            outputName(of: source, output)
+                        }
+                        if let note = workflow.remuxAuroNote(source, protects: protectUnchecked) {
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .help(note + ". A protected track is copied untouched, and no "
+                                      + "lossy copy is made from it. See Settings, under Audio, "
+                                      + "for tracks that cannot be checked.")
+                        }
+                        if let line = workflow.trimLine(source) {
+                            HStack(spacing: 6) {
+                                Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    .help("The part you cut away is never lost: the original is kept, and Replace Original and Move to Trash do not apply.")
+                                Button("Clear Trim") { workflow.remuxRanges[source] = nil }
+                                    .buttonStyle(.link).font(.caption)
+                                    .accessibilityLabel("Clear the trim of \(source.lastPathComponent)")
+                            }
+                        }
+                        if let edited = workflow.editedChapters[source] {
+                            Text("Edited chapters (\(edited.chapterCount)) will be written")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if let note = workflow.hdrApplicability(for: source) {
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .help(note)
+                        }
+                        if let warning = workflow.lossWarning(for: source) {
+                            HStack(spacing: 4) {
+                                Image(systemName: workflow.lossSymbol(for: source))
+                                    .accessibilityHidden(true)
+                                Text(warning).lineLimit(1).help(warning)
+                                Button("Review…") { workflow.reviewLosses(for: source) }
+                                    .buttonStyle(.link)
+                                    .accessibilityLabel("Review the details \(source.lastPathComponent) would not keep")
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button("Trim…") { workflow.trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source)) }
+                        .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting
+                                  || workflow.inspections[source]?.copiesWhole(workflow.options.format) == true)
+                        .help("Keep only a section of this file. The new file is always a separate one, and the sound is copied exactly.")
+                        .accessibilityLabel("Trim \(source.lastPathComponent) to a section")
+                    Button("Chapters…") { workflow.showChapters(of: source, forRemux: true) }
+                        .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting)
+                        .accessibilityLabel("Edit the chapters of the new file made from \(source.lastPathComponent)")
+                    Button("Edit Options…") {
+                        workflow.draft = workflow.overrides[source] ?? workflow.options
+                        workflow.editor = QueueEditorSelection(source: source)
+                    }
+                    .disabled(workflow.inspections[source] == nil)
+                    .accessibilityLabel("Edit options for \(source.lastPathComponent)")
+                    Button("Queue File") {
+                        workflow.addFileToQueue(source)
+                    }
+                    .disabled(!workflow.runnable.contains(source))
+                    .accessibilityLabel("Queue \(source.lastPathComponent)")
+                    .help("Queue this file only")
+                    Button {
+                        workflow.removeSource(source)
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("Remove \(source.lastPathComponent) from Remuxing")
+                    .help("Remove this file from the list")
+                }
+                ForEach(workflow.alacGroups(for: source)) { group in
+                    if let preferred = group.choices.first {
+                        Picker("ALAC source · \(group.label)", selection: Binding(
+                            get: {
+                                let selected = workflow.alacOverrides[source]?[group.id]
+                                return group.choices.first { $0.id == selected }?.id ?? preferred.id
+                            },
+                            set: { workflow.alacOverrides[source, default: [:]][group.id] = $0 }
+                        )) {
+                            ForEach(group.choices) { track in
+                                Text(track.label).tag(track.id)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .controlSize(.small)
+                    }
+                }
+            }
+            .padding(6)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+            .contextMenu { fileMenu(source) }
+            .measured(\.firstRow, if: source == workflow.sources.first)
+        }
+    }
+
+    /// The shared options, and the jobs that stopped or are waiting, in the middle part that takes the remaining room.
+    @ViewBuilder private var batchContent: some View {
+        if !workflow.sources.isEmpty {
+            GroupBox {
+                let count = workflow.sources.count - workflow.overrides.count
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(count) of \(workflow.sources.count) input files use these defaults.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if workflow.options.hdr.dolbyVisionFromHDR10Plus || workflow.options.hdr.dolbyVisionFromHDR10 {
+                        Text("Dolby Vision is only added to eligible video tracks.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    QueueOptionControls(options: $workflow.options, mediaTypes: workflow.mediaTypes,
+                                        sameFormat: workflow.hasSameFormat, formats: workflow.batchFormats,
+                                        hdrVideos: workflow.sources.filter { workflow.overrides[$0] == nil }
+                                            .flatMap { workflow.inspections[$0]?.videoHdr ?? [] })
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                Text("Batch Defaults").font(.headline)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+        if !workflow.stoppedReviews.isEmpty {
+            Divider()
+            stoppedJobs
+        }
+        if !workflow.heldLookups.isEmpty {
+            Divider()
+            heldLookups
+        }
+        if !workflow.pendingJobs.isEmpty {
+            Divider()
+            pendingQueue()
+        }
+    }
+
+    private var queueColumn: some View {
+        ThreePartColumn(header: { inputHeader }, rows: { inputRows.disabled(workflow.inspecting) },
+                        batch: { batchContent.disabled(workflow.inspecting) },
+                        controls: { destinationAndActions },
+                        log: { RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog) })
+        .sheet(item: $workflow.trimmingRemux) { target in
+            // The same player and start methods as Joining, with one clip; the output's own format decides
+            // which exact starts are possible (D-154).
+            let source = target.clip.url
+            TrimPlayerView(
+                clips: [target.clip], selected: target.id, unit: workflow.joinUnit,
+                destinationExtension: (workflow.overrides[source] ?? workflow.options).format.lowercased(),
+                values: { _ in
+                    let range = workflow.remuxRanges[source] ?? ClipRange()
+                    return (range.start, range.end)
+                },
+                apply: { _, start, end in
+                    if let start { workflow.remuxRanges[source, default: ClipRange()].start = start }
+                    if let end { workflow.remuxRanges[source, default: ClipRange()].end = end }
+                },
+                method: { _ in workflow.remuxRanges[source]?.method ?? "" },
+                chooseMethod: { _, method in workflow.remuxRanges[source, default: ClipRange()].method = method },
+                done: { workflow.trimmingRemux = nil })
+            .overlay(alignment: .topTrailing) { GuideButton(topic: "Trim player").padding(6) }
+        }
     }
 
     private var destinationAndActions: some View {
@@ -5396,6 +5577,34 @@ struct MacRemuxHelperApp: App {
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Remove \(stopped.job.name) from the stopped list")
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+    }
+
+    /// Files whose catalog lookup was not sure and was held for review: pick a match, search another name, or skip.
+    private var heldLookups: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Needs review · \(workflow.heldLookups.count) \(workflow.heldLookups.count == 1 ? "file" : "files")")
+                .font(.headline)
+            Text("These files were finished with the tags they already had, because the catalog lookup was not sure. "
+                 + "Resolve opens the file in Metadata, where you can pick a match, search another name or enter an ID.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ForEach(workflow.heldLookups) { held in
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(held.file).lineLimit(1).truncationMode(.middle)
+                        Text(held.reason).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Resolve…") { workflow.resolveHeld(held) }
+                        .disabled(workflow.running)
+                        .accessibilityLabel("Resolve the catalog lookup for \(held.file)")
+                    Button("Skip") { workflow.dismissHeld(held.id) }
+                        .accessibilityLabel("Skip the catalog lookup for \(held.file)")
                 }
             }
         }
@@ -5473,9 +5682,9 @@ struct MacRemuxHelperApp: App {
         #endif
     }
 
-    private func joinTime(_ clip: UUID, _ field: WritableKeyPath<JoinRange, String>) -> Binding<String> {
-        Binding(get: { (workflow.joinRanges[clip] ?? JoinRange())[keyPath: field] },
-                set: { workflow.joinRanges[clip, default: JoinRange()][keyPath: field] = $0 })
+    private func joinTime(_ clip: UUID, _ field: WritableKeyPath<ClipRange, String>) -> Binding<String> {
+        Binding(get: { (workflow.joinRanges[clip] ?? ClipRange())[keyPath: field] },
+                set: { workflow.joinRanges[clip, default: ClipRange()][keyPath: field] = $0 })
     }
 
     /// The right-click list of a clip's lossless audio tracks, to choose which are treated as Auro-3D.
@@ -5515,7 +5724,12 @@ struct MacRemuxHelperApp: App {
                 set: { if $0 != workflow.joinUnit { workflow.joinRanges = [:] }; workflow.joinUnit = $0 })
     }
 
+    /// Scrolls as a whole when the window is shorter than its controls and the list's minimum need (D-185).
     private var joiningPane: some View {
+        ScrollsWhenCramped(minimumHeight: 660) { joiningContent }
+    }
+
+    private var joiningContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Button("Add Clips…", action: workflow.addJoinClips)
@@ -5596,21 +5810,22 @@ struct MacRemuxHelperApp: App {
                 .onMove { workflow.moveJoinClips(from: $0, to: $1) }
                 .moveDisabled(workflow.joining)
             }
+            .frame(minHeight: 120)
             .onDeleteCommand { if !workflow.joining { workflow.removeJoinClip() } }
             .sheet(item: $workflow.trimming) { target in
                 TrimPlayerView(
                     clips: workflow.joinList, selected: target.id, unit: workflow.joinUnit,
                     destinationExtension: workflow.joinFormat,
                     values: { clip in
-                        let range = workflow.joinRanges[clip] ?? JoinRange()
+                        let range = workflow.joinRanges[clip] ?? ClipRange()
                         return (range.start, range.end)
                     },
                     apply: { clip, start, end in
-                        if let start { workflow.joinRanges[clip, default: JoinRange()].start = start }
-                        if let end { workflow.joinRanges[clip, default: JoinRange()].end = end }
+                        if let start { workflow.joinRanges[clip, default: ClipRange()].start = start }
+                        if let end { workflow.joinRanges[clip, default: ClipRange()].end = end }
                     },
                     method: { workflow.joinRanges[$0]?.method ?? "" },
-                    chooseMethod: { clip, method in workflow.joinRanges[clip, default: JoinRange()].method = method },
+                    chooseMethod: { clip, method in workflow.joinRanges[clip, default: ClipRange()].method = method },
                     done: { workflow.trimming = nil })
                 .overlay(alignment: .topTrailing) { GuideButton(topic: "Trim player").padding(6) }
             }
@@ -5667,6 +5882,9 @@ struct MacRemuxHelperApp: App {
                 .pickerStyle(.segmented)
                 .fixedSize()
                 .disabled(workflow.joining)
+                Toggle("Look Up Catalog Metadata", isOn: $joinLookup)
+                    .disabled(workflow.joining)
+                    .help("Tag the joined file from the catalogs chosen in Settings, under Catalogs. Tags go into the joined file only.")
                 Spacer()
                 if workflow.joining { stopButton }
                 primaryWorkflowButton(Button("Join Clips", action: workflow.joinClips))
@@ -5726,24 +5944,15 @@ struct MacRemuxHelperApp: App {
         .padding(16)
     }
 
-    /// Shows the selected MediaInfo report with its original labels and selectable text.
+    /// The grouped Properties view, or one tool's own report, for the selected file.
     private var propertiesPane: some View {
+        ScrollsWhenCramped(minimumHeight: 440) { propertiesContent }
+    }
+
+    private var propertiesContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Button("Choose File…", action: workflow.choosePropertiesSource)
-                Picker("Detail", selection: Binding(get: { workflow.propertiesDetail }, set: { detail in
-                    workflow.propertiesDetail = detail
-                    if let source = workflow.propertiesSource {
-                        workflow.inspectProperties(source, changingDetail: true)
-                    }
-                })) {
-                    ForEach(MediaInfoDetail.allCases, id: \.self) { detail in
-                        Text(detail.rawValue).tag(detail)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 150)
                 Menu("Switch File") {
                     ForEach(workflow.knownFiles, id: \.self) { file in
                         Button {
@@ -5761,19 +5970,20 @@ struct MacRemuxHelperApp: App {
                 .fixedSize()
                 .disabled(workflow.knownFiles.isEmpty)
                 Spacer()
-            }
-            .disabled(workflow.readingProperties)
-            HStack {
-                Spacer()
-                Button("Find", action: ReportView.find).disabled(propertiesText.isEmpty)
-                Button("Save Report…", action: workflow.saveReport).disabled(propertiesText.isEmpty)
+                Button("Find", action: findInReport).disabled(!workflow.hasPropertiesReport)
+                Button("Save Report…", action: workflow.saveReport).disabled(!workflow.hasPropertiesReport)
                 Button("Copy Report") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(propertiesText, forType: .string)
                 }
-                .disabled(propertiesText.isEmpty)
+                .disabled(!workflow.hasPropertiesReport)
             }
-            .disabled(workflow.readingProperties)
+            .disabled(workflow.readingProperties && workflow.propertiesModel == nil)
+            PropertiesControls(level: $workflow.propertiesLevel, mode: $workflow.propertiesMode, search: $workflow.propertiesSearch,
+                               show: $workflow.propertiesShow, showSources: $workflow.propertiesShowSources,
+                               sidebarShown: $workflow.propertiesSidebarShown,
+                               longLines: Binding(get: { PropertiesLongLines.value(of: longLines) }, set: { longLines = $0.rawValue }),
+                               matches: workflow.propertiesModel.map { $0.matchCount(level: workflow.propertiesLevel, search: workflow.propertiesSearch, show: workflow.propertiesShow) })
             HStack {
                 Text("Measure whole file:")
                 Toggle("Bit rates, timing and Dolby settings", isOn: $workflow.analysisChoices.scan)
@@ -5789,7 +5999,7 @@ struct MacRemuxHelperApp: App {
                 }
             }
             .toggleStyle(.checkbox)
-            if let source = workflow.propertiesSource {
+            if workflow.propertiesModel == nil, let source = workflow.propertiesSource {
                 Text(source.lastPathComponent)
                     .font(.headline)
                     .lineLimit(1)
@@ -5797,12 +6007,16 @@ struct MacRemuxHelperApp: App {
                     .help(source.path)
             }
             if workflow.readingProperties {
-                ProgressView("Reading file with MediaInfo…")
-                ElapsedNote(what: "Reading")
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(workflow.propertiesProgress.isEmpty ? "Reading file…" : "Reading file… \(workflow.propertiesProgress)")
+                        .foregroundStyle(.secondary)
+                    ElapsedNote(what: "Reading")
+                }
             } else if !workflow.propertiesStatus.isEmpty {
                 Text(workflow.propertiesStatus).foregroundStyle(.secondary).textSelection(.enabled)
-            } else if workflow.propertiesReport.isEmpty {
-                Text("Drop a media file here to see its MediaInfo report.")
+            } else if workflow.propertiesModel == nil {
+                Text("Drop a media file here to see its properties.")
                     .foregroundStyle(.secondary)
             }
             if !workflow.analysisStatus.isEmpty {
@@ -5811,12 +6025,28 @@ struct MacRemuxHelperApp: App {
                     Text(workflow.analysisStatus).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
-            ReportView(text: propertiesText)
+            Group {
+                if let model = workflow.propertiesModel, workflow.propertiesMode == .grouped {
+                    PropertiesBody(model: model, level: workflow.propertiesLevel, search: workflow.propertiesSearch,
+                                   show: workflow.propertiesShow, showSources: workflow.propertiesShowSources,
+                                   sidebarShown: workflow.propertiesSidebarShown, progress: workflow.analysing ? workflow.analysisStatus : "")
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("File properties")
+                } else {
+                    PropertiesTextView(text: propertiesText, wrap: PropertiesLongLines.value(of: longLines) == .wrap)
+                        .accessibilityLabel("Media report")
+                }
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(workflow.dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
-            .accessibilityLabel("Media report")
         }
         .padding(16)
+    }
+
+    /// Command-F: the grouped view's search field, or the text find bar of a raw view.
+    private func findInReport() {
+        if workflow.propertiesMode == .grouped { NotificationCenter.default.post(name: .propertiesFocusSearch, object: nil) }
+        else { PropertiesTextView.find() }
     }
 
     private var propertiesText: String { workflow.propertiesText }
@@ -5832,6 +6062,10 @@ struct MacRemuxHelperApp: App {
     }
 
     private var metadataFilePane: some View {
+        ScrollsWhenCramped(minimumHeight: 380) { metadataFileContent }
+    }
+
+    private var metadataFileContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Drop one MKV, MP4, M4V or MOV file, or a television recording (TS, M2TS, MTS), here to view metadata. Only MKV, MP4, M4V and MOV files can be edited.")
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -5940,6 +6174,7 @@ struct MacRemuxHelperApp: App {
                     Text("No jobs waiting.").foregroundStyle(.secondary).padding(.horizontal, 16)
                 }
                 if !workflow.stoppedReviews.isEmpty { stoppedJobs }
+                if !workflow.heldLookups.isEmpty { heldLookups }
                 Spacer(minLength: 0)
             }
             .frame(minHeight: 130, maxHeight: .infinity)
@@ -6027,66 +6262,7 @@ struct MacRemuxHelperApp: App {
                     queueToolbar
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                    GeometryReader { geometry in
-                        let limits = CGFloat(90)...max(90, geometry.size.height - workflow.destinationHeight - 135)
-                        let visibleHeight = min(limits.upperBound, max(limits.lowerBound, workflow.logHeight))
-                        VStack(spacing: 0) {
-                            ScrollView {
-                                queueContents
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 16)
-                                    .padding(.bottom, 10)
-                            }
-                            .accessibilityLabel("Queue and shared options")
-                            .frame(minHeight: 0, maxHeight: .infinity)
-                            if !workflow.stoppedReviews.isEmpty {
-                                Divider()
-                                stoppedJobs
-                            }
-                            if !workflow.pendingJobs.isEmpty {
-                                Divider()
-                                pendingQueue()
-                            }
-                            ZStack {
-                                Divider()
-                                Capsule()
-                                    .fill(.secondary)
-                                    .frame(width: 28, height: 3)
-                            }
-                            .frame(height: 9)
-                            .contentShape(Rectangle())
-                            .help("Drag to adjust the height of the Run Log.")
-                            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                                .onChanged { value in
-                                    if workflow.logHeightAtDragStart == nil { workflow.logHeightAtDragStart = visibleHeight }
-                                    let start = workflow.logHeightAtDragStart ?? visibleHeight
-                                    workflow.logHeight = min(limits.upperBound, max(limits.lowerBound, start - value.translation.height))
-                                }
-                                .onEnded { _ in workflow.logHeightAtDragStart = nil })
-                            .accessibilityLabel("Run Log height")
-                            .accessibilityValue("\(Int(visibleHeight)) points")
-                            .accessibilityAdjustableAction { direction in
-                                let change: CGFloat
-                                switch direction {
-                                case .increment: change = 24
-                                case .decrement: change = -24
-                                @unknown default: return
-                                }
-                                workflow.logHeight = min(limits.upperBound, max(limits.lowerBound, visibleHeight + change))
-                            }
-                            destinationAndActions
-                                .fixedSize(horizontal: false, vertical: true)
-                                .background {
-                                    GeometryReader { controls in
-                                        Color.clear.preference(key: DestinationHeightKey.self, value: controls.size.height)
-                                    }
-                                }
-                            Divider()
-                            RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
-                                .frame(height: visibleHeight)
-                        }
-                        .onPreferenceChange(DestinationHeightKey.self) { workflow.destinationHeight = $0 }
-                    }
+                    queueColumn
                 }
                 Divider()
                 Text(appVersion)
@@ -6097,7 +6273,7 @@ struct MacRemuxHelperApp: App {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
             }
-            .frame(minWidth: 580, minHeight: 500, alignment: .topLeading)
+            .frame(minWidth: 580, minHeight: 600, alignment: .topLeading)
             .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: workflow.dropFiles)
             .sheet(item: $workflow.chapterTarget) { target in
                 ChapterEditorView(target: target) { workflow.finishChapters(target, $0) }
@@ -6123,20 +6299,24 @@ struct MacRemuxHelperApp: App {
         Window("MeedyaMuxer Guide", id: GuideSelection.window) { GuideView() }
             .defaultSize(width: 820, height: 600)
         Settings {
-            TabView {
-                GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
-                RemuxSettings().tabItem { Label("Remuxing", systemImage: "arrow.triangle.swap") }
-                OutputNameSettings().tabItem { Label("Output Names", systemImage: "character.cursor.ibeam") }
-                JoiningSettings().tabItem { Label("Joining", systemImage: "rectangle.stack") }
-                TrackTitleSettings().tabItem { Label("Track Titles", systemImage: "tag") }
-                ChapterSettings().tabItem { Label("Chapters", systemImage: "list.bullet.indent") }
-                PictureLimitSettings().tabItem { Label("Pictures", systemImage: "photo") }
-                SubtitleSettings().tabItem { Label("Subtitles", systemImage: "captions.bubble") }
-                AudioSettings().tabItem { Label("Audio", systemImage: "waveform") }
-                CatalogSettings().tabItem { Label("Catalogs", systemImage: "tv") }
-                CatalogCredits().tabItem { Label("Credits", systemImage: "info.circle") }
-            }
-            .overlay(alignment: .bottomTrailing) { GuideButton(topic: "Settings").padding(8) }
+            // One fixed frame for every section, so changing section never resizes the window (D-180).
+            SettingsShell(page: { section in
+                switch section {
+                case .general: GeneralSettings()
+                case .remuxing: RemuxSettings()
+                case .outputNames: OutputNameSettings()
+                case .joining: JoiningSettings()
+                case .trackTitles: TrackTitleSettings()
+                case .chapters: ChapterSettings()
+                case .pictures: PictureLimitSettings()
+                case .subtitles: SubtitleSettings()
+                case .audio: AudioSettings()
+                case .catalogs: CatalogSettings()
+                case .credits: CatalogCredits()
+                }
+            }, footer: { GuideButton(topic: "Settings") })
         }
+        // The window takes its size from the shell's frame, not from the section shown, and the user can resize it.
+        .windowResizability(.contentMinSize)
     }
 }

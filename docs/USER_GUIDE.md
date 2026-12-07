@@ -26,7 +26,7 @@ If you added a file before the question could be asked (for example by double-cl
 
 ### First run
 
-MeedyaMuxer includes MKVToolNix, the free tools it uses for Matroska files. If you have installed a newer MKVToolNix yourself, the app uses yours instead, and never changes it. The Run Log and **Set Up Tools…** say which copy is in use. The app does not include every tool. Click **Set Up Tools…** to check what is installed and to install what is missing. A job that needs a missing tool says which one.
+MeedyaMuxer includes MKVToolNix, the free tools it uses for Matroska files. If you have installed a newer MKVToolNix yourself, the app uses yours instead, and never changes it. The Run Log and **Set Up Tools…** say which copy is in use. The app does not include every tool. Click **Set Up Tools…** to check what is installed and to install what is missing. A job that needs a missing tool says which one. The app uses the FFmpeg you installed (Homebrew's `ffmpeg-full` is recommended). It supports FFmpeg 9.0 and later, and the Run Log of every remux and join, and **Set Up Tools…**, name the version in use. If your FFmpeg is newer than the newest one this version of MeedyaMuxer was tested with, the Run Log says so as a notice and the job carries on: every job is still checked, and a job that fails its checks is not saved. After an FFmpeg update a job may be slower or refused where it was not before; the Run Log says why.
 
 ### What this release does and its limits
 
@@ -62,13 +62,15 @@ This is a pre-release build. What it does, and what was and was not tried:
 4. Choose where to save: **Save in Same Folder as Source**, or **Choose Output Folder…**.
 5. Click **Remux Now** for one file, **Queue File** or **Queue Ready Files** to line jobs up, then **Run Queue**.
 
+**The Remuxing tab has three parts.** **Input Files** is at the top: its list grows with the files you add, up to about two-fifths of the window, and then scrolls. It always shows at least one whole file. **Batch Defaults** is in the middle and takes all the room that is left; if its choices are taller than that room, it scrolls (so do the lists of stopped and waiting jobs under it). At the bottom are **New Job Destination**, the buttons and the **Run Log**. Drag the line under Input Files to change the list's height, or the line above the destination to change the Run Log's height; double-click a line to put it back. Both are remembered, and VoiceOver can adjust them as "Input Files height" and "Run Log height". The window can be made larger; it cannot be made so small that a button is cut off. In **Joining**, **Properties** and **Metadata**, a window that is too short for the controls makes the whole tab scroll instead of cutting something off. This was checked on stand-in rows with a window that was never shown; no person has dragged the lines or looked at it yet. (#348)
+
 **Format** lists only the containers that can hold the file's tracks without re-encoding. MOV cannot hold Opus, FLAC or Dolby TrueHD sound here, so use MP4 or MKV for those.
 
 **Advanced…** asks about each choice in turn for a single file: track order, track names, added audio, captions, lyrics, presets, and **Tag and Package**.
 
 ### Track names
 
-**Rename Video Tracks**, **Rename Audio Tracks** and **Rename Subtitle and Caption Tracks** write names from the language, format and layout. Leave them off to keep the existing names. Set the usual choice in **Settings**, under **Track Titles**.
+**Rename Video Tracks**, **Rename Audio Tracks** and **Rename Subtitle and Caption Tracks** write names from the language, format and layout. Leave them off to keep the existing names. Set the usual choice in **Settings**, under **Track Titles**. A made-up audio title says, for example, `English · Dolby Digital Plus 5.1 Surround`: it does not add "(Side)" or "(Back)", because that only says how the two rear channels are labelled. A speaker group that really differs, such as "wide" or "top", is kept in words. Titles already in a file are never rewritten unless you choose to rename that kind of track.
 
 ### Added audio tracks
 
@@ -189,6 +191,12 @@ Originals are kept unless you choose otherwise:
 
 Some jobs always keep the original, and say so.
 
+### Trimming a file
+
+Click **Trim…** beside a file in the Remux tab to play it and choose a start, an end or both (**Time** or **Frame**). Leave both blank for no trim; the file is then remuxed as before. A trimmed job always writes a **new file** named `{name}_trimmed` (the pattern can be changed in Settings, under Output Names). **Replace Original** and **Move Original to Trash** are switched off for it, so the part you cut away is never lost. Sound is never re-encoded: every kept sound packet is the source's own, so Dolby Surround, Surround EX, Headphone and the DTS ES and DTS-HD extension flags stay as they were. The app reads these flags before and after, and stops with a reason, and no new file is saved, if the new file lost one. A Dolby Atmos label (dec3 JOC) is checked only for MP4 and MOV sources; an MKV source's Atmos label is not checked. How a section that starts between keyframes is started follows **Settings > Trimming and Joining**.
+
+Refused, with the reason in the Run Log: Apple spatial audio (APAC; the Apple route is not built yet), IAMF, MPEG-H, AC-4 and unknown sound formats; an MP4 sound track with an SA3D (ambisonic) box; a Dolby Atmos label (dec3 JOC) that the new container would lose; attachments and cover art except MKV into MKV; picture subtitles except PGS, from one MKV into an MKV, cut by their display sets (a picture still on screen across the cut stops the job). A cut FLAC track gets its stored length and checksum corrected. Tested on generated files only; Dolby Atmos, DTS:X and Auro-3D samples were not available, and the app window was not opened. The trim in Remux is built but **not yet reviewed**. (#322)
+
 ### Output names
 
 Every new file shows its name before the job starts, and you can change it.
@@ -216,6 +224,8 @@ Every new file shows its name before the job starts, and you can change it.
 5. Check **Save to**. **Choose Folder…** picks another folder or drive.
 6. Check **File name**. The line under it shows the whole name the file will be saved as. See **Output names**.
 7. Click **Join Clips**.
+
+**Look Up Catalog Metadata**, beside **Output** (also in **Settings**, under **Joining**), looks the joined file up in the catalogs and writes the tags into the joined file itself, after the join has passed its checks. It is off by default. It uses the choices under **Catalogs** in Settings, including what happens when a lookup is not sure (see **Automatic catalog lookup** under Metadata). Only tags go into the file: no sidecar files, NFO or artwork are made for a join, and the pictures and sound are checked to be unchanged. A lookup that fails or finds nothing never stops the join: the file is saved without the tags and the Run Log says why. The name of the first clip, then the tags in the joined file, tell the lookup what to look for.
 
 The Run Log shows what was joined and the result of the checks. **Add Output to Remuxing** passes the new file on for further work. **Show in Finder** reveals it.
 
@@ -419,9 +429,31 @@ A queue run does not stop to ask questions. Where a choice would be needed it ta
 
 ## Properties
 
-Drop any media file, or click **Choose File…**. **Standard** and **Full** set how much detail is shown. **Switch File** moves between files you have already added.
+Drop any media file, or click **Choose File…**. **Switch File** moves between files you have already added. The tab shows the file's facts in groups: the file, then each video, sound, subtitle and picture track, then chapters. A sections list on the left jumps to a group, and **Show** has **Sections List** to hide it.
 
-**Find** searches the report, **Copy Report** copies it, and **Save Report…** writes a text file.
+At the top, a line sums the file up, small badges name its formats (HDR, Dolby Atmos and so on, drawn by the app as plain text), and notices say anything worth knowing, such as a tool that failed or a check that found a problem.
+
+### How much detail
+
+**Detail** has three levels: **Key facts**, **Standard** (the default) and **Everything**. Changing the level only changes what is shown. The file is not read again.
+
+### Where each fact comes from
+
+The app reads the file with its own checks, MediaInfo and FFprobe, and shows one value for each fact. When two tools state different values, the fact is marked, and clicking the mark lists every tool's value and why one was preferred. Nothing a tool says is dropped. **Show Sources** puts the source name beside each fact. **Show** also offers **Only where sources differ** and **Only notices**.
+
+If a tool fails, runs out of time or is missing, the notices say which, and the other tools' facts are still shown. The first result appears as soon as FFprobe and MediaInfo finish, and the app's own checks add to it a little later. A finished result is kept, so opening the same unchanged file again is quick.
+
+### View
+
+**View** switches between **Grouped**, **MediaInfo**, **FFprobe** and **Measurements**. The MediaInfo and FFprobe views show each tool's own text as it printed it, with its line breaks. Only control characters are shown as escapes, and output over four million characters is cut. **Measurements** shows only the whole-file figures below.
+
+### Find, copy and save
+
+### Long lines
+
+In the **MediaInfo**, **FFprobe** and **Measurements** views a line longer than the window **wraps**: it breaks at spaces (and at " / " in encoder settings), and the next part starts under the value, never under the label, so nothing is cut off. A long word with no break is split at the window's edge. Choose **Scroll sideways** instead to keep every line whole with a scroll bar. The choice is beside **View** when a text view is shown, and in **Settings** under **General** (**Long lines in the Properties text views**); both change the same setting. Wrapping is the default. **Copy Report**, **Save Report…** and **Find** always use the tool's own lines, so wrapping never changes what is copied or saved. In the grouped view a long value wraps in its row and is shown in full.
+
+**Find** (**Command-F**) searches the view and counts the matches. **Copy Report** copies the report as text at the level shown. **Save Report…** (**Command-S**) writes a text file or a JSON file; choose which in the save window. The JSON format is described in docs/properties-json.md. In a MediaInfo or FFprobe view, Save writes that tool's own output. Right-click a fact to copy its value, or every tool's value for it, and right-click a group or section to copy it. **Expand All** and **Collapse All** are in the **Show** menu.
 
 ### Measure whole file
 
@@ -429,7 +461,7 @@ Drop any media file, or click **Choose File…**. **Standard** and **Full** set 
 - **Loudness and peaks**: measures loudness, peaks and silences.
 - **Picture check**: counts picture types and notes interlacing and decoding problems.
 
-The last two take longer. **Stop** ends a measurement. Nothing in the file is changed.
+The last two take longer. A bar shows progress and **Stop** ends a measurement. The results join the grouped view as their own sections. Nothing in the file is changed.
 
 ## Metadata
 
@@ -443,9 +475,32 @@ Click **Chapters…** to edit the file's chapters (see **Chapter editor**). Clic
 
 In MP4, M4V and MOV, a new title replaces the earlier one in each place the file records it, so players do not show both. A title the file also holds in another language is kept.
 
+### Automatic catalog lookup
+
+Lookup runs on its own wherever a file is tagged from a catalog: a single **Remux Now**, a batch of several files, **Run Queue**, **Queue Ready Files**, and a join with **Look Up Catalog Metadata** on. The choices are in **Settings** under **Catalogs**, in **Automatic Lookup**.
+
+- **When a lookup runs.** **Search automatically, and ask only when unsure** is the default. **Ask which catalogs to search each time** asks the older question first; its answer then offers **Always Use These**, which makes your choice the standing one and switches back to automatic. A queue or a batch never shows that question.
+- **TV episodes, search** and **Films, search** tick the catalogs to use: Apple TV, TheTVDB, TMDB and IMDb (local data). By default every catalog you have set up is ticked. A catalog without its key or data folder is dimmed with the reason. The order of precedence is fixed: Apple TV first, then TheTVDB, TMDB and IMDb; Apple TV's values win and the others fill gaps and add their IDs.
+- **When a lookup is not sure.** The answer is applied on its own only when one entry is clearly the right one: the name matches (ignoring capitals, accents and punctuation), the season and episode, or the year, match, and no other entry is close. A film with no year in its name is never applied without asking. A show you have matched once is remembered for the run and the session, so its other episodes are not asked about again. When no entry is clearly right, you choose: **Ask me and wait** (the default) stops the lookup on that file and asks, naming the file and listing the close entries, with **Search another name**, **Enter a catalog ID or link**, **Skip this file** and **Skip all uncertain files in this run**. **Hold for review and carry on at the end** never asks: the file is finished with the tags it already had and listed under **Needs review** in the Queue tab, where **Resolve…** opens it in Metadata to pick a match, search another name or enter an ID, and **Skip** drops it from the list. **Skip the lookup** leaves the file as it is.
+- **Leaving a run alone.** A question waits for you, so a run that needs an answer does not go on, and the Mac stays awake until you answer. If you leave a queue to run overnight, choose **Hold for review**.
+- **Stop and quit.** Stop ends a question that is open and the job it belongs to, and nothing is saved from that job. Quitting does the same.
+- **Names with a dash.** If a name such as `Law & Order - Special Victims Unit` finds nothing, every catalog is searched again with `Law & Order: Special Victims Unit`, and then without a trailing year or country, before you are asked. The Run Log says "Searched 'X' then 'Y'". The other way round is not tried, and a hyphen without spaces (Spider-Man) is never changed.
+- **The Run Log** records, for every file, which catalogs were searched, what each found (for example "3 close matches: ..."), why a question was asked, and what was applied or left out.
+- **Look Up & Tag…** in the Metadata tab stays fully manual.
+
+### A track's language
+
+In **Edit**, each track has a **Language** box. Start typing and a list of suggestions appears under the box: type `port` and it offers Portuguese and its regional forms, type `pt-` and it lists `pt-BR`, `pt-PT` and the other Portuguese tags, type `eng` (the three-letter code many files store) and it offers English. Each row shows the name, the language's own name for itself and the tag it puts in the box. Use **Down** and **Up** to move along the list, **Return** to take the row, **Escape** to close the list. Nothing is taken until you move to a row, so Return keeps what you typed. A tag you have used lately comes first in its group. You can still type any tag yourself, such as `x-private`; it is checked as before, and a red mark with the reason shows when it is not valid.
+
+The **Choose…** button beside the box opens the picker: search for a language, choose a script, a region and a variant, and read the tag it makes in words. Searching for a language shows its full tags indented under it, for example `en-GB`, `pt-BR`, `zh-Hant` and `sr-Latn-RS`; click one to fill the menus with it. The tags are full BCP 47 tags, checked against the official IANA registry that comes with the app, the same ones the chapter editor takes.
+
+### A track's Source note
+
+In **Edit**, each track of an MKV file also has **Source**, **Track description** and **Track comment** boxes: free text, empty unless you fill them. Source is for where the track came from, such as a release, a disc or a service. It is saved as a note on that track inside the MKV (the tag is called `SOURCE`), next to the description and comment notes, and nothing else in the file changes. Clear the box and save to remove the note. A remux or a join into MKV keeps it (a join keeps the notes of the first clip's tracks). MP4 and MOV have no place for a note on a track, so those files show no Source box, and when an MKV with a Source, description or comment note is remuxed or joined to MP4 or MOV, the list of details the format cannot keep names each note with its text before the job starts. Agree to it or choose MKV.
+
 ### Catalog accounts
 
-Apple lookup needs no key. TheTVDB and TMDB need your own key, entered in **Settings** under **Catalogs**. Keys are stored in the macOS Keychain. IMDb uses data files that you download yourself.
+Apple lookup needs no key. TheTVDB and TMDB need your own key, entered in **Settings** under **Catalogs**. Keys are stored in the macOS Keychain. IMDb uses data files that you download yourself. TheTVDB asks that its data is credited with a link: the credit is shown under the question when you choose a TheTVDB entry, as a link in **Settings** and **Credits**, and as a link in the **Metadata** tab when the file's record holds TheTVDB data. The first entry of every list is already selected, so one result is accepted with Return.
 
 ## File types and what is kept
 
@@ -597,11 +652,11 @@ Click a chapter and the player goes to its start. For a file with pictures the p
 
 ### Names in several languages
 
-Each chapter has a table of names with a language for each. Type a language tag, or click the arrow beside the box to open the picker. MKV, WebM, MP4, M4A and MOV hold names in several languages; MP3, FLAC and Ogg keep the main language only, and the rest are listed before saving.
+Each chapter has a table of names with a language for each. Type a language tag (suggestions appear under the box as you type), or click **Choose…** beside the box to open the picker. MKV, WebM, MP4, M4A and MOV hold names in several languages; MP3, FLAC and Ogg keep the main language only, and the rest are listed before saving.
 
 ### Languages and regions
 
-A language tag, written as the internet standard BCP 47 describes, can say more than the language: `en-ZA` is English as used in South Africa, `zh-Hant-TW` is Chinese in the Traditional script as used in Taiwan, and `sr-Latn` is Serbian in Latin letters. In the picker, search for the language by its English or its own name or by its code, then choose a script, a region and a variant if you want them. The line under the picker shows the tag and its name, or says why it is not valid, for example that a region is not in the official list. **Custom Tag…** takes a tag typed by hand, such as `de-CH-1996` or `x-private`. The tags you used lately are at the top of the list. Every tag is checked against the official language registry of IANA, and is stored the way MKVToolNix stores it (for example `hbs` becomes `sh`, and `en-za` becomes `en-ZA`). The Metadata tab uses the same picker for a track's language.
+A language tag, written as the internet standard BCP 47 describes, can say more than the language: `en-ZA` is English as used in South Africa, `zh-Hant-TW` is Chinese in the Traditional script as used in Taiwan, and `sr-Latn` is Serbian in Latin letters. In the picker, search for the language by its English or its own name or by its code, then choose a script, a region and a variant if you want them. The line under the picker shows the tag and its name, or says why it is not valid, for example that a region is not in the official list. **Custom Tag…** takes a tag typed by hand, such as `de-CH-1996` or `x-private`. The tags you used lately are at the top of the list. Every tag is checked against the official language registry of IANA, and is stored the way MKVToolNix stores it (for example `hbs` becomes `sh`, and `en-za` becomes `en-ZA`). The Metadata tab uses the same box, suggestions and picker for a track's language.
 
 MKV and MKA keep the whole tag. MP4, M4A and MOV keep the whole tag too: the track's language field gets the closest three-letter code, and an extra box holds the full tag only when the tag says more than that code (a region, a script, or a language such as Cantonese with no code of its own). Apple's players then show the bare language beside the full one, for example "English" beside "English (South Africa)". WebM keeps the three-letter code and a two-letter country, but not a script or variant, and MP3, FLAC and Ogg chapter names carry no language at all, so each of those losses is listed before you save.
 
@@ -697,21 +752,21 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 
 ## Settings
 
-Every Settings tab has a question-mark button that opens this topic, and every window of the app that has features of its own (the chapter editor, the trim player and a file's options) has one that opens its topic.
+The Settings window lists every section in a sidebar on the left, so none is hidden behind a menu. Each section's page scrolls inside the window, and the window keeps its size when you change section. Drag its edge to make it larger or smaller (it stays within your screen and never gets so small that a page is cut off); MeedyaMuxer remembers the size. Under each setting is a short line; where there is more to say, click the small **i** button beside it to read the rest. The question-mark button under the sidebar opens this topic, and every window of the app that has features of its own (the chapter editor, the trim player and a file's options) has one that opens its topic.
 
-- **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Keep the Mac awake while processing** (on by default); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
-- **Output Names**: the pattern of the default file name for a join, a remux in the same format, a change of format and an audio export. They affect only jobs added afterwards (see **Output names** under Remuxing).
+- **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Keep the Mac awake while processing** (on by default); **Long lines in the Properties text views** (**Wrap** by default, or **Scroll sideways**; see **Long lines** under Properties); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
+- **Output Names**: the pattern of the default file name for a join, a remux in the same format, a change of format, an audio export and a trimmed file (`{name}_trimmed` unless you change it). They affect only jobs added afterwards (see **Output names** under Remuxing).
 - **Remuxing**: whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**), and **Make MP4 and MOV files web-optimised** (on by default; see **Web-optimised MP4 and MOV files** under Remuxing).
-- **Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV (see **Starting a section on any frame** under Joining).
+- **Trimming and Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV, for both a join and a trim in Remuxing (see **Starting a section on any frame** under Joining and **Trimming a file** under Remuxing).
 - **Track Titles**: which kinds of track are renamed by default.
 - **Pictures**: the largest cover picture and the largest chapter picture (they start at 5000 and 2160 pixels and can only be made smaller), whether chapters offer **Remove Black Bars…**, and whether a picture keeps the place it was taken (off by default; see **Pictures**).
 - **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only).
 - **Subtitles**: whether subtitles are kept, and whether captions are created.
 - **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing).
-- **Catalogs**: keys for online catalogs and the IMDb data folder.
+- **Catalogs**: keys for online catalogs, the IMDb data folder, and **Automatic Lookup** (when a lookup runs, which catalogs, and what happens when it is not sure).
 - **Credits**: the services and programs the app uses, including MKVToolNix.
 
-The app also remembers the size of every window and sheet that can be resized, the last tab, output folder, join output format, join save folder, whether you enter times or frames, and whether the chapter editor shows times or picture numbers. The chapter editor's only settings are in **Chapters**.
+The app also remembers the size of every window and sheet that can be resized (the Settings window too), the last Settings section, output folder, join output format, join save folder, whether you enter times or frames, and whether the chapter editor shows times or picture numbers. The chapter editor's only settings are in **Chapters**.
 
 ## When something goes wrong
 

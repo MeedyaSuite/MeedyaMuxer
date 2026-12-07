@@ -8,6 +8,6 @@
 **Rules out:** publishing a build that is not notarised; publishing a build whose checks failed; tagging a commit other than the one the build came from. **Not covered, still needs the owner's approval each time:** a final (non-pre) release, a tag on `main`, `alpha`, `beta` or `release-candidate`, making the repository public, and deleting releases or tags.
 **Where:** a manual step with `gh release create` (no script publishes yet); procedure in README "Build and publish a GitHub release", `docs/plans/run-plan.md` section 7, `docs/plans/resume-guide.md`.
 **Supersedes:** nothing.
-**Superseded in part by:** D-135 (its sentence that the release carries the ZIP, its `.sha256` file and the notarisation record: the published assets are now the DMG and its `.sha256` file; everything else in this decision stands)
+**Superseded in part by:** [D-175](175-main-is-published-as-a-full-public-release-by-default-and-alpha-beta-release-candidate-and-working-branches-as-pre-releases.md) (its tag sentence and its "not covered" list, see D-175); D-135 (its sentence that the release carries the ZIP, its `.sha256` file and the notarisation record: the published assets are now the DMG and its `.sha256` file; everything else in this decision stands)
 
 **Issue:** [#291](https://github.com/MeedyaSuite/MacRemuxHelper/issues/291)

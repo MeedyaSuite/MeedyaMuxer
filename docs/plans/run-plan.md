@@ -26,6 +26,7 @@ Starting point: branch `feature/audio-formats`, HEAD `59a46f2`, 233 tests. Packa
 6. **Never touch** the owner's media, Trash, Keychain or preferences. Use generated fixtures only. Do not launch the app or play sound. Run Python from a copy, or with `-B`, so that `src/__pycache__` is not rewritten mid-package.
 7. **Stop rules.** A review is clean when no serious problem remains: data loss, security, wrong behaviour a user would meet, or a broken build. Fix those and re-check only the fixes. Smaller findings become issues. If a third round still finds serious problems, stop, say why it is not converging, and shrink the package.
 8. **Version numbers** change once, in the release package (P41), not in each package.
+8a. **Branches.** One long-lived work branch, `wip`, besides main, alpha, beta and release-candidate; helper branches are short-lived and deleted with their worktrees once merged (D-222, D-223, #380, #381). List branches and worktrees at the start of every session and before every build.
 9. **The macOS app's home is `/Applications/MeedyaSuite`** (standing rule, D-140): follow it in any change to installing, building or releasing, and never let a test touch the real `/Applications`.
 
 ---
@@ -831,7 +832,7 @@ The findings and their triage go in the run's scan report, and anything left bec
 ## 7. Release build (P41)
 
 1. **Before starting:** R9 and P40 are clean, the tree is clean, and HEAD is pushed to `feature/audio-formats`.
-2. **Version:** by D-004 new functionality raises the minor version and fixes raise the patch version; `CFBundleVersion` is the next build number (the last built is 71, version 0.23.0). Set both in `BuildApp.command` and commit "release candidate v<version> build N (no tag)".
+2. **Version:** by D-004 new functionality raises the minor version and fixes raise the patch version; `CFBundleVersion` is the next build number (the last built is 72, version 0.24.0). Set both in `BuildApp.command` and commit "release candidate v<version> build N (no tag)".
 3. **Build** in this worktree, by the README section "Build and publish a GitHub release":
    - MediaInfo is reused from `build/MeedyaMuxer.app`, or `MEEDYA_MEDIAINFO_BUILD` is set;
    - MKVToolNix is taken from the official DMG named by `MEEDYA_MKVTOOLNIX_BUILD` at the pinned version (104.0 after Q1);
@@ -852,10 +853,8 @@ The findings and their triage go in the run's scan report, and anything left bec
    - **before replacing anything (D-138):** check the older build is published (`gh release view <tag>`, SHA-256 of the DMG and ZIP equal the local files) or is a NOT NOTARISED build the owner agreed to discard; if not, keep it in `build/release/` under its own file names and only add the new build;
    - leave the existing `previous-*` folders alone; deleting them needs the owner's agreement;
    - record the SHA-256 values in HANDOFF.
-6. **Publish as a pre-release (D-134, owner answer of 3 December 2026).** Only when the build is notarised and the checks above passed (a NOT NOTARISED build is never published). Write a plain-English notes file (what is new, checks run, not tested, source commit, and the D-140 sentence from the README's publishing paragraph), then:
-   `gh release create v<version>-build<N> -R MeedyaSuite/MacRemuxHelper --target <full sha> --prerelease --title "MeedyaMuxer <version> (build <N>) - pre-release" --notes-file <notes> <dmg> <dmg>.sha256`
-   where `<full sha>` is the commit the build was made from (a working-branch commit, not `main`). The ZIP and the notarisation record are not published (D-135). Then download the DMG asset into a new folder and compare its SHA-256 with the `.sha256` file and the handoff. First done for v0.21.0-build68 (source `a195d77`).
-7. **Still no final release, tag on a protected branch, public repository, deletion, pull request or merge** without the owner. HANDOFF names the published build, its checks and what waits on the owner.
+6. **Publish in the channel the source branch decides (D-134, D-175).** Only when the build is notarised (app and DMG) and the checks above passed (a NOT NOTARISED build is never published). Write a plain-English notes file (what is new, checks run, not tested, source commit short hash, and the D-145 sentence from the README's publishing paragraph), then run `tools/publish_release.zsh --dmg <dmg> --notes <notes> --commit <full sha> --checks-passed --dry-run`, read the channel, tag and `gh release create` command it prints, and run it again without `--dry-run`. `main` gives a full release (latest), `alpha`, `beta`, `release-candidate` and working branches give pre-releases; tags are `v<version>-build<N>` plus `-alpha`, `-beta` or `-rc` for the channel branches (see `docs/RELEASE_CHANNELS.md`). The script refuses on a dirty tree, an unpushed commit, a record that does not say app and DMG are notarised, a checksum mismatch or an existing tag; it uploads only the DMG and `.sha256` (D-135) and downloads the DMG back to compare its SHA-256. Compare that value with the handoff. First done for v0.21.0-build68 (source `a195d77`) by hand; the script is tested (`tests/test_publish_release.py`) on a stand-in repository and has not yet published a real release.
+7. **Still the owner's approval each time:** a pull request or merge, a push to `alpha`, `beta`, `release-candidate` or `main` (D-176), making the repository public, and deleting releases or tags. HANDOFF names the published build, its checks and what waits on the owner.
 
 ---
 

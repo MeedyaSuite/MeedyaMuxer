@@ -1,0 +1,363 @@
+MeedyaMuxer file properties
+
+File          : mkv_lang.bin
+Report made   : 2026-12-06 12:00
+App           : 0.24.0 (build test)
+Level         : Everything
+Our checks    : not run
+MediaInfo     : done
+FFprobe       : done
+Our scan      : not run
+
+Matroska, 0:00:06, 1.85 MB - HEVC 1280x720 23.976 fps - 1 video, 3 audio, 2 subtitle, 1 picture - 2 chapters
+Badges: HDR10, 10-bit, Lossless
+
+Notices
+  Information: 1 detail differs between sources. Each is marked, and the mark lists every source's value.
+
+File
+====
+Overview
+  Container        : Matroska
+  Size             : 1.85 MB (1,851,848 bytes)
+  Duration         : 0:00:06.021 (6.021 s)
+  Overall bit rate : 2.46 Mb/s (2,460,518 bit/s)
+  Title            : Sample Film
+Container details
+  Container version : 4
+  Written by        : Lavf63.16.100
+  Writing library   : Lavf63.16.100
+  Unique ID         : 132934491641098833971768295376229050291
+  Web-optimised     : No
+Structure
+  Start time : 0:00:00.000 (0.000 s)
+Other details from FFprobe
+  nb_streams       : 7
+  nb_stream_groups : 0
+  format_name      : matroska,webm
+  probe_score      : 100
+Other details from MediaInfo
+  VideoCount           : 1
+  AudioCount           : 3
+  TextCount            : 2
+  ImageCount           : 1
+  Audio_Channels_Total : 8
+  Format_Extensions    : mkv mk3d mka mks
+  OverallBitRate_Mode  : VBR
+  FrameRate            : 23.976
+  FrameCount           : 144
+  Movie                : Sample Film
+  File_Modified_Date   : 2026-12-06 21:31:20 UTC
+  Cover                : Yes
+  Cover_Description    : cover.png
+  Cover_Type           : Cover
+  Cover_Mime           : image/png
+
+Video 1 - HEVC - 1280x720
+=========================
+Overview
+  Format     : HEVC
+  Profile    : Main 10
+  Level      : 3.1
+  Tier       : Main
+  Resolution : 1280 x 720
+  Frame rate : 23.976 fps (24000/1001)
+  Scan type  : progressive
+  HDR        : HDR10
+  Duration   : 0:00:06.006 (6.006 s)
+Picture shape
+  Stored size          : 1280 x 720
+  Display aspect ratio : 16:9
+  Pixel aspect ratio   : 1:1
+Colour and HDR
+  Bit depth                         : 10-bit
+  Chroma subsampling                : 4:2:0
+  Chroma location                   : Left
+  Colour range                      : Limited (TV) range
+  Colour primaries                  : BT.2020
+  Transfer characteristics          : PQ (SMPTE ST 2084)
+  Matrix coefficients               : BT.2020 non-constant
+  Mastering display                 : min: 0.0001 cd/m2, max: 1000 cd/m2
+  Mastering display primaries       : Display P3
+  Maximum content light level       : 1000
+  Maximum frame-average light level : 400
+Coding
+  Codec ID                  : V_MPEGH/ISO/HEVC
+  Frame rate mode           : Constant
+  Frames                    : 144
+  B-frame delay             : 2
+  Encoder                   : x265 - 4.3+1-e9b8812:[Mac OS X][clang 21.0.0][64 bit] 10bit
+  Encoder (stream tag)      : Lavc63.24.100 libx265
+  Encoding settings         : cpuid=98 / frame-threads=4 / wpp / no-pmode / no-pme / no-psnr / no-ssim / log-level=0 / input-csp=1 / input-res=1280x720 / interlace=0 / total-frames=0 / level-idc=0 / high-tier=1 / uhd-bd=0 / ref=1 / no-allow-non-conformance / repeat-headers / annexb / no-aud / no-eob / no-eos / no-hrd / info / hash=0 / temporal-layers=0 / open-gop / min-keyint=23 / keyint=250 / gop-lookahead=0 / bframes=3 / b-adapt=0 / b-pyramid / bframe-bias=0 / rc-lookahead=5 / lookahead-slices=4 / scenecut=0 / no-hist-scenecut / radl=0 / no-splice / no-intra-refresh / ctu=32 / min-cu-size=16 / no-rect / no-amp / max-tu-size=32 / tu-inter-depth=1 / tu-intra-depth=1 / limit-tu=0 / rdoq-level=0 / dynamic-rd=0.00 / no-ssim-rd / no-signhide / no-tskip / nr-intra=0 / nr-inter=0 / no-constrained-intra / strong-intra-smoothing / max-merge=2 / limit-refs=0 / no-limit-modes / me=0 / subme=0 / merange=57 / temporal-mvp / no-frame-dup / no-hme / no-weightp / no-weightb / no-analyze-src-pics / deblock=0:0 / no-sao / no-sao-non-deblock / rd=2 / selective-sao=0 / early-skip / rskip / fast-intra / no-tskip-fast / no-cu-lossless / no-b-intra / no-splitrd-skip / rdpenalty=0 / psy-rd=2.00 / psy-rdoq=0.00 / no-rd-refine / no-lossless / cbqpoffs=0 / crqpoffs=0 / rc=crf / crf=28.0 / qcomp=0.60 / qpstep=4 / stats-write=0 / stats-read=0 / ipratio=1.40 / pbratio=1.30 / aq-mode=1 / aq-strength=0.00 / cutree / zone-count=0 / no-strict-cbr / qg-size=32 / no-rc-grain / qpmax=69 / qpmin=0 / no-const-vbv / sar=1 / overscan=0 / videoformat=5 / range=0 / colorprim=9 / transfer=16 / colormatrix=9 / chromaloc=0 / display-window=0 / master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1) / cll=1000,400 / min-luma=0 / max-luma=1023 / log2-max-poc-lsb=8 / vui-timing-info / vui-hrd-info / slices=1 / no-opt-qp-pps / no-opt-ref-list-length-pps / no-multi-pass-opt-rps / scenecut-bias=0.05 / no-opt-cu-delta-qp / no-aq-motion / hdr10 / no-hdr10-opt / no-dhdr10-opt / no-idr-recovery-sei / analysis-reuse-level=… (23 more characters)
+  Setup data hash (SHA-256) : SHA256:d8a012d094766f19f17c95c0ae067c2647a78d3e0e033bc035c26babfb6df8b3
+Identity
+  Stream number : 0
+  Track ID      : 1
+  Unique ID     : 99391509202553098
+Other details from FFprobe
+  codec_tag_string : [0][0][0][0]
+  codec_tag        : 0x0000
+  time_base        : 1/1000
+  start_pts        : 0
+  start_time       : 0.000000
+  extradata_size   : 2565
+Other details from MediaInfo
+  HDR_Format_Compatibility       : HDR10
+  InternetMediaType              : video/H265
+  Sampled_Width                  : 1280
+  Sampled_Height                 : 720
+  FrameRate_Mode                 : CFR
+  ColorSpace                     : YUV
+  Delay                          : 0.000
+  Encoded_Library_Name           : x265
+  Encoded_Library_Version        : 4.3+1-e9b8812:[Mac OS X][clang 21.0.0][64 bit] 10bit
+  colour_description_present     : Yes
+  MasteringDisplay_Luminance_Min : 0.0001
+  MasteringDisplay_Luminance_Max : 1000
+
+Audio 1 - English - E-AC-3 - 6 channels - Main 5.1
+==================================================
+Overview
+  Format            : E-AC-3 (Dolby Digital Plus)
+  Channels          : 6
+  Channel layout    : 5.1(side) (FFprobe); L R C LFE Ls Rs (MediaInfo)
+  Sample rate       : 48 kHz (48,000 Hz)
+  Language          : English (en-GB)
+      sources differ - MediaInfo: English (en-GB); FFprobe: English (en). FFprobe shows only the old three-letter code, without the region.
+  Name              : Main 5.1
+  Flags             : original
+  Bit rate (stated) : 640 kb/s (640,000 bit/s)
+  Bit rate mode     : Constant
+  Duration          : 0:00:06.005 (6.005 s)
+Coding
+  Compression       : Lossy
+  Samples per frame : 1,536
+  Codec ID          : A_EAC3
+  Encoder           : Lavc63.24.100 eac3
+  Stream size       : 480.40 kB (480,400 bytes)
+Identity
+  Stream number : 1
+  Track ID      : 2
+  Unique ID     : 11065939163455678474
+Other details from FFprobe
+  codec_tag_string  : [0][0][0][0]
+  codec_tag         : 0x0000
+  mime_codec_string : ec-3
+  sample_fmt        : fltp
+  initial_padding   : 256
+  seek_preroll      : 0
+  dmix_mode         : 0
+  ltrt_cmixlev      : 0.000000
+  ltrt_surmixlev    : 0.000000
+  loro_cmixlev      : 0.000000
+  loro_surmixlev    : 0.000000
+  r_frame_rate      : 0/0
+  avg_frame_rate    : 0/0
+  time_base         : 1/1000
+  start_pts         : 0
+  start_time        : 0.000000
+Other details from MediaInfo
+  Format_Settings_Endianness : Big
+  InternetMediaType          : audio/eac3
+  BitRate_Mode               : CBR
+  SamplingCount              : 288240
+  FrameRate                  : 31.250
+  Compression_Mode           : Lossy
+  Delay                      : 0.000
+  Video_Delay                : 0.000
+  StreamSize_Proportion      : 0.25942
+
+Audio 2 - French - AAC - 1 channel - Commentary
+===============================================
+Overview
+  Format         : AAC
+  Channels       : 1
+  Channel layout : mono (FFprobe); M (MediaInfo)
+  Sample rate    : 48 kHz (48,000 Hz)
+  Language       : French (fr)
+  Name           : Commentary
+  Flags          : commentary
+  Duration       : 0:00:06.021 (6.021 s)
+Coding
+  Compression       : Lossy
+  Profile           : LC
+  Samples per frame : 1,024
+  Codec ID          : A_AAC-2
+  Encoder           : Lavc63.24.100 aac
+Identity
+  Stream number : 2
+  Track ID      : 3
+  Unique ID     : 10261942096825243793
+Other details from FFprobe
+  codec_tag_string  : [0][0][0][0]
+  codec_tag         : 0x0000
+  mime_codec_string : mp4a.40.2
+  sample_fmt        : fltp
+  initial_padding   : 1024
+  seek_preroll      : 1024
+  r_frame_rate      : 0/0
+  avg_frame_rate    : 0/0
+  time_base         : 1/1000
+  start_pts         : 0
+  start_time        : 0.000000
+  extradata_size    : 5
+  extradata_hash    : SHA256:643b0e23faf2831be78dddd3de11c0f1b4aac4d4f762554c9bdaab7cc1e9e409
+Other details from MediaInfo
+  Format_Settings_SBR : No (Explicit)
+  SamplingCount       : 289008
+  FrameRate           : 46.875
+  Compression_Mode    : Lossy
+  Delay               : 0.000
+  Video_Delay         : 0.000
+
+Audio 3 - English - FLAC - 1 channel
+====================================
+Overview
+  Format         : FLAC
+  Channels       : 1
+  Channel layout : mono (FFprobe); M (MediaInfo)
+  Sample rate    : 48 kHz (48,000 Hz)
+  Language       : English (en)
+  Bit rate mode  : Variable
+  Duration       : 0:00:06.000 (6.000 s)
+Coding
+  Compression : Lossless
+  Bit depth   : 16-bit
+  Codec ID    : A_FLAC
+  Encoder     : Lavc63.24.100 flac
+Identity
+  Stream number : 3
+  Track ID      : 4
+  Unique ID     : 1713998440287847089
+Other details from FFprobe
+  codec_tag_string  : [0][0][0][0]
+  codec_tag         : 0x0000
+  mime_codec_string : flac
+  sample_fmt        : s16
+  initial_padding   : 0
+  seek_preroll      : 0
+  r_frame_rate      : 0/0
+  avg_frame_rate    : 0/0
+  time_base         : 1/1000
+  start_pts         : 0
+  start_time        : 0.000000
+  extradata_size    : 34
+  extradata_hash    : SHA256:5a30bb46b52e5b6f23d0011bd24c03e0766996724d6de938b8d872fadcb239ca
+Other details from MediaInfo
+  InternetMediaType : audio/x-flac
+  BitRate_Mode      : VBR
+  SamplingCount     : 288000
+  Compression_Mode  : Lossless
+  Delay             : 0.000
+  Video_Delay       : 0.000
+
+Subtitle 1 - English - SubRip text
+==================================
+Overview
+  Format   : SubRip text (UTF-8)
+  Made of  : Text
+  Language : English (en)
+  Flags    : forced, hearing impaired
+Content
+  Duration : 0:00:03.000 (3.000 s)
+  Codec ID : S_TEXT/UTF8
+Identity
+  Stream number : 4
+  Track ID      : 5
+  Unique ID     : 626844156610887224
+Other details from FFprobe
+  codec_tag_string : [0][0][0][0]
+  codec_tag        : 0x0000
+  r_frame_rate     : 0/0
+  avg_frame_rate   : 0/0
+  time_base        : 1/1000
+  start_pts        : 0
+  start_time       : 0.000000
+  duration_ts      : 6021
+Other details from MediaInfo
+  Encoded_Library : Lavc63.24.100 srt
+
+Subtitle 2 - French - ASS text
+==============================
+Overview
+  Format   : ASS text (ASS)
+  Made of  : Text
+  Language : French (fr)
+Content
+  Duration : 0:00:03.000 (3.000 s)
+  Codec ID : S_TEXT/ASS
+Identity
+  Stream number : 5
+  Track ID      : 6
+  Unique ID     : 8705664530235452565
+Other details from FFprobe
+  codec_tag_string : [0][0][0][0]
+  codec_tag        : 0x0000
+  r_frame_rate     : 0/0
+  avg_frame_rate   : 0/0
+  time_base        : 1/1000
+  start_pts        : 0
+  start_time       : 0.000000
+  duration_ts      : 6021
+  extradata_size   : 581
+  extradata_hash   : SHA256:b5e461cec306ff0ae67539022958c3501441db99172e9a95a9fdc891e9a10278
+Other details from MediaInfo
+  Compression_Mode : Lossless
+  Encoded_Library  : Lavc63.24.100 ass
+
+Picture 1 - PNG - cover.png
+===========================
+Overview
+  Format         : PNG
+  Size in pixels : 200 x 200
+  Kind           : Cover
+  File name      : cover.png
+  Media type     : image/png
+  Stored size    : 7.42 kB (7,415 bytes)
+Identity
+  Stream number : 6
+Other details from FFprobe
+  codec_tag_string     : [0][0][0][0]
+  codec_tag            : 0x0000
+  coded_width          : 200
+  coded_height         : 200
+  has_b_frames         : 0
+  sample_aspect_ratio  : 1:1
+  display_aspect_ratio : 1:1
+  pix_fmt              : rgb24
+  color_range          : pc
+  color_space          : gbr
+  r_frame_rate         : 90000/1
+  avg_frame_rate       : 0/0
+  time_base            : 1/90000
+  start_pts            : 0
+  start_time           : 0.000000
+  duration_ts          : 541890
+  duration             : 6.021000
+Other details from MediaInfo
+  Format_Compression      : Deflate
+  Format_Settings_Packing : Linear
+  MuxingMode              : Attachment
+  PixelAspectRatio        : 1.000
+  DisplayAspectRatio      : 1.000
+  ColorSpace              : RGB
+  BitDepth                : 8
+  Compression_Mode        : Lossless
+  StreamSize_Proportion   : 0.00400
+
+Chapters
+========
+Overview
+  Chapter lists              : 1
+  Chapters in the first list : 2
+Chapters (FFprobe)
+  0:00:00.000  Opening  0:00:04.000
+  0:00:04.000  Middle  0:00:02.000
+
+Sources
+=======
+What each source did
+  Our checks : not run
+  MediaInfo  : done
+  FFprobe    : done
+  Our scan   : not run

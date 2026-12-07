@@ -1577,8 +1577,9 @@ private struct ChapterTimeField: View {
     }
 }
 
-/// A language tag: typed, or chosen with the picker (language, then script and region). The worker checks it against
-/// the IANA registry; a tag that is not valid shows why.
+/// A language tag: typed (with suggestions under the box as you type, #367), or chosen with the labelled "Choose…"
+/// button (language, then script and region). The worker checks it against the IANA registry; a tag that is not valid
+/// shows why.
 struct LanguageTagField: View {
     @Binding var language: String
     var disabled = false
@@ -1586,17 +1587,24 @@ struct LanguageTagField: View {
     @State private var showing = false
 
     var body: some View {
-        HStack(spacing: 2) {
-            TextField("Language", text: $language).frame(width: 96).textFieldStyle(.roundedBorder).disabled(disabled)
-                .accessibilityLabel("Language tag")
-                .help(service.cached(language)?.name ?? "A language tag such as en, en-ZA or zh-Hant-TW.")
+        HStack(spacing: 4) {
+            LanguageSuggestionField(
+                text: $language, disabled: disabled,
+                help: service.cached(language)?.name ?? "A language tag such as en, en-ZA or zh-Hant-TW. Suggestions appear as you type.",
+                suggest: { typed in
+                    guard let lists = service.lists else { return [] }
+                    return LanguageTagComposer.suggestions(lists, typed, recent: service.recent)
+                },
+                picked: { service.remember($0) })
+                .frame(width: 110, height: 22)
                 .onChange(of: language) { service.ask($0) }
             if let check = service.cached(language), !check.valid {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(.red).help(check.reason ?? "This is not a valid language tag.")
                     .accessibilityLabel("Not a valid language tag. \(check.reason ?? "")")
             }
-            Button { showing = true } label: { Image(systemName: "chevron.down.circle") }
-                .buttonStyle(.borderless).disabled(disabled)
+            Button("Choose…") { showing = true }
+                .buttonStyle(.bordered).controlSize(.small).disabled(disabled)
+                .help("Choose a language, script and region")
                 .accessibilityLabel("Choose a language, script and region")
                 .popover(isPresented: $showing, arrowEdge: .bottom) { LanguageTagPopover(tag: $language, showing: $showing) }
         }
@@ -1628,15 +1636,21 @@ struct LanguageTagPopover: View {
         showing = false
     }
 
-    private func start() {
-        let current = tag.trimmingCharacters(in: .whitespaces)
-        if current.isEmpty || current.lowercased() == "und" { return }
+    /// Fill the menus from a tag; a tag the menus cannot show exactly goes to the custom box.
+    private func apply(_ current: String) {
         if LanguageTagComposer.fitsTheMenus(current) {
             let parts = LanguageTagComposer.split(current)
-            language = parts.language; script = parts.script; region = parts.region; variant = parts.variant
+            language = service.lists.map { LanguageTagComposer.canonicalLanguage($0, parts.language) } ?? parts.language
+            script = parts.script; region = parts.region; variant = parts.variant
         } else {
             custom = true; typed = current
         }
+    }
+
+    private func start() {
+        let current = tag.trimmingCharacters(in: .whitespaces)
+        if current.isEmpty || current.lowercased() == "und" { return }
+        apply(current)
     }
 
     var body: some View {
@@ -1675,10 +1689,17 @@ struct LanguageTagPopover: View {
                         row("Undetermined", "und", selected: false) { choose("und") }
                         ForEach(service.recent, id: \.self) { recent in row("Recent", recent, selected: false) { choose(recent) } }
                     }
-                    ForEach(found) { item in
+                    ForEach(Array(found.enumerated()), id: \.element.id) { position, item in
                         row(item.native.isEmpty || item.native == item.name ? item.name : "\(item.name) · \(item.native)",
-                            item.subtag, selected: item.subtag == language) {
+                            item.subtag, selected: item.subtag == language && script.isEmpty && region.isEmpty && variant.isEmpty) {
                             language = item.subtag; script = ""; region = ""; variant = ""
+                        }
+                        // The best match shows its full tags (en-GB, pt-BR, zh-Hant) indented under it (#367).
+                        if position == 0, !query.isEmpty {
+                            ForEach(LanguageTagComposer.tags(lists, under: item.subtag, matching: query)) { full in
+                                row(full.native.isEmpty || full.native == full.name ? full.name : "\(full.name) · \(full.native)",
+                                    full.tag, selected: full.tag == composed, indent: 16) { apply(full.tag) }
+                            }
                         }
                     }
                     if found.isEmpty { Text("No language matches.").foregroundStyle(.secondary).padding(.vertical, 4) }
@@ -1735,10 +1756,10 @@ struct LanguageTagPopover: View {
         }
     }
 
-    private func row(_ title: String, _ code: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func row(_ title: String, _ code: String, selected: Bool, indent: CGFloat = 0, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
-                Text(title).lineLimit(1)
+                Text(title).lineLimit(1).padding(.leading, indent)
                 Spacer()
                 Text(code).foregroundStyle(.secondary).monospaced()
                 if selected { Image(systemName: "checkmark").accessibilityLabel("Selected") }

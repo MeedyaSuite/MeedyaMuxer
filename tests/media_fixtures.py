@@ -8,6 +8,7 @@ can be found again in a joined file. Nothing here uses real recordings or plays 
 """
 from array import array
 from fractions import Fraction
+import re
 import shutil
 import subprocess
 
@@ -20,6 +21,16 @@ WIDTH, HEIGHT = 320, 180
 
 def run(*arguments):
     return subprocess.run(list(map(str, arguments)), check=True, capture_output=True).stdout
+
+
+def ffmpeg_version():
+    """(major, minor) of the FFmpeg that makes these test files, or None. Used only where a test must say which FFmpeg
+    behaviour it expects (#362): the old faults of 9.0.x that 9.1 fixed. Nothing else in the tests depends on a version."""
+    if not FFMPEG:
+        return None
+    first = subprocess.run([FFMPEG, '-version'], capture_output=True, text=True).stdout.split('\n')[0]
+    found = re.search(r'ffmpeg version \D?(\d+)\.(\d+)', first)
+    return (int(found[1]), int(found[2])) if found else None
 
 
 def has_encoder(name):
@@ -36,6 +47,13 @@ SOUND = {'aac': ('-c:a', 'aac', '-b:a', '128k', '-aac_pns', '0'), 'aac_at': ('-c
 # A 1 ms burst of 4 kHz every 250 ms, from 7 ms, whose level counts the bursts from 0 to 5, so that its place can
 # be read to a sample without matching noise (exact-starts E17).
 BURSTS = "(0.3+0.1*mod(floor((t+0.243)/0.25),6))*sin(2*PI*4000*t)*lt(mod(t+0.243,0.25),0.001)"
+
+
+# The seconds of AC-3 or E-AC-3 sound that make a clip's sound track run SHORTER than its AAC track on purpose (#362,
+# group B). FFmpeg 9.0.x lost the end of AC-3 sound by itself, which made such clips by accident; 9.1 no longer does.
+# 3.99 s fill 125 whole packets (4.000 s stored, the last one carrying 224 samples of end padding) beside 4.0107 s for
+# the 188 packets of 4 s of AAC, the same stored lengths on 9.0.x and 9.1.
+SHORT_AC3_SECONDS = 3.99
 
 
 def make_clip(path, kind=H264, number=0, seconds=4, sound=True, codec='aac', sound_seconds=None, bursts=False,

@@ -423,9 +423,30 @@ def parts(tag):
     return result
 
 
+@lru_cache(maxsize=1)
+def full_tags():
+    """Every full tag (language plus script, region or variant, such as pt-BR, zh-Hant or sr-Latn-RS) that the bundled
+    display list names, in the case RFC 5646 recommends, each as {'tag', 'name', 'native'}: name is the tag in words
+    ('Portuguese (Brazil)'), native is the display list's own label. Only tags check() accepts are listed, so no
+    entry can be a tag the app would then mark as not valid (#367, D-220). Sorted by name."""
+    found = {}
+    for key, label in _native_names().items():
+        if '-' not in key or not 2 <= len(key.split('-')[0]) <= 3:
+            continue
+        try:
+            text = canonical(key)
+            named = parts(text)
+        except ValueError:
+            continue
+        found.setdefault(text, {'tag': text, 'name': named['name'], 'native': label})
+    return sorted(found.values(), key=lambda item: (item['name'].casefold(), item['tag']))
+
+
 def lists():
     """What the app's picker shows, from the registry: languages (each with the scripts and regions the app's display
-    list knows for it), scripts, regions and variants (with the prefixes they fit). Deprecated entries are left out."""
+    list knows for it, and the old three-letter codes files store for it), scripts, regions and variants (with the
+    prefixes they fit), and `tags`, the full tags the display list names (see full_tags). Deprecated entries are left
+    out."""
     registry = _registry()
     known = {}
     for key in _native_names():
@@ -437,6 +458,7 @@ def lists():
                     slot['scripts'].add(piece.title())
                 elif len(piece) == 2 and piece.isalpha() or len(piece) == 3 and piece.isdigit():
                     slot['regions'].add(piece.upper())
+    by_two = _iso_639_2()[1]
     languages = []
     for subtag, entry in registry['language'].items():
         if entry['deprecated'] or subtag.startswith('q') and entry['scope'] == 'private-use':
@@ -444,6 +466,9 @@ def lists():
         extra = known.get(subtag, {})
         item = {'subtag': subtag, 'name': entry['names'][0] if entry['names'] else subtag,
                 'native': _native_names().get(subtag, '')}
+        old = by_two.get(subtag)   # the three-letter ISO 639-2 code(s) files store for a two-letter language ('eng')
+        if old:
+            item['codes'] = sorted({old, to_terminologic(old)})
         if entry['suppress'] or extra.get('scripts'):
             item['scripts'] = sorted(set(extra.get('scripts', ())) | ({entry['suppress']} if entry['suppress'] else set()))
         if extra.get('regions'):
@@ -451,6 +476,7 @@ def lists():
         languages.append(item)
     return {
         'fileDate': registry['date'],
+        'tags': full_tags(),
         'languages': sorted(languages, key=lambda item: (item['name'].casefold(), item['subtag'])),
         'scripts': sorted(({'subtag': key.title(), 'name': entry['names'][0]} for key, entry in registry['script'].items()
                            if not entry['deprecated'] and entry['scope'] != 'private-use'

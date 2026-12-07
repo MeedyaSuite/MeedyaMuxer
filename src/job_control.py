@@ -36,7 +36,7 @@ KINDS = {
     '.meedya-job-': 'Remux', '.meedya-join-': 'Join', '.meedya-remux-': 'Remux', '.meedya-audio-': 'Audio copy',
     '.meedya-copy-': 'Plain copy', '.meedya-splice-': 'Spliced recording', '.meedya-programmes-': 'Channel copies',
     '.meedya-apple-': 'Apple spatial copy', '.meedya-tv-': 'Television recording copy',
-    '.meedya-ts-': 'Transport stream copy', '.meedya-chapters-': 'Chapter save', '.chap-': 'Chapters for a new file',
+    '.meedya-ts-': 'Transport stream copy', '.meedya-trim-': 'Trimmed section copy', '.meedya-chapters-': 'Chapter save', '.chap-': 'Chapters for a new file',
     '.meedya-metadata-': 'Metadata save', '.remux-titles-': 'Track titles', '.remux-captions-': 'Captions',
     '.meedya-captions-': 'Settings of the Advanced workflow', '.library-package-': 'Library package',
     'mp4-offset-tool-': 'FLAC removal',

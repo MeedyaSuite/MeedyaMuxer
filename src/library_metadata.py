@@ -1424,7 +1424,14 @@ def _plain_entry(simple):
             and not simple.findall('Simple'))
 
 
-MKV_TRACK_TEXT_TAGS = {'track_description': 'DESCRIPTION', 'track_comment': 'COMMENT'}
+# The name of the per-track "Source" tag (#368, D-221). It is a constant in this one place: the owner may later say which
+# name the files they already have use (for example a different spelling), and changing this line changes it everywhere
+# (reading, writing, checking and the loss notice). Matroska tag names are upper case by convention; reading accepts any
+# letter case.
+MKV_SOURCE_TAG = 'SOURCE'
+
+# Editor field -> the Matroska track tag that holds it. Plain text, no language, track level only.
+MKV_TRACK_TEXT_TAGS = {'track_description': 'DESCRIPTION', 'track_comment': 'COMMENT', 'track_source': MKV_SOURCE_TAG}
 
 
 def matroska_track_text(tags):

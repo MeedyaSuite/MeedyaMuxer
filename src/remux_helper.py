@@ -44,6 +44,7 @@ import caption_tracks
 import chapter_files
 import chapter_mp4
 import chapter_save
+import catalog_lookup
 import chapters
 import embedded_captions
 import flac_removal
@@ -55,6 +56,12 @@ import exact_sections
 import exact_starts
 import lead_in_checks
 import loss_items
+import flac_streaminfo
+import pgs_sets
+import trim_attachments
+import mp4_audio_boxes
+import audio_flags
+import remux_trim
 import lossless
 import hdr_metadata
 import job_control
@@ -65,10 +72,13 @@ import mp4_edits
 import output_names
 import picture_shapes
 import plain_copy
+import properties_ours
+import properties_read
 import web_optimised
 import safe_xml
 import ts_segments
 import recording_details
+import ffmpeg_choice
 import trickplay
 import video_preservation as stereo_video
 
@@ -237,6 +247,10 @@ def tool(name):
             raise RuntimeError(f'{name} was not found.')
         return path
     directories = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')
+    if name in ffmpeg_choice.PROGRAMS and (chosen := ffmpeg_choice.override_directory()):
+        # A folder named by MEEDYA_FFMPEG_DIR (D-200) is looked at first; the installed copy is the fallback.
+        if found := find_tool(name, (chosen,)):
+            return found
     if name == 'mediainfo':
         bundled = Path(__file__).resolve().parent.parent / 'MacOS' / name
         if bundled.is_file() and os.access(bundled, os.X_OK):
@@ -296,6 +310,12 @@ def probe(path, timeout=None):
         media = json.loads(run(*command) if timeout is None else run_with_timeout(*command, timeout=timeout))
     except subprocess.TimeoutExpired:
         raise RuntimeError(f'The file could not be listed within {timeout} seconds.') from None
+    return finish_probe(path, media)
+
+
+# What `probe` adds to FFprobe's own JSON: QuickTime characteristics, hidden chapter picture tracks taken out. Also used by
+# the Properties command, which runs FFprobe itself under a time limit and then finishes the output here.
+def finish_probe(path, media):
     if 'mp4' in media.get('format', {}).get('format_name', '').split(','):
         tags = library.mp4_characteristic_ids(
             path, prefixes=(b'public.', library.LEGACY_ORIGINAL_TRACK_TAG, library.TRACK_METADATA_TAG_PREFIX))
@@ -345,6 +365,79 @@ def probe(path, timeout=None):
     while streams and streams[-1].get('disposition', {}).get('timed_thumbnails'):
         streams.pop()
     return media
+
+
+# The properties of one file for the Properties tab: tools in parallel with limits, revisions through files (D-192).
+PROPERTIES_PROBE_OPTIONS = ('-v', 'error', '-show_streams', '-show_stream_groups', '-show_chapters', '-show_format',
+                            '-show_data_hash', 'sha256', '-of', 'json')
+
+
+def first_line(*command):
+    result = properties_read.run_tool(command, 5, 65536, None, 'The program')
+    lines = result.out.decode('utf-8', 'replace').strip().splitlines() if result.state == 'done' else []
+    return lines[-1].strip() if command[-1] == '--Version' and lines else (lines[0].strip() if lines else '')
+
+
+def read_chapter_document(path):
+    """The chapters of a file for the Properties read, whose programs have a time limit and an output cap."""
+    with chapter_files.bounded():
+        return chapter_files.read_document(path, chapter_tools())
+
+
+def properties_plan(path):
+    """What `properties_read.read_properties` needs: the programs to run and the checks to make for this file."""
+    try:
+        ffprobe = tool('ffprobe')
+    except RuntimeError:
+        ffprobe = None
+    mediainfo = os.environ.get('MEEDYA_MEDIAINFO') or None
+    if mediainfo and not os.access(mediainfo, os.X_OK):
+        mediainfo = None
+    if not mediainfo:
+        try:
+            mediainfo = tool('mediainfo')
+        except RuntimeError:
+            mediainfo = None
+    versions = {}
+    if ffprobe:
+        versions['ffprobe'] = first_line(ffprobe, '-version').replace('ffprobe version ', '').split(' Copyright')[0]
+    if mediainfo:
+        versions['mediainfo'] = first_line(mediainfo, '--Version').replace('MediaInfoLib - ', '')
+    versions['ours'] = os.environ.get('MEEDYA_APP_BUILD', '')
+    cache = os.environ.get('MEEDYA_PROPERTIES_CACHE') or None
+    return {
+        'ffprobe': [ffprobe, *PROPERTIES_PROBE_OPTIONS, path] if ffprobe else None,
+        'mediainfo': [mediainfo, '--Output=JSON', '--Full', path] if mediainfo else None,
+        'mediainfo_text': [mediainfo, path] if mediainfo else None,
+        'mediainfo_full': [mediainfo, '--Full', path] if mediainfo else None,
+        'versions': versions, 'cache': cache, 'build': os.environ.get('MEEDYA_APP_BUILD', ''),
+        'after_ffprobe': lambda media: finish_probe(path, media),
+        'make_checks': lambda movie, info: properties_ours.make_checks(sys.modules[__name__], properties_read.run_tool,
+                                                                       path, movie, info)}
+
+
+def run_properties(path):
+    """`--properties <path>`: print MEEDYA_PROPERTIES_FILE=<json file> for each revision and MEEDYA_PROPERTIES_STATUS=<text>."""
+    try:
+        properties_read.regular_file(path)
+    except ValueError as error:
+        print(f'MEEDYA_PROPERTIES_ERROR={error}', flush=True)
+        raise SystemExit(2)
+    try:   # the words and the file names are UTF-8 whatever the person's locale says (a non-UTF-8 LANG would break printing)
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+    except (AttributeError, ValueError):
+        pass
+    signal.signal(signal.SIGTERM, lambda *_: (properties_read.stop_all(), os._exit(properties_read.STOPPED)))
+    properties_read.worker_mode()
+    properties_read.read_properties(
+        path, properties_plan(path), lambda name: print(f'MEEDYA_PROPERTIES_FILE={name}', flush=True),
+        lambda text: print(f'MEEDYA_PROPERTIES_STATUS={text}', flush=True))
+    sys.stdout.flush()
+    # A check that was stopped may still be running in a thread; the program ends here whatever it is doing, after any
+    # program such a thread started in the meantime has been stopped too.
+    properties_read.stop_all()
+    os._exit(0)
 
 
 # The track numbers of the hidden picture tracks of chapter pictures in an MP4, M4A or MOV file: the tracks that a `chap`
@@ -1805,6 +1898,81 @@ def track_ids_of(path, sources):
     """{track ID in the file: source track} for a map from track numbers to source tracks."""
     tracks = mp4_edits._tracks(mp4_edits.read_movie(path))
     return {mp4_edits._track_number(tracks[number][2]): origin for number, origin in sources.items()}
+
+
+def last_end_padding(path, index):
+    """(codec name, end padding in samples) of one stream: the padding that its last packet carries, 0 when it carries
+    none. Reads only that stream, and only its last seconds when its length is stated, so a cover picture or any other
+    stream without times cannot upset it and a large file is not read through."""
+    head = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-show_entries',
+               'stream=codec_name,duration', '-of', 'compact=p=0', str(path))
+    fields = packet_fields(head.splitlines()[0]) if head.strip() else {}
+    codec = fields.get('codec_name')
+    try:
+        window = ('-read_intervals', f'{max(float(fields["duration"]) - 3, 0):.3f}%')
+    except (KeyError, ValueError):
+        window = ()
+    text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), *window, '-show_entries',
+               'packet=pts_time:packet_side_data=discard_padding', '-of', 'compact=p=0', str(path))
+    padding = 0
+    for line in text.splitlines():
+        if 'pts_time' in packet_fields(line):
+            found = re.search(r'discard_padding=(\d+)', line)
+            padding = int(found[1]) if found else 0
+    return codec, padding
+
+
+def restore_end_trims(source, partial, planned, report):
+    """After FFmpeg's ordinary copy into MP4 or MOV: say, and where it is safe put back, an end trim FFmpeg dropped (A7).
+
+    A sound track's last packet may be marked to play only part of itself (its end padding). FFmpeg's MP4 writer keeps
+    that mark for AAC but, measured on FFmpeg 9.0.2 and 9.1, drops it for AC-3 in a stream copy, so the new file would
+    play the padding too (1,280 samples, 27 ms, in the measured case). The source's own edit list for such a track is
+    written into the copy by mp4_edits.carry_edits and then verified (the same code that keeps hidden pictures, D-130's
+    family). A source that is not MP4 or MOV is not examined (that would read the whole file for every remux). An edit
+    list that cannot be carried exactly is only reported: the file is still saved, as before, with the difference said
+    in the Run Log (#365). Raises RuntimeError, so nothing is saved, only when the verification of the written edit
+    list fails.
+    """
+    if source.suffix.lower() not in {'.mp4', '.m4v', '.mov'}:
+        # Only an MP4 or MOV source is examined: its sound is found without reading the whole file, and its own edit
+        # list is what is written back. An MKV or other source would need a full read of the file for each remux.
+        return
+    lost = {}
+    for number, (stream, codec, _) in enumerate(planned):
+        if codec is None and stream.get('codec_type') == 'audio':
+            try:
+                (name, before), (written, after) = last_end_padding(source, stream['index']), last_end_padding(partial, number)
+            except (RuntimeError, ValueError, OSError):
+                # Not being able to look must not stop a remux that was fine before: it is saved, as it always was.
+                LOG.warning('The end trim of track %d could not be compared.', stream['index'] + 1, exc_info=True)
+                continue
+            # The source's number and the copy's are compared only when both name the same codec.
+            if name == written == stream.get('codec_name') and before > after:
+                lost[number] = (stream, before - after)
+    if not lost:
+        return
+    rates = {number: int(stream.get('sample_rate') or 0) for number, (stream, _) in lost.items()}
+
+    def say(number, ending):
+        stream, samples = lost[number]
+        rate = rates[number]
+        return (f'Sound track {stream["index"] + 1} ({stream.get("codec_name")}): FFmpeg did not keep its end trim '
+                f'({samples} samples{f", about {samples * 1000 / rate:.0f} ms" if rate else ""} of padding sound at the '
+                f'very end). {ending}')
+
+    try:
+        mapping = {number: stream['index'] for number, (stream, _) in lost.items()}
+        carry_hidden_pictures(source, partial, mapping)
+        verify_hidden_pictures(source, partial, track_ids_of(partial, mapping))
+    except NotCarried:
+        LOG.warning('The end trim could not be carried.', exc_info=True)
+        for number in lost:
+            report(say(number, 'It could not be written back, so the new file plays that padding sound at its end. '
+                               'The sound is otherwise copied exactly.'))
+        return
+    for number in lost:
+        report(say(number, 'The source\'s own edit list for that track was written back and checked.'))
 
 
 def check_uneven_output(source_tracks, output):
@@ -4222,6 +4390,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 partial.unlink()
                 at = command.index('-ignore_editlist')
                 mux(command[:at] + command[at + 2:])
+        if extension in QUICKTIME_EXTENSIONS and not carry:
+            restore_end_trims(source, partial, planned, report)
         renamed = {before['chapters'][index].get('id', 0) & (2 ** 64 - 1): title
                    for index, title in chapter_titles.items()}
         matroska_copy = extension == '.mkv' and same_container(before, '.mkv')
@@ -6211,7 +6381,9 @@ def audio_title_layout(stream):
     surround = re.fullmatch(r'([57]\.[01])(?:\(([^)]+)\))?', layout or '')
     if surround:
         count, placement = surround.groups()
-        return f'{count} Surround ({placement})' if placement else f'{count} Surround'
+        # FFmpeg's "(side)" and the plain form only say whether the two rear channels are labelled side or back (D-210),
+        # so neither is named. Qualifiers that name other speakers ("wide", "top", "front") stay.
+        return f'{count} Surround ({placement})' if placement and placement != 'side' else f'{count} Surround'
     return layout or f'{stream.get("channels", "?")} channels'
 
 
@@ -7325,6 +7497,17 @@ def install_brew_formula(brew, formula, action='install'):
                            'Check the preceding output.')
 
 
+# Say which FFmpeg is in use, and when it is newer than the newest tested version say that too (D-200). A notice only:
+# nothing is refused, and every job is checked as always. Once for each job, and in Set Up Tools.
+def report_ffmpeg_choice():
+    try:
+        lines = ffmpeg_choice.describe(tool('ffmpeg'))
+    except Exception:  # naming the FFmpeg version is only a note; it must never stop a job
+        return
+    for line in lines:
+        progress(line)
+
+
 # Say which MKVToolNix is in use and where it comes from, for the Run Log and Set Up Tools.
 def report_mkv_tool_choice():
     chosen = choose_mkv_tool('mkvmerge')
@@ -7758,13 +7941,14 @@ def caption_attachment_ui(source, log_path):
 
 # Show numbered catalog candidates so duplicate names remain selectable.
 def choose_catalog_result(prompt, rows, confirm="Use Match"):
+    # The first row is already selected, so one result is accepted with Return (D-212).
     if not rows:
         dialog('display dialog (item 1 of argv) buttons {"OK"}', 'No matching catalog entries were found.')
         return None
     labels = [f'{index + 1}. {" ".join(label.split())}' for index, label in enumerate(rows)]
     selected = dialog(
         'set picked to choose from list (items 3 thru -1 of argv) with prompt (item 1 of argv) '
-        'OK button name (item 2 of argv) cancel button name "Skip"\n'
+        'default items {item 3 of argv} OK button name (item 2 of argv) cancel button name "Skip"\n'
         'if picked is false then return ""\nreturn item 1 of picked',
         prompt, confirm, *labels)
     return labels.index(selected) if selected in labels else None
@@ -7792,6 +7976,26 @@ def catalog_search_phrase(prompt, default):
                     'default answer (item 2 of argv) buttons {"Skip", "Search"} '
                     'default button "Search" cancel button "Skip")', prompt, default)
     return (answer or '').strip()
+
+
+# Search one catalog with the ': ' retry (D-213). `usable` says whether a result is a real candidate for the name.
+def variant_search(search, name, same=None):
+    usable = (lambda found: any(same(entry) for entry in found)) if same else None
+    return catalog_lookup.search_with_variants(search, name, usable=usable, note=catalog_note)[0]
+
+
+# After the person has chosen catalogs in 'Ask which catalogs each time' mode, offer to make them the standing choice
+# (D-216). The app is told with a line carrying this run's token; the worker cannot write the app's settings itself.
+def offer_always_use(kind, keys):
+    if not keys or not RUN_TOKEN:
+        return
+    names = ', '.join(catalog_lookup.PROVIDER_LABELS[key] for key in keys)
+    answer = dialog('return button returned of (display dialog (item 1 of argv) buttons {"Just This Time", "Always Use These"} '
+                    'default button "Just This Time" cancel button "Just This Time")',
+                    f'Use {names} automatically from now on? Lookups then run on their own and ask only when '
+                    'they are not sure. You can change this in Settings under Catalogs.')
+    if answer == 'Always Use These':
+        app_message('MEEDYA_REMEMBER_CATALOGS', {kind: keys})
 
 
 # Handle one provider failure without treating it as a verified catalog match.
@@ -7890,18 +8094,16 @@ def imdb_dataset(name):
     return next((path for path in candidates if path.is_file()), None)
 
 
+TVDB_CAPTION = 'Metadata provided by TheTVDB (https://thetvdb.com)'
+
+
 # Display TheTVDB matches and include the required attribution in the prompt.
 def choose_tvdb_result(prompt, rows):
     if not rows:
         return choose_catalog_result(prompt, rows)
-    credit = 'Metadata provided by TheTVDB'
-    while True:
-        picked = choose_catalog_result(f'{prompt}\n\n{credit}', [
-            *rows, f'{credit} · Open https://thetvdb.com/',
-        ])
-        if picked != len(rows):
-            return picked
-        run('/usr/bin/open', 'https://thetvdb.com/')
+    # Only real results are listed (D-212). The credit TheTVDB asks for is a caption, once; a list cannot hold a
+    # clickable link, so the link is in Settings, Credits and the Metadata tab.
+    return choose_catalog_result(f'{prompt}\n\n{TVDB_CAPTION}', rows)
 
 
 # Record TheTVDB’s source attribution in the exported metadata.
@@ -7929,7 +8131,7 @@ def lookup_imdb_episode(record, show, season, number):
     basics, episodes = imdb_dataset('basics'), imdb_dataset('episode')
     if not basics or not episodes:
         return
-    entries = library.imdb_episodes(basics, episodes, show, season, number)
+    entries = variant_search(lambda name: library.imdb_episodes(basics, episodes, name, season, number), show)
     selected = choose_catalog_result('Confirm the episode from the local IMDb datasets.', [
         f'{entry["show"]} ({entry["series_year"]}) · S{season:02}E{number:02} · {entry["name"]}'
         for entry in entries])
@@ -7955,7 +8157,8 @@ def apply_tmdb_episode(record, show, entry):
 # Match the show first, then fetch the requested season and episode.
 def lookup_tmdb_episode(record, show, season, number):
     token = tmdb_token()
-    entries = library.tmdb_series(token, show)
+    entries = variant_search(lambda name: library.tmdb_series(token, name), show,
+                             lambda row: catalog_lookup.name_matches(show, [row.get('name'), row.get('original_name')], True))
     selected = choose_catalog_result('Choose the show in TMDB.', [
         f'{entry["name"]} · {entry.get("first_air_date") or ""} · {entry["id"]}' for entry in entries])
     if selected is not None:
@@ -8004,7 +8207,8 @@ def lookup_tvdb_episode(record, phrase, season, number):
     if not key:
         return
     token = library.tvdb_login(key, pin)
-    series = library.tvdb_series(token, phrase)
+    series = variant_search(lambda name: library.tvdb_series(token, name), phrase,
+                            lambda row: catalog_lookup.name_matches(phrase, [row['name'], *(row.get('aliases') or [])], True))
     selection = choose_tvdb_result('Choose the show in TheTVDB.', [
         f'{row["name"]} · {row.get("year", "")} · {row["tvdb_id"]}' for row in series])
     if selection is None:
@@ -8031,7 +8235,7 @@ def apply_tvdb_match(record, show, entry):
 
 
 # Run the interactive episode-provider workflow and merge confirmed results.
-def lookup_episode_metadata(record, allow_manual_id):
+def lookup_episode_metadata(record, allow_manual_id, remember=False):
     choices = ['Apple TV']
     prompt = 'Choose which catalog to search. Add an API key in the app’s Catalogs settings to enable TheTVDB.'
     if tvdb_credentials[0]:
@@ -8051,6 +8255,9 @@ def lookup_episode_metadata(record, allow_manual_id):
     selected = choices[selection]
     if selected == manual:
         return enter_catalog_id(record, 'tvdb', r'[0-9]+')
+    if remember:
+        offer_always_use('episode', {'Apple TV': ['apple'], 'TheTVDB': ['tvdb'], 'Apple TV and TheTVDB': ['apple', 'tvdb'],
+                                     'TMDB': ['tmdb'], 'IMDb (local datasets)': ['imdb']}.get(selected, []))
 
     show = record.get('show') or ''
     season, number = record['season'], record['episode']
@@ -8069,12 +8276,16 @@ def lookup_episode_metadata(record, allow_manual_id):
     if selected in ('Apple TV', 'Apple TV and TheTVDB'):
         try:
             progress(f'Checking Apple TV for {show} S{season:02}E{number:02}…')
-            entries = library.search_apple_episode(show, season, number) if show.strip() else []
+            entries = (variant_search(lambda name: library.search_apple_episode(name, season, number), show,
+                                      lambda entry: catalog_lookup.name_matches(show, [entry.get('showName')], True))
+                       if show.strip() else [])
             if not entries:
+                tried = ' then '.join(repr(name) for name in catalog_lookup.search_name_variants(show))
                 phrase = catalog_search_phrase(
-                    f'No verified Apple match for S{season:02}E{number:02}. '
+                    f'No verified Apple match for S{season:02}E{number:02} (searched {tried}). '
                     'Try another show name, an Apple TV episode link, or a catalog ID.', show)
-                entries = library.search_apple_episode(phrase, season, number) if phrase else []
+                entries = (variant_search(lambda name: library.search_apple_episode(name, season, number), phrase)
+                           if phrase else [])
                 if phrase and not entries:
                     dialog('display dialog (item 1 of argv) buttons {"OK"}',
                            'Apple returned no matching episodes for this search.')
@@ -8101,167 +8312,310 @@ def catalog_identity(value):
     return re.sub(r'[\W_]+', '', value.casefold().replace('&', 'and'))
 
 
-# Return a batch match only when the verified candidate is unambiguous.
-def unique_batch_match(provider, entries, id_field):
-    matches = {str(entry[id_field]): entry for entry in entries if entry.get(id_field)}
-    if len(matches) == 1:
-        return next(iter(matches.values()))
-    reason = 'no exact match' if not matches else f'{len(matches)} exact matches'
-    progress(f'{provider}: skipped automatic lookup ({reason}).')
-    return None
-
-
 # Emit a per-file metadata warning while allowing the remux to continue.
 def batch_metadata_warning(source, reason):
     progress(f'Metadata warning: {source.name!r}: {reason} '
              'Continuing with existing and filename metadata.')
 
 
-# Try the configured fallback providers without prompting the queue user.
-def batch_episode_fallback(record, show, season, number, title_matches):
-    token = tmdb_token()
-    if token:
-        try:
-            series = unique_batch_match('TMDB series', (
-                row for row in library.tmdb_series(token, show)
-                if catalog_identity(show) in {catalog_identity(row.get('name')),
-                                              catalog_identity(row.get('original_name'))}), 'id')
-            if series:
-                entry = library.tmdb_episode(token, series['id'], season, number)
-                if title_matches(entry['name']):
-                    apply_tmdb_episode(record, series, entry)
-                    return True
-        except (OSError, ValueError, TypeError, KeyError) as error:
-            catalog_lookup_failed('TMDB', error, interactive=False)
-    basics, episodes = imdb_dataset('basics'), imdb_dataset('episode')
-    if basics and episodes:
-        try:
-            entry = unique_batch_match('IMDb', (row for row in library.imdb_episodes(
-                basics, episodes, show, season, number) if title_matches(row['name'])), 'id')
-            if entry:
-                apply_imdb_match(record, entry['name'], entry['year'], entry['id'], entry['series_id'])
-                return True
-        except (OSError, ValueError, TypeError, KeyError) as error:
-            catalog_lookup_failed('IMDb', error, interactive=False)
-    return False
+# Emit one line the app reads (a message from the worker to the app). Each carries this run's token, so text inside
+# a file can never forge one (the rule used for MEEDYA_UNAGREED_LOSSES; D-215).
+def app_message(name, payload):
+    print(f'{name}=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(payload), flush=True)
 
 
-# Apply only unique title-and-year movie matches from configured providers.
-def batch_movie_fallback(record, title, year):
-    token = tmdb_token()
-    if token:
-        try:
-            entry = unique_batch_match('TMDB', (row for row in library.tmdb_movies(token, f'{title} ({year})')
-                if catalog_identity(row.get('title')) == catalog_identity(title)
-                and (row.get('release_date') or '')[:4] == year), 'id')
-            if entry:
-                details = library.tmdb_movie_details(token, entry['id'])
-                if (details.get('id') != entry['id']
-                        or catalog_identity(details.get('title')) != catalog_identity(title)
-                        or (details.get('release_date') or '')[:4] != year):
-                    raise ValueError('TMDB movie details did not match the selected title and year.')
-                apply_tmdb_movie(record, details)
-                return True
-        except (OSError, ValueError, TypeError, KeyError) as error:
-            catalog_lookup_failed('TMDB', error, interactive=False)
-    if tvdb_credentials[0]:
-        try:
-            entry = unique_batch_match('TheTVDB', (row for row in library.tvdb_movies(
-                library.tvdb_login(*tvdb_credentials), title)
-                if catalog_identity(row.get('name')) == catalog_identity(title)
-                and str(row.get('year') or '') == year), 'tvdb_id')
-            if entry:
-                apply_tvdb_movie(record, entry)
-                return True
-        except (OSError, ValueError, TypeError, KeyError) as error:
-            catalog_lookup_failed('TheTVDB', error, interactive=False)
-    dataset = imdb_dataset('basics')
-    if dataset:
-        try:
-            exact = [(name, date, identifier) for inexact, name, date, identifier
-                     in library.imdb_movies(dataset, f'{title} ({year})') if not inexact]
-            if len(exact) == 1:
-                apply_imdb_match(record, *exact[0])
-                return True
-        except (OSError, ValueError, TypeError, KeyError) as error:
-            catalog_lookup_failed('IMDb', error, interactive=False)
-    return False
+# The Settings → Catalogs choices (sent by the app), a show already matched in this run or session, and whether the
+# person chose to skip every uncertain file in this run.
+catalog_settings = catalog_lookup.parse_settings(None)
+catalog_shows = {}
+catalog_skip_all = False
 
 
-# Resolve optional catalog metadata without dialogs or unchecked guesses.
-def lookup_batch_metadata(record, source, episode_hint):
-    errors = (OSError, ValueError, TypeError, KeyError)
-    matched = False
-    if record['type'] == 'episode':
+# The app tells later workers in the same run that the person chose to skip every uncertain file.
+def catalog_skip_all_set(raw):
+    global catalog_skip_all
+    if isinstance(raw, dict) and raw.get('skipAll') is True:
+        catalog_skip_all = True
+
+
+# Pause and ask which entry a file is, naming the file and showing the close matches (D-215). Cancel skips this file.
+NAME_ROW, ID_ROW, ALL_ROW = 'Search another name…', 'Enter a catalog ID or link…', 'Skip all uncertain files in this run'
+
+
+def ask_uncertain(file_name, kind, options, why, tried):
+    rows = [f'{index + 1}. {" ".join(catalog_lookup.label(kind, option).split())}'
+            for index, option in enumerate(options[:15])]
+    prompt = (f'Which catalog entry is this file?\n\n{file_name}\n\nNot sure: {why}. '
+              f'Searched for: {", ".join(repr(name) for name in tried if name)}.\n'
+              'Choose an entry, search another name, enter a catalog ID or link, or skip.')
+    if any(option['provider'] == 'tvdb' for option in options):
+        prompt += f'\n\n{TVDB_CAPTION}'
+    selected = dialog(
+        'set picked to choose from list (items 3 thru -1 of argv) with prompt (item 1 of argv) '
+        'default items {item 3 of argv} OK button name (item 2 of argv) cancel button name "Skip this file"\n'
+        'if picked is false then return ""\nreturn item 1 of picked',
+        prompt, 'Use Selection', *rows, NAME_ROW, ID_ROW, ALL_ROW)
+    if selected in rows:
+        return {'action': 'pick', 'candidate': options[rows.index(selected)]}
+    if selected == ALL_ROW:
+        return {'action': 'skip_all'}
+    if selected in (NAME_ROW, ID_ROW):
+        text = catalog_search_phrase('Search for which name?' if selected == NAME_ROW
+                                     else 'Enter a catalog ID or a link to the entry.',
+                                     tried[0] if selected == NAME_ROW and tried else '')
+        return {'action': 'name' if selected == NAME_ROW else 'id', 'text': text} if text else {'action': 'skip'}
+    return {'action': 'skip'}
+
+
+# Each catalog as the lookup rules see it (catalog_lookup.Provider). Every search goes through search_with_variants,
+# so the ': ' retry happens for all of them, and a catalog added later should do the same (D-213).
+def catalog_note(text):
+    progress(f'Catalog lookup: {text}')
+
+
+def _year(value):
+    found = re.match(r'\d{4}', str(value or ''))
+    return found[0] if found else ''
+
+
+def _loose(wanted):
+    return lambda names: catalog_lookup.name_matches(wanted, names, loose=True)
+
+
+# The shows worth fetching an episode of: those whose name equals the wanted one first, then the rest, at most six.
+def _nearest(name, rows, names):
+    exact = [r for r in rows if catalog_lookup.name_matches(name, names(r))]
+    return (exact + [r for r in rows if r not in exact])[:6]
+
+
+def episode_providers(show, season, number):
+    providers = []
+
+    def apple_find(name):
+        rows, _ = catalog_lookup.search_with_variants(
+            lambda n: library.search_apple_episode(n, season, number), name,
+            usable=lambda found: any(_loose(name)([e.get('showName')]) for e in found), note=catalog_note)
+        return [{'provider': 'apple', 'id': str(e.get('trackId') or e.get('appleTVId')), 'names': [e.get('showName') or ''],
+                 'year': '', 'season': library.apple_episode_numbers(e)[0], 'episode': library.apple_episode_numbers(e)[1],
+                 'title': e.get('trackName'), 'series': str(e.get('artistId') or e.get('collectionId') or '') or None,
+                 'raw': e} for e in rows
+                if library.apple_episode_numbers(e) is not None]
+
+    def apple_id(text):
+        rows = library.search_apple(text)
+        return [{'provider': 'apple', 'id': str(e.get('trackId') or e.get('appleTVId')),
+                 'names': [e.get('showName') or e.get('trackName') or ''], 'year': '', 'season': season,
+                 'episode': number, 'title': e.get('trackName'), 'series': None, 'raw': e} for e in rows]
+
+    def tvdb_find(name):
+        token = library.tvdb_login(*tvdb_credentials)
+        rows, _ = catalog_lookup.search_with_variants(
+            lambda n: library.tvdb_series(token, n), name,
+            usable=lambda found: any(_loose(name)([r['name'], *(r.get('aliases') or [])]) for r in found),
+            note=catalog_note)
+        found = []
+        for row in _nearest(name, [r for r in rows if _loose(name)([r['name'], *(r.get('aliases') or [])])],
+                            lambda r: [r['name'], *(r.get('aliases') or [])]):
+            for entry in library.tvdb_episodes(token, row['tvdb_id'], season, number):
+                found.append({'provider': 'tvdb', 'id': str(entry['id']),
+                              'names': [row['name'], *[a for a in (row.get('aliases') or []) if isinstance(a, str)]],
+                              'year': _year(row.get('year')), 'season': entry.get('seasonNumber'),
+                              'episode': entry.get('number'), 'title': entry.get('name'),
+                              'series': str(row['tvdb_id']), 'raw': (row, entry)})
+        return found
+
+    def tmdb_find(name):
+        token = tmdb_token()
+        rows, _ = catalog_lookup.search_with_variants(
+            lambda n: library.tmdb_series(token, n), name,
+            usable=lambda found: any(_loose(name)([r.get('name'), r.get('original_name')]) for r in found),
+            note=catalog_note)
+        found = []
+        for row in _nearest(name, [r for r in rows if _loose(name)([r.get('name'), r.get('original_name')])],
+                            lambda r: [r.get('name'), r.get('original_name')]):
+            try:
+                entry = library.tmdb_episode(token, row['id'], season, number)
+            except (OSError, ValueError, KeyError):
+                continue
+            found.append({'provider': 'tmdb', 'id': str(entry['id']), 'names': [row.get('name'), row.get('original_name')],
+                          'year': _year(row.get('first_air_date')), 'season': entry.get('season_number', season),
+                          'episode': entry.get('episode_number', number), 'title': entry.get('name'),
+                          'series': str(row['id']), 'raw': (row, entry)})
+        return found
+
+    def imdb_find(name):
+        basics, episodes = imdb_dataset('basics'), imdb_dataset('episode')
+        rows, _ = catalog_lookup.search_with_variants(
+            lambda n: library.imdb_episodes(basics, episodes, n, season, number), name, note=catalog_note)
+        return [{'provider': 'imdb', 'id': row['id'], 'names': [row['show']], 'year': _year(row.get('series_year')),
+                 'season': season, 'episode': number, 'title': row['name'], 'series': row['series_id'], 'raw': row}
+                for row in rows]
+
+    P = catalog_lookup.Provider
+    providers.append(P('apple', apple_find, lambda record, c: apply_apple_match(record, c['raw']), apple_id))
+    providers.append(P('tvdb', tvdb_find, lambda record, c: apply_tvdb_match(record, *c['raw'])))
+    providers.append(P('tmdb', tmdb_find, lambda record, c: apply_tmdb_episode(record, *c['raw'])))
+    providers.append(P('imdb', imdb_find, lambda record, c: apply_imdb_match(
+        record, c['raw']['name'], c['raw']['year'], c['raw']['id'], c['raw']['series_id'])))
+    return providers
+
+
+def film_providers(year):
+    def phrase(name):
+        return f'{name} ({year})' if year else name
+
+    def apple_find(name):
+        rows, _ = catalog_lookup.search_with_variants(
+            lambda n: library.search_apple(n, by_title=True), name,
+            usable=lambda found: any(_loose(name)([e.get('trackName')]) for e in found), note=catalog_note)
+        return [{'provider': 'apple', 'id': str(e.get('trackId') or e.get('appleTVId')), 'names': [e.get('trackName') or ''],
+                 'year': _year(e.get('releaseDate')), 'raw': e} for e in rows]
+
+    def apple_id(text):
+        return [{'provider': 'apple', 'id': str(e.get('trackId') or e.get('appleTVId')), 'names': [e.get('trackName') or ''],
+                 'year': _year(e.get('releaseDate')), 'raw': e} for e in library.search_apple(text)]
+
+    def tvdb_find(name):
+        token = library.tvdb_login(*tvdb_credentials)
+        rows, _ = catalog_lookup.search_with_variants(
+            lambda n: library.tvdb_movies(token, n), name,
+            usable=lambda found: any(_loose(name)([r.get('name'), *(r.get('aliases') or [])]) for r in found),
+            note=catalog_note)
+        return [{'provider': 'tvdb', 'id': str(r['tvdb_id']), 'names': [r.get('name'), *[
+                 a for a in (r.get('aliases') or []) if isinstance(a, str)]], 'year': _year(r.get('year')), 'raw': r}
+                for r in rows if r.get('tvdb_id')]
+
+    def tmdb_find(name):
+        token = tmdb_token()
+        rows, _ = catalog_lookup.search_with_variants(
+            lambda n: library.tmdb_movies(token, phrase(n)), name,
+            usable=lambda found: any(_loose(name)([r.get('title'), r.get('original_title')]) for r in found),
+            note=catalog_note)
+        return [{'provider': 'tmdb', 'id': str(r['id']), 'names': [r.get('title'), r.get('original_title')],
+                 'year': _year(r.get('release_date')), 'raw': r} for r in rows if r.get('id')]
+
+    def tmdb_id(text):
+        digits = re.search(r'(\d+)(?:-[^/]*)?/?$', text)
+        if not digits:
+            return None
+        details = library.tmdb_movie_details(tmdb_token(), int(digits[1]))
+        return [{'provider': 'tmdb', 'id': str(details['id']), 'names': [details.get('title')],
+                 'year': _year(details.get('release_date')), 'raw': details}]
+
+    def tmdb_apply(record, candidate):
+        details = library.tmdb_movie_details(tmdb_token(), candidate['raw']['id'])
+        if details.get('id') != candidate['raw']['id']:
+            raise ValueError('TMDB movie details did not match the selected entry.')
+        apply_tmdb_movie(record, details)
+
+    def imdb_find(name):
+        dataset = imdb_dataset('basics')
+        rows, _ = catalog_lookup.search_with_variants(lambda n: library.imdb_movies(dataset, phrase(n)), name,
+                                                      note=catalog_note)
+        return [{'provider': 'imdb', 'id': identifier, 'names': [title], 'year': _year(date), 'raw': (title, date, identifier)}
+                for _inexact, title, date, identifier in rows]
+
+    def imdb_id(text):
+        found = re.search(r'tt\d+', text)
+        dataset = imdb_dataset('basics')
+        if not found or not dataset:
+            return None
+        return [{'provider': 'imdb', 'id': identifier, 'names': [title], 'year': _year(date), 'raw': (title, date, identifier)}
+                for _inexact, title, date, identifier in library.imdb_movies(dataset, found[0])]
+
+    P = catalog_lookup.Provider
+    return [P('apple', apple_find, lambda record, c: apply_apple_match(record, c['raw']), apple_id),
+            P('tvdb', tvdb_find, lambda record, c: apply_tvdb_movie(record, c['raw'])),
+            P('tmdb', tmdb_find, tmdb_apply, tmdb_id),
+            P('imdb', imdb_find, lambda record, c: apply_imdb_match(record, *c['raw']), imdb_id)]
+
+
+# The providers ticked in Settings (every configured one when the person has not chosen) that can be used right now.
+def ticked_providers(kind, providers):
+    available = {'apple': True, 'tvdb': bool(tvdb_credentials[0]), 'tmdb': bool(tmdb_token()),
+                 'imdb': bool(imdb_dataset('basics') and (kind == 'movie' or imdb_dataset('episode')))}
+    chosen = catalog_settings['episode' if kind == 'episode' else 'movie']
+    return [p for p in providers if available[p.key] and (chosen is None or p.key in chosen)]
+
+
+# Look one file up without the provider question (D-214 to D-216). Sure matches are applied with no question. When no
+# entry is sure, the 'When a lookup is not sure' setting decides: ask and wait (default), hold the file for review at the
+# end, or skip. Returns 'applied', 'held', 'skipped' or 'none'. Every decision goes in the Run Log.
+def lookup_automatic(record, source, episode_hint=None, destination=None):
+    global catalog_skip_all
+    kind = 'episode' if record['type'] == 'episode' else 'movie'
+    if kind == 'episode':
         show, season, number = (record.get(key) for key in ('show', 'season', 'episode'))
         if not catalog_identity(show) or type(season) is not int or type(number) is not int:
             batch_metadata_warning(source, 'Lookup needs a verified show, season and episode.')
-            return
-        title = episode_hint['title'] if episode_hint else None
-        if title == f'S{season:02}E{number:02}':
-            title = None
-        # Check that this candidate’s normalized title matches an accepted search identity.
-        def title_matches(candidate):
-            return not title or catalog_identity(title) == catalog_identity(candidate)
-        apple = None
-        progress(f'Automatic metadata: checking {show} S{season:02}E{number:02}.')
-        try:
-            apple = unique_batch_match('Apple TV', (
-                entry for entry in library.search_apple_episode(show, season, number)
-                if catalog_identity(entry.get('showName')) == catalog_identity(show)
-                and library.apple_episode_numbers(entry) == (season, number)
-                and title_matches(entry.get('trackName'))), 'trackId')
-        except errors as error:
-            catalog_lookup_failed('Apple TV', error, interactive=False)
-        key, pin = tvdb_credentials
-        if key:
-            try:
-                token = library.tvdb_login(key, pin)
-                series = unique_batch_match('TheTVDB series', (
-                    row for row in library.tvdb_series(token, show)
-                    if catalog_identity(row.get('name')) == catalog_identity(show)), 'tvdb_id')
-                if series:
-                    tvdb = unique_batch_match('TheTVDB episode', (
-                        row for row in library.tvdb_episodes(token, series['tvdb_id'], season, number)
-                        if row.get('seasonNumber') == season and row.get('number') == number
-                        and title_matches(row.get('name'))
-                        and (not apple or catalog_identity(row.get('name')) ==
-                             catalog_identity(apple.get('trackName')))), 'id')
-                    if tvdb:
-                        apply_tvdb_match(record, series, tvdb)
-                        progress(f'TheTVDB: applied exact episode match {tvdb["id"]}.')
-                        matched = True
-            except errors as error:
-                catalog_lookup_failed('TheTVDB', error, interactive=False)
-        if apple:
-            apply_apple_match(record, apple)
-            progress(f'Apple TV: applied exact episode match {apple["trackId"]}.')
-            matched = True
-        if not matched:
-            matched = batch_episode_fallback(record, show, season, number, title_matches)
+            return 'none'
+        year = re.search(r'\((\d{4})\)\s*$', show)
+        title = (episode_hint or {}).get('title')
+        wanted = {'show': catalog_lookup.TRAILING.sub('', show).strip() if year else show, 'season': season,
+                  'episode': number, 'title': None if title in (None, f'S{season:02}E{number:02}') else title,
+                  'year': year[1] if year else ''}
+        providers = ticked_providers(kind, episode_providers(wanted['show'], season, number))
+        memory_key = f'{catalog_identity(wanted["show"])}:{wanted["year"]}'
     else:
         title, year = library.movie_search_terms(source.stem)
         if not year:
             title = library.movie_search_terms(record.get('title') or title)[0]
             year = str(record.get('date') or '')[:4]
-        if not catalog_identity(title) or not re.fullmatch(r'[0-9]{4}', year):
-            batch_metadata_warning(source, 'Movie lookup needs a title and release year.')
-            return
-        try:
-            apple = unique_batch_match('Apple', (
-                entry for entry in library.search_apple(title, by_title=True)
-                if catalog_identity(entry.get('trackName')) == catalog_identity(title)
-                and (entry.get('releaseDate') or '')[:4] == year), 'trackId')
-            if apple:
-                apply_apple_match(record, apple)
-                progress(f'Apple: applied exact movie match {apple["trackId"]}.')
-                matched = True
-        except errors as error:
-            catalog_lookup_failed('Apple', error, interactive=False)
-        if not matched:
-            matched = batch_movie_fallback(record, title, year)
-    if not matched:
-        batch_metadata_warning(source, 'No automatic catalog match was applied.')
+        year = year if re.fullmatch(r'[0-9]{4}', year or '') else ''
+        if not catalog_identity(title):
+            batch_metadata_warning(source, 'Movie lookup needs a title.')
+            return 'none'
+        wanted = {'title': title, 'year': year}
+        providers = ticked_providers(kind, film_providers(year))
+        memory_key = None
+    progress(f'Automatic metadata: checking {source.name}.')
+    outcome = catalog_lookup.resolve(
+        kind, wanted, providers, 'skip' if catalog_skip_all else catalog_settings['uncertain'],
+        lambda options, why, tried: ask_uncertain(source.name, kind, options, why, tried),
+        catalog_note, record, memory=catalog_shows.get(memory_key) if memory_key else None)
+    if memory_key and outcome.remember:
+        catalog_shows.setdefault(memory_key, {}).update(outcome.remember)
+        app_message('MEEDYA_CATALOG_SHOW', {'key': memory_key, 'series': catalog_shows[memory_key]})
+    if outcome.skip_all:
+        catalog_skip_all = True
+        app_message('MEEDYA_CATALOG_SKIP_ALL', True)
+    if outcome.applied:
+        names = ', '.join(f'{catalog_lookup.PROVIDER_LABELS[key]} {candidate["id"]}' for key, candidate in outcome.applied)
+        catalog_note(f'{source.name}: applied {names}.')
+        return 'applied'
+    if outcome.held:
+        catalog_note(f'{source.name}: held for review at the end ({outcome.held}).')
+        app_message('MEEDYA_CATALOG_REVIEW', {
+            'file': source.name, 'path': str(destination or source), 'kind': kind, 'reason': outcome.held,
+            'name': wanted.get('show') or wanted.get('title')})
+        return 'held'
+    catalog_note(f'{source.name}: no catalog data applied ({outcome.skipped or "nothing found"}).')
+    return 'skipped' if outcome.skipped else 'none'
+
+
+# The job's lookup: the provider question in 'Ask which catalogs each time' mode (a single job only), otherwise the
+# automatic lookup. A queue or batch never shows the provider question.
+def lookup_for_job(record, source, episode_hint, destination, batch):
+    if catalog_settings['mode'] == 'ask' and not batch:
+        return lookup_library_metadata(record, source=source, remember=True)
+    return lookup_automatic(record, source, episode_hint, destination)
+
+
+# A catalog problem never fails a remux that has finished its work. A request to stop (job_control.Cancelled is not an
+# Exception) and a quit pass straight through.
+def lookup_for_job_safely(record, source, episode_hint, destination, batch):
+    try:
+        return lookup_for_job(record, source, episode_hint, destination, batch)
+    except Exception as error:      # noqa: BLE001 - anything a catalog or a dialog can raise
+        LOG.warning('Catalog lookup failed', exc_info=True)
+        progress(f'Catalog lookup failed ({type(error).__name__}). Continuing with the metadata the file has.')
+        return None
+
+
+# Kept for callers that look up a queued file (the same automatic lookup).
+def lookup_batch_metadata(record, source, episode_hint, destination=None):
+    return lookup_automatic(record, source, episode_hint, destination)
+
 
 
 # Filter Apple results by the requested movie identity before offering candidates.
@@ -8272,15 +8626,16 @@ def apple_movie_results(phrase, year='', by_title=False):
         return library.search_apple(phrase)
     title, supplied_year = library.movie_search_terms(phrase)
     year = supplied_year or year
-    entries = library.search_apple(title, by_title=True)
+    entries = variant_search(lambda name: library.search_apple(name, by_title=True), title,
+                             lambda entry: catalog_lookup.name_matches(title, [entry.get('trackName')], True))
     dated = [entry for entry in entries if not year or (entry.get('releaseDate') or '')[:4] == year]
     return sorted(dated, key=lambda entry: catalog_identity(entry.get('trackName')) != catalog_identity(title))
 
 
 # Run interactive catalog lookup and apply only user-reviewed matches.
-def lookup_library_metadata(record, allow_manual_id=False, source=None):
+def lookup_library_metadata(record, allow_manual_id=False, source=None, remember=False):
     if record['type'] == 'episode':
-        return lookup_episode_metadata(record, allow_manual_id)
+        return lookup_episode_metadata(record, allow_manual_id, remember)
     used = set()
     full_title = record['title']
     clean = re.match(r'^(.+?\s*\((?:19|20)\d{2}\))(?:\s+-\s+.*)?$', full_title)
@@ -8295,6 +8650,7 @@ def lookup_library_metadata(record, allow_manual_id=False, source=None):
     if tvdb_credentials[0]:
         defaults['TheTVDB'] = defaults['Apple']
     apple_tried = False
+    offered = False
     while len(used) < len(defaults):
         providers = [provider for provider in defaults if provider not in used]
         if len(providers) >= 3:
@@ -8309,6 +8665,10 @@ def lookup_library_metadata(record, allow_manual_id=False, source=None):
         if not choice or choice == 'Done':
             return
         provider = choice.removeprefix('Search ')
+        if remember and not offered:
+            offered = True
+            offer_always_use('movie', [key for key, name in (('apple', 'Apple'), ('tvdb', 'TheTVDB'), ('tmdb', 'TMDB'),
+                                                             ('imdb', 'IMDb')) if name in defaults])
         try:
             if provider == 'Apple':
                 entries = apple_movie_results(apple_title, apple_year, by_title=True) if not apple_tried else []
@@ -8348,7 +8708,7 @@ def lookup_library_metadata(record, allow_manual_id=False, source=None):
                         used.add(provider)
                         continue
                     dataset = Path(path)
-                entries = library.imdb_movies(dataset, phrase)
+                entries = variant_search(lambda name: library.imdb_movies(dataset, name), phrase)
                 selection = choose_catalog_result('Choose the matching IMDb movie from the local dataset.',
                                                   [f'{title} · {year} · {identifier}'
                                                    for _, title, year, identifier in entries])
@@ -8358,7 +8718,8 @@ def lookup_library_metadata(record, allow_manual_id=False, source=None):
                 used.add(provider)
             elif provider == 'TheTVDB':
                 title, year = library.movie_search_terms(phrase)
-                entries = [entry for entry in library.tvdb_movies(library.tvdb_login(*tvdb_credentials), title)
+                token = library.tvdb_login(*tvdb_credentials)
+                entries = [entry for entry in variant_search(lambda name: library.tvdb_movies(token, name), title)
                            if not year or str(entry.get('year') or '') == year]
                 selection = choose_tvdb_result('Choose the matching TheTVDB movie.', [
                     f'{entry["name"]} · {entry.get("year", "")} · {entry["tvdb_id"]}' for entry in entries])
@@ -8373,7 +8734,7 @@ def lookup_library_metadata(record, allow_manual_id=False, source=None):
                 if not token or not token.strip():
                     used.add(provider)
                     continue
-                entries = library.tmdb_movies(token.strip(), phrase)
+                entries = variant_search(lambda name: library.tmdb_movies(token.strip(), name), phrase)
                 selection = choose_catalog_result('Choose the matching TMDB movie.', [
                     f'{entry["title"]} · {entry.get("release_date", "")} · {entry["id"]}' for entry in entries])
                 if selection is None:
@@ -9511,12 +9872,29 @@ def predicted_inventory_loss(path, errors, for_join=False):
                 if own == wrapper or chroma_written_back(stream.get('codec_name'), own):
                     continue
                 found.append(f'video track {stream["index"] + 1}: chroma location')
+        if matroska and extension in {'.mp4', '.mov'}:
+            found += track_note_losses(movie)
         found += timecode_losses(movie, extension)
         if extension == '.mkv':
             found += chapter_picture_losses(path)
         if found:
             result[container] = found
     return result
+
+
+# The per-track text notes the editor shows (Source, Description, Comment: `library.MKV_TRACK_TEXT_TAGS`) that an MKV
+# holds and an MP4 or MOV cannot (#368, D-221): one phrase for each note, 'audio track 2: track note Source (value)',
+# so that it is listed before the job with its value and agreed to, never dropped silently (D-082, D-113).
+def track_note_losses(movie):
+    shown = {name.casefold(): name.capitalize() for name in library.MKV_TRACK_TEXT_TAGS.values()}
+    found = []
+    for stream in plain_copy.media_tracks(movie):
+        for key, value in stream.get('tags', {}).items():
+            if key.casefold() in shown and str(value).strip():
+                # One line, no round brackets inside: the id of the item is the phrase without its last bracket.
+                text = ' '.join(str(value).split()).replace('(', '[').replace(')', ']')[:120]
+                found.append(f'{stream["codec_type"]} track {stream["index"] + 1}: track note {shown[key.casefold()]} ({text})')
+    return found
 
 
 # A remux of an MP4, M4A or MOV that has chapter pictures: the copy by FFmpeg leaves out the hidden picture track, so the
@@ -10172,9 +10550,198 @@ def agreed_items(ids, given, movie, container, file=''):
 
 
 # Execute one saved queue job, publish verified output and report progress to Swift.
+# What share of a trimmed job's percentage the cut takes; the remux of the cut section takes the rest. A fixed share,
+# because the section's size is not known before it is cut (D-146 asks only that the number never goes back).
+TRIM_CUT_SHARE = 0.45
+
+
+class ScaledProgress:
+    """Stands in for standard output while a step that prints its own MEEDYA_PROGRESS runs as a part of a larger job: its
+    fractions are moved into the part of the whole that it has, and everything else passes through unchanged."""
+
+    def __init__(self, inner, low, span):
+        self.inner, self.low, self.span, self.pending = inner, low, span, ''
+
+    def write(self, text):
+        self.pending += text
+        while '\n' in self.pending:
+            line, self.pending = self.pending.split('\n', 1)
+            if line.startswith('MEEDYA_PROGRESS='):
+                try:
+                    line = f'MEEDYA_PROGRESS={self.low + self.span * min(float(line.split("=", 1)[1]), 1.0):.3f}'
+                except ValueError:
+                    pass
+            self.inner.write(line + '\n')
+        return len(text)
+
+    def flush(self):
+        self.inner.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def trim_request(job):
+    """The (start, end) of the trim a remux job asks for, or None for no trim. A blank Start and End is no trim at all
+    (D-011), and the job then takes today's path unchanged."""
+    value = job.get('trim')
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError('The trim must give a Start and an End.')
+    start, end = join_job_trims({'trims': [value]}, 1)[0]
+    return None if (start, end) == (None, None) else (start, end)
+
+
+def decoded_md5(path, index):
+    """The MD5 of one audio track after decoding, to compare two files that should sound exactly the same."""
+    result = subprocess.run([tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{index}',
+                             '-f', 'md5', '-'], capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(f'Track {index + 1} of {Path(path).name} could not be decoded to compare it.')
+    return result.stdout.strip()
+
+
+def plain_layout(layout):
+    return re.sub(r'\(.*?\)', '', str(layout or '')).strip()
+
+
+def check_trimmed_audio(job, original, movie, staged, staged_movie, final, report):
+    """After a trimmed remux, before anything is published: every sound track of the original is in the new file as it
+    was, and the matrix and extension flags of the kept packets are unchanged (D-155). Raises ValueError, naming each
+    difference, when anything is not. Compared: codec, profile, channels, layout, rate and depth with the original; the
+    Dolby and DTS flags, the ambisonic marking, the decoded sound of lossless tracks and MP4 sound boxes between the cut
+    section and the new file; Auro-3D detection on the new file. Packets themselves were proven by hash (D-093)."""
+    result = probe(final)
+    originals = [s for s in movie['streams'] if s['codec_type'] == 'audio']
+    cut_tracks = [s for s in staged_movie['streams'] if s['codec_type'] == 'audio']
+    finals = [s for s in result['streams'] if s['codec_type'] == 'audio']
+    problems, taken, pairs = [], set(), []
+    detected = {item for item in (job.get('auro_detected') or []) if type(item) is int}
+    for ordinal, old in enumerate(originals):
+        number = old['index'] + 1
+        name = old.get('codec_name')
+        candidates = [s for s in finals if s['index'] not in taken and s.get('codec_name') == name
+                      and s.get('channels') == old.get('channels') and s.get('sample_rate') == old.get('sample_rate')]
+        if not candidates:
+            problems.append(f'sound track {number} ({name}) is not in the new file as it was')
+            continue
+        new = candidates[0]
+        taken.add(new['index'])
+        cut = cut_tracks[ordinal]
+        pairs.append((ordinal, old, cut, new))
+        for field in ('profile', 'bits_per_raw_sample'):
+            if old.get(field) not in (None, 'unknown') and new.get(field) not in (None, 'unknown') \
+                    and old[field] != new[field]:
+                problems.append(f'sound track {number}: {field.replace("_", " ")} is {new[field]}, it was {old[field]}')
+        if old.get('channel_layout') not in (None, 'unknown') and new.get('channel_layout') not in (None, 'unknown') \
+                and plain_layout(old['channel_layout']) != plain_layout(new['channel_layout']):
+            problems.append(f'sound track {number}: speaker layout is {new["channel_layout"]}, it was {old["channel_layout"]}')
+        try:
+            before = audio_flags.stream_flags(tool('ffmpeg'), staged, cut['index'], name, ffprobe=tool('ffprobe'))
+            after = audio_flags.stream_flags(tool('ffmpeg'), final, new['index'], name, ffprobe=tool('ffprobe'))
+        except (OSError, subprocess.CalledProcessError, ValueError) as error:
+            problems.append(f'sound track {number}: its matrix and extension flags could not be read ({error})')
+            before = after = None
+        problems += [f'sound track {number}: {line}' for line in audio_flags.compare(before, after)]
+        if after:
+            report(f'Sound track {number} ({name}, {new.get("profile") or "no profile"}): copied exactly. Flags: '
+                   + '; '.join(audio_flags.describe(key) for key in after) + '.')
+        else:
+            report(f'Sound track {number} ({name}, {new.get("profile") or "no profile"}): copied exactly.')
+        # audio_preservation_status is not compared: measured on the same packets it gave 'unknown' in MKV and 'matrix'
+        # in MP4, so a difference would say nothing about the sound. The flags above and the packet proof decide.
+        if is_ambisonic(cut) != is_ambisonic(new):
+            problems.append(f'sound track {number}: it is {"no longer" if is_ambisonic(cut) else "now"} marked ambisonic')
+        if is_lossless_source(old) and decoded_md5(staged, cut['index']) != decoded_md5(final, new['index']):
+            problems.append(f'sound track {number}: the lossless sound of the new file does not decode to the same '
+                            'sound as the cut section')
+        if (old['index'] in detected or is_auro_audio(old)) and may_carry_auro(new):
+            state = examine_auro_tracks(final, result, [new]).get(new['index'], (None, ''))[0]
+            if state != auro_detect.DETECTED:
+                problems.append(f'sound track {number} was Auro-3D, and the new file no longer shows it')
+    if final.suffix.lower() in QUICKTIME_EXTENSIONS and original.suffix.lower() in {'.mp4', '.m4v', '.mov'}:
+        # The cut stage writes these boxes again too, so the new file is compared with the ORIGINAL's.
+        before_boxes, after_boxes = mp4_audio_boxes.audio_entries(original), mp4_audio_boxes.audio_entries(final)
+        if before_boxes is not None and after_boxes is not None:
+            by_final = {f['index']: n for n, f in enumerate(finals)}
+            matched = [(before_boxes[ordinal], after_boxes[by_final[new['index']]]) for ordinal, _, _, new in pairs
+                       if ordinal < len(before_boxes) and by_final[new['index']] < len(after_boxes)]
+            problems += mp4_audio_boxes.problems([a for a, _ in matched], [b for _, b in matched])
+    if problems:
+        raise ValueError('The sound of the new file is not exactly the original\'s, so nothing was saved: '
+                         + '; '.join(problems) + '. Choose MKV, which keeps these as they are, or leave the trim out. '
+                         'Nothing was changed.')
+
+
+def cut_for_trim(job, source, movie, destination, extension, conversion):
+    """The first stage of a remux with a trim: cut the one section into a staged file of the output's own format by the
+    one-clip join (D-154). Every kept sound packet is the source's own packet, proven by hash by the join (D-093).
+    Returns (staged file, its probe, cut facts). Nothing is published, and nothing is written when a rule refuses."""
+    reasons = remux_trim.refusals(job, extension, movie, source.suffix.lower(), source.suffix.lower() in VIDEO_INPUTS,
+                                  source.suffix.lower() in VIDEO_INPUTS and needs_whole_copy(source, movie))
+    if reasons:
+        raise ValueError(' '.join(reasons) + remux_trim.REASON_END)
+    if source.suffix.lower() in {'.mp4', '.m4v', '.mov'}:
+        ambisonic = [number for number, entry in enumerate(mp4_audio_boxes.audio_entries(source) or [], 1)
+                     if entry['sa3d'] is not None]
+        if ambisonic:
+            raise ValueError(f'Sound track(s) {", ".join(map(str, ambisonic))} of this file are marked as ambisonic sound '
+                             '(an SA3D box), and no file this app writes can carry that marking yet, so a trim would '
+                             'leave the sound unmarked. Nothing was changed.')
+    folder = conversion.enter_context(job_control.staging('.meedya-trim-', destination.parent))
+    staged = Path(folder, f'{source.stem}{extension}')
+    attached = [s for s in movie['streams'] if is_attached(s)]
+    if attached:
+        if not (source.suffix.lower() == '.mkv' and extension == '.mkv'):
+            raise ValueError(f'{source.name} has attached files (fonts, pictures or other files). A trim can keep them '
+                             'only from an MKV into an MKV for now, so nothing was changed. Choose MKV, or take the '
+                             'attached files off first.')
+        # The attached files come off a copy before the cut, and are put back, checked, into the finished file.
+        lone = Path(folder, 'without-attachments')
+        lone.mkdir()
+        cut_source = lone / source.name
+        require_room(folder, file_bytes(source), 'setting the attached files aside before the cut')
+        trim_attachments.strip(mkv_tool_path('mkvmerge'), source, cut_source)
+        # The cut proves its sound and pictures against the file it is given, so that file must hold exactly the
+        # original's packets, with the same times. If MKVToolNix changed any, the proof would be about a different file.
+        progress('Checking that setting the attached files aside kept every packet exactly (this reads the file twice).')
+        if not trim_attachments.same_packets(tool('ffprobe'), source, cut_source, say=progress):
+            raise ValueError(f'{source.name} has attached files, and setting them aside would have changed its packets or '
+                             'their times (MKVToolNix rewrote them), so the cut could not be proven against your original. '
+                             'Nothing was changed. Make a copy of the MKV without its attached files (MKVToolNix can do that) '
+                             'and trim the copy, or choose another file.')
+        progress(f'{len(attached)} attached file(s) are set aside for the cut and put back into the new file.')
+        source_for_cut = cut_source
+    else:
+        source_for_cut = source
+    cut_job = {'sources': [str(source_for_cut)], 'destination': str(staged), 'trims': [dict(job['trim'])],
+               'exactStarts': job.get('exactStarts'), 'auroDetected': [job.get('auro_detected')],
+               'auroUnchecked': [job.get('auro_unchecked')], 'auroUnexamined': [job.get('auro_unexamined')]}
+    cut_job.update({key: job[key] for key in remux_trim.CARRIED_AGREEMENTS if key in job})
+    for key in ('acceptDetailLoss', 'acceptedLosses', 'acceptedLossItems', 'allowPlainChapters'):
+        if key in job['trim']:
+            cut_job[key] = job['trim'][key]
+    progress(f'Trim: cutting {source.name} first, then remuxing the cut section. Sound is copied exactly, never re-encoded.')
+    real_output = sys.stdout
+    sys.stdout = ScaledProgress(real_output, 0.0, TRIM_CUT_SHARE)
+    try:
+        facts = run_join_job(cut_job, nested=True, staged=True)
+    finally:
+        sys.stdout = real_output
+    cut = probe(staged)
+    wanted = [(s['codec_type'], s.get('codec_name')) for s in movie['streams'] if not is_attached(s)]
+    got = [(s['codec_type'], s.get('codec_name')) for s in cut['streams'] if not is_attached(s)]
+    if wanted != got:
+        raise RuntimeError('The cut section does not hold the same tracks as the original, so nothing was saved. '
+                           'Nothing was changed.')
+    return staged, cut, facts
+
+
 def run_native_job(job, batch=False):
     log_path, handler = start_run_log()
     progress(f'Run log: {log_path}')
+    report_ffmpeg_choice()
     # Emit structured statistics separately from the text transcript.
     def statistics(phase, fields=None):
         print('MEEDYA_STATISTICS=' + json.dumps({'phase': phase, 'fields': fields or {}}), flush=True)
@@ -10225,6 +10792,26 @@ def run_native_job(job, batch=False):
         for line in loss_items.block(agreed):
             progress(line)
         note_shown_auro(source, job.get('auro_detected'), job.get('auro_unchecked'), job.get('auro_unexamined'))
+        # Said, not silently lost (#323): FFmpeg does not copy these two boxes of an MP4 or MOV sound description.
+        if source.suffix.lower() in {'.mp4', '.m4v', '.mov'}:
+            for number, entry in enumerate(mp4_audio_boxes.audio_entries(source) or [], 1):
+                if entry['sa3d'] is not None:
+                    progress(f'Sound track {number} is marked as ambisonic sound (an SA3D box). FFmpeg does not copy that '
+                             'marking, so the new file will not carry it. The sound itself is copied exactly.')
+                if entry['dec3'] and entry['dec3'][0]:
+                    progress(f'Sound track {number} is labelled Dolby Atmos in its MP4 or MOV description (the dec3 box). '
+                             'FFmpeg writes that box again from the sound; check that the new file still shows the label.')
+        # An optional trim (D-154): the one section is cut into a staged file first, and the rest of the job is the
+        # ordinary remux of that file. A job with no trim, or a blank Start and End, takes none of these steps.
+        cut = None
+        if trim_request(job) is not None:
+            stage_name = 'Cutting the chosen section'
+            statistics(stage_name)
+            original_movie = movie
+            staged, staged_movie, cut = cut_for_trim(job, source, movie, destination, extension, conversion)
+            note_shown_auro(staged, job.get('auro_detected'), job.get('auro_unchecked'), job.get('auro_unexamined'))
+            source, movie = staged, staged_movie
+            stage_name = 'Inspecting the input and checking compatibility'
         # Once a new output exists, or the original is replaced, stopping is too late.
         job_control.watch(None if overwrite or os.path.lexists(destination) else destination)
         if extension in audio_export.AUDIO_OUTPUTS:
@@ -10379,7 +10966,13 @@ def run_native_job(job, batch=False):
                 if target['changes']:
                     approved[(index, 'aac')] = target
         # Send one machine-readable progress fraction to the app.
+        reached = [0.0]
+
         def fraction(value):
+            if cut:
+                # A trimmed job's percentage never goes back (D-146); the plain job's own steps are left as they were.
+                value = max(TRIM_CUT_SHARE + (1 - TRIM_CUT_SHARE) * value, reached[0])
+                reached[0] = value
             print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)
         stage_name = 'Preparing tracks and staging files'
         statistics(stage_name)
@@ -10444,7 +11037,12 @@ def run_native_job(job, batch=False):
             work = stage / 'remux'
             work.mkdir()
             target = (work / f'{destination.stem}_remux{extension}' if overwrite
-                      else work / destination.name if package else destination)
+                      else work / destination.name if package or cut else destination)
+            edited_chapters = job.get('chapters')
+            if cut and edited_chapters is not None:
+                section = cut['sections'][0]
+                edited_chapters = remux_trim.retime_chapter_document(deepcopy(edited_chapters), section['seen'],
+                                                                     section['until'])
             stage_name = 'Remuxing and verifying tracks'
             statistics(stage_name)
             message = remux(source, target, progress, aac_actions=audio, approved_audio_changes=approved,
@@ -10456,7 +11054,7 @@ def run_native_job(job, batch=False):
                             sort_tracks=True, confirm_standard_placement=(
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics,
-                            speaker_fallback=speaker_fallback, edited_chapters=job.get('chapters'))
+                            speaker_fallback=speaker_fallback, edited_chapters=edited_chapters)
             fraction(0.9)
             if package:
                 stage_name = 'Preparing library metadata and artwork'
@@ -10476,9 +11074,9 @@ def run_native_job(job, batch=False):
                     apply_filename_episode(record, episode_hint)
                     if job.get('lookup'):
                         if batch:
-                            lookup_batch_metadata(record, source, episode_hint)
+                            lookup_for_job_safely(record, source, episode_hint, destination, True)
                         else:
-                            lookup_library_metadata(record, source=source)
+                            lookup_for_job_safely(record, source, episode_hint, destination, False)
                     else:
                         progress('Catalog lookup is off for this job. Packaging with existing and filename metadata.')
                 if overwrite:
@@ -10536,6 +11134,38 @@ def run_native_job(job, batch=False):
                     if overwrite:
                         job_control.commit()
                 progress(f'Tagged media and sidecars saved beside each other: {destination}')
+            elif cut:
+                # The remux output has been checked against the cut section. The details the original states are
+                # compared with it as well, so that a loss in the cut is found and written back or named (D-046).
+                stage_name = 'Checking what the trimmed file holds'
+                statistics(stage_name)
+                if any(is_attached(s) for s in original_movie['streams']):
+                    stage_name = 'Putting the attached files back'
+                    statistics(stage_name)
+                    with tempfile.TemporaryDirectory(dir=stage) as scratch_folder:
+                        count = trim_attachments.restore((mkv_tool_path('mkvmerge'), mkv_tool_path('mkvpropedit'),
+                                                          mkv_tool_path('mkvextract')), original, target, scratch_folder)
+                    progress(f'Put back {count} attached file(s), byte for byte, and checked them against the original.')
+                keep_recording_details(original, target, progress)
+                stage_name = 'Checking the sound of the trimmed file'
+                statistics(stage_name)
+                check_trimmed_audio(job, original, original_movie, source, staged_movie, target, progress)
+                stage_name = 'Publishing the trimmed file'
+                statistics(stage_name)
+                sidecars = target.with_name(target.name + '.subtitles')
+                final_sidecars = destination.with_name(destination.name + '.subtitles')
+                with job_control.unstoppable():
+                    if sidecars.is_dir():
+                        if os.path.lexists(final_sidecars):
+                            raise RuntimeError(f'{final_sidecars.name} already exists. Nothing was saved.')
+                        shutil.copytree(sidecars, final_sidecars)
+                    try:
+                        library.publish_file(target, destination)
+                    except BaseException:
+                        if sidecars.is_dir():
+                            shutil.rmtree(final_sidecars, ignore_errors=True)
+                        raise
+                progress(f'Trimmed and remuxed, checked and saved: {destination}')
             elif overwrite:
                 stage_name = 'Replacing the original with the verified remux'
                 statistics(stage_name)
@@ -10869,7 +11499,7 @@ def plan_clip_trim(packets, video_index, start, end, subtitles=(), primed=(), aa
             continue
         starts = None if begin is None else from_time
         ends = until if stop < len(video) else None
-        kept[index] = (subtitles_between(track, starts, ends, origin, text_gaps(subtitles, index)) if index in subtitles
+        kept[index] = (section_subtitles(track, index, starts, ends, origin, subtitles) if index in subtitles
                        else section_sound(track, index, starts, ends, primed, aac, quicktime, first_section, synced))
     return kept, from_time - origin, until - origin
 
@@ -10886,6 +11516,17 @@ def sound_between(track, starts, ends):
 # a dict of track number to codec name; a plain set of numbers (older callers) says nothing about the kind.
 def text_gaps(subtitles, index):
     return isinstance(subtitles, dict) and subtitles.get(index) == 'mov_text'
+
+
+# The display sets of the PGS tracks of the clip now being cut, by track number (D-154).
+_pgs_sets = {}
+
+
+# The packets of one subtitle track that a section keeps: a PGS track by the rules of its display sets, any other by time.
+def section_subtitles(track, index, starts, ends, origin, subtitles):
+    if index in _pgs_sets:
+        return pgs_sets.between(track, _pgs_sets[index], starts, ends, origin, clip_time_label)
+    return subtitles_between(track, starts, ends, origin, text_gaps(subtitles, index))
 
 
 def subtitles_between(track, starts, ends, origin, gap_samples=False):
@@ -10947,7 +11588,7 @@ def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed
         if index == video_index:
             continue
         if index in subtitles:
-            kept[index] = subtitles_between(track, chosen, ends, origin, text_gaps(subtitles, index))
+            kept[index] = section_subtitles(track, index, chosen, ends, origin, subtitles)
         else:
             # Sound begins at the chosen picture, even where hidden pictures are kept before it (4.12).
             kept[index] = section_sound(track, index, chosen, ends, primed, aac, quicktime, first_section, synced)
@@ -11266,8 +11907,15 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
     tracks = movie['streams']
     if sum(map(is_motion_video, tracks)) != 1:
         raise ValueError(f'{source.name} has more than one video track, so a section cannot be cut from it.')
-    if any(track.get('codec_name') in {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'} for track in tracks):
-        raise ValueError(f'{source.name} has picture subtitles. Cutting a section from it is not supported yet.')
+    pictures = [track for track in tracks if track.get('codec_name') in {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}]
+    # PGS is cut alone, into an MKV (D-154); other picture subtitles, a join of several clips and MP4 or MOV output are
+    # refused as they always were.
+    if pictures and (joined or quicktime or any(track.get('codec_name') != 'hdmv_pgs_subtitle' for track in pictures)):
+        raise ValueError(f'{source.name} has picture subtitles. Cutting a section from it is not supported yet.'
+                         + (' Only PGS pictures can be cut, from one MKV into an MKV.' if pictures else ''))
+    _pgs_sets.clear()
+    for track in pictures:
+        _pgs_sets[track['index']] = pgs_sets.display_sets(tool('ffmpeg'), source, track['index'])
     # A file used for several sections is read once.
     packets = dict(read_clip_packets(source, hashed=False) if packets is None else packets)
     video_index = next(track['index'] for track in tracks if is_motion_video(track))
@@ -11494,6 +12142,10 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         # Joins into FFmpeg's own append cannot carry this pre-roll cleanly (see build_join).
         result['opus_pre_roll'] = {index: float(length) for index, length in opus_rolled.items()}
     result['trim_window'] = (zero, until - from_time)
+    # Where the section really begins and ends on the source's own timeline (seconds), for a job that cuts one section
+    # and then goes on to remux it (D-154): the first picture a viewer sees, and the end.
+    result['cut_seen'] = seen
+    result['cut_until'] = origin + until
     # Re-compressed pictures come before the copied ones.
     shown = sorted([*(planned['recompress'] if recompress else ()),
                     *(packets[video_index][i]['pts'] for i in kept[video_index])])
@@ -12059,7 +12711,8 @@ def mark_slots(movie):
 
 
 # What is known about a clip and must follow it through each staged copy.
-CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_in', 'run', 'opus_pre_roll')
+CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_in', 'run', 'opus_pre_roll', 'cut_seen',
+                      'cut_until')
 
 
 # Write one clip with its tracks in the output order, adding silence and empty subtitle tracks.
@@ -12715,6 +13368,25 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             return frame - round(stored * rate)
         return None
 
+    def same_played_length(segment, slot, stored, arrived, padding, kept_padding):
+        """True when a section's last sound packet plays the same length as it did in the source (D-201). What plays is
+        the stored duration, less the end padding when the packet is stored as one whole frame: FFmpeg 9.1 and Apple's
+        encoder store the whole frame and mark the padding, while MKVToolNix may store only the part that plays with the
+        same padding mark. Both play the same samples. A packet whose played length really differs is not accepted."""
+        track = movies[segment]['streams'][slot]
+        if track.get('codec_type') != 'audio' or not (padding or kept_padding):
+            return False
+        try:
+            frame, rate = sound_frame_length(sources[segment], track), int(track['sample_rate'])
+        except (ValueError, KeyError, TypeError):
+            return False
+        whole = Fraction(frame, rate)
+
+        def played(duration, padded):
+            return duration - Fraction(padded, rate) if abs(duration - whole) <= tolerance else duration
+
+        return abs(played(stored, padding) - played(arrived, kept_padding)) <= tolerance
+
     with ExitStack() as stack:
         records = [stack.enter_context((scratch / f'packets-{i}').open('w+t')) for i in range(count)]
         for segment, (source, movie) in enumerate(zip(sources, movies)):
@@ -12779,11 +13451,14 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             if duration not in (None, 'N/A') and written not in (None, 'N/A'):
                 if abs(Fraction(duration) - Fraction(written)) > tolerance:
                     # Only the section's last packet, which the totals of the finished source scan identify.
+                    last = ordinal == totals[segment, slot]
                     added = (played_to_full_frame(segment, slot, Fraction(duration), Fraction(written))
-                             if ordinal == totals[segment, slot] else None)
-                    if added is None:
+                             if last else None)
+                    if added is None and not (last and same_played_length(segment, slot, Fraction(duration),
+                                                                           Fraction(written), padding, kept_padding)):
                         raise ValueError(f'Joining changed a packet duration in track {slot + 1}.')
-                    if ended is not None:
+                    # Stored another way but played the same (D-201): nothing was added or lost, so nothing is noted.
+                    if added is not None and ended is not None:
                         ended[segment, slot] = added
 
         scan_join_packets(output, compare)
@@ -15680,7 +16355,42 @@ def hidden_join_notice(count):
             'you may want to join again.')
 
 
-def run_join_job(job, nested=False):
+# Look the joined file up in the catalogs and write the tags into the joined file only (D-218). The lookup is the same
+# one every other job uses (the Settings choices apply, including what happens when it is not sure), run on the first
+# clip's file name and then the joined file's own tags. No sidecar files, NFO or artwork are made for a join. The tags
+# go in through the same writer the Metadata tab uses, which checks that the picture and sound packets are unchanged.
+# Nothing here can fail the join: on any problem the checked, untagged file is the one that is published.
+def tag_joined_file(output, first_clip, destination, scratch, extension):
+    try:
+        matroska = matroska_package_tools() if extension == '.mkv' else None
+        record = library.from_embedded(output, probe, matroska[1] if matroska else None)
+        hint = library.episode_from_filename(first_clip)
+        apply_filename_episode(record, hint)
+        before = json.dumps(record, sort_keys=True, default=str)
+        lookup_for_job(record, first_clip, hint, destination, False)
+        record.pop('catalog_artwork', None)
+        if json.dumps(record, sort_keys=True, default=str) == before:
+            progress('Catalog lookup for the joined file: no tags were added.')
+            return output
+        require_room(scratch, file_bytes(output), 'writing the catalog tags')
+        tagged = scratch / 'tagged'
+        faststart = None if matroska else layout_step(keep_fast_start=library.movie_layout(output)['fast_start'])
+        library.package(output, tagged, record, probe, None, faststart=faststart, matroska_tools=matroska,
+                        media_only=True)
+        progress('Wrote the catalog tags into the joined file. The pictures and sound are unchanged.')
+        return tagged / output.name
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, LookupError, subprocess.CalledProcessError) as error:
+        progress(f'Catalog tags could not be written to the joined file ({type(error).__name__}: {error}). '
+                 'The join is published without them.')
+        return output
+
+
+def run_join_job(job, nested=False, staged=False):
+    """Join the clips named in the job. Returns what a caller that goes on to use the file needs (D-154): the real
+    start and end of each cut section on its source's own timeline, the start methods used, and the notes made.
+
+    staged is for a file that is only a step in a larger job: it is not made fast start, because the stage after it
+    writes the final layout (D-116)."""
     # A join made inside another job (the parts of a spliced recording) writes to that job's log, and leaves that
     # job's approvals and crash logging as they were (#178).
     outer = dict(detail_approval, accepted=set(detail_approval['accepted'])) if nested else None
@@ -15691,6 +16401,7 @@ def run_join_job(job, nested=False):
     else:
         log_path, handler = start_run_log()
         progress(f'Run log: {log_path}')
+        report_ffmpeg_choice()
     stage_name = 'Checking join inputs'
     television = ExitStack()
 
@@ -15973,14 +16684,28 @@ def run_join_job(job, nested=False):
             agree_to_losses(join_inventory_check(sources[0], original_movies[0], output, *joined_parts),
                             progress, JOIN_INVENTORY_ADVICE if extension != '.mkv' else JOIN_INVENTORY_ADVICE_FOR_MKV,
                             inventory=True)
+            # A FLAC track cut out of a longer one states the whole recording's length and checksum: it now states its
+            # own (#324, D-155). The sound packets are not touched.
+            if any(track.get('codec_name') == 'flac' for movie in original_movies for track in movie['streams']):
+                at('Correcting the stated length of FLAC sound')
+                for line in flac_streaminfo.correct(tool('ffmpeg'), tool('ffprobe'), output):
+                    progress(line)
             if extension in QUICKTIME_EXTENSIONS:
                 require_room(scratch, file_bytes(output), 'arranging the file for web use')
                 job_progress.step('web', size=file_bytes(output), watch=scratch)
-            optimise_layout(output, progress, job_progress.inner if extension in QUICKTIME_EXTENSIONS else None)
+            if not staged:
+                optimise_layout(output, progress, job_progress.inner if extension in QUICKTIME_EXTENSIONS else None)
+            # What a caller needs from the cut: where each section really began and ended.
+            cut_facts = {'sections': [{'seen': joined_parts[1].get('cut_seen'), 'until': joined_parts[1].get('cut_until')}],
+                         'methods': list(methods), 'notes': list(early), 'destination': destination}
+            if job.get('lookup') is True and not nested:
+                at('Looking up catalog metadata')
+                output = tag_joined_file(output, originals[0], destination, scratch, extension)
             # A request to stop waits while the file is put under its name.
             with job_control.unstoppable():
                 library.publish_file(output, destination)
-        print('MEEDYA_PROGRESS=1.000', flush=True)
+        if not staged:
+            print('MEEDYA_PROGRESS=1.000', flush=True)
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
         for line in early:
             progress(line)
@@ -15989,6 +16714,7 @@ def run_join_job(job, nested=False):
             print(f'MEEDYA_JOIN_WARNING={summary}', flush=True)
         if hidden:
             progress(hidden_join_notice(hidden))
+        return cut_facts
     except Exception as error:
         report_failure(stage_name, error)
         raise SystemExit(1)
@@ -16027,7 +16753,7 @@ TRACK_PROPERTY_LABELS = {
     'transcribes': 'Transcribes dialogue', 'describes_sound': 'Describes music and sound',
     'forced_only': 'Forced subtitles only (media tag)', 'group': 'Alternate group',
     'volume': 'Track volume (dB)', 'fallback': 'Audio fallback', 'subtitles': 'Associated subtitles',
-    'track_description': 'Track description', 'track_comment': 'Track comment',
+    'track_description': 'Track description', 'track_comment': 'Track comment', 'track_source': 'Source',
 }
 
 
@@ -16100,7 +16826,7 @@ ISO_639_TERMINOLOGIC = dict(recording_details.SAME_LANGUAGE)
 
 
 # Validate a language tag and derive the ISO code needed for native headers. A track and a chapter accept exactly the
-# same tags (D-125): a BCP 47 tag whose parts are all in the IANA registry, or a plain ISO 639-2 code such as fre.
+# same tags (D-123 point 5): a BCP 47 tag whose parts are all in the IANA registry, or a plain ISO 639-2 code such as fre.
 def editor_language(value):
     import language_tags
     value = value.strip() if isinstance(value, str) else value
@@ -16310,6 +17036,9 @@ def metadata_editor_document(source, movie, record):
     document = {'revision': list(file_revision(source)), 'kind': record['type'], 'fields': fields, 'tracks': tracks}
     if source.suffix.lower() in plain_copy.TELEVISION:
         document['readOnlyReason'] = TELEVISION_READ_ONLY
+    # TheTVDB asks for a credit with a link wherever its data is shown (D-212); the Metadata tab shows it as a link.
+    if 'tvdb' in (record.get('attributions') or {}) or 'tvdb' in (record.get('ids') or {}):
+        document['tvdbCredit'] = True
     return document
 
 
@@ -16460,6 +17189,15 @@ def check_language_tag(tag):
     """The answer to --check-language for one typed tag (D-123): valid or not, the stored form, the tag in words, the
     old three-letter codes, and the plain reason when it is not valid."""
     import language_tags
+    code = tag.strip().lower() if isinstance(tag, str) else ''
+    if re.fullmatch(r'[a-z]{3}', code) and language_tags.is_iso_639_2(code):
+        # A stored three-letter code (MP4 always holds one; older MKVs do) is accepted, exactly as the saver
+        # (editor_language) accepts it (D-123 point 5, D-211). It is shown with the name of its language.
+        known = language_tags.tag_from_code(code)
+        named = language_tags.parts(known) if known != 'und' else None
+        return {'valid': True, 'tag': code, 'name': named['name'] if named else 'Undetermined',
+                'legacyCode': language_tags.legacy_code(known if named else 'und'),
+                'mp4Code': language_tags.to_terminologic(code), 'script': '', 'region': '', 'variants': []}
     reason = language_tags.problem(tag)
     if reason:
         return {'valid': False, 'reason': reason}
@@ -16547,6 +17285,18 @@ def dispatch():
         tmdb_credential = settings.get('tmdb', '').strip()
         imdb_directory = settings.get('imdbDirectory', '').strip()
         RUN_TOKEN = str(settings.get('runToken') or '') or None
+        # The app sends these as JSON text, like the metadata edits.
+        def structured(value):
+            try:
+                value = json.loads(value) if isinstance(value, str) else value
+            except ValueError:
+                return None
+            return value if isinstance(value, dict) else None
+        catalog_settings.update(catalog_lookup.parse_settings(structured(settings.get('catalogs'))))
+        shows = structured(settings.get('catalogShows'))
+        if isinstance(shows, dict):
+            catalog_shows.update({str(k): v for k, v in shows.items() if isinstance(v, dict)})
+        catalog_skip_all_set(structured(settings.get('catalogs')))
     # What the app showed about the file the Advanced workflow is opened on.
     if len(sys.argv) == 2 and not sys.argv[1].startswith('--') and settings.get('auroShown'):
         shown = json.loads(settings['auroShown'])
@@ -16568,11 +17318,14 @@ def dispatch():
         if not check_dependencies():
             progress('FFmpeg setup was cancelled.')
             raise SystemExit(1)
+        report_ffmpeg_choice()
         for name, setup in (('MKVToolNix', setup_mkvtoolnix), ('MediaInfo', setup_mediainfo)):
             try:
                 setup()
             except (OSError, RuntimeError) as error:
                 progress(f'{name} setup did not complete: {error}')
+    elif len(sys.argv) == 3 and sys.argv[1] == '--properties':
+        run_properties(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] in {'--metadata', '--metadata-inspect', '--metadata-edit'}:
         edits = json.loads(settings['metadataEdits']) if sys.argv[1] == '--metadata-edit' else None
         run_metadata_job(sys.argv[2], sys.argv[1], edits)

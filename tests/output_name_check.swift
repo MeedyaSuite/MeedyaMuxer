@@ -31,7 +31,7 @@ struct OutputNameCheck {
         // Patterns: safe defaults, a saved one that works is used, one that cannot work is not.
         let store = MemorySettings()
         let defaults = OutputWorkflow.allCases.map { $0.pattern(in: store) }
-        expect(defaults == ["{name}_joined", "{name}_remux", "{name}", "{name}"], "defaults \(defaults)")
+        expect(defaults == ["{name}_joined", "{name}_remux", "{name}", "{name}", "{name}_trimmed"], "defaults \(defaults)")
         store.set("{name} - mine", forKey: OutputWorkflow.join.settingsKey)
         expect(OutputWorkflow.join.pattern(in: store) == "{name} - mine", "a saved pattern is used")
         for bad in ["fixed", "{name}/x", "a:{name}", ""] {

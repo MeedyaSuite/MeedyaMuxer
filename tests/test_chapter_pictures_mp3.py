@@ -184,7 +184,12 @@ class Mp3Pictures(unittest.TestCase):
                   '-id3v2_version', '0', '-write_id3v1', '0', sound)
         path = self.folder / 'elsewhere.mp3'
         path.write_bytes(tag + sound.read_bytes())
-        self.assertEqual(probe_chapters(path), [], 'FFmpeg reads none of it')
+        # FFmpeg 9.0.x reads none of these version 2.4 chapter frames; 9.1 reads them (e828b52165, #362 group E). The
+        # app reads them itself either way, which is what the lines below test.
+        if (media.ffmpeg_version() or (9, 0)) < (9, 1):
+            self.assertEqual(probe_chapters(path), [], 'FFmpeg reads none of it')
+        else:
+            self.assertIn(probe_chapters(path), ([], ['Intro', 'Main', 'End']))
         document = self.saver.read(path)[0]
         self.assertEqual([c['names'][0]['name'] for c in document['editions'][0]['chapters']], ['Intro', 'Main', 'End'])
         self.assertEqual([c['picture']['sha256'] for c in document['editions'][0]['chapters']],

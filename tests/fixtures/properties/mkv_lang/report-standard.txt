@@ -1,0 +1,168 @@
+MeedyaMuxer file properties
+
+File          : mkv_lang.bin
+Report made   : 2026-12-06 12:00
+App           : 0.24.0 (build test)
+Level         : Standard
+Our checks    : not run
+MediaInfo     : done
+FFprobe       : done
+Our scan      : not run
+
+Matroska, 0:00:06, 1.85 MB - HEVC 1280x720 23.976 fps - 1 video, 3 audio, 2 subtitle, 1 picture - 2 chapters
+Badges: HDR10, 10-bit, Lossless
+
+Notices
+  Information: 1 detail differs between sources. Each is marked, and the mark lists every source's value.
+
+File
+====
+Overview
+  Container        : Matroska
+  Size             : 1.85 MB
+  Duration         : 0:00:06.021
+  Overall bit rate : 2.46 Mb/s
+  Title            : Sample Film
+Container details
+  Container version : 4
+  Written by        : Lavf63.16.100
+  Writing library   : Lavf63.16.100
+  Web-optimised     : No
+Structure
+  Start time : 0:00:00.000
+
+Video 1 - HEVC - 1280x720
+=========================
+Overview
+  Format     : HEVC
+  Profile    : Main 10
+  Level      : 3.1
+  Tier       : Main
+  Resolution : 1280 x 720
+  Frame rate : 23.976 fps (24000/1001)
+  Scan type  : progressive
+  HDR        : HDR10
+  Duration   : 0:00:06.006
+Picture shape
+  Stored size          : 1280 x 720
+  Display aspect ratio : 16:9
+  Pixel aspect ratio   : 1:1
+Colour and HDR
+  Bit depth                         : 10-bit
+  Chroma subsampling                : 4:2:0
+  Chroma location                   : Left
+  Colour range                      : Limited (TV) range
+  Colour primaries                  : BT.2020
+  Transfer characteristics          : PQ (SMPTE ST 2084)
+  Matrix coefficients               : BT.2020 non-constant
+  Mastering display                 : min: 0.0001 cd/m2, max: 1000 cd/m2
+  Maximum content light level       : 1000
+  Maximum frame-average light level : 400
+Coding
+  Codec ID        : V_MPEGH/ISO/HEVC
+  Frame rate mode : Constant
+  Frames          : 144
+  Encoder         : x265 - 4.3+1-e9b8812:[Mac OS X][clang 21.0.0][64 bit] 10bit
+
+Audio 1 - English - E-AC-3 - 6 channels - Main 5.1
+==================================================
+Overview
+  Format            : E-AC-3 (Dolby Digital Plus)
+  Channels          : 6
+  Channel layout    : 5.1(side) (FFprobe); L R C LFE Ls Rs (MediaInfo)
+  Sample rate       : 48 kHz
+  Language          : English (en-GB)
+      sources differ - MediaInfo: English (en-GB); FFprobe: English (en). FFprobe shows only the old three-letter code, without the region.
+  Name              : Main 5.1
+  Flags             : original
+  Bit rate (stated) : 640 kb/s
+  Bit rate mode     : Constant
+  Duration          : 0:00:06.005
+Coding
+  Compression       : Lossy
+  Samples per frame : 1,536
+  Codec ID          : A_EAC3
+  Encoder           : Lavc63.24.100 eac3
+  Stream size       : 480.40 kB
+
+Audio 2 - French - AAC - 1 channel - Commentary
+===============================================
+Overview
+  Format         : AAC
+  Channels       : 1
+  Channel layout : mono (FFprobe); M (MediaInfo)
+  Sample rate    : 48 kHz
+  Language       : French (fr)
+  Name           : Commentary
+  Flags          : commentary
+  Duration       : 0:00:06.021
+Coding
+  Compression       : Lossy
+  Profile           : LC
+  Samples per frame : 1,024
+  Codec ID          : A_AAC-2
+  Encoder           : Lavc63.24.100 aac
+
+Audio 3 - English - FLAC - 1 channel
+====================================
+Overview
+  Format         : FLAC
+  Channels       : 1
+  Channel layout : mono (FFprobe); M (MediaInfo)
+  Sample rate    : 48 kHz
+  Language       : English (en)
+  Bit rate mode  : Variable
+  Duration       : 0:00:06.000
+Coding
+  Compression : Lossless
+  Bit depth   : 16-bit
+  Codec ID    : A_FLAC
+  Encoder     : Lavc63.24.100 flac
+
+Subtitle 1 - English - SubRip text
+==================================
+Overview
+  Format   : SubRip text (UTF-8)
+  Made of  : Text
+  Language : English (en)
+  Flags    : forced, hearing impaired
+Content
+  Duration : 0:00:03.000
+  Codec ID : S_TEXT/UTF8
+
+Subtitle 2 - French - ASS text
+==============================
+Overview
+  Format   : ASS text (ASS)
+  Made of  : Text
+  Language : French (fr)
+Content
+  Duration : 0:00:03.000
+  Codec ID : S_TEXT/ASS
+
+Picture 1 - PNG - cover.png
+===========================
+Overview
+  Format         : PNG
+  Size in pixels : 200 x 200
+  Kind           : Cover
+  File name      : cover.png
+  Media type     : image/png
+  Stored size    : 7.42 kB
+
+Chapters
+========
+Overview
+  Chapter lists              : 1
+  Chapters in the first list : 2
+Chapters (FFprobe)
+  0:00:00.000  Opening  0:00:04.000
+  0:00:04.000  Middle  0:00:02.000
+
+Sources
+=======
+What each source did
+  Our checks : not run
+  MediaInfo  : done
+  FFprobe    : done
+  Our scan   : not run

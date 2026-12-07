@@ -1,0 +1,15 @@
+{
+ "_note": "Hand-written sample in the documented shape of the provider reply. Not a recording.",
+ "status": "success",
+ "data": {
+  "episodes": [
+   {
+    "id": 7001,
+    "name": "Different Name",
+    "number": 4,
+    "seasonNumber": 6,
+    "aired": "2025-03-02"
+   }
+  ]
+ }
+}
