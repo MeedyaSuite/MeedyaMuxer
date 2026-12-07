@@ -18,7 +18,7 @@ import Darwin
 
 // @main marks the struct's static main() as the program entry point.
 @main
-// The check program; every function is static because there is no state besides the counters below.
+/// The check program; every function is static because there is no state besides the counters below.
 struct InstallPlaceCheck {
     // Set to true by the first failed expectation; decides the exit status.
     static var failed = false
@@ -27,16 +27,16 @@ struct InstallPlaceCheck {
     // Counter that gives every made-up world its own numbered folder.
     static var number = 0
 
-    // Record one expectation: ok = the condition, what = the message shown if it is false.
+    /// Record one expectation: ok = the condition, what = the message shown if it is false.
     static func expect(_ ok: Bool, _ what: String) {
         // On failure remember it and print a FAIL line the Python test looks for.
         if !ok { failed = true; print("FAIL \(what)") }
     }
 
-    // True when a path is inside the scratch folder: standardizedFileURL resolves ".." and symlinks-by-name so tricks cannot escape; the "/" avoids matching a sibling folder with the same prefix.
+    /// True when a path is inside the scratch folder: standardizedFileURL resolves ".." and symlinks-by-name so tricks cannot escape; the "/" avoids matching a sibling folder with the same prefix.
     static func inside(_ path: String) -> Bool { URL(fileURLWithPath: path).standardizedFileURL.path.hasPrefix(scratch + "/") }
 
-    // Safety gate: stop the whole program (exit 2) if any path the checks are about to touch is outside the scratch folder, so a bug can never touch the real Applications folder or Trash.
+    /// Safety gate: stop the whole program (exit 2) if any path the checks are about to touch is outside the scratch folder, so a bug can never touch the real Applications folder or Trash.
     static func demand(_ path: String) {
         // guard-else: if the path is not inside, print why and exit with status 2.
         guard inside(path) else { print("FAIL refused: \(path) is outside the scratch folder"); exit(2) }
@@ -45,7 +45,7 @@ struct InstallPlaceCheck {
     // MARK section: the helpers that build a made-up world.
     // MARK: A made-up world
 
-    // A made-up machine: one root folder holding its own Applications, Trash and so on.
+    /// A made-up machine: one root folder holding its own Applications, Trash and so on.
     struct World {
         // The world's root folder inside the scratch folder.
         let root: URL
@@ -59,7 +59,7 @@ struct InstallPlaceCheck {
         var target: URL { InstallPlace.target(in: applications) }
     }
 
-    // Create a new numbered world and make its Applications and Trash folders.
+    /// Create a new numbered world and make its Applications and Trash folders.
     static func world() -> World {
         // Next world number.
         number += 1
@@ -75,7 +75,7 @@ struct InstallPlaceCheck {
         return made
     }
 
-    // Make a folder and any missing parents, after the safety gate.
+    /// Make a folder and any missing parents, after the safety gate.
     static func mkdirs(_ url: URL) {
         // Safety gate.
         demand(url.path)
@@ -83,7 +83,7 @@ struct InstallPlaceCheck {
         try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
 
-    // Write a small text file, after the safety gate.
+    /// Write a small text file, after the safety gate.
     static func write(_ text: String, _ url: URL) {
         // Safety gate.
         demand(url.path)
@@ -93,7 +93,7 @@ struct InstallPlaceCheck {
 
     // The result may be ignored (no compiler warning) because callers often only want the side effect.
     @discardableResult
-    // Make a fake app bundle at a URL: bundle identifier, version, build number and a "mark" text that identifies which copy is which.
+    /// Make a fake app bundle at a URL: bundle identifier, version, build number and a "mark" text that identifies which copy is which.
     static func app(_ url: URL, identifier: String = AppIdentity.bundleID, version: String = "0.22.0", build: String = "70",
                     mark: String = "new") -> URL {
         // Create the Contents folder (the Info.plist and payload go there).
@@ -110,15 +110,15 @@ struct InstallPlaceCheck {
         return url
     }
 
-    // Read the mark back from a bundle's payload file; an empty string if unreadable (try? gives nil on error).
+    /// Read the mark back from a bundle's payload file; an empty string if unreadable (try? gives nil on error).
     static func mark(_ url: URL) -> String { (try? String(contentsOf: url.appendingPathComponent("Contents/payload"))) ?? "" }
-    // Does anything exist at the path, including a broken symlink? lstat does not follow links, unlike FileManager.fileExists.
+    /// Does anything exist at the path, including a broken symlink? lstat does not follow links, unlike FileManager.fileExists.
     static func exists(_ url: URL) -> Bool { var found = stat(); return lstat(url.path, &found) == 0 }
-    // The permission bits (low 12 bits of st_mode) of a path, or 0 if it does not exist.
+    /// The permission bits (low 12 bits of st_mode) of a path, or 0 if it does not exist.
     static func mode(_ url: URL) -> mode_t { var found = stat(); return lstat(url.path, &found) == 0 ? found.st_mode & 0o7777 : 0 }
 
     /// Everything under a folder: kind, permissions and bytes, so that "nothing changed" can be said exactly.
-    // Record every item under a folder as a string (file kind and permissions, plus content for files and target for links), so two snapshots can be compared to prove nothing changed.
+    /// Record every item under a folder as a string (file kind and permissions, plus content for files and target for links), so two snapshots can be compared to prove nothing changed.
     static func snapshot(_ root: URL) -> [String: String] {
         // The result, name -> description.
         var seen: [String: String] = [:]
@@ -143,7 +143,7 @@ struct InstallPlaceCheck {
         return seen
     }
 
-    // A test double: carries the fault switches and hands InstallPlace a fake "system" (rename, trash, copy...) that works inside the made-up world.
+    /// A test double: carries the fault switches and hands InstallPlace a fake "system" (rename, trash, copy...) that works inside the made-up world.
     final class Fake {
         // The world it acts in.
         let world: World
@@ -258,7 +258,7 @@ struct InstallPlaceCheck {
     // MARK section: when the install offer is shown.
     // MARK: When it is offered
 
-    // Checks the rules for offering to move the app.
+    /// Checks the rules for offering to move the app.
     static func offering() {
         // A fresh world.
         let w = world()
@@ -277,7 +277,7 @@ struct InstallPlaceCheck {
             // ...Settings must still offer it, so renamed apps can be moved.
             expect(InstallPlace.canOffer(bundle: old, applications: w.applications), "offered for an old-name copy (\(identifier))")
         }
-        // Local helper: assert an app at a location is NOT offered, with a reason for the message.
+        /// Local helper: assert an app at a location is NOT offered, with a reason for the message.
         func refused(_ url: URL, _ applications: URL, _ what: String) {
             // canOffer must be false.
             expect(!InstallPlace.canOffer(bundle: url, applications: applications), "not offered \(what)")
@@ -313,10 +313,10 @@ struct InstallPlaceCheck {
     // The extended attribute macOS adds to downloaded files.
     static let quarantine = "com.apple.quarantine"
 
-    // Is the quarantine attribute present on a path? getxattr with XATTR_NOFOLLOW does not follow symlinks; a result of 0 or more means present.
+    /// Is the quarantine attribute present on a path? getxattr with XATTR_NOFOLLOW does not follow symlinks; a result of 0 or more means present.
     static func quarantined(_ url: URL) -> Bool { getxattr(url.path, quarantine, nil, 0, 0, XATTR_NOFOLLOW) >= 0 }
 
-    // Put the quarantine attribute on a path, as a download would.
+    /// Put the quarantine attribute on a path, as a download would.
     static func mark(quarantine url: URL) {
         // Safety gate.
         demand(url.path)
@@ -345,10 +345,10 @@ struct InstallPlaceCheck {
         return (w, fake, here)
     }
 
-    // True when every temporary folder the fake handed out has been removed.
+    /// True when every temporary folder the fake handed out has been removed.
     static func nothingLeft(_ fake: Fake) -> Bool { fake.stages.allSatisfy { !exists($0) } }
 
-    // The installing scenarios.
+    /// The installing scenarios.
     static func installing() {
         // First scenario block: where an app is judged to be (place classification).
         do {
@@ -356,7 +356,7 @@ struct InstallPlaceCheck {
             let w = world(), fake = Fake(w)
             // Every app counts as signed.
             fake.signed = { _ in true }
-            // Local helper: ask InstallPlace what to do with an app at a URL.
+            /// Local helper: ask InstallPlace what to do with an app at a URL.
             func place(_ url: URL) -> InstallPlace.Where {
                 // Call the real classifier with the fake system.
                 InstallPlace.place(of: url, applications: w.applications, system: fake.system)
@@ -529,7 +529,7 @@ struct InstallPlaceCheck {
             let volumes = w.root.appendingPathComponent("Volumes", isDirectory: true)
             // The volume holding the source app.
             let volume = volumes.appendingPathComponent("MeedyaMuxer 1", isDirectory: true)
-            // Local helper: ask for the eject candidate and return only its name.
+            /// Local helper: ask for the eject candidate and return only its name.
             func candidate(_ bundle: URL, from: String? = nil, image: Bool = true) -> String? {
                 // Calls the real rule with a fake "is it a disk image" answer.
                 InstallPlace.ejectCandidate(bundle: bundle, mountedFrom: from, volumes: volumes, isDiskImage: { _ in image })?.lastPathComponent
@@ -572,7 +572,7 @@ struct InstallPlaceCheck {
 
     // This function drives main-thread code, hence @MainActor.
     @MainActor
-    // Checks the whole flow: questions to the person, install, and what is passed on.
+    /// Checks the whole flow: questions to the person, install, and what is passed on.
     static func installFlow() {
         // From a disk image: asked once, installed, the new copy told what to do.
         // Three combinations of answer: install and eject; install and keep the image; decline.
@@ -623,7 +623,7 @@ struct InstallPlaceCheck {
             let here = app(w.suite.appendingPathComponent("MeedyaMuxer.app"))
             // An old-name copy in Applications.
             let old = app(w.applications.appendingPathComponent("Meedya Remux Helper.app"), identifier: AppIdentity.legacyBundleID)
-            // Local helper: run the flow and return the questions asked.
+            /// Local helper: run the flow and return the questions asked.
             func run(asked: Bool) -> [String] {
                 // New script.
                 let script = Script()
@@ -649,7 +649,7 @@ struct InstallPlaceCheck {
     // MARK section: moving an app in place.
     // MARK: The move
 
-    // Checks the move itself, including every way it must change nothing.
+    /// Checks the move itself, including every way it must change nothing.
     static func moving() {
         // Set a strict umask (default permission mask) so the test proves the new folder gets 0775 anyway.
         _ = umask(0o077)   // the new folder must still be 0775
@@ -692,8 +692,8 @@ struct InstallPlaceCheck {
             // The sibling is untouched.
             expect(snapshot(w.suite.appendingPathComponent("MeedyaDL.app")) == other, "the other suite app is untouched")
         }
-        // Everything that must change nothing at all.
-        // Helper: set up a situation, run the move and require both a particular result and that nothing at all changed.
+        /// Everything that must change nothing at all.
+        /// Helper: set up a situation, run the move and require both a particular result and that nothing at all changed.
         func unchanged(_ what: String, _ result: (InstallResult) -> Bool, prepare: (World, URL, Fake) -> InstallCopy? = { _, _, _ in nil }) {
             // World and fake.
             let w = world(), fake = Fake(w)
@@ -712,7 +712,7 @@ struct InstallPlaceCheck {
             // Nothing changed.
             expect(snapshot(w.root) == before, "\(what): something changed")
         }
-        // Helper: build a result checker that wants a failure with a specific reason.
+        /// Helper: build a result checker that wants a failure with a specific reason.
         func failing(_ wanted: @escaping (InstallProblem) -> Bool) -> (InstallResult) -> Bool {
             // Closure that returns true only for a failed result whose reason passes the test.
             { if case .failed(let reason) = $0 { return wanted(reason) }; return false }
@@ -881,7 +881,7 @@ struct InstallPlaceCheck {
     // MARK section: replacing an older copy.
     // MARK: Replacing an older copy
 
-    // Checks the swap-based replacement and its failure paths.
+    /// Checks the swap-based replacement and its failure paths.
     static func replacing() {
         // Three older copies: older version, same version/build, and a short version string.
         for (version, build) in [("0.21.0", "69"), ("0.22.0", "70"), ("0.22", "7")] {
@@ -957,7 +957,7 @@ struct InstallPlaceCheck {
     // MARK section: other copies.
     // MARK: Other copies
 
-    // Checks finding and trashing old-name copies.
+    /// Checks finding and trashing old-name copies.
     static func others() {
         // World and fake.
         let w = world(), fake = Fake(w)
@@ -1023,7 +1023,7 @@ struct InstallPlaceCheck {
 
     // Main-thread class.
     @MainActor
-    // A scripted stand-in for the app's dialogs: it answers from fields and records what was asked.
+    /// A scripted stand-in for the app's dialogs: it answers from fields and records what was asked.
     final class Script: InstallQuestions {
         // Answers: move, stop asking, the choice for an older copy, whether to open a newer one, whether to trash others.
         var move = true, stopAsking = false, older = InstallFlow.OlderChoice.cancel, openNewer = false, trashOthers = false
@@ -1033,37 +1033,37 @@ struct InstallPlaceCheck {
         var idle = true
         // Whether the person ticks eject.
         var eject = true
-        // Asked when the app is on a disk image: install here?
+        /// Asked when the app is on a disk image: install here?
         func offerInstall(to target: URL, mayStopAsking: Bool, eject: URL?) -> (install: Bool, stopAsking: Bool, eject: Bool) {
             // Record the question and answer.
             asked.append("install"); return (move, stopAsking && mayStopAsking, self.eject && eject != nil)
         }
-        // Asked before moving: is it safe now (no work running)?
+        /// Asked before moving: is it safe now (no work running)?
         func mayMoveNow() -> Bool { idle }
         // Problems reported to the person.
         var problems: [InstallProblem] = []
-        // Asked when the app can be moved: move?
+        /// Asked when the app can be moved: move?
         func offerMove(to target: URL, mayStopAsking: Bool) -> (move: Bool, stopAsking: Bool) {
             // Record it ("offer" or "offer without tick" when the stop-asking tick is not available).
             asked.append("offer\(mayStopAsking ? "" : " without tick")"); return (move, stopAsking && mayStopAsking)
         }
-        // Asked when an older copy is there: replace, open or cancel.
+        /// Asked when an older copy is there: replace, open or cancel.
         func olderCopyThere(_ there: InstallCopy, running: InstallCopy) -> InstallFlow.OlderChoice { asked.append("older"); return older }
-        // Asked when a newer copy is there: open it?
+        /// Asked when a newer copy is there: open it?
         func newerCopyThere(_ there: InstallCopy) -> Bool { asked.append("newer"); return openNewer }
-        // Asked about trashing an old-name copy.
+        /// Asked about trashing an old-name copy.
         func trashOtherCopy(_ copy: InstallCopy) -> Bool { asked.append("trash \(copy.name)"); return trashOthers }
-        // A problem report.
+        /// A problem report.
         func report(_ problem: InstallProblem, bundle: URL) { problems.append(problem) }
-        // Told that an old copy was left in place.
+        /// Told that an old copy was left in place.
         func reportOldCopyLeft(at url: URL) { asked.append("left") }
     }
 
     // Main-thread function.
     @MainActor
-    // Checks the whole flow with scripted answers.
+    /// Checks the whole flow with scripted answers.
     static func flow() {
-        // Helper that builds the scene, runs the flow and passes the result to a checking closure.
+        /// Helper that builds the scene, runs the flow and passes the result to a checking closure.
         func go(_ setUp: (World, Fake) -> Void = { _, _ in }, asked: Bool = false, declined: Bool = false,
                 answers: (Script) -> Void = { _ in }, _ check: (World, Script, MemorySettings, URL?, URL) -> Void) {
             // World, fake, script, settings store.
@@ -1173,7 +1173,7 @@ struct InstallPlaceCheck {
 
     // Entry point on the main thread.
     @MainActor
-    // Runs every group and sets the exit status.
+    /// Runs every group and sets the exit status.
     static func main() {
         // The command line: [1] is the scratch folder.
         let arguments = CommandLine.arguments

@@ -20,13 +20,13 @@ setvbuf(stdout, nil, _IONBF, 0)
 
 // Count of failed expectations; @MainActor because all the UI work and this counter live on the main thread.
 @MainActor var failures = 0
-// Record one expectation: input ok = the condition that should hold, what = the failure message shown if it does not.
+/// Record one expectation: input ok = the condition that should hold, what = the failure message shown if it does not.
 @MainActor func expect(_ ok: Bool, _ what: String) {
     // On failure bump the counter and print a "FAIL:" line (the Python test looks for it); on success nothing is printed.
     if !ok { failures += 1; print("FAIL: \(what)") }
 }
 
-// Let the main run loop run for the given number of seconds so SwiftUI can finish layout passes (layout is not instant).
+/// Let the main run loop run for the given number of seconds so SwiftUI can finish layout passes (layout is not instant).
 @MainActor func spin(_ seconds: Double) {
     // Work out the moment to stop waiting.
     let end = Date().addingTimeInterval(seconds)
@@ -43,7 +43,7 @@ let controlsHeight: CGFloat = 92
 // Natural height of the stand-in Batch Defaults content; deliberately tall so the part has to shrink to fit.
 let batchContentHeight: CGFloat = 400
 
-// A stand-in for the app's real file row: same height, no real data, so the layout maths can be checked exactly.
+/// A stand-in for the app's real file row: same height, no real data, so the layout maths can be checked exactly.
 struct SampleRow: View {
     // The row number, shown in the text so each row is distinct.
     let index: Int
@@ -69,13 +69,13 @@ struct SampleRow: View {
     }
 }
 
-// Holds the latest frames the column reported, so the check can read them after layout.
+/// Holds the latest frames the column reported, so the check can read them after layout.
 @MainActor final class Probe {
     // The most recent measurement (input, batch and bottom frames plus measured heights); starts empty.
     var frames = MainFrames()
 }
 
-// Builds the three-part column inside a real but never-shown NSWindow and keeps it alive while it is measured.
+/// Builds the three-part column inside a real but never-shown NSWindow and keeps it alive while it is measured.
 @MainActor final class Offscreen {
     // The AppKit window; it is never ordered front, so nothing flashes on screen.
     let window: NSWindow
@@ -123,14 +123,14 @@ struct SampleRow: View {
         for _ in 0..<10 { host.layoutSubtreeIfNeeded(); spin(0.05) }
     }
 
-    // Tear down: detach the view, close the window and let the run loop clear any pending work.
+    /// Tear down: detach the view, close the window and let the run loop clear any pending work.
     func close() { window.contentView = nil; window.close(); spin(0.1) }
 }
 
-// Format a number as a whole-number string for readable failure and MEASURED lines.
+/// Format a number as a whole-number string for readable failure and MEASURED lines.
 @MainActor func r(_ value: CGFloat) -> String { String(Int(value.rounded())) }
 
-// Builds a column of the given file count and window height, measures it and checks the layout rules. Inputs: files, height, store (remembered sizes), label (text for messages), expectInput / expectBottom (optional exact heights a drag should give). Returns the measured frames so callers can add checks. Failures are recorded through expect().
+/// Builds a column of the given file count and window height, measures it and checks the layout rules. Inputs: files, height, store (remembered sizes), label (text for messages), expectInput / expectBottom (optional exact heights a drag should give). Returns the measured frames so callers can add checks. Failures are recorded through expect().
 @MainActor func check(files: Int, height: CGFloat, store: MemorySettings, label: String,
                       expectInput: CGFloat? = nil, expectBottom: CGFloat? = nil) -> MainFrames {
     // Create the offscreen page at a fixed 760 point width and the requested height.
@@ -186,7 +186,7 @@ struct SampleRow: View {
     return f
 }
 
-// Runs every scenario, prints PASSED or FAILED and exits with status 0 or 1.
+/// Runs every scenario, prints PASSED or FAILED and exits with status 0 or 1.
 @MainActor func run() {
     // Make sure NSApplication exists; AppKit views need it even when nothing is shown.
     _ = NSApplication.shared

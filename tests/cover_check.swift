@@ -16,10 +16,10 @@ import CryptoKit
 // Import Foundation for URL, FileHandle, Data and CommandLine.
 import Foundation
 
-// The program entry point: the @main attribute makes this struct's static main() the start of the tool.
-// It prints one COUNT line then one ITEM line per cover; any failure writes to standard error and exits 1.
+/// The program entry point: the @main attribute makes this struct's static main() the start of the tool.
+/// It prints one COUNT line then one ITEM line per cover; any failure writes to standard error and exits 1.
 @main struct CoverCheck {
-    // Async entry point (AVFoundation's load(...) calls are async); no inputs besides the command line.
+    /// Async entry point (AVFoundation's load(...) calls are async); no inputs besides the command line.
     static func main() async {
         // The raw command-line words: element 0 is the tool's own path, element 1 should be the media file.
         let args = CommandLine.arguments

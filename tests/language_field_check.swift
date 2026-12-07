@@ -24,7 +24,7 @@ setvbuf(stdout, nil, _IONBF, 0)
 
 // Number of failed expectations; main-thread only.
 @MainActor var failures = 0
-// Record one expectation: ok = the condition, what = the message shown when it is false.
+/// Record one expectation: ok = the condition, what = the message shown when it is false.
 @MainActor func expect(_ ok: Bool, _ what: String) {
     // On failure count it and print a FAIL line that the Python test detects.
     if !ok { failures += 1; print("FAIL: \(what)") }
@@ -33,13 +33,13 @@ setvbuf(stdout, nil, _IONBF, 0)
 // Short alias for the app's suggestion and ranking logic, to keep the long expect lines readable.
 typealias C = LanguageTagComposer
 
-// Helper: the suggested tags (just the tag text) for what is typed, optionally with recently used tags that rank first in their group.
+/// Helper: the suggested tags (just the tag text) for what is typed, optionally with recently used tags that rank first in their group.
 @MainActor func tags(_ lists: LanguageTagLists, _ typed: String, recent: [String] = []) -> [String] {
     // Ask the composer for suggestions and keep only each row's tag string (key path shorthand \.tag).
     C.suggestions(lists, typed, recent: recent).map(\.tag)
 }
 
-// Mode "rank": checks the suggestion ranking as a pure function. Input: the decoded language lists from the worker. No window is created.
+/// Mode "rank": checks the suggestion ranking as a pure function. Input: the decoded language lists from the worker. No window is created.
 @MainActor func rank(_ lists: LanguageTagLists) {
     // The worker's reply must contain full tags at all; otherwise every later check would be meaningless.
     expect(!(lists.tags ?? []).isEmpty, "the worker's reply holds full tags")
@@ -114,10 +114,10 @@ typealias C = LanguageTagComposer
     expect(C.tags(lists, under: "sr").map(\.tag).contains("sr-Latn-RS"), "Serbian's full tags include sr-Latn-RS")
 }
 
-// A small mutable holder standing in for the app's data: the text in the box and the tags the person has picked, so closures can change them.
+/// A small mutable holder standing in for the app's data: the text in the box and the tags the person has picked, so closures can change them.
 final class Box { var text = ""; var picked: [String] = [] }
 
-// Mode "model": checks the suggestion list's key handling and the text box's delegate (the object receiving typing and key events) with no window.
+/// Mode "model": checks the suggestion list's key handling and the text box's delegate (the object receiving typing and key events) with no window.
 @MainActor func model(_ lists: LanguageTagLists) {
     // A fresh suggestion list (empty, not shown).
     let list = SuggestionList()
@@ -155,7 +155,7 @@ final class Box { var text = ""; var picked: [String] = [] }
     coordinator.field = text
     // A text view stands in for the field editor (the shared editor AppKit uses while typing) as the delegate method requires one.
     let view = NSTextView()
-    // Local helper: send a keyboard command selector (like moveDown) to the delegate; the return value says whether it handled the key.
+    /// Local helper: send a keyboard command selector (like moveDown) to the delegate; the return value says whether it handled the key.
     func key(_ selector: Selector) -> Bool { coordinator.control(text, textView: view, doCommandBy: selector) }
     // Simulate the person typing "pt-".
     text.stringValue = "pt-"
@@ -194,14 +194,14 @@ final class Box { var text = ""; var picked: [String] = [] }
 }
 
 /// What a SwiftUI button looks like from outside: AppKit buttons, and accessibility elements with the button role.
-// A snapshot of one button found in the view tree: its title, where it is, whether it is enabled and its help text.
+/// A snapshot of one button found in the view tree: its title, where it is, whether it is enabled and its help text.
 struct Seen { var title: String; var frame: CGRect; var enabled: Bool; var help: String? }
 
-// Search a hosted view for buttons, both AppKit NSButtons and SwiftUI buttons seen through accessibility. Input: the view. Output: the buttons found. Reason: SwiftUI buttons may or may not be NSButtons, depending on the macOS version.
+/// Search a hosted view for buttons, both AppKit NSButtons and SwiftUI buttons seen through accessibility. Input: the view. Output: the buttons found. Reason: SwiftUI buttons may or may not be NSButtons, depending on the macOS version.
 @MainActor func buttons(in view: NSView) -> [Seen] {
     // The result list, filled as the tree is walked.
     var found: [Seen] = []
-    // Recursive local function; depth guards against loops in the accessibility tree.
+    /// Recursive local function; depth guards against loops in the accessibility tree.
     func walk(_ element: Any, _ depth: Int) {
         // Stop after 12 levels deep.
         if depth > 12 { return }
@@ -228,7 +228,7 @@ struct Seen { var title: String; var frame: CGRect; var enabled: Bool; var help:
     return found
 }
 
-// Collect every NSTextField inside a view (the Language box is one of them).
+/// Collect every NSTextField inside a view (the Language box is one of them).
 @MainActor func fields(in view: NSView) -> [NSTextField] {
     // Result list.
     var found: [NSTextField] = []
@@ -240,7 +240,7 @@ struct Seen { var title: String; var frame: CGRect; var enabled: Bool; var help:
     return found
 }
 
-// Debug helper: print an indented outline of views and accessibility elements; used only when MEEDYA_DUMP is set, to help work out why a check failed.
+/// Debug helper: print an indented outline of views and accessibility elements; used only when MEEDYA_DUMP is set, to help work out why a check failed.
 @MainActor func outline(_ element: Any, _ depth: Int = 0) {
     // Limit the depth to 8.
     if depth > 8 { return }
@@ -256,7 +256,7 @@ struct Seen { var title: String; var frame: CGRect; var enabled: Bool; var help:
     for child in (element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? [] { outline(child, depth + 1) }
 }
 
-// Mode "layout": hosts the real Language box in a never-shown window at two widths and checks the text box, the room for the Choose button and that everything fits.
+/// Mode "layout": hosts the real Language box in a never-shown window at two widths and checks the text box, the room for the Choose button and that everything fits.
 @MainActor func layout() {
     // Two window widths: a narrow 520 and a wide 900.
     for size in [CGSize(width: 520, height: 80), CGSize(width: 900, height: 80)] {
@@ -323,7 +323,7 @@ struct Seen { var title: String; var frame: CGRect; var enabled: Bool; var help:
     expect(fields(in: host).first { $0.isEditable }?.isEnabled == false || fields(in: host).allSatisfy { !$0.isEnabled || !$0.isEditable }, "a disabled Language box cannot be edited")
 }
 
-// Reads the command line and runs the chosen mode.
+/// Reads the command line and runs the chosen mode.
 @MainActor func run() {
     // .prohibited keeps the program invisible (no Dock icon, no windows).
     NSApplication.shared.setActivationPolicy(.prohibited)

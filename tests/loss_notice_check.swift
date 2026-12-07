@@ -24,12 +24,12 @@ import Foundation
 
 // @main marks the struct's static main() as the program entry point.
 @main
-// The check program: one struct of static functions, one per mode.
+/// The check program: one struct of static functions, one per mode.
 struct LossNoticeCheck {
     // Count of failed expectations (static: shared by every function, only touched on one thread).
     static var failures = 0
 
-    // Record one expectation: ok = the condition, what = the message shown when it is false.
+    /// Record one expectation: ok = the condition, what = the message shown when it is false.
     static func expect(_ ok: Bool, _ what: String) {
         // Only act on a failed expectation.
         if !ok {
@@ -40,7 +40,7 @@ struct LossNoticeCheck {
         }
     }
 
-    // Print any JSON-compatible value as one line of JSON with sorted keys, so the Python test can compare it exactly.
+    /// Print any JSON-compatible value as one line of JSON with sorted keys, so the Python test can compare it exactly.
     static func show(_ object: Any) {
         // Encode to JSON; try! stops the program on a programming error, which is acceptable in a check tool. Sorted keys keep output stable.
         let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
@@ -48,10 +48,10 @@ struct LossNoticeCheck {
         print(String(decoding: data, as: UTF8.self))
     }
 
-    // Read a whole file as bytes (try! because a missing test file is a setup fault that should crash loudly).
+    /// Read a whole file as bytes (try! because a missing test file is a setup fault that should crash loudly).
     static func read(_ path: String) -> Data { try! Data(contentsOf: URL(fileURLWithPath: path)) }
 
-    // Build a sample LossItem: id, severity, optional file name, optional audio track number (nil = whole file) and kind (default "title").
+    /// Build a sample LossItem: id, severity, optional file name, optional audio track number (nil = whole file) and kind (default "title").
     static func item(_ id: String, _ level: LossSeverity, file: String = "", track: Int? = nil,
                      kind: String = "title") -> LossItem {
         // Scope is "file" when no track is given, otherwise "track".
@@ -62,7 +62,7 @@ struct LossNoticeCheck {
                  detail: id, value: "v", effect: "Not kept.", severity: level)
     }
 
-    // Entry point: choose a mode from the first command-line argument and run it.
+    /// Entry point: choose a mode from the first command-line argument and run it.
     static func main() {
         // The command-line words; [0] is the program, [1] the mode, the rest are file paths.
         let arguments = CommandLine.arguments
@@ -97,7 +97,7 @@ struct LossNoticeCheck {
         exit(failures == 0 ? 0 : 1)
     }
 
-    // Mode "rules": fixed checks of the pure rules of the notice (order, wording, remembered choice, grouping, job editing, older and newer workers).
+    /// Mode "rules": fixed checks of the pure rules of the notice (order, wording, remembered choice, grouping, job editing, older and newer workers).
     static func rules() {
         // A cosmetic item on audio track 2 (harmless: only looks or names are lost).
         let cosmetic = item("name", .cosmetic, track: 2)
@@ -298,7 +298,7 @@ struct LossNoticeCheck {
 
     // These checks came from the review of P1-C and P2-B.
     /// The fixes of the review of P1-C and P2-B (docs/plans/ux-design-217-219.md, #217, #219).
-    // Extra rules; inputs are a playback item and a cosmetic item made by rules().
+    /// Extra rules; inputs are a playback item and a cosmetic item made by rules().
     static func review22Rules(playback: LossItem, cosmetic: LossItem) {
         // The sentence about a format that keeps everything is said only for formats the worker named.
         // When no format keeps everything the sentence is not said (nil for nil and for empty).
@@ -412,7 +412,7 @@ struct LossNoticeCheck {
                == "m.mkv (in /a/x) → MP4", "the whole folder when the folder names match too")
     }
 
-    // Mode "firstunagreed": prints how many stopped-job lines a worker output holds and the ids of the first.
+    /// Mode "firstunagreed": prints how many stopped-job lines a worker output holds and the ids of the first.
     static func firstUnagreed(_ path: String) {
         // Read the file as lines, keeping empty ones.
         let lines = String(decoding: read(path), as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -424,9 +424,9 @@ struct LossNoticeCheck {
         show(["lines": all.count, "firstIds": (first ?? []).map(\.itemID)])
     }
 
-    // Mode "joinkeeps": prints what a join dialog adds about formats that keep everything.
+    /// Mode "joinkeeps": prints what a join dialog adds about formats that keep everything.
     static func joinKeeps(_ path: String) {
-        // A tiny decodable shape for the one field of interest; an optional list.
+        /// A tiny decodable shape for the one field of interest; an optional list.
         struct Check: Decodable { let keepsAll: [String]? }
         // Decode the check file.
         let check = try! JSONDecoder().decode(Check.self, from: read(path))
@@ -435,7 +435,7 @@ struct LossNoticeCheck {
               "line": LossNotice.joinSwitchLine(keepsAll: check.keepsAll) ?? ""])
     }
 
-    // Mode "items": reads a worker inspection and prints what the app derives from it, as JSON.
+    /// Mode "items": reads a worker inspection and prints what the app derives from it, as JSON.
     static func items(_ path: String, _ format: String) {
         // Decode the loss fields from the inspection file.
         let fields = try! JSONDecoder().decode(LossInspectionFields.self, from: read(path))
@@ -461,9 +461,9 @@ struct LossNoticeCheck {
               "roundTripIds": round.compactMap { $0["id"] as? String }, "cosmeticOnly": LossNotice.onlyCosmetic(found)])
     }
 
-    // Mode "join": reads a worker join check and prints the losses it carries.
+    /// Mode "join": reads a worker join check and prints the losses it carries.
     static func join(_ path: String) {
-        // The shape of the join check file, with a lenient list that tolerates bad entries.
+        /// The shape of the join check file, with a lenient list that tolerates bad entries.
         struct Check: Decodable {
             let losses: Lenient<[LossItem]>?
             let notices: [String]?
@@ -484,7 +484,7 @@ struct LossNoticeCheck {
               "sent": LossNotice.jsonObjects(list).count])
     }
 
-    // Mode "unagreed": reads the stopped-job line from a worker log and prints what it contained.
+    /// Mode "unagreed": reads the stopped-job line from a worker log and prints what it contained.
     static func unagreed(_ path: String) {
         // Read the log as text.
         let text = String(decoding: read(path), as: UTF8.self)
@@ -499,7 +499,7 @@ struct LossNoticeCheck {
               "agreeable": (found ?? []).allSatisfy(\.canBeAgreed)])
     }
 
-    // Mode "echo": reads items and writes them back as the app sends them to a job.
+    /// Mode "echo": reads items and writes them back as the app sends them to a job.
     static func echo(_ path: String) {
         // Decode the items; an empty list on failure.
         let found = (try? JSONDecoder().decode([LossItem].self, from: read(path))) ?? []
@@ -511,7 +511,7 @@ struct LossNoticeCheck {
         print(String(decoding: sent, as: UTF8.self))
     }
 
-    // Mode "companions": the file row line and Edit Options lines from the worker's companion-track plan. Arguments: inspection file, format, whether ALAC and FLAC are wanted (1 or 0), and the speaker fallback.
+    /// Mode "companions": the file row line and Edit Options lines from the worker's companion-track plan. Arguments: inspection file, format, whether ALAC and FLAC are wanted (1 or 0), and the speaker fallback.
     static func companions(_ arguments: [String]) {
         // Decode the companion fields from the inspection file.
         let fields = try! JSONDecoder().decode(CompanionInspectionFields.self, from: read(arguments[0]))

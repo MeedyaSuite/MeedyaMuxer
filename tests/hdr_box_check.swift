@@ -13,11 +13,11 @@ import AVFoundation
 // Import CoreMedia for CMFormatDescriptionGetExtensions, which exposes the sample description's extra boxes.
 import CoreMedia
 
-// @main marks this struct's static main() as the program entry point.
+/// @main marks this struct's static main() as the program entry point.
 @main
 struct HdrBoxCheck {
-    // Turns an optional metadata value into lowercase hex text; input: the extension value (normally Data) or nil;
-    // output: hex digits, or the word "none" when the value is missing or not Data (so a missing box is visible in output).
+    /// Turns an optional metadata value into lowercase hex text; input: the extension value (normally Data) or nil;
+    /// output: hex digits, or the word "none" when the value is missing or not Data (so a missing box is visible in output).
     static func hex(_ value: Any?) -> String {
         // Conditional cast: anything that is not Data (including nil) means the box is absent.
         guard let data = value as? Data else { return "none" }
@@ -25,8 +25,8 @@ struct HdrBoxCheck {
         return data.map { String(format: "%02x", $0) }.joined()
     }
 
-    // Entry point: reads the file named on the command line (no usage check; the test always passes one path).
-    // Async and throwing because AVFoundation loads are async and may fail on a damaged file.
+    /// Entry point: reads the file named on the command line (no usage check; the test always passes one path).
+    /// Async and throwing because AVFoundation loads are async and may fail on a damaged file.
     static func main() async throws {
         // Open the file by path (argument 1) without decoding any media.
         let asset = AVURLAsset(url: URL(fileURLWithPath: CommandLine.arguments[1]))

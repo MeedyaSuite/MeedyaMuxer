@@ -8,15 +8,15 @@
 // Import Foundation for the Any/dictionary types used here.
 import Foundation
 
-// An in-memory stand-in for the app's preference store. final: nothing subclasses it. Conforms to SettingsStore,
-// so it must offer object(forKey:), set(_:forKey:) and removeObject(forKey:) exactly as UserDefaults does.
+/// An in-memory stand-in for the app's preference store. final: nothing subclasses it. Conforms to SettingsStore,
+/// so it must offer object(forKey:), set(_:forKey:) and removeObject(forKey:) exactly as UserDefaults does.
 final class MemorySettings: SettingsStore {
     // The stored values, keyed by preference name. private(set): checks may read it to assert on contents but only this class writes it.
     private(set) var values: [String: Any] = [:]
-    // Read a preference: returns the stored value or nil when the key was never set (UserDefaults behaves the same).
+    /// Read a preference: returns the stored value or nil when the key was never set (UserDefaults behaves the same).
     func object(forKey key: String) -> Any? { values[key] }
-    // Write a preference; passing nil as the value clears it, because assigning nil to a dictionary key removes the entry.
+    /// Write a preference; passing nil as the value clears it, because assigning nil to a dictionary key removes the entry.
     func set(_ value: Any?, forKey key: String) { values[key] = value }
-    // Remove a preference so later reads return nil.
+    /// Remove a preference so later reads return nil.
     func removeObject(forKey key: String) { values[key] = nil }
 }
