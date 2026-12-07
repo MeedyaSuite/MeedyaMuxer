@@ -20386,105 +20386,187 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
         # The copy has just been checked against its part. A cut section is then needed again only by FFmpeg's own
         # append, so it goes where that append cannot be reached. A source is never released.
         if release_cuts:
+            # Hand the finished cut section to the join space helper to release (the copy has been verified, so it is no longer
+            # needed in this form). Only the staged part is released; the sources are passed so a source is never removed.
             join_space.release_staged(part, scratch, sources)
+        # Tell the user which preparation happened.
         if needs_setup:
+            # Setup data was added to the keyframes: say so, and that the picture data is unchanged and checked.
             progress(f'Clip {number + 1}: its keyframes now carry their setup data inside the video, as many '
                      'files already do. Picture data is unchanged and checked.')
         else:
+            # The MP4/MOV clip went through FFmpeg to MKV so that the audio start-up (priming) setting is kept.
             progress(f'Clip {number + 1}: copied to MKV first, so that the start-up setting of its sound is kept.')
+    # Return the lists of parts and their descriptions, in the original order.
     return parts, described
 
 
 # The first packet of one track, for the start skip it declares.
+# Read the first packet of one track with ffprobe, so its declared audio start-up samples can be compared.
+# Inputs: file path and the track description (uses its 'index'). Output: a list holding at most one dict such as
+# {'skip': 1024}, or an empty list if there is no packet. Errors: run() raises if ffprobe fails. Read-only.
 def first_packet(path, track):
+    # -read_intervals '%+#1' limits ffprobe to the first packet; the entries ask for its time and its skip_samples side
+    # data; compact=p=0 prints plain key=value fields separated by '|' with no section labels.
     text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(track['index']), '-read_intervals', '%+#1',
                '-show_entries', 'packet=pts_time:packet_side_data=skip_samples', '-of', 'compact=p=0', str(path))
+    # Parse the first output line into fields and keep skip_samples (0 when absent); [:1] takes at most one line.
     return [{'skip': int(packet_fields(line).get('skip_samples', 0))} for line in text.splitlines()[:1]]
 
 
 # Say what MKV's single start skip, and its full last frames, mean at the join points.
+# Tell the user how much audio start-up and end sound is played at each join point, because MKV can mark such a skip
+# only once, at the very start of the file.
+# Inputs: primed (maps (section number, track slot) to start-up samples), movies (probe results), ended (the same
+# for end padding). Output: None; writes one progress line. Does nothing when both are empty.
 def report_played_priming(primed, movies, ended=()):
+    # Copy ended into a plain dict (it may be None or a mapping); a missing value becomes empty.
     ended = dict(ended or {})
+    # No start-up and no end samples anywhere: nothing to report.
     if not primed and not ended:
+        # Stop quietly.
         return
     # At the join before a section, its start-up sound follows the end sound of the section before it. The
     # last section's end sound has no join after it, so it counts on its own.
     samples = Counter()
+    # Add each section's start-up samples under its own join point.
     for (segment, slot), count in primed.items():
+        # Counter adds up the samples per (join point, track slot).
         samples[segment, slot] += count
+    # End sound of a section is played at the join after it, so it is filed under the next section number.
     for (segment, slot), count in ended.items():
+        # Same adding for end samples.
         samples[segment + 1, slot] += count
+    # Longest time in milliseconds: samples x 1000 / sample rate of that track in the clip (the last clip is used for
+    # a final end sound that has no section after it).
     longest = max(count * 1000 / int(movies[min(segment, len(movies) - 1)]['streams'][slot]['sample_rate'])
                   for (segment, slot), count in samples.items())
+    # Wording: say end sound as well only when some was recorded.
     what = 'decoder start-up and end sound' if ended else 'decoder start-up sound'
+    # Write the message with the longest figure rounded to whole milliseconds.
     progress(f'MKV keeps sound priming only at the very start. At each later join point about {longest:.0f} ms of '
              f'{what} is played while the previous picture stays on screen. Sound and pictures stay in step.')
 
 
 # After a re-compressed start MKVToolNix can place a clip's pictures late against its sound. The places are measured
 # in the uncorrected file and all corrected in one further append (docs/plans/exact-starts.md 4.3.6).
+# Re-append when measured picture offsets show that some clips' pictures sit late against their sound.
+# Inputs: the parts, the output path, mkvmerge path, the clips' probe results, the recorded date. Output: None.
+# Side effects: may delete the output file and write it again with append_join_clips, shifting each clip's pictures
+# earlier by the measured amount; shows progress. Errors: whatever the measuring or appending raises.
 def correct_join_timing(parts, output, mkvmerge, movies, recorded):
+    # Measure the offset (in milliseconds) of each clip's pictures against its sound in the joined file; the module itself
+    # is passed in so the helper can call back into this file.
     offsets = exact_sections.measure_join_offsets(sys.modules[__name__], parts, output, movies)
     # Up to two milliseconds is the rounding of Matroska's clock.
+    # Ignore offsets of 2 ms or less (Matroska rounding); others are kept as they are.
     offsets = [offset if abs(offset) > 2 else 0 for offset in offsets]
+    # All offsets zero: the file is already right.
     if not any(offsets):
+        # Leave the output as it is.
         return
+    # Tell the user which clips will be corrected and by how much (clip numbers start at 1; zero offsets are skipped).
     progress('Correcting where the pictures sit against the sound and appending again: '
              + ', '.join(f'clip {number}, {offset} ms' for number, offset in enumerate(offsets, 1) if offset) + '.')
+    # Remove the uncorrected output so the second append starts from an empty path.
     output.unlink()
+    # Append again with each clip's video moved by the negative of its measured offset.
     append_join_clips(parts, output, mkvmerge, movies, recorded, [-offset for offset in offsets])
 
 
 # Stage a copy-only Matroska append before checking the joined output.
+# Join the clips into one Matroska file, either with MKVToolNix (mkvmerge, the normal path) or, when mkvmerge is not
+# given, with FFmpeg's concat copy.
+# Inputs: sources (clip files in order), output path, mkvmerge path or None, movies (probe results), recorded date or
+# None, video_sync (per-clip picture shift in ms or None), passthrough (see docstring). Output: None.
+# Errors: RuntimeError when MKVToolNix reports an error (exit status other than a tolerated warning), or whatever run()
+# raises for FFmpeg. Side effects: writes the output file and, on the FFmpeg path, temporary clip copies that are
+# released after the append. No re-encoding happens: all packets are copied.
 def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sync=None, passthrough=False):
     """Write the clips one after another. `recorded` is the date the joined file should carry, if any.
     video_sync lists, for MKVToolNix, how many milliseconds later each clip's pictures are to be placed.
     passthrough tells MKVToolNix to copy every packet as it is: its own packet handling takes the delimiter and
     filler units out of H.264 and HEVC packets (#188).
     """
+    # Tracks of the first clip: the joined file takes its track layout from it.
     first_tracks = movies[0]['streams']
+    # mkvmerge path given: use MKVToolNix.
     if mkvmerge:
         # Left alone, MKVToolNix dates the file with the time of the join, which reads as a recording date.
         dating = ('--date', recorded) if recorded else ('--no-date',)
+        # Will hold the mkvmerge input arguments: files, '+' append markers and --sync options.
         inputs = []
+        # Opus codec delay of each clip's audio tracks (nanoseconds), keyed by MKVToolNix track number.
         delays = [opus_delays(mkvmerge, source, movie) for source, movie in zip(sources, movies)]
+        # Go through the clips in order.
         for number, source in enumerate(sources):
+            # moves collects, for each track, the extra shift in milliseconds that this clip needs.
             moves = Counter()
+            # Only when a picture shift was asked for this clip.
             if video_sync and video_sync[number]:
                 # MKVToolNix numbers a file's tracks in its own way.
+                # Ask mkvmerge (-J gives JSON) for the video track number; its numbering differs from FFmpeg's.
                 video = next(track['id'] for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']
                              if track['type'] == 'video')
+                # Add the requested shift to the video track.
                 moves[video] += video_sync[number]
+            # Later clips with an Opus codec delay need the correction explained below; the first clip sets the reference.
             if number and delays[number]:
                 # A later section's Opus blocks are placed for the codec delay of the first section's track, which
                 # the joined file states for every section: the block times move by the difference. A section that
                 # keeps pre-roll starts as much later, every track together, as the pre-roll is long, so that its
                 # sound from before the cut plays while the earlier picture is held and overlaps nothing (D-094).
+                # Pre-roll hold in ms: the longest codec delay, converted from nanoseconds to milliseconds, only when the clip
+                # keeps Opus pre-roll; otherwise 0.
                 held = round(max(delays[number].values()) / 10 ** 6) if movies[number].get('opus_pre_roll') else 0
+                # A hold of 0 means nothing to add.
                 if held:
+                    # Move every track of this clip later by the hold, so its pre-roll sound is played while the earlier picture is held.
                     moves.update({track['id']: held for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']})
+                # Per Opus track of this clip.
                 for track, delay in delays[number].items():
+                    # Only tracks that the first clip also has can be compared.
                     if track in delays[0]:
+                        # Shift by the difference between the first clip's delay and this one's, in ms (nanoseconds / 10 to the 6th).
                         moves[track] += round((delays[0][track] - delay) / 10 ** 6)
+            # Make a --sync option 'track:milliseconds' for each track with a non-zero shift, in track order.
             options = [option for track, shift in sorted(moves.items()) if shift for option in ('--sync', f'{track}:{shift}')]
+            # Any shifts to apply?
             if options:
+                # Later clips are introduced by '+' (append to the previous file), then the options, then the file name.
                 inputs.extend((*(('+',) if number else ()), *options, str(source)))
             else:
+                # No shift: just the file name, with a '+' prefix for later clips so that mkvmerge appends it.
                 inputs.append(f'+{source}' if number else str(source))
+        # The mkvmerge command: progress lines in a machine format (--gui-mode), append the files as whole files, optionally
+        # copy every packet unchanged (force_passthrough_packetizer), then output file, date option and inputs.
         command = (mkvmerge, '--gui-mode', '--append-mode', 'file',
                    *(('--engage', 'force_passthrough_packetizer') if passthrough else ()), '-o', str(output), *dating,
                    *inputs)
+        # Collect the warning lines to judge them after the run.
         warnings = []
+        # Run it with output merged into one stream, read as text; the with-statement waits for the process.
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+            # Read output line by line as it arrives.
             for line in process.stdout:
+                # Remove surrounding whitespace.
                 line = line.strip()
+                # mkvmerge reports progress as '#GUI#progress NN%'; the walrus operator stores the match.
                 if match := re.fullmatch(r'#GUI#progress (\d+)%', line):
+                    # Pass the fraction into the job-wide progress; inner() returns false when it did not handle it.
                     if not job_progress.inner(int(match[1]) / 100):
+                        # Otherwise print a progress marker for the app, scaling the join's 0-100 percent to 0-0.6 of the job (the rest is
+                        # left for later steps; reason not recorded).
                         print(f'MEEDYA_PROGRESS={int(match[1]) * 0.006:.3f}', flush=True)
+                # Any other non-empty line is ordinary output.
                 elif line:
+                    # Pass it on to the log.
                     progress(line)
+                    # Remember lines that are warnings.
                     if line.startswith('#GUI#warning'):
+                        # Store the warning to judge it later.
                         warnings.append(line)
+            # Wait for mkvmerge and take its exit status (0 ok, 1 warnings, 2 errors).
             status = process.wait()
         # Cut Opus sections differ in the start skip written in their setup data, which MKVToolNix warns about and
         # handles (D-094). That warning alone, for a join that holds Opus, is not a failure.
@@ -20493,75 +20575,125 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
             and all("codec's private data does not match" in line for line in warnings))
         # Clips of different picture shapes carry different setup data. Each clip's own is inside its packets, so that
         # warning, for a video track and nothing else, is not a failure (D-101).
+        # For different picture shapes (shape-join mode) a private-data warning for a video track is expected, so it is tested.
         if status == 1 and warnings and SHAPE_JOIN and not opus_only:
+            # Track numbers of every video track in the sources, as MKVToolNix numbers them.
             video_ids = {track['id'] for source in sources
                          for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks'] if track['type'] == 'video'}
+            # NOTE: the variable name opus_only is reused here for a video-warning decision, although it no longer means only Opus.
+            # True when every warning is a private-data warning that names a video track, and every warning names a track.
             opus_only = all("codec's private data does not match" in line
                             and int(re.search(r'track number (\d+) from the file', line)[1]) in video_ids
                             for line in warnings if re.search(r'track number (\d+) from the file', line)) and all(
                 re.search(r'track number (\d+) from the file', line) for line in warnings)
+        # Any non-zero status that was not excused above is a failure.
         if status and not opus_only:
+            # Refuse with the exit status.
             raise RuntimeError(f'MKVToolNix reported warnings or errors (exit {status}).')
+        # Done: the MKVToolNix path ends here.
         return
 
+    # FFmpeg path: find the program.
     ffmpeg = tool('ffmpeg')
+    # Options that remove track statistics that would no longer be true.
     stale_tags = stale_statistic_options(first_tracks)
     # An empty value removes a date that a staged copy of a clip may have gained.
     dating = ('-metadata', f'creation_time={recorded or ""}')
+    # A single clip needs no concat; just copy it.
     if len(sources) == 1:
+        # Plain stream copy of the one clip, all tracks, with the date set.
         run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-i', str(sources[0]),
             '-map', '0', '-c', 'copy', *stale_tags, *dating, str(output))
+        # Finished for one clip.
         return
     # Normalize container time bases before concatenation. Originals are verified
     # against the final append, including packets that a normalization might drop.
     concat_list = output.parent / 'clips.ffconcat'
+    # Names of the intermediate clip copies, which are placed next to the output.
     filenames = [f'clip-{index}.mkv' for index in range(len(sources))]
+    # Copy each clip to a temporary MKV so that FFmpeg's concat reads uniform files.
     for index, (source, filename, movie) in enumerate(zip(sources, filenames, movies), 1):
+        # Tell the user which clip is being prepared.
         progress(f'Preparing clip {index} of {len(sources)} with FFmpeg stream copy…')
+        # -map arguments for every track of the clip, to keep all of them in order.
         mapping = [option for track in movie['streams'] for option in ('-map', f'0:{track["index"]}')]
+        # Stream copy into the temporary file (no re-encoding).
         run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-i', str(source),
             *mapping, '-c', 'copy', str(output.parent / filename))
+        # Report half of the job's progress spread across the clips; when the inner reporter declines, print it directly.
         if not job_progress.inner(0.5 * index / len(sources)):
+            # Marker line for the app, flushed so it appears immediately.
             print(f'MEEDYA_PROGRESS={0.5 * index / len(sources):.3f}', flush=True)
+    # Write the concat list file: the 'ffconcat version 1.0' header then one 'file name' line per clip.
     concat_list.write_text('ffconcat version 1.0\n' + ''.join(f'file {name}\n' for name in filenames),
                            encoding='utf-8')
+    # Per-track disposition options (default, forced and so on) to carry over from the first clip.
     dispositions = []
+    # Go through the first clip's tracks.
     for index, track in enumerate(first_tracks):
+        # Join the names of the dispositions that are on with '+'.
         flags = '+'.join(key for key, value in track.get('disposition', {}).items() if value)
+        # '0' clears the flags when none is set, so the muxer does not guess.
         dispositions.extend((f'-disposition:{index}', flags or '0'))
+    # Concatenate: -f concat reads the list, -safe 1 accepts only plain relative names, -auto_convert 0 stops FFmpeg
+    # inserting conversions, and -c copy keeps the packets unchanged.
     run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-f', 'concat', '-safe', '1',
         '-auto_convert', '0', '-i', str(concat_list), '-map', '0', '-c', 'copy',
         *dispositions, *stale_tags, *dating, str(output))
     # FFmpeg's own clip copies only feed the append. The joined file is checked against the parts they came from.
+    # Remove each temporary clip copy now that the append is done.
     for filename in filenames:
+        # Release it, never touching the sources.
         join_space.release_staged(output.parent / filename, output.parent, sources)
 
 
 # The codec delay (nanoseconds) of each Opus track of a clip, by MKVToolNix's number for the track.
+# Find the Opus codec delay of each audio track of a clip, by mkvmerge's track number.
+# Inputs: mkvmerge path, source path, the clip's probe result. Output: dict {track id: delay in nanoseconds}, or {} when
+# the clip has no Opus track. Errors: run() raises when mkvmerge fails. Reads only.
 def opus_delays(mkvmerge, source, movie):
+    # No Opus track: return before running mkvmerge at all.
     if not any(track.get('codec_name') == 'opus' for track in movie['streams']):
+        # Empty result.
         return {}
+    # Delay is the track's codec_delay property (nanoseconds) or 0 when missing.
     return {track['id']: track['properties'].get('codec_delay') or 0
             for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']
             if track['type'] == 'audio' and track['codec'] == 'Opus'}
 
 
 # The date a file says it was made, in the form MKVToolNix takes. None when it has none or disagrees with itself.
+# Turn a clip's creation_time tag into the date string MKVToolNix accepts.
+# Input: the clip's probe result. Output: 'YYYY-MM-DDTHH:MM:SSZ' in UTC, or None when there is no date or the readings
+# disagree. No side effects.
 def recorded_date(movie):
+    # Read the creation_time tag into a set of readings (generated tags are left out).
     values = recording_details.moments(user_tags(movie.get('format', {})).get('creation_time', ''))
+    # Need exactly one date, and it must be a real moment, not a text value that could not be read as a date (as the code treats a str).
     if len(values) != 1 or isinstance(when := next(iter(values)), str):
+        # Not usable: no date, conflicting dates, or text only.
         return None
+    # Convert to UTC and write in the form mkvmerge takes.
     return when.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 # Find MKVToolNix, which can read and write every Matroska chapter field. FFmpeg cannot.
+# Find the MKVToolNix programs needed to read and write all Matroska chapter fields.
+# Output: a list [mkvextract path, mkvpropedit path], or None when either is missing. No side effects.
 def matroska_chapter_tools():
+    # Look up each program.
     found = [mkv_tool_path(name) for name in ('mkvextract', 'mkvpropedit')]
+    # Both found: return them; otherwise None.
     return found if all(found) else None
 
 
+# Convert a Matroska chapter time such as '01:02:03.456000000' into seconds.
+# Input: the text of a ChapterTimeStart element (None counts as zero). Output: a Fraction-valued number of seconds,
+# exact so that equal and ordered starts can be compared without rounding. Raises ValueError on a malformed value.
 def chapter_clock_seconds(text):
+    # Split into hours, minutes and seconds (with its decimals); a missing value reads as zero.
     hours, minutes, rest = (text or '0:0:0').split(':')
+    # Hours and minutes become seconds as integers and the decimal seconds stay an exact Fraction.
     return int(hours) * 3600 + int(minutes) * 60 + Fraction(rest)
 
 
@@ -20571,62 +20703,104 @@ def chapter_clock_seconds(text):
 # chapters FFmpeg lists; it reads the top level of the first chapter set. `plain` is a copy that is made from the
 # main chapter set instead (the user agreed to leave the others out), where only equal starts can lose one.
 def matroska_chapter_loss(name, root, ffmpeg_count, plain=False):
+    # No chapter document: there is nothing to lose.
     if root is None:
+        # Report that nothing would be lost.
         return None
+    # Look at every element in the document, because chapters can be nested.
     for parent in root.iter():
+        # Start times, in seconds, of this element's direct chapter atoms.
         starts = [chapter_clock_seconds(atom.findtext('ChapterTimeStart')) for atom in parent.findall('ChapterAtom')]
+        # FFmpeg drops a chapter stored before one it has already read, so any out-of-order list loses some.
         if starts != sorted(starts):
+            # Return the plain-English description of what is lost.
             return f'The chapters in {name} are stored out of order, and a copy would quietly lose some of them.'
+    # In plain mode only the main chapter set is copied, so only equal starts matter.
     if plain:
+        # Start times of the main chapter set's top-level chapters.
         starts = [chapter_clock_seconds(atom.findtext('ChapterTimeStart'))
                   for atom in main_edition(root).findall('ChapterAtom')]
+        # Duplicate start times mean FFmpeg would drop one of the equal pair.
         if len(set(starts)) != len(starts):
+            # Say so.
             return f'{name} has chapters that start at the same time, and a copy would quietly lose some of them.'
+        # No loss in plain mode.
         return None
+    # All chapter sets of the document.
     editions = root.findall('EditionEntry')
+    # How many top-level chapters the first set holds (0 when there is no set).
     stored = len(editions[0].findall('ChapterAtom')) if editions else 0
+    # FFmpeg lists only part of what is stored.
     if stored != ffmpeg_count:
+        # Describe the numbers as a loss.
         return (f'{name} stores {stored} chapter(s) but FFmpeg can read only {ffmpeg_count}, so a copy would '
                 'quietly lose the others.')
+    # Nothing would be lost.
     return None
 
 
 # The chapters of an MKV as mkvextract gives them, for the checks above. An MKV that has chapters, when MKVToolNix is
 # missing or cannot read them, is refused: nothing could say whether FFmpeg would lose any.
 def readable_matroska_chapters(source, ffmpeg_count):
+    # Find mkvextract, which prints chapters as XML.
     extract = mkv_tool_path('mkvextract')
+    # Failures of the tool should not stop the check; they are handled below.
     try:
+        # Only when the program was found.
         if extract:
+            # Return the chapters as an XML tree (or None when there are none).
             return read_matroska_chapters(source, extract)
+    # Tool errors, bad output or missing file: fall through to the decision below.
     except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError):
+        # Nothing to do here: the next check decides.
         pass
+    # If FFmpeg sees chapters, losing the ability to check them is a refusal.
     if ffmpeg_count:
+        # Refuse with a plain explanation telling the user what to install or choose.
         raise ValueError(f'{source.name} has chapters, but MKVToolNix is not installed or could not read them, so '
                          'this app cannot tell whether a copy would lose some. Install MKVToolNix, or choose MKV '
                          'output.')
+    # No chapters and no tool needed: nothing to compare.
     return None
 
 
+# Run mkvextract to print a file's chapters as XML.
+# Inputs: file path, mkvextract path. Output: the parsed XML root element, or None when the file has no chapters.
+# Errors: the error from command_failure when mkvextract fails. Read-only. The XML is parsed with safe_xml, which
+# refuses dangerous constructs.
 def read_matroska_chapters(path, extract):
+    # 'chapters -' writes the XML to standard output; the output is captured as bytes.
     result = subprocess.run((extract, str(path), 'chapters', '-'), capture_output=True)
+    # A non-zero exit means failure.
     if result.returncode:
+        # Raise the project's readable error.
         raise command_failure(extract, result.returncode, result.stderr.decode(errors='replace'))
+    # Remove a leading UTF-8 byte order mark and surrounding spaces, which the XML parser would reject.
     text = result.stdout.removeprefix(b'\xef\xbb\xbf').strip()
+    # Parse it with the safe parser, or None when empty (no chapters).
     return safe_xml.fromstring(text) if text else None
 
 
 # Reduce a chapter document to the fields a copy must keep.
+# Turn a chapter XML tree into a plain nested tuple so that two documents can be compared with ==.
+# Input: a root element or None. Output: (tag, text, children) recursively, or None. No side effects.
 def chapter_details(root):
+    # Inner helper: tag, stripped text and the described children.
     def describe(element):
+        # Describe this element and all its children.
         return (element.tag, (element.text or '').strip(), tuple(map(describe, element)))
+    # None passes through.
     return None if root is None else describe(root)
 
 
 # List names, languages and identifiers. MKVToolNix adds a standard language code beside each
 # language, so that field is compared only when the intended document already carries it.
 def chapter_text_values(tree, intended):
+    # Fields that a chapter copy must keep.
     tags = {'ChapterString', 'ChapterLanguage', 'ChapterUID', 'ChapterFlagHidden', 'ChapterFlagEnabled'}
+    # The IETF language field is compared only when the intended document already has it.
     if next(intended.iter('ChapLanguageIETF'), None) is not None:
+        # Include it.
         tags.add('ChapLanguageIETF')
     # Compare chapter by chapter. MKVToolNix may write the fields inside a chapter in another order.
     # It also adds "undetermined" as the standard language code to chapters that have none.
@@ -20635,13 +20809,25 @@ def chapter_text_values(tree, intended):
             for atom in (list(tree.iter('ChapterAtom')) or [tree])]
 
 
+# Replace the chapters of a Matroska file with the document in `root`, then read them back to prove the names, languages
+# and identifiers survived.
+# Inputs: the file path, the chapter XML root, the (mkvextract, mkvpropedit) pair, and a scratch folder.
+# Output: None. Side effects: writes chapters.xml in scratch and edits the file in place with mkvpropedit.
+# Errors: ValueError when the read-back differs; run() raises when mkvpropedit fails.
 def write_matroska_chapters(path, root, tools, scratch):
+    # Unpack the two tools: extract (mkvextract) and edit (mkvpropedit).
     extract, edit = tools
+    # The chapter XML is written to this file in scratch.
     document = Path(scratch) / 'chapters.xml'
+    # Write the tree as UTF-8 XML with a declaration, which mkvpropedit expects.
     ElementTree.ElementTree(root).write(document, encoding='utf-8', xml_declaration=True)
+    # Apply the chapters to the file in place (mkvpropedit edits without re-writing the whole file).
     run(edit, str(path), '--chapters', str(document))
+    # Read the chapters back from the file for checking.
     written = read_matroska_chapters(path, extract)
+    # Compare the text fields of the file with the intended document; a missing result also fails.
     if written is None or chapter_text_values(written, root) != chapter_text_values(root, root):
+        # Refuse: the names, languages or identifiers were not kept.
         raise ValueError('The chapter names, languages or identifiers could not be verified.')
 
 
