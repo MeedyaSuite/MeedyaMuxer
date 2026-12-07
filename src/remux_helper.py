@@ -18431,105 +18431,170 @@ def speaker_filter(source, target, mode):
         return f'pan={new}|' + '|'.join(f'{place}={origin}' for place, origin in places)
     # Mixing needs both layouts known.
     if old not in SPEAKERS or new not in SPEAKERS:
+        # Mixing is only done between layouts this file knows, so refuse anything else rather than guess.
         raise ValueError(f'The speaker layouts {old or count} and {new or wanted} cannot be mixed safely.')
+    # For unnamed PCM channels, first tell FFmpeg which layout they are (channelmap), otherwise an empty text.
     named = f'channelmap=channel_layout={old},' if unnamed_surround(source) else ''
+    # Fewer outputs than inputs, or a stereo-or-smaller target: plain resampling with a down-mix matrix; rematrix_maxval=1.0 stops the mix from clipping.
     if count > wanted or wanted <= 2:
+        # The filter text.
         return f'{named}aresample=ochl={new}:rematrix_maxval=1.0'
+    # Start the up-mix chain with the channel naming step, if any.
     before = named
+    # A mono source is first made stereo, because the surround up-mixer needs at least two channels.
     if count == 1:
+        # Replace the start of the chain and treat the source as stereo from here.
         before, old = 'aresample=ochl=stereo,', 'stereo'
+    # Up-mix: the "surround" filter delays the sound by SURROUND_DELAY samples, so pad the start with that many silent samples, up-mix, then trim the same amount and reset the time stamps, so the sound stays in step with the picture.
     return (f'{before}apad=pad_len={SURROUND_DELAY},surround=chl_in={old}:chl_out={new}:win_size=4096,'
             f'atrim=start_sample={SURROUND_DELAY},asetpts=PTS-({SURROUND_DELAY}/SR/TB)')
 
 
 # Identify what a track is for, which decides the tracks it may continue.
 def track_purpose(track):
+    # The track's signature holds the kind, language and roles in one place.
     signature = join_track_signature(track)
+    # The purpose: (kind, language, roles).
     return signature['codec_type'], signature['language'], signature['roles']
 
 
 def paired_tracks(movie):
+    # Only sound and subtitle tracks are paired between clips; the video is handled separately.
     return [track for track in movie['streams'] if track['codec_type'] in {'audio', 'subtitle'}]
 
 
 # Pairing needs the user's approval when clips do not hold one obvious partner for every track.
 def needs_pairing(movies):
+    # For each clip, the sorted list of the purposes of its pairable tracks, written as text (repr) so they can be compared and sorted.
     lists = [sorted(map(repr, map(track_purpose, paired_tracks(movie)))) for movie in movies]
+    # Clips whose lists differ cannot be paired automatically.
     if any(one != lists[0] for one in lists):
+        # So the user must approve.
         return True
+    # All purposes distinct within a clip: each track has an obvious partner.
     if len(set(lists[0])) == len(lists[0]):
+        # No approval needed.
         return False
     # Tracks with the same purpose are told apart only by format and title.
+    # Otherwise compare the full signature and title of each track, since tracks of the same purpose differ only by format and title.
     full = [[(join_track_signature(t), user_tags(t).get('title', '')) for t in paired_tracks(movie)]
             for movie in movies]
+    # Needs approval when any clip differs from the first in that finer detail.
     return any(one != full[0] for one in full)
 
 
 # Suggest which track continues which: one column per clip, one row per output track.
 def suggest_layout(movies, durations):
+    # For each clip, its pairable tracks by track number.
     tracks = [{t['index']: t for t in paired_tracks(movie)} for movie in movies]
+    # Order the clips with the most tracks first, then the longest, then the first in the list; the first clips set up the rows.
     order = sorted(range(len(movies)), key=lambda i: (-len(tracks[i]), -durations[i], i))
+    # The rows of the pairing table: one row is one output track.
     rows = []
+    # Go through the clips in that order.
     for i in order:
+        # Tracks of this clip that are not yet placed in a row.
         unused = list(tracks[i])
         # Exact purpose first, then a language left unstated on either side.
+        # Two passes: exact language first, then also allow an unstated language ('und').
         for loose in (False, True):
+            # Go through the existing rows.
             for row in rows:
+                # Skip rows this clip already fills.
                 if row['cells'][i] is not None:
+                    # Next row.
                     continue
+                # The kind, language and roles this row stands for.
                 kind, language, roles = row['purpose']
 
+                # Does a track of this clip fit this row?
                 def fits(index):
+                    # The track's purpose.
                     found = track_purpose(tracks[i][index])
+                    # The same kind and roles, and the same language (or, in the loose pass, either side being 'und').
                     return found[0] == kind and found[2] == roles and (
                         found[1] == language or loose and 'und' in (found[1], language))
 
+                # The unused tracks that fit.
                 matches = [index for index in unused if fits(index)]
+                # None fit this row.
                 if not matches:
+                    # Next row.
                     continue
+                # The track the row was started from, to compare against.
                 template = tracks[row['template'][0]][row['template'][1]]
+                # Prefer the track with the same title, then the same channel count (False sorts before True).
                 chosen = min(matches, key=lambda index: (
                     user_tags(tracks[i][index]).get('title') != user_tags(template).get('title'),
                     tracks[i][index].get('channels') != template.get('channels')))
+                # Put it in the row.
                 row['cells'][i] = chosen
+                # It is used now.
                 unused.remove(chosen)
+        # Tracks that fit no existing row...
         for index in unused:
+            # ...start a new row (a dict with its type, purpose, the starting track and one empty cell per clip).
             row = {'type': tracks[i][index]['codec_type'], 'purpose': track_purpose(tracks[i][index]),
                    'template': (i, index), 'cells': [None] * len(movies)}
+            # Fill this clip's cell.
             row['cells'][i] = index
+            # Add the row.
             rows.append(row)
     # A clip without its own track repeats its audio in that language, or its main track.
+    # Fill empty audio cells.
     for row in rows:
+        # Only audio rows repeat sound; empty subtitle cells stay empty.
         if row['type'] != 'audio':
+            # Next row.
             continue
+        # Go through each clip's cell of the row.
         for i, cell in enumerate(row['cells']):
+            # That clip's audio tracks.
             audio = [t for t in tracks[i].values() if t['codec_type'] == 'audio']
+            # Skip filled cells and clips with no audio at all.
             if cell is not None or not audio:
+                # Next clip.
                 continue
+            # The language of the row.
             language = row['purpose'][1]
+            # Pick the best track: the same language, then one with no special roles, then the default track, then the first.
             best = min(audio, key=lambda t: (
                 track_purpose(t)[1] != language, bool(track_purpose(t)[2]),
                 not t.get('disposition', {}).get('default'), t['index']))
+            # Use it.
             row['cells'][i] = best['index']
+    # Audio rows go first (False sorts before True).
     rows.sort(key=lambda row: row['type'] != 'audio')
+    # The finished table.
     return rows
 
 
 def track_name(track):
+    # The user's title of the track, empty when none.
     title = user_tags(track).get('title', '')
+    # The language tag, 'und' when none.
     language = user_tags(track).get('language', 'und')
+    # Sound is described by its format and layout, other tracks by their codec name.
     detail = join_audio_label(track) if track['codec_type'] == 'audio' else track.get('codec_name', 'subtitle')
+    # The roles as words, such as "hearing impaired".
     roles = ', '.join(role.replace('_', ' ') for role in join_track_signature(track)['roles'])
+    # The track number, language, detail, title and roles joined with dots, leaving out empty parts.
     return ' · '.join(filter(None, (f'{track["index"] + 1}', language, detail, title, roles)))
 
 
 # Describe the suggested pairing for the app's table.
 def pairing_table(sources, movies, rows):
+    # One entry per row.
     table = []
+    # Go through the rows.
     for row in rows:
+        # The clip and track that started the row.
         i, index = row['template']
+        # That track's record.
         template = next(t for t in movies[i]['streams'] if t['index'] == index)
+        # What the "no track" choice is called.
         empty = 'Silence' if row['type'] == 'audio' else 'Empty track'
+        # Add the row: its type, its label (the name without the track number), its starting track and one cell per clip.
         table.append({
             'type': row['type'], 'label': track_name(template).split(' · ', 1)[1], 'template': [i, index],
             'cells': [{'selected': -1 if cell is None else cell,
@@ -18537,31 +18602,49 @@ def pairing_table(sources, movies, rows):
                            {'index': t['index'], 'label': track_name(t)}
                            for t in movie['streams'] if t['codec_type'] == row['type']]}
                       for cell, movie in zip(row['cells'], movies)]})
+    # The clip names and the rows.
     return {'clips': [source.name for source in sources], 'rows': table}
 
 
 # Check the pairing the app sent back before anything is built from it.
 def read_layout(layout, movies):
+    # The rows read back.
     rows = []
+    # Go through each item from the app.
     for item in layout:
+        # The clip and track that started it.
         i, index = item['template']
+        # Its type.
         kind = item['type']
+        # Check the item: a type that can be paired, a clip number that exists and one cell per clip.
         if kind not in {'audio', 'subtitle'} or i not in range(len(movies)) or len(item['cells']) != len(movies):
+            # Refuse.
             raise ValueError('The track pairing does not match the clip list.')
+        # -1 or None means the clip gives no track.
         cells = [None if cell in (None, -1) else cell for cell in item['cells']]
+        # Check each chosen track exists in its clip (the template track is checked against its own clip).
         for movie, cell in zip([*movies, movies[i]], [*cells, index]):
+            # The track must exist and have the right type.
             if cell is not None and not any(t['index'] == cell and t['codec_type'] == kind for t in movie['streams']):
+                # Refuse.
                 raise ValueError('The track pairing names a track that does not exist.')
+        # At least one clip must give a track.
         if all(cell is None for cell in cells):
+            # Refuse.
             raise ValueError('Each output track needs a source track in at least one clip.')
+        # The track that started the row.
         template = next(t for t in movies[i]['streams'] if t['index'] == index)
+        # Add the row in the program's own form.
         rows.append({'type': kind, 'purpose': track_purpose(template), 'template': (i, index), 'cells': cells})
+    # Audio rows first.
     rows.sort(key=lambda row: row['type'] != 'audio')
+    # The checked rows.
     return rows
 
 
 # List every source track the pairing would not carry into the output.
 def unpaired_tracks(sources, movies, rows):
+    # One message for each source track no row uses, with its clip name.
     return [f'{source.name}: track {track_name(track)} is left out.'
             for i, (source, movie) in enumerate(zip(sources, movies)) for track in paired_tracks(movie)
             if track['index'] not in {row['cells'][i] for row in rows}]
@@ -18569,49 +18652,77 @@ def unpaired_tracks(sources, movies, rows):
 
 # Silence is made in the output track's own format where this app can write it, else in PCM.
 def silence_format(template):
+    # A format this app can write (and not object audio, which cannot be re-made) is used as it is.
     if template.get('codec_name') in JOIN_AUDIO_TARGETS and not has_object_audio(template):
+        # Use the template's format.
         return template
+    # Otherwise a copy of it described as 24-bit PCM, with the lossy settings removed.
     return dict(template, codec_name='pcm_s24le', profile=None, bit_rate=None, bits_per_raw_sample=None,
                 extradata_hash=None)
 
 
 # Describe each clip as it will look once its tracks are in the output order.
 def planned_clip(movies, rows, number):
+    # The clip being described.
     movie = movies[number]
+    # Its video tracks first (copies).
     streams = [dict(track) for track in movie['streams'] if track['codec_type'] == 'video']
+    # Add one track per row.
     for row in rows:
+        # The clip and track that started the row.
         i, index = row['template']
+        # That track.
         template = next(t for t in movies[i]['streams'] if t['index'] == index)
+        # What this clip gives for the row (a track number, or None).
         cell = row['cells'][number]
+        # Nothing: make a generated track.
         if cell is None:
+            # A silent track in the format described above for sound, or a copy of the template for subtitles, marked as made by this app.
             track = dict(silence_format(template) if row['type'] == 'audio' else template, generated=True)
+            # Forget facts that belong to a real track.
             for key in (*AURO_FACTS, 'source_lead'):
+                # Remove each one if present.
                 track.pop(key, None)
         else:
+            # Otherwise a copy of the clip's own track.
             track = dict(next(t for t in movie['streams'] if t['index'] == cell))
         # Every clip's track takes the output track's language, title and purpose.
+        # The track's tags without language and title.
         tags = {key: value for key, value in track.get('tags', {}).items()
                 if key.lower() not in {'language', 'title'}}
+        # Then add the template's language and title, so every clip's track has the output track's.
         tags.update({key: value for key, value in template.get('tags', {}).items()
                      if key.lower() in {'language', 'title'}})
+        # Install the tags, the template's flags and the original track number.
         track.update(tags=tags, disposition=dict(template.get('disposition', {})), source_index=cell)
         # The output track takes the template's title. Where only another clip's track said Auro-3D by name, the
         # title goes on saying it. The marks that protect each clip's own sound were set from its own names.
+        # When another clip's track in this row is named Auro-3D but the template is not...
         if row['type'] == 'audio' and not named_auro(template) and any(
                 other is not None and named_auro(next(t for t in movies[j]['streams'] if t['index'] == other))
                 for j, other in enumerate(row['cells'])):
+            # Find the title key (any capitalisation), or use 'title'.
             key = next((key for key in tags if key.lower() == 'title'), 'title')
+            # Add the Auro-3D label to the title (or make it the title).
             tags[key] = f'{tags[key]} · {AURO_LABEL}' if tags.get(key) else AURO_LABEL
+            # Mark that the label was added, so it is ignored when judging the track's own sound.
             track['auro_label_added'] = True
+        # Add the track.
         streams.append(track)
+    # Number the tracks in their new order.
     for position, track in enumerate(streams):
+        # The index and the slot (position in the output) are the same here.
         track.update(index=position, slot=position)
+    # The clip with the new track list.
     return dict(movie, streams=streams)
 
 
 def mark_slots(movie):
+    # Give each track the position it has in the file.
     for position, track in enumerate(movie['streams']):
+        # The slot is that position.
         track['slot'] = position
+    # Hand back the clip.
     return movie
 
 
@@ -18622,72 +18733,131 @@ CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_
 
 # Write one clip with its tracks in the output order, adding silence and empty subtitle tracks.
 def arrange_join_clip(number, sources, staged, movies, rows, folder):
+    # The probe and the staged file of this clip.
     movie, source = movies[number], staged[number]
+    # The clip as it will look with the paired tracks.
     planned = planned_clip(movies, rows, number)
+    # Create the folder (it must not exist yet).
     folder.mkdir()
+    # Name of the arranged file.
     output = folder / f'{sources[number].stem}.mkv'
+    # The packets of the staged file before the change, for the proof afterwards.
     before = read_clip_packets(source)
     # A track can be empty, such as subtitles that all fall outside a chosen section.
     for track in movie['streams']:
+        # Give each track an empty list when it had no packets.
         before.setdefault(track['index'], [])
+    # The video track.
     video = next(t for t in movie['streams'] if is_motion_video(t))
+    # When the video starts.
     start = min(p['pts'] for p in before[video['index']])
+    # The clip's length: the end of the last picture minus its start.
     length = max(p['pts'] + p['duration'] for p in before[video['index']]) - start
+    # The start of the FFmpeg command: quiet, no questions, never overwrite, with the staged file as input 0.
     command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(source)]
+    # The number of inputs, the -map options and the stream options.
     inputs, mapping, options = 1, [], []
+    # Output position to source track for the tracks copied from the file.
     copied = {}
+    # The video tracks.
     videos = [t for t in movie['streams'] if t['codec_type'] == 'video']
+    # Go through every output track in its new order.
     for position, track in enumerate(planned['streams']):
+        # Video tracks have no row; later tracks follow the rows in order.
         row = None if position < len(videos) else rows[position - len(videos)]
+        # The source track to copy, or None for a made one.
         cell = videos[position]['index'] if row is None else row['cells'][number]
+        # Every track is copied, never re-encoded, unless changed below.
         options.extend((f'-c:{position}', 'copy'))
+        # A real track in this clip.
         if cell is not None:
+            # Map it from input 0.
             mapping.extend(('-map', f'0:{cell}'))
+            # Remember it for the proof.
             copied[position] = cell
+            # Its record.
             original = next(t for t in movie['streams'] if t['index'] == cell)
         else:
+            # The clip and track that started the row.
             i, index = row['template']
+            # The track that started the row, as the pattern for the made track.
             original = next(t for t in movies[i]['streams'] if t['index'] == index)
+            # Subtitles: an empty track.
             if row['type'] == 'subtitle':
+                # Take the pattern's staged file as another input.
                 command.extend(('-i', str(staged[i])))
+                # Map its subtitle track.
                 mapping.extend(('-map', f'{inputs}:{index}'))
+                # Drop every packet (noise filter with drop=1) so the track is empty but has the right settings.
                 options.extend((f'-bsf:{position}', 'noise=drop=1'))
             else:
+                # Sound: use the layout name, or "Nc" with the channel count.
                 layout = speaker_layout(track) or f'{track["channels"]}c'
+                # Make silence with FFmpeg's anullsrc generator for the clip's length, delayed to the clip's start (-itsoffset).
                 command.extend(('-itsoffset', str(float(start)), '-f', 'lavfi', '-t', str(float(length)), '-i',
                                 f'anullsrc=r={track["sample_rate"]}:cl={layout}'))
+                # Map that input's sound.
                 mapping.extend(('-map', f'{inputs}:a:0'))
+                # Encode the silence in the track's format (the one change from copy).
                 options.extend((f'-c:{position}', track['codec_name']))
+                # For Dolby formats...
                 if rate := JOIN_DOLBY_BIT_RATES.get(track['codec_name']):
+                    # ...use the highest bit rate.
                     options.extend((f'-b:{position}', str(rate)))
+                    # Copy the Dolby settings (such as dialogue level) from the pattern track.
                     for name, value in read_dolby_settings(staged[i], original).items():
+                        # Pass each setting to FFmpeg.
                         options.extend((f'-{name}:{position}', str(value)))
+            # One more input has been added.
             inputs += 1
+        # The track's flags joined with "+", as in other places.
         flags = '+'.join(key for key, value in track.get('disposition', {}).items() if value)
+        # Set them ("0" for none).
         options.extend((f'-disposition:{position}', flags or '0'))
+        # Carry the language and title.
         for key in ('language', 'title'):
+            # Only for made tracks (those with a row): copy from the pattern.
             if row is not None:
+                # Set each tag.
                 options.extend((f'-metadata:s:{position}', f'{key}={user_tags(track).get(key, "")}'))
+    # Run FFmpeg: keep file tags and chapters from input 0 and reset statistics that stop being true.
     run(*command, *mapping, *options, '-map_metadata', '0', '-map_chapters', '0',
         *stale_statistic_options(planned['streams']), str(output))
     # A source track used twice is checked once for each place it was copied to.
+    # Which output positions each source track went to.
     expected = {}
+    # Go through the copied tracks.
     for position, cell in copied.items():
+        # Add the position to the track's list.
         expected.setdefault(cell, []).append(position)
+    # Read the packets of the written file.
     after = read_clip_packets(output)
+    # A source track used more than once is checked in rounds, one copy each time.
     for turn in range(max(map(len, expected.values()))):
+        # In this round, the position of each track's copy.
         chosen = {cell: places[turn] for cell, places in expected.items() if turn < len(places)}
+        # After the first round...
         if turn:
+            # ...also check the video again, because verify needs it for timing.
             chosen[video['index']] = expected[video['index']][0]
+        # Compare the packets with the original packets.
         verify_staged_packets({cell: before[cell] for cell in chosen}, output, chosen, after)
+    # Probe the arranged file and give each track its slot.
     result = mark_slots(join_probe(output))
+    # The number of tracks must match the plan.
     if len(result['streams']) != len(planned['streams']):
+        # Refuse.
         raise ValueError(f'{sources[number].name}: the arranged clip has the wrong number of tracks.')
+    # Compare each planned track with the written one.
     for wanted, written in zip(planned['streams'], result['streams']):
+        # The fields to compare: codec, language and roles, plus channels and rate for sound.
         keys = ('codec_type', 'codec_name', 'language', 'roles') + (
             ('channels', 'sample_rate') if wanted['codec_type'] == 'audio' else ())
+        # The signature of each.
         old, new = join_track_signature(wanted), join_track_signature(written)
+        # Any difference...
         if any(old[key] != new[key] for key in keys):
+            # ...stops the join.
             raise ValueError(f'{sources[number].name}: an arranged track does not have the planned format or language.')
         if wanted.get('generated'):
             written['generated'] = True
