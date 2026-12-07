@@ -789,8 +789,6 @@ def automatic_first_frames(document, path, folder, tools):
     chapter gets its picture or none does (a chapter list with some pictures and not others is refused), so when any frame
     cannot be taken the document is left as it was and the phrases say which. The check runs this on a copy, the save on the
     document, so what the check says is what the save does."""
-    # NOTE: copy is imported here but never used in this function.
-    import copy
     # chapter_files imported here.
     import chapter_files
     # chapters imported here.

@@ -986,13 +986,16 @@ def stage_sound(source, folder, document, kind, tools, say=None, free_bytes=None
         wanted, written = wanted['streams'], written['streams']
     # Tags and tracks must be equal.
     if wanted != written:
-        # NOTE: unlike the other failure paths in this function, the copy is not removed here or at the packet check below; it is
-        # left in the staging folder for the caller's cleanup.
+        # Remove the copy, as the other failure paths do (the staging folder is removed too, so this only tidies).
+        target.unlink(missing_ok=True)
+        # Refuse.
         raise ValueError('The tags or tracks of the copy differ from the original. Nothing was changed.')
     # Progress message.
     say('Checking every packet of the copy against the original…')
     # Media must be equal.
     if packet_digest(target, tools) != packet_digest(source, tools):
+        # Remove the copy, as the other failure paths do.
+        target.unlink(missing_ok=True)
         # Refuse.
         raise ValueError('The sound of the copy differs from the original. Nothing was changed.')
     # The verified copy.

@@ -689,7 +689,7 @@ MAX_TAG_BYTES = 256_000_000   # a larger ID3 tag is refused up front rather than
 
 # Reads the tag bytes from the start of a file. Input: path. Output: header plus tag bytes, or b'' when the file has no tag or its size is not syncsafe. Raises ValueError when the tag is larger than MAX_TAG_BYTES.
 def tag_head(path):
-    """The bytes of the ID3v2 tag at the start of a file ('' when it has none or its size is not plain)."""
+    """The bytes of the ID3v2 tag at the start of a file (b'' when it has none or its size is not plain)."""
     # The with-statement closes the file even if an error is raised.
     with open(path, 'rb') as file:
         # The 10-byte header.

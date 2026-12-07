@@ -75,7 +75,7 @@ READ_ONLY_REASON = ('This chapter set links to other files, or has a chapter tra
 
 # Cache the result of the function below, so the file is read once however often it is called.
 @lru_cache(maxsize=1)
-# Read the app's language list. The names are display-only; the tags are collected into a set. Output: a one-item tuple holding the set (the tuple shape is what the tests index with [0]). Reads language-names.txt beside this module. NOTE: nothing in the app calls it; only tests do.
+# Read the app's language list. The names are display-only; the tags are collected into a set. Output: a one-item tuple holding the set (the tuple shape is what the tests index with [0]). Reads language-names.txt beside this module. Nothing in the app calls it; only tests do, so it stays for them.
 def _language_table():
     """(every tag in the app's display list in lower case,): the names in language-names.txt are for display only;
     whether a tag is valid is decided by `language_tags` against the IANA registry (D-125)."""
@@ -162,8 +162,8 @@ def parse_time(text):
                          'decimal places, such as 0:41.174 or 0:00:41.174000000.')
     # The matched groups: hours (or None), minutes, seconds, fraction (or None).
     hours, minutes, seconds, fraction = found.groups()
-    # Reject minutes over 59 when hours are given, and seconds over 59. NOTE: with no hours given, minutes such as '75:00' are accepted (the 'mm:ss' form), because 'and' binds tighter than 'or'.
-    if int(minutes) > 59 and hours is not None or int(seconds) > 59:
+    # Reject minutes over 59 when hours are given, and seconds over 59. With no hours given, minutes such as '75:00' are accepted on purpose (the 'mm:ss' form, D9 in the #440 triage); the brackets show that 'and' binds tighter than 'or'.
+    if (int(minutes) > 59 and hours is not None) or int(seconds) > 59:
         # Say so in plain words.
         raise ValueError(f'"{found.group(0)}" is not a time: minutes and seconds go up to 59.')
     # Whole seconds from the hours, minutes and seconds.
@@ -924,8 +924,7 @@ def generate_sub_chapters(parent, step=None, parts=None, pattern='Chapter {n}', 
         text = pattern.replace('{n}', str(number)).replace('{nn}', f'{number:02d}').replace('{nnn}', f'{number:03d}')
         # Add the sub-chapter (the times are rounded to whole nanoseconds).
         parent['children'].append(new_chapter(round(at), [{'name': text, 'language': language}],
-                                              # NOTE: `used` was set to a set above, so this 'used is not None' test is always true and the `else 0` is never reached.
-                                              new_uid(used) if used is not None else 0, round(end)))
+                                              new_uid(used), round(end)))
         # Next number and start.
         number, at = number + 1, at + step
     # Put all children in time order, including any that were there before.
@@ -1070,10 +1069,6 @@ def check(document, output='mkv', duration=None, frame_ns=None, frame_times=None
         if edition.get('uid'):
             # Remember that this UID belongs to a set, with its number.
             uids.setdefault(edition['uid'], []).append(('edition', number))
-        # NOTE: dead code. The test ends in `and False`, so this branch never runs, and it only does `pass`.
-        elif edition.get('uid') == 0 and not edition.get('readOnly') and edition.get('uid') is not None and False:
-            # Does nothing (see the NOTE above): the branch is never taken.
-            pass
         # A read-only set is kept exactly as read, so it is not checked.
         if edition.get('readOnly'):
             # Go to the next set.

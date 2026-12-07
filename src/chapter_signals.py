@@ -53,8 +53,6 @@ import tempfile
 import threading
 # time: monotonic clock for the stall timer and wall clock for leftover ages. https://docs.python.org/3/library/time.html
 import time
-# NOTE: Fraction is imported but nothing in this file uses it.
-from fractions import Fraction
 
 # Sibling modules: chapter_files runs ffprobe and reads the picture times; chapters has the time conversion helpers;
 # job_progress prints the worker's progress lines the app reads.
@@ -703,11 +701,10 @@ def _end(process):
 
 # Start a program. Arguments are made into text items (a list, never a shell string), no standard input, output to `stdout`,
 # error output discarded. `nice` lowers the priority (os.nice(10) runs in the child before the program starts) so the Mac stays
-# responsive. Returns the Popen object. Raises OSError if the program cannot start. NOTE: the docstring says the error text goes
-# to a small file, but the code sends it to DEVNULL (discarded).
+# responsive. Returns the Popen object. Raises OSError if the program cannot start.
 def _start(arguments, stdout, nice=True):
-    """Start a program with an argument list, no shell, no input, the lowest scheduling priority and its error text in
-    a file kept small."""
+    """Start a program with an argument list, no shell, no input, the lowest scheduling priority and its error text
+    discarded."""
     # preexec_fn runs between fork and exec in the child; it is used here only for os.nice. stdin=DEVNULL stops FFmpeg waiting
     # for keyboard input.
     return subprocess.Popen([str(item) for item in arguments], stdin=subprocess.DEVNULL, stdout=stdout,

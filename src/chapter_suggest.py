@@ -765,8 +765,8 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
                 or row['ns'] > chapters.LARGEST_TIME or not isinstance(row.get('name'), str):
             # One plain sentence for every kind of bad row.
             raise ValueError('A suggested chapter needs a time in nanoseconds and a name.')
-    # Refuse to exceed the editor's chapter limit (counting those that remain after a replace is not done here, so it is strict).
-    if len(target) + len(rows) > chapters.MAX_CHAPTERS:
+    # Refuse to exceed the editor's chapter limit, counting the chapters that remain after a replace (none in replace mode).
+    if (0 if mode == 'replace' else len(target)) + len(rows) > chapters.MAX_CHAPTERS:
         # Refuse to exceed the editor's chapter limit.
         raise ValueError('That would make more chapters than the editor can hold.')
     # How many chapters 'replace' will remove (reported to the caller).
