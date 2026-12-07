@@ -149,7 +149,8 @@ class FromTheWorker(unittest.TestCase):
 
     def test_the_job_the_sheet_sends_is_accepted_by_the_worker(self):
         job, result = self.generate_with_the_apps_job()
-        self.assertEqual(set(job), {'document', 'request', 'source', 'duration'})
+        # `source` (the media file) is left out when nil; the worker then uses the duration the job carries.
+        self.assertEqual(set(job), {'document', 'request', 'duration'})
         self.assertEqual(set(job['request']), {'rules', 'source', 'strategy', 'cutInner', 'overrides', 'workedOutEnds',
                                                 'names', 'default'})
         self.assertEqual(job['request']['rules'], ef.builtin_presets()['songs']['rules'])

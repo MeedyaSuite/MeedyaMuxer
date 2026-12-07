@@ -35,7 +35,6 @@ class BuildListTests(unittest.TestCase):
         missing = sorted(name for name in needed() if f'{name}.py' not in listed)
         self.assertEqual(missing, [], f'not copied by BuildApp.command: {missing}')
 
-
     def test_the_generate_edition_sheet_is_in_the_app_compile_list(self):
         build = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
         line = next(line for line in build.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
