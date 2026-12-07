@@ -97,14 +97,15 @@ class CatalogSearchTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'different episode'):
                     library.tmdb_episode('fixture', series, season, number)
 
-    def test_tvdb_attribution_links_in_chooser_and_metadata(self):
+    def test_tvdb_attribution_is_recorded_and_not_a_list_row(self):
+        # The old pseudo-result row is gone (D-212); the credit is a caption and a link (see test_lookup_quick_fixes).
         record = {'ids': {}}
-        with (patch.object(worker, 'choose_catalog_result', side_effect=[1, 0]) as choose,
+        with (patch.object(worker, 'choose_catalog_result', return_value=0) as choose,
               patch.object(worker, 'run') as run, patch.object(worker, 'progress')):
             self.assertEqual(worker.choose_tvdb_result('Pick a match.', ['Result']), 0)
-            run.assert_called_once_with('/usr/bin/open', 'https://thetvdb.com/')
-            self.assertIn('Metadata provided by TheTVDB', choose.call_args.args[0])
             worker.apply_tvdb_match(record, {'name': 'Example', 'tvdb_id': '1'}, {'name': 'Episode', 'id': 2})
+        run.assert_not_called()
+        self.assertEqual(choose.call_args.args[1], ['Result'])
         self.assertEqual(record['attributions']['tvdb']['url'], 'https://thetvdb.com/')
         self.assertEqual(record['sources']['tvdb'], 'https://thetvdb.com/dereferrer/episode/2')
 

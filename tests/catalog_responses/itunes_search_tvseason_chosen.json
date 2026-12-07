@@ -1,0 +1,12 @@
+{
+ "_note": "Hand-written sample in the documented shape of the provider reply. Not a recording.",
+ "resultCount": 1,
+ "results": [
+  {
+   "wrapperType": "collection",
+   "collectionType": "TV Season",
+   "collectionId": 9001,
+   "collectionName": "The Chosen, Season 6"
+  }
+ ]
+}

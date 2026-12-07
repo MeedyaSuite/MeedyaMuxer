@@ -68,7 +68,7 @@ This is a pre-release build. What it does, and what was and was not tried:
 
 ### Track names
 
-**Rename Video Tracks**, **Rename Audio Tracks** and **Rename Subtitle and Caption Tracks** write names from the language, format and layout. Leave them off to keep the existing names. Set the usual choice in **Settings**, under **Track Titles**.
+**Rename Video Tracks**, **Rename Audio Tracks** and **Rename Subtitle and Caption Tracks** write names from the language, format and layout. Leave them off to keep the existing names. Set the usual choice in **Settings**, under **Track Titles**. A made-up audio title says, for example, `English · Dolby Digital Plus 5.1 Surround`: it does not add "(Side)" or "(Back)", because that only says how the two rear channels are labelled. A speaker group that really differs, such as "wide" or "top", is kept in words. Titles already in a file are never rewritten unless you choose to rename that kind of track.
 
 ### Added audio tracks
 
@@ -443,9 +443,22 @@ Click **Chapters…** to edit the file's chapters (see **Chapter editor**). Clic
 
 In MP4, M4V and MOV, a new title replaces the earlier one in each place the file records it, so players do not show both. A title the file also holds in another language is kept.
 
+### Automatic catalog lookup
+
+Lookup runs on its own wherever a file is tagged from a catalog: a single **Remux Now**, a batch of several files, **Run Queue**, **Queue Ready Files**, and a join with **Look Up Catalog Metadata** on. The choices are in **Settings** under **Catalogs**, in **Automatic Lookup**.
+
+- **When a lookup runs.** **Search automatically, and ask only when unsure** is the default. **Ask which catalogs to search each time** asks the older question first; its answer then offers **Always Use These**, which makes your choice the standing one and switches back to automatic. A queue or a batch never shows that question.
+- **TV episodes, search** and **Films, search** tick the catalogs to use: Apple TV, TheTVDB, TMDB and IMDb (local data). By default every catalog you have set up is ticked. A catalog without its key or data folder is dimmed with the reason. The order of precedence is fixed: Apple TV first, then TheTVDB, TMDB and IMDb; Apple TV's values win and the others fill gaps and add their IDs.
+- **When a lookup is not sure.** The answer is applied on its own only when one entry is clearly the right one: the name matches (ignoring capitals, accents and punctuation), the season and episode, or the year, match, and no other entry is close. A film with no year in its name is never applied without asking. A show you have matched once is remembered for the run and the session, so its other episodes are not asked about again. When no entry is clearly right, you choose: **Ask me and wait** (the default) stops the lookup on that file and asks, naming the file and listing the close entries, with **Search another name**, **Enter a catalog ID or link**, **Skip this file** and **Skip all uncertain files in this run**. **Hold for review and carry on at the end** never asks: the file is finished with the tags it already had and listed under **Needs review** in the Queue tab, where **Resolve…** opens it in Metadata to pick a match, search another name or enter an ID, and **Skip** drops it from the list. **Skip the lookup** leaves the file as it is.
+- **Leaving a run alone.** A question waits for you, so a run that needs an answer does not go on, and the Mac stays awake until you answer. If you leave a queue to run overnight, choose **Hold for review**.
+- **Stop and quit.** Stop ends a question that is open and the job it belongs to, and nothing is saved from that job. Quitting does the same.
+- **Names with a dash.** If a name such as `Law & Order - Special Victims Unit` finds nothing, every catalog is searched again with `Law & Order: Special Victims Unit`, and then without a trailing year or country, before you are asked. The Run Log says "Searched 'X' then 'Y'". The other way round is not tried, and a hyphen without spaces (Spider-Man) is never changed.
+- **The Run Log** records, for every file, which catalogs were searched, what each found (for example "3 close matches: ..."), why a question was asked, and what was applied or left out.
+- **Look Up & Tag…** in the Metadata tab stays fully manual.
+
 ### Catalog accounts
 
-Apple lookup needs no key. TheTVDB and TMDB need your own key, entered in **Settings** under **Catalogs**. Keys are stored in the macOS Keychain. IMDb uses data files that you download yourself.
+Apple lookup needs no key. TheTVDB and TMDB need your own key, entered in **Settings** under **Catalogs**. Keys are stored in the macOS Keychain. IMDb uses data files that you download yourself. TheTVDB asks that its data is credited with a link: the credit is shown under the question when you choose a TheTVDB entry, as a link in **Settings** and **Credits**, and as a link in the **Metadata** tab when the file's record holds TheTVDB data. The first entry of every list is already selected, so one result is accepted with Return.
 
 ## File types and what is kept
 
@@ -708,7 +721,7 @@ Every Settings tab has a question-mark button that opens this topic, and every w
 - **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only).
 - **Subtitles**: whether subtitles are kept, and whether captions are created.
 - **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing).
-- **Catalogs**: keys for online catalogs and the IMDb data folder.
+- **Catalogs**: keys for online catalogs, the IMDb data folder, and **Automatic Lookup** (when a lookup runs, which catalogs, and what happens when it is not sure).
 - **Credits**: the services and programs the app uses, including MKVToolNix.
 
 The app also remembers the size of every window and sheet that can be resized, the last tab, output folder, join output format, join save folder, whether you enter times or frames, and whether the chapter editor shows times or picture numbers. The chapter editor's only settings are in **Chapters**.

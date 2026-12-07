@@ -1,0 +1,33 @@
+{
+ "_note": "Hand-written sample in the documented shape of the provider reply. Not a recording.",
+ "resultCount": 3,
+ "results": [
+  {
+   "wrapperType": "collection",
+   "collectionId": 9001,
+   "collectionName": "The Chosen, Season 6"
+  },
+  {
+   "wrapperType": "track",
+   "kind": "tv-episode",
+   "collectionId": 9001,
+   "collectionName": "The Chosen, Season 6",
+   "trackId": 9004,
+   "trackName": "Thunder",
+   "trackNumber": 4,
+   "releaseDate": "2025-03-02T08:00:00Z",
+   "primaryGenreName": "Drama",
+   "longDescription": "An episode."
+  },
+  {
+   "wrapperType": "track",
+   "kind": "tv-episode",
+   "collectionId": 9001,
+   "collectionName": "The Chosen, Season 6",
+   "trackId": 9005,
+   "trackName": "Other",
+   "trackNumber": 5,
+   "releaseDate": "2025-03-09T08:00:00Z"
+  }
+ ]
+}

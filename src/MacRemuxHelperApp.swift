@@ -1418,6 +1418,8 @@ private struct MetadataDocument: Decodable, Identifiable {
     let replaceAllowed: Bool
     /// Set for a file that is shown but not changed, such as a television recording; says why.
     let readOnlyReason: String?
+    /// True when the loaded record holds TheTVDB data, so the credit TheTVDB asks for is shown with its link (D-212).
+    let tvdbCredit: Bool?
     let kind: String
     let fields: [Field]
     let tracks: [Track]
@@ -1553,6 +1555,11 @@ private enum CatalogNeed {
             guard let json = request.dropFirst().first?.data(using: .utf8),
                   let job = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else { return false }
             return job["package"] as? Bool == true && job["lookup"] as? Bool == true
+        case "--join":
+            // A join looks a catalog up only when the person switched that on for it (D-218).
+            guard let json = request.dropFirst().first?.data(using: .utf8),
+                  let job = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else { return false }
+            return job["lookup"] as? Bool == true
         case let first?:
             // A bare file path opens the Advanced workflow, which offers lookups.
             return !first.hasPrefix("--")
@@ -1728,7 +1735,8 @@ final class Workflow: ObservableObject {
             || analysisProcess?.isRunning == true || auroWorker?.isRunning == true {
             return "files are still being read"
         }
-        if !sources.isEmpty || !joinList.isEmpty || !pendingJobs.isEmpty || activeJob != nil || !stoppedReviews.isEmpty {
+        if !sources.isEmpty || !joinList.isEmpty || !pendingJobs.isEmpty || activeJob != nil || !stoppedReviews.isEmpty
+            || !heldLookups.isEmpty {
             return "files are listed or queued"
         }
         if chapterTarget != nil || !editedChapters.isEmpty || ChapterEditorModel.unsavedWork.dirty
@@ -1759,6 +1767,12 @@ final class Workflow: ObservableObject {
     @Published private(set) fileprivate var activeJob: QueuedRemux?
     /// Jobs that stopped for a detail that was not on the agreed list, waiting for a person to look (D-113).
     @Published private(set) fileprivate var stoppedReviews: [StoppedReview] = []
+    /// Files whose catalog lookup was held for review, to resolve once the run has finished (D-216).
+    @Published private(set) fileprivate var heldLookups: [HeldLookup] = []
+    /// Shows matched confidently, kept for the whole session so their other episodes are not asked about again.
+    private var catalogShows: [String: [String: String]] = [:]
+    /// The person chose to skip every uncertain file in the run in progress.
+    private var catalogSkipAll = false
     /// Files whose cosmetic details the setting agreed to, for the jobs about to be made.
     private var agreedBySetting: Set<URL> = []
     @Published private(set) fileprivate var jobStatistics: JobStatistics?
@@ -2350,6 +2364,29 @@ final class Workflow: ObservableObject {
     /// Remove a stopped job from the list without running it again.
     func dismissReview(_ stopped: UUID) {
         stoppedReviews.removeAll { $0.id == stopped }
+    }
+
+    /// Open a file whose lookup was held in the Metadata tab and start the manual lookup, where a match can be
+    /// picked, another name searched or an ID entered.
+    func resolveHeld(_ held: HeldLookup) {
+        guard !running, !inspecting, !joining, !loadingDrop else { return }
+        let url = URL(fileURLWithPath: held.path)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            queueResult = "The file \(held.file) is no longer at \(url.path)."
+            return
+        }
+        tab = .metadata
+        setMetadataSource(url)
+        heldLookups.removeAll { $0.id == held.id }
+        Task { @MainActor in
+            // Wait for the reading of the file to finish, then start the lookup the person asked for.
+            while running { try? await Task.sleep(nanoseconds: 100_000_000) }
+            searchAndTag()
+        }
+    }
+
+    func dismissHeld(_ held: UUID) {
+        heldLookups.removeAll { $0.id == held }
     }
 
     /// Reveal the folder containing worker and diagnostic logs.
@@ -3839,6 +3876,7 @@ final class Workflow: ObservableObject {
         progressLabel = includesWaiting ? "Queue Progress" : "Remux Progress"
         lastOutputFolders = []
         transcript = ""
+        catalogSkipAll = false
         updateQueueProgress()
         Task {
             var failures = 0
@@ -3945,6 +3983,7 @@ final class Workflow: ObservableObject {
         worker.standardOutput = pipe
         worker.standardError = pipe
         var sawUnagreed = false
+        var heldByThisJob: [HeldLookup] = []
         estimator = ProgressEstimator(now: ProcessInfo.processInfo.systemUptime, store: UserDefaults.standard)
         defer { estimator?.save(to: UserDefaults.standard) }
         // Only a stopped-job line that carries this token is the worker's (R9); a file's own text cannot know it.
@@ -3973,6 +4012,10 @@ final class Workflow: ObservableObject {
             }
             workerSettings["metadataEdits"] = metadataEdits
             workerSettings["runToken"] = runToken
+            // Not secret, so sent with every job: how lookups run, what to do when unsure, and shows already matched.
+            workerSettings["catalogs"] = jsonString(CatalogChoices.workerPayload(in: UserDefaults.standard,
+                                                                                  skipAll: catalogSkipAll))
+            workerSettings["catalogShows"] = jsonString(catalogShows)
             // The Advanced workflow is opened on a bare file path. Give it what the list showed about that file.
             if arguments.count == 1, !arguments[0].hasPrefix("--") {
                 let file = URL(fileURLWithPath: arguments[0])
@@ -4041,6 +4084,20 @@ final class Workflow: ObservableObject {
                     } else {
                         appendToTranscript("A detail was not on the agreed list, but the worker's list could not be read.\n")
                     }
+                } else if line.hasPrefix("MEEDYA_REMEMBER_CATALOGS=") || line.hasPrefix("MEEDYA_CATALOG_REVIEW=")
+                            || line.hasPrefix("MEEDYA_CATALOG_SHOW=") || line.hasPrefix("MEEDYA_CATALOG_SKIP_ALL=") {
+                    // Each of these carries this run's token. Without it the line is text from a file, and is ignored.
+                    if CatalogChoices.remember(line: line, token: runToken, in: UserDefaults.standard) {
+                        appendToTranscript("Catalog choice saved in Settings: lookups now run automatically.\n")
+                    } else if let held = CatalogChoices.held(from: line, token: runToken) {
+                        heldByThisJob.append(held)
+                    } else if let shown = CatalogChoices.show(from: line, token: runToken) {
+                        catalogShows[shown.key, default: [:]].merge(shown.series) { _, new in new }
+                    } else if CatalogChoices.skipAll(line: line, token: runToken) {
+                        catalogSkipAll = true
+                    } else {
+                        appendToTranscript("A line that looked like a catalog message was ignored.\n")
+                    }
                 } else if line.hasPrefix("MEEDYA_LEFTOVERS=") {
                     noteLeftovers(line)
                 } else if line.hasPrefix("MEEDYA_JOIN_WARNING=") {
@@ -4080,7 +4137,8 @@ final class Workflow: ObservableObject {
             if let failure = batcher.failure { throw failure }
             worker.waitUntilExit()
             try? pipe.fileHandleForReading.close()
-            guard worker.terminationStatus != 0 else { return true }
+            // Only a job that finished adds to the list of files held for review.
+            guard worker.terminationStatus != 0 else { heldLookups.append(contentsOf: heldByThisJob); return true }
             // Status 130 is the worker's own "stopped". Signal 15 means it ended before it could listen.
             if stoppable {
                 lastRunStopped = stopRequested && (worker.terminationReason == .exit
@@ -4664,6 +4722,10 @@ private struct MetadataEditor: View {
                                             .textSelection(.enabled)
                                     }
                                 }
+                            }
+                            if document.tvdbCredit == true {
+                                Link("Metadata provided by TheTVDB", destination: URL(string: "https://thetvdb.com/")!)
+                                    .font(.caption)
                             }
                         }
                     }
@@ -5403,6 +5465,34 @@ struct MacRemuxHelperApp: App {
         .padding(.vertical, 7)
     }
 
+    /// Files whose catalog lookup was not sure and was held for review: pick a match, search another name, or skip.
+    private var heldLookups: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Needs review · \(workflow.heldLookups.count) \(workflow.heldLookups.count == 1 ? "file" : "files")")
+                .font(.headline)
+            Text("These files were finished with the tags they already had, because the catalog lookup was not sure. "
+                 + "Resolve opens the file in Metadata, where you can pick a match, search another name or enter an ID.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ForEach(workflow.heldLookups) { held in
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(held.file).lineLimit(1).truncationMode(.middle)
+                        Text(held.reason).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Resolve…") { workflow.resolveHeld(held) }
+                        .disabled(workflow.running)
+                        .accessibilityLabel("Resolve the catalog lookup for \(held.file)")
+                    Button("Skip") { workflow.dismissHeld(held.id) }
+                        .accessibilityLabel("Skip the catalog lookup for \(held.file)")
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+    }
+
     /// The name a file in the list will be saved under, editable unless it replaces its original.
     @ViewBuilder private func outputName(of source: URL, _ output: PlannedOutput) -> some View {
         if output.replaces {
@@ -5940,6 +6030,7 @@ struct MacRemuxHelperApp: App {
                     Text("No jobs waiting.").foregroundStyle(.secondary).padding(.horizontal, 16)
                 }
                 if !workflow.stoppedReviews.isEmpty { stoppedJobs }
+                if !workflow.heldLookups.isEmpty { heldLookups }
                 Spacer(minLength: 0)
             }
             .frame(minHeight: 130, maxHeight: .infinity)
@@ -6042,6 +6133,10 @@ struct MacRemuxHelperApp: App {
                             if !workflow.stoppedReviews.isEmpty {
                                 Divider()
                                 stoppedJobs
+                            }
+                            if !workflow.heldLookups.isEmpty {
+                                Divider()
+                                heldLookups
                             }
                             if !workflow.pendingJobs.isEmpty {
                                 Divider()

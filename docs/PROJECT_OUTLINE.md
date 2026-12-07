@@ -6,7 +6,7 @@ Make routine macOS remuxing and library packaging easier while MeedyaConverter i
 
 ## Supported workflows
 
-- Offer optional Apple movie and episode lookup, IMDb local movie search and TheTVDB episode lookup during MKV, MP4 and MOV tagging and packaging. Apply exact catalog matches automatically when running the queue. Log misses and continue. The manual workflow can ask the user to review matches.
+- Offer optional Apple movie and episode lookup, IMDb local movie search and TheTVDB episode lookup during MKV, MP4 and MOV tagging and packaging. Look up catalogs automatically for every job source (single, batch, queue, join) as set in Settings, applying only matches that are clearly right; when unsure, ask and wait (default), hold the file for review, or skip (D-214 to D-217). The manual workflow can ask the user to review matches.
 - Offer TMDB movie lookup with optional sourced regional ratings and catalogue artwork, and optional audio order, exact ALAC replacement, FLAC companions and Pro Logic II stereo companions.
 
 - Replace timestamp-only chapter labels with sequential chapter names during remuxing. Match the timestamp to the chapter start and verify the output chapter timing.
