@@ -23,6 +23,7 @@ def frame(tail):
     return int(bits.ljust(128, '0'), 2).to_bytes(16, 'big')
 
 
+# Test class: dual-mono AC-3 header reading.
 class DualMono(unittest.TestCase):
     # Plain dual mono: no optional fields; copyright 1 and original 0 must be read.
     def test_plain(self):
@@ -43,5 +44,7 @@ class DualMono(unittest.TestCase):
         self.assertEqual((found.get('copyright'), found.get('original')), (0, 1))
 
 
+# Run the tests when the file is run directly.
 if __name__ == '__main__':
+    # unittest's own runner.
     unittest.main()

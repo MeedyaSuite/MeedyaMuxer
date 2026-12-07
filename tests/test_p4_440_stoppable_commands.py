@@ -12,17 +12,21 @@ import unittest  # The test framework.
 
 # The worker's source folder is not a package, so it goes on the import path.
 SRC = Path(__file__).resolve().parents[1] / 'src'
+# Put src/ on the import path.
 sys.path.insert(0, str(SRC))
 import remux_helper as worker  # The worker.
 
 
+# Test class: the list of commands that handle Stop.
 class Stoppable(unittest.TestCase):
     # The list names --metadata-edit.
     def test_list_has_metadata_edit(self):
+        # The list holds the argument list of --metadata-edit.
         self.assertIn(['--metadata-edit'], worker.STOPPABLE_COMMANDS)
 
     # Both the enable and the finish test read the list, with no private copy left.
     def test_both_places_use_the_list(self):
+        # Read the worker source as text; the check is about how often the list is named.
         text = (SRC / 'remux_helper.py').read_text(encoding='utf-8')
         # One use in dispatch and one in the end-of-program block.
         self.assertEqual(text.count('in STOPPABLE_COMMANDS'), 2)
@@ -30,5 +34,7 @@ class Stoppable(unittest.TestCase):
         self.assertEqual(text.count("['--save-chapters']"), 1)
 
 
+# Run the tests when the file is run directly.
 if __name__ == '__main__':
+    # unittest's own runner.
     unittest.main()

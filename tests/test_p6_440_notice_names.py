@@ -1,8 +1,7 @@
 # Issue #440 A13: a tool's name must appear once in its failed or timed-out notice. Copyright © 2026 MWBM Partners. All rights reserved.
 
 """One failed source and one timed-out source whose message already starts with the tool's name."""
-# Path builds file paths.
-from pathlib import Path
+from pathlib import Path  # Path builds file paths.
 # sys.path is extended so src/ can be imported.
 import sys
 # unittest is the test framework.
@@ -32,7 +31,9 @@ class NoticeNames(unittest.TestCase):
         text = notices[0]['text']
         # The name appears exactly once at the start of the sentence, and the detail is kept.
         self.assertEqual(text.count('MediaInfo'), 2, text)
+        # No doubled name prefix.
         self.assertNotIn('MediaInfo: MediaInfo', text)
+        # The detail after the name is kept.
         self.assertIn('could not start: boom', text)
 
     # The same for a timed-out notice.
