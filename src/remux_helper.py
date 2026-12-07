@@ -1376,7 +1376,7 @@ def video_own_colour(movie, stream, field):
     path = movie.get('format', {}).get('filename')
     # Only a video stream of a file that still exists can be asked.
     if not path or not Path(path).is_file() or stream.get('codec_type') != 'video':
-        # The video's colour value could not be read, so it is treated as unknown.
+        # There is no file to ask or this is not a video stream, so the value is unknown.
         return None
     try:
         # Ask FFprobe for the field of the first frame only (-read_intervals '%+#1' means one frame from the start),
