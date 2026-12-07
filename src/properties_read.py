@@ -66,6 +66,8 @@ STOPPED = 130
 # (bytes); err is its error text; seconds is how long it took; message is a plain sentence for the person when it did
 # not finish well.
 class ToolResult:
+    # Stores the five results. Inputs: `state` (done, failed, timedOut or missing), `out` (standard output bytes), `err` (error text),
+    # `seconds` (how long it ran) and `message` (a plain sentence for the person when it did not finish well).
     def __init__(self, state, out=b'', err='', seconds=0.0, message=''):
         # Store all five values on the object in one line (tuple assignment).
         self.state, self.out, self.err, self.seconds, self.message = state, out, err, seconds, message

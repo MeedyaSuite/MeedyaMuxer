@@ -20,12 +20,19 @@ Nothing here ever opens the original for writing. Every format works the same wa
 # Standard-library modules used: hashlib (SHA-256 digests), json, os, pathlib, re (regular expressions), shutil (free
 # disk space and file copy), struct (only its error type here) and subprocess (runs the external tools).
 import hashlib
+# json parses and writes JSON text (https://docs.python.org/3/library/json.html).
 import json
+# os gives file and folder operations (https://docs.python.org/3/library/os.html).
 import os
+# Path builds file paths as objects (https://docs.python.org/3/library/pathlib.html).
 from pathlib import Path
+# re runs regular expressions (https://docs.python.org/3/library/re.html).
 import re
+# shutil checks free disk space and copies files (https://docs.python.org/3/library/shutil.html).
 import shutil
+# struct is imported only for its error type, raised when binary data is damaged (https://docs.python.org/3/library/struct.html).
 import struct
+# subprocess runs the external tools (https://docs.python.org/3/library/subprocess.html).
 import subprocess
 
 # Project modules: chapter_files reads and probes files, chapter_mp4 writes MP4 chapters, chapter_pictures handles chapter
@@ -33,14 +40,23 @@ import subprocess
 # model and its rules, job_control manages staging folders, mp4_edits and library_metadata are the box helpers, safe_xml
 # parses XML without unsafe features.
 import chapter_files
+# chapter_mp4 writes chapters into MP4, M4A and MOV files.
 import chapter_mp4
+# chapter_pictures reads and writes the pictures attached to chapters.
 import chapter_pictures
+# web_optimised moves the index (moov box) to the front of an MP4 so it can start playing before it is fully downloaded.
 import web_optimised
+# chapter_sound writes chapters into MP3 and FLAC tags.
 import chapter_sound
+# chapters is the chapter document model and its rules.
 import chapters
+# job_control manages the staging folders.
 import job_control
+# mp4_edits is one of the MP4 box helpers.
 import mp4_edits
+# library_metadata supplies the MP4 box readers; imported under the short name `library`.
 import library_metadata as library
+# safe_xml parses XML without unsafe features such as external entities.
 import safe_xml
 
 # Spare room, as a fraction of the file size, that a full copy needs on top of the size itself (2 percent).
@@ -265,58 +281,84 @@ def identification(path, tools):
 SEGMENT_TAGS = ('ChapterSegmentUID', 'ChapterSegmentUUID', 'ChapterSegmentEditionUID')
 
 
+# The trimmed text of a child element. Inputs: an XML element and a child tag name. Output: the text, or None when the child is missing.
+# An empty child gives an empty string.
 def _text_of(element, tag):
     # The trimmed text of the first child with this tag, or None when the child is missing.
     child = element.find(tag)
+    # `(child.text or '')` turns a missing text into an empty string before strip() removes spaces.
     return None if child is None else (child.text or '').strip()
 
 
+# Reads a yes/no child as 0 or 1. Inputs: an element and a tag. Output: 1 unless the child is missing, empty or '0'.
 def _flag_of(element, tag):
     # A yes/no child as 0 or 1. A missing flag counts as 0, so a file that leaves a flag out and one that writes 0 agree.
     return 1 if _text_of(element, tag) not in (None, '', '0') else 0
 
 
+# Reads a chapter time. Inputs: an element and a tag. Output: whole nanoseconds, or None when the chapter has no such time.
 def _time_of(element, tag):
     # A chapter time in whole nanoseconds, or None when the chapter has no such time. Both sides use the same parser,
     # so 00:00:41.174000000 and 0:41.174 are equal and one nanosecond of difference is not.
     text = _text_of(element, tag)
+    # Parse the text with the shared chapter time parser.
     return None if not text else chapters.parse_time(text)
 
 
+# The titles of an edition or chapter. Inputs: an element, the wrapper tag (for example ChapterDisplay) and the title tag.
+# Output: a list of texts in stored order (missing titles become '').
 def _titles_of(element, wrapper, tag):
     # The titles of an edition or chapter in stored order (text only; languages are compared by `_canonical`).
     return [(_text_of(display, tag) or '') for display in element.findall(wrapper)]
 
 
+# Compares the chapters of one level of the wanted and written XML, in order, and then each level below.
+# Inputs: the wanted element, the written element, a label used in messages and `webm` (True when the file cannot hold the hidden and enabled flags).
+# Output: a list of plain sentences, one per difference; empty when equal.
 def _chapter_problems(wanted, found, where, webm):
     # Walk the chapters of one level in order; return the plain-English differences found (empty when equal).
     problems = []
+    # The chapter elements of each side.
     wanted_atoms, found_atoms = wanted.findall('ChapterAtom'), found.findall('ChapterAtom')
+    # A different count means a chapter was lost or added; stop here because pairing would be meaningless.
     if len(wanted_atoms) != len(found_atoms):
+        # Return the one sentence for this level.
         return [f'{where} holds {len(found_atoms)} chapters in the copy but {len(wanted_atoms)} were asked for']
+    # Walk the pairs, counting chapters from 1 for the messages.
     for number, (want, got) in enumerate(zip(wanted_atoms, found_atoms), 1):
+        # Label used in the messages for this chapter.
         here = f'{where}, chapter {number}'
         # The ID is compared only when the intended chapter states one (fill_uids gives every editable chapter one).
         if _text_of(want, 'ChapterUID') and _text_of(want, 'ChapterUID') != _text_of(got, 'ChapterUID'):
+            # The IDs differ.
             problems.append(f'{here} has a different ID')
         # The start and the end, exactly, in nanoseconds.
         for tag, word in (('ChapterTimeStart', 'start'), ('ChapterTimeEnd', 'end')):
+            # Compare the times as exact whole nanoseconds.
             if _time_of(want, tag) != _time_of(got, tag):
+                # Name which time differs.
                 problems.append(f'{here} has a different {word} time')
         # Hidden and enabled flags (enabled is 1 unless written as 0); WebM cannot hold either.
         if not webm:
+            # Hidden flag compare.
             if _flag_of(want, 'ChapterFlagHidden') != _flag_of(got, 'ChapterFlagHidden'):
+                # The hidden settings differ.
                 problems.append(f'{here} has a different hidden setting')
+            # Enabled is true unless written as 0 on either side; compare those truth values.
             if (_text_of(want, 'ChapterFlagEnabled') == '0') != (_text_of(got, 'ChapterFlagEnabled') == '0'):
+                # The enabled settings differ.
                 problems.append(f'{here} has a different enabled setting')
         # The names, in stored order.
         if _titles_of(want, 'ChapterDisplay', 'ChapterString') != _titles_of(got, 'ChapterDisplay', 'ChapterString'):
+            # The names differ.
             problems.append(f'{here} has different names')
         # The link to another file's segment and edition.
         if any((_text_of(want, tag) or '').lower() != (_text_of(got, tag) or '').lower() for tag in SEGMENT_TAGS):
+            # The links differ (compared in lower case).
             problems.append(f'{here} links to a different file or edition')
         # Nested chapters: the same walk, one level down.
         problems += _chapter_problems(want, got, here, webm)
+    # Every difference found at this level and below.
     return problems
 
 
@@ -327,25 +369,42 @@ def verify_editions(intended, written, webm=False):
     file and edition). Raises ValueError in plain words naming the first three differences. It runs on a staged copy,
     so a failure publishes nothing and the original is untouched (D-119, D-240, #392 WP-5). A WebM file cannot hold the
     ordered, default or hidden flags or the IDs (WEBM_DROPPED), so those are not compared for it."""
+    # The edition (chapter set) elements of each side.
     wanted, found = intended.findall('EditionEntry'), written.findall('EditionEntry')
+    # A different count of sets means one was lost or added.
     if len(wanted) != len(found):
+        # Refuse with a plain sentence for the person.
         raise ValueError(f'The copy holds {len(found)} chapter sets but {len(wanted)} were asked for. Nothing was changed.')
+    # Differences found.
     problems = []
+    # Walk the pairs of sets, counting from 1.
     for number, (want, got) in enumerate(zip(wanted, found), 1):
+        # Label for the messages.
         where = f'Chapter set {number}'
         # The set's place in the list is its order, so a wrong ID at a place also shows a changed order.
         if not webm and _text_of(want, 'EditionUID') and _text_of(want, 'EditionUID') != _text_of(got, 'EditionUID'):
+            # Report the ID or order problem.
             problems.append(f'{where} has a different ID, or the sets are in a different order')
+        # WebM cannot hold these flags or IDs, so they are not compared for it.
         if not webm:
+            # The three flags of a set.
             for tag, word in (('EditionFlagOrdered', 'ordered'), ('EditionFlagDefault', 'default'),
                               ('EditionFlagHidden', 'hidden')):
+                # Compare the flag as 0 or 1.
                 if _flag_of(want, tag) != _flag_of(got, tag):
+                    # Name which flag differs.
                     problems.append(f'{where} has a different {word} setting')
+            # Compare the set titles.
             if _titles_of(want, 'EditionDisplay', 'EditionString') != _titles_of(got, 'EditionDisplay', 'EditionString'):
+                # Report the title difference.
                 problems.append(f'{where} has a different title')
+        # Then compare the chapters inside the set.
         problems += _chapter_problems(want, got, where, webm)
+    # Any difference is a refusal.
     if problems:
+        # Show at most three differences, with a count of the rest.
         shown = '; '.join(problems[:3]) + (f' (and {len(problems) - 3} more)' if len(problems) > 3 else '')
+        # Refuse: the staged copy is not published.
         raise ValueError('The chapters written into the copy are not the chapters that were asked for: ' + shown +
                          '. Nothing was changed.')
 
@@ -394,7 +453,9 @@ def stage_matroska(source, staged, document, tools, say=None, webm=False):
         # WP-5 (#392): sets, order, IDs, flags, titles and every time are checked on their own first so the message
         # says what differs; the whole-tree check below still runs after it.
         if written:
+            # Compare set by set first, so the message says what differs.
             verify_editions(intended, safe_xml.fromstring(written), webm)
+        # A full comparison of the whole tree follows; the written text must also match exactly after normalising.
         if not written or _canonical(safe_xml.fromstring(written), webm) != _canonical(intended, webm):
             # Refuse.
             raise ValueError('The chapters written into the copy are not the chapters that were asked for. '

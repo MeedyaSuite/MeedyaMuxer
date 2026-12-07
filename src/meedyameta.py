@@ -72,6 +72,7 @@ METADATA_LIMIT = 64 * 1024 * 1024
 VALUE_LIMIT = 4_000_000
 # Counts of spec 15.2.
 MAX_CHAPTERS = 100_000
+# The deepest chapter nesting allowed (spec 15.2); deeper files are refused.
 MAX_CHAPTER_DEPTH = 16
 # The largest UID: an unsigned 64-bit number (spec 8.3).
 MAX_UID = 2 ** 64 - 1
@@ -91,6 +92,8 @@ class Limits:
     # __slots__ keeps the object small and stops a misspelt attribute from silently adding a field.
     __slots__ = ('still', 'animated', 'pdf', 'other', 'file')
 
+    # Stores the five size limits in bytes: one still picture, one animated item, one PDF, any other item, and the whole file.
+    # No checking is done here; the callers pass either the person's settings (writer) or CEILINGS (reader).
     def __init__(self, still, animated, pdf, other, file):
         # One still picture, decoded.
         self.still = still
@@ -181,6 +184,8 @@ FILE_REASONS = frozenset({'not-regular-file', 'too-large', 'metadata-too-large',
 class MetaRefused(Exception):
     """The whole file is refused, or (for newer-major and must-understand) is read-only. `reason` is a code from spec 21."""
 
+    # Builds the exception for a refused file. Inputs: `reason`, a spec 21 code such as 'bom', and an optional technical `detail` for logs.
+    # The plain sentence shown to the person is looked up in REASON_TEXT; file-level reasons add that nothing was changed.
     def __init__(self, reason, detail=''):
         # Keep the code for callers and tests.
         self.reason = reason
@@ -195,6 +200,8 @@ class MetaRefused(Exception):
 class ItemRefused(Exception):
     """One item (an asset) is unavailable; the rest of the file is still used. `reason` is a code from spec 21."""
 
+    # Builds the exception for one unavailable item. Inputs: a spec 21 reason code and an optional technical detail for logs.
+    # The sentence for the person comes from REASON_TEXT, or is the code itself when no text is recorded.
     def __init__(self, reason, detail=''):
         # Keep the code.
         self.reason = reason
@@ -239,12 +246,14 @@ class DataRef:
     # Two numbers only.
     __slots__ = ('offset', 'length')
 
+    # Stores where the base64 text sits in the file. Inputs: the byte offset of its first character and its length in bytes.
     def __init__(self, offset, length):
         # Byte offset of the first character after the opening quote.
         self.offset = offset
         # Number of bytes between the quotes.
         self.length = length
 
+    # Debugging text such as DataRef(120, 4096). Output: a short string. It never includes the data itself, so logs stay small and private.
     def __repr__(self):
         # Short form for debugging; never prints content.
         return f'DataRef({self.offset}, {self.length})'
@@ -280,6 +289,8 @@ _LONE_SURROGATE = re.compile('[\ud800-\udfff]')
 class _Source:
     """The file read forward in chunks, with a byte buffer, a running SHA-256 and the offsets the parser needs."""
 
+    # Starts a forward-only reader. Inputs: an open binary file and `ceiling`, the largest file size this reader will accept.
+    # It keeps a byte buffer, the parse position and a running SHA-256 of every byte consumed.
     def __init__(self, file, ceiling):
         # The open binary file object.
         self.file = file
@@ -783,6 +794,8 @@ def _schema():
 class _Violation(Exception):
     """A structural fault found by the evaluator: where it is (a tuple of keys and indexes) and which keyword failed."""
 
+    # Records a schema fault. Inputs: `path`, the tuple of keys and indexes from the document root, and `keyword`, the schema keyword
+    # that failed (for example maxItems). Used by the evaluator to stop at the first fault.
     def __init__(self, path, keyword):
         # The path from the document root, for tests and logs.
         self.path = path
@@ -1378,6 +1391,7 @@ class Facts:
     # Plain record.
     __slots__ = ('mime', 'bytes', 'digest', 'size_class', 'width', 'height', 'animated', 'data')
 
+    # Fills every slot from the keyword arguments; a slot not given becomes None. Used so a checker can return only the facts it learned.
     def __init__(self, **found):
         # Fill every slot from the keyword arguments (missing ones are None).
         for name in self.__slots__:
@@ -1391,6 +1405,8 @@ class Match:
     # Plain record.
     __slots__ = ('result', 'entry', 'notes', 'detail')
 
+    # Records the result of choosing an entry for a media file. Inputs: `result` (one of the five words in the comment below),
+    # the chosen entry or None, any visible notes, and the detail text for notes that need it.
     def __init__(self, result, entry=None, notes=(), detail=None):
         # 'use', 'conflict', 'same-content', 'stale' or 'none'.
         self.result = result
@@ -1408,6 +1424,8 @@ class Manifest:
     Use `open_manifest` to make one and `close` (or a with-statement) to release the file. `read_only` is None for a file
     that may be written, or the reason ('newer-major', 'must-understand') when it may only be looked at."""
 
+    # Stores everything read from disk. Inputs: the path, the parsed document, the entry spans, the source object, the file size,
+    # the read-only reason (None when writable) and the open file the asset data is read from.
     def __init__(self, path, doc, spans, source, size, read_only, file):
         # Where it was read from (for messages and the rewrite).
         self.path = path
@@ -1434,10 +1452,12 @@ class Manifest:
             # Remember it is closed.
             self._file = None
 
+    # with-statement entry: returns the manifest itself so `with open_manifest(...) as manifest:` works.
     def __enter__(self):
         # with-statement support.
         return self
 
+    # with-statement exit: closes the file even when an error was raised inside the block. The exception arguments are ignored (so it is never suppressed).
     def __exit__(self, *_):
         # Always release the file.
         self.close()

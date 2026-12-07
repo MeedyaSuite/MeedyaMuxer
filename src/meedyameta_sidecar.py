@@ -269,6 +269,8 @@ def _reference(output_chapter, edition_number, path):
 class Plan:
     """What step 1 decided and prepared, held until the output is published."""
 
+    # Stores what step 1 decided. Inputs: `mode` (the person's setting), `document` (the chapter document or None), `folder` (the folder of picture files),
+    # `owns_folder` (True when this plan made the folder and must delete it) and `source_name` (shown in messages only).
     def __init__(self, mode, document, folder, owns_folder, source_name):
         # The setting that applies.
         self.mode = mode
@@ -330,6 +332,9 @@ class Plan:
             # A short, plain note; details go to the log through the caller.
             return f'The .meedyameta file could not be written ({error.__class__.__name__}). Nothing else was changed.'
 
+    # Does the real work of writing the .meedyameta file after the media file exists (step 2). Inputs: the finished media file's path, a function that
+    # probes a file with ffprobe, the tool paths, the generator record and the size limits (or None for the defaults).
+    # Output: a plain sentence for the person saying what was kept. Raises writer.WriteRefused or OSError/ValueError/KeyError/TypeError; the caller turns those into a sentence.
     def _finish(self, destination, probe, tools, generator, limits):
         # The finished file's own description.
         movie = probe(destination)
