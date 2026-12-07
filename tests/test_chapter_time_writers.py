@@ -2,9 +2,6 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Generated clips only; real FFmpeg and MKVToolNix; the Trash is a folder. Nothing is played. Each test saves a time that
 needs rounding, reads the file back and asserts the time equals chapters.saved_time exactly (MP4 within 1 ns)."""
-# Fraction is imported but not used in this file (NOTE: leftover import). shutil copies a clip, subprocess runs
-# mkvmerge/mkvextract, tempfile makes a scratch folder for the whole class.
-from fractions import Fraction
 # Path builds file paths for the scratch clips and the src folder.
 from pathlib import Path
 # shutil.copy duplicates the base clip for the Run Log test.

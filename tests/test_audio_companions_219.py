@@ -19,8 +19,6 @@ import atexit
 import io
 # json.dumps is used to compare an empty plan with '[]'.
 import json
-# NOTE: os is imported but not used in this file.
-import os
 # Path for file locations.
 from pathlib import Path
 # shutil.which finds tools; shutil.rmtree/disk_usage are used too.
@@ -390,6 +388,10 @@ class SevenPointOneCompanionTests(unittest.TestCase):
             self.assertTrue(target['apple_encoder'])
         # Confirms the 5.1 fixture really has six channels.
         self.assertEqual(five['channels'], 6)
+        # Without Apple's ALAC decoder and afconvert the 32-bit 5.1 check above did not run: say so instead of passing silently.
+        if not (worker.has_ffmpeg_decoder('alac_at') and worker.find_tool('afconvert', ('/usr/bin',))):
+            # A skip with the reason, reported after every other check of this test has passed.
+            self.skipTest('Apple ALAC decoder or afconvert is missing, so the 32-bit 5.1 Apple encoder check did not run')
 
     # Scenario: for 5.1 and stereo sources, the plan is identical for every 7.1
     # setting, has no 'changes' text and is never '7.1(wide)'. A failure means
@@ -501,7 +503,7 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         owner = self.folder / 'owner.mov'
         # Build the owner's example: copy both tracks and add a third, E-AC-3, track made from a 500 Hz test tone.
         run(FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', plain, '-f', 'lavfi', '-i',
-            f'sine=frequency=500:sample_rate=48000:duration=2,aformat=channel_layouts=5.1(side)', '-map', '0:v',
+            'sine=frequency=500:sample_rate=48000:duration=2,aformat=channel_layouts=5.1(side)', '-map', '0:v',
             '-map', '0:a:0', '-map', '0:a:1', '-map', '1:a', '-c', 'copy', '-c:a:2', 'eac3', '-b:a:2', '448k',
             '-metadata:s:a:2', 'language=eng', '-metadata:s:a:2', 'handler_name=Dolby Digital Plus with Dolby Atmos',
             '-disposition:a:0', '0', '-disposition:a:1', '0', '-disposition:a:2', 'default', owner)
@@ -569,8 +571,8 @@ class SevenPointOneCompanionTests(unittest.TestCase):
                 # The tone at each place must be the tone of the source channel that was sent there.
                 self.assertEqual(channel(samples, place), channel(source, number))
         # MOV cannot hold FLAC: asking for it is refused, and the setting "FLAC only" gives no copy and says why.
-        # Asking for FLAC into MOV must exit non-zero (the text is not asserted here, hence the unused 'said').
-        _, said, status = self.job(self.plain, 'mov', ['flac'])
+        # Asking for FLAC into MOV must exit non-zero (only the exit status is asserted here).
+        _, _, status = self.job(self.plain, 'mov', ['flac'])
         # A non-zero exit status means the job was refused, as it must be for FLAC into MOV.
         self.assertTrue(status)
         # 'flac' as the 7.1 setting with ALAC requested: job succeeds without a copy.
