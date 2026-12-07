@@ -268,6 +268,15 @@ Vetted links for explanatory comments in the code (owner's comment standard B1).
 - <https://www.thetvdb.com/api-information> - TheTVDB API information and licensing (verified 2026-12-07)
 - <https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/index.html> - iTunes Search API documentation (verified 2026-12-07)
 - <https://developer.imdb.com/> - IMDb developer documentation (verified 2026-12-07)
+- <https://musicbrainz.org/doc/MusicBrainz_API> - MusicBrainz web service (API) overview (verified 2026-12-07)
+- <https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting> - MusicBrainz: rate limiting and the required User-Agent (verified 2026-12-07)
+- <https://musicbrainz.org/doc/MusicBrainz_API/Search> - MusicBrainz: search syntax and the fields of each index (verified 2026-12-07)
+- <https://musicbrainz.org/doc/About/Data_License> - MusicBrainz data licences: core data CC0, supplementary data CC BY-NC-SA (verified 2026-12-07)
+- <https://musicbrainz.org/doc/MusicBrainz_Database> - MusicBrainz database: what the entities are (verified 2026-12-07)
+- <https://musicbrainz.org/doc/Cover_Art_Archive/API> - Cover Art Archive API (verified 2026-12-07)
+- <https://coverartarchive.org/> - Cover Art Archive home page (verified 2026-12-07)
+- <https://metabrainz.org/supporters/account-type> - MetaBrainz supporter tiers, including commercial use (verified 2026-12-07)
+- <https://picard-docs.musicbrainz.org/en/latest/appendices/tag_mapping.html> - MusicBrainz Picard: tag names used in each file format (verified 2026-12-07)
 
 ## macOS signing, notarisation, Gatekeeper, DMG
 
@@ -317,3 +326,4 @@ Vetted links for explanatory comments in the code (owner's comment standard B1).
 - Dolby developer portal (developer.dolby.com): did not answer, so it is not listed.
 - DTS technical specifications: only the DTS home page was confirmed; the specifications are behind a licence.
 - IMDb: only the developer home page was confirmed.
+- ID3v2.4.0 frames on id3.org: the site answered HTTP 500 on 7 December 2026, so it is not listed.
