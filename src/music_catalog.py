@@ -26,7 +26,8 @@ Only core MusicBrainz data is read (D-246): `genres` is read, the folksonomy `ta
 because that data carries a non-commercial licence.
 
 Entry points: `search_recordings`, `search_releases`, `lookup_release`, `lookup_recording`, `lookup_isrc` on
-`MusicClient`; `user_agent`, `build_recording_query`, `build_release_query`, `valid_mbid` and the `parse_*` functions.
+`MusicClient`; `user_agent`, `build_recording_query`, `build_release_query`, `valid_mbid` and the `parse_*` functions;
+`music_cover` and `make_request` for the Cover Art Archive (cover pictures, D-129 to D-131).
 Errors are `MusicLookupError`; a stop request (KeyboardInterrupt) is never caught.
 """
 import fcntl
@@ -566,3 +567,104 @@ def parse_releases(data):
     if not isinstance(data, dict):
         return []
     return [item for item in (parse_release(r) for r in as_list(data.get('releases'))) if item.get('id')]
+
+
+# ---------------------------------------------------------------- cover art (Cover Art Archive; D-129 to D-131, D-246)
+
+# The Cover Art Archive: no key, and "no rate limiting rules" on its own page; still at most COVER_REQUESTS requests a file.
+COVER_ROOT = 'https://coverartarchive.org/'
+COVER_REQUESTS = 4
+# The listing of one release is small JSON; anything much larger is not read.
+MAX_LISTING_BYTES = 2 * 1024 * 1024
+
+
+# A request for an address with the one User-Agent (D-244) and an Accept header. This is the only place outside
+# MusicClient that names the header, so the audit check (tools/audit-checks/check_user_agent.py) stays satisfied.
+# make_request(url, accept='*/*', version_text=None): returns a urllib.request.Request.
+def make_request(url, accept='*/*', version_text=None):
+    # The header text, from the single builder; never blank and never the library default.
+    agent = user_agent(version_text)
+    # The address is checked by the caller (catalog_artwork allows only known HTTPS hosts).
+    return urllib.request.Request(url, headers={'User-Agent': agent, 'Accept': accept})  # noqa: S310  # nosec B310
+
+
+# Cover Art Archive addresses are listed as plain http in its answers; they are fetched as https.
+# https_cover_url(url): returns the same address with https when it is an http address on coverartarchive.org or archive.org.
+def https_cover_url(url):
+    # Only a text address is changed.
+    if isinstance(url, str) and url.startswith('http://'):
+        # Read the host and let the allowed-host test decide.
+        import library_metadata
+        if library_metadata.cover_archive_host(urllib.parse.urlsplit(url).hostname):
+            return 'https://' + url[len('http://'):]
+    return url
+
+
+# The pictures of a listing as (original address, 1200 pixel address) for the one marked "front", or (None, None).
+# cover_front(listing): `listing` is the parsed JSON of coverartarchive.org/release/{id}/. The image with "front": true
+# is preferred; else the first whose types include "Front". The 1200 pixel address is the listing's own thumbnail entry.
+def cover_front(listing):
+    # A listing is an object with an "images" list.
+    images = listing.get('images') if isinstance(listing, dict) else None
+    images = [i for i in images if isinstance(i, dict)] if isinstance(images, list) else []
+    # The marked front picture, or the first typed Front.
+    front = next((i for i in images if i.get('front') is True), None) or next(
+        (i for i in images if 'Front' in (i.get('types') or [])), None)
+    if not front:
+        return None, None
+    # The 1200 entry of the thumbnails, when it is there.
+    thumbnails = front.get('thumbnails') if isinstance(front.get('thumbnails'), dict) else {}
+    return https_cover_url(front.get('image')), https_cover_url(thumbnails.get('1200'))
+
+
+# The front cover of a release, ready to embed: (bytes, [plain lines]) or (None, [plain lines]) when there is none or
+# it could not be used. NEVER raises for a cover that cannot be had: a cover is an extra, so the tagging goes on without it.
+# music_cover(release_id, opener=None, request=None, front_cover=None): reads the release's listing, takes the picture
+# marked front, downloads the original (JPEG or PNG, at most 16 MB: catalog_artwork), and passes it through
+# image_rules.front_cover (header first, at most 5000 pixels or the person's lower setting). When the original is
+# refused or too big, the 1200 pixel version is tried once. Called only for a certain edition (D-246 rule 9).
+# `opener` and `front_cover` are replaced in tests; a stop request (KeyboardInterrupt) is never caught.
+def music_cover(release_id, opener=None, request=None, front_cover=None):
+    # An ID that is not a MusicBrainz ID is never put in an address.
+    if not valid_mbid(release_id):
+        return None, ['Cover: not a MusicBrainz release ID.']
+    # The helpers live in the large module and the picture module; both are imported only when a cover is wanted.
+    import library_metadata
+    import image_rules
+    opener = opener or library_metadata.ARTWORK_OPENER
+    request = request or make_request
+    front_cover = front_cover or image_rules.front_cover
+    # The listing.
+    try:
+        with opener.open(request(COVER_ROOT + 'release/' + release_id + '/', 'application/json'), timeout=TIMEOUT) as response:
+            if not library_metadata.artwork_address_allowed(response.geturl()):
+                return None, ['Cover: the Cover Art Archive redirected outside its servers; no cover was used.']
+            body = response.read(MAX_LISTING_BYTES + 1)
+        if len(body) > MAX_LISTING_BYTES:
+            return None, ['Cover: the Cover Art Archive listing was too large; no cover was used.']
+        listing = json.loads(body.decode('utf-8'))
+    # No cover art for this release is an ordinary answer (HTTP 404).
+    except urllib.error.HTTPError as error:
+        return None, ['Cover: the Cover Art Archive has no cover for this release.' if error.code == 404 else
+                      'Cover: the Cover Art Archive answered HTTP %d; no cover was used.' % error.code]
+    except (urllib.error.URLError, OSError, ValueError):
+        return None, ['Cover: the Cover Art Archive could not be reached; no cover was used.']
+    # The front picture and its 1200 pixel version.
+    original, smaller = cover_front(listing)
+    if not original and not smaller:
+        return None, ['Cover: the release has no picture marked as the front cover.']
+    # The original first, then the smaller one once.
+    reasons = []
+    for label, address in (('original', original), ('1200 pixel', smaller)):
+        if not address:
+            continue
+        try:
+            ext, raw = library_metadata.catalog_artwork(address, opener=opener, request=request)
+            data, lines = front_cover(raw)
+            # The smaller picture after a refusal says why the original was not used.
+            return data, [('Cover: the %s picture from the Cover Art Archive was used.' % label)] + [
+                'Cover: ' + reason + '.' for reason in reasons] + list(lines)
+        # Too big, not JPEG or PNG, refused by the picture rules, or a failed download: try the next size.
+        except (ValueError, urllib.error.URLError, OSError, image_rules.PictureRefused) as error:
+            reasons.append('the %s picture was not used (%s)' % (label, str(error).rstrip('.') or error.__class__.__name__))
+    return None, ['Cover: ' + '; '.join(reasons) + '. No cover was written.']

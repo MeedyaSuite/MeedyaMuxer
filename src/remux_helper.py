@@ -99,8 +99,10 @@ import chapter_signals
 import chapter_suggest
 # chapter_save: saves changed chapters into a staged copy, checks it, and hands it over to replace the original.
 import chapter_save
+import chapter_sound
 # catalog_lookup: the rules for looking a film or episode up in the online catalogs.
 import catalog_lookup
+import music_catalog
 # chapters: the chapter model (editions, nested chapters, names in several languages, and what an output cannot hold).
 import chapters
 # embedded_captions: encodes and verifies in-band captions inside copied AVC and HEVC pictures.
@@ -5819,12 +5821,87 @@ def export_audio(source, destination, report, update_progress=None):
             if not lost:
                 # Say that languages and chapters were checked.
                 report('Track languages and chapters were checked in the new file.')
+        # Look the music up and tag the staged copy (never fails the export, D-218).
+        tag_audio_output(partial, source, destination, extension, report, written)
         # Block stop requests while the file moves.
         with job_control.unstoppable():
             # Publish it atomically.
             library.publish_file(partial, destination)
     # Message for the user.
     return f'Saved and verified {len(kept)} audio track(s) without re-encoding.\n{destination}'
+
+
+# Looks the staged audio file up in MusicBrainz and writes the tags into it (#391, D-246), in the D-218 pattern: after the
+# checks, before the file is published, and never failing the export. Inputs: partial (the staged copy, Path), source,
+# destination, extension (such as '.m4a'), report (a function taking one line), written (the probe of the staged copy).
+# Returns None. The tags are written into a copy that is compared with the staged file (every sound packet equal) before it
+# replaces it; any problem, a lookup that finds nothing, or a doubt under Hold or Skip leaves the checked file untagged and says why.
+# Side effects: network (MusicBrainz and the Cover Art Archive), Run Log lines, a dialog when the lookup is unsure and the
+# setting is Ask.
+def tag_audio_output(partial, source, destination, extension, report, written):
+    # Everything expected is caught: a catalog or tag problem must never fail a finished export.
+    try:
+        # Music lookup is off, or the person unticked MusicBrainz.
+        if not music_ticked():
+            return
+        # OGG keeps its comment header inside Ogg pages that need new checksums: not written yet (tracker issue).
+        if extension in ('.ogg', '.oga', '.opus'):
+            report('MusicBrainz tags are not written to OGG files yet; the file was saved with the tags it had.')
+            return
+        # Only these outputs have a tag writer.
+        if extension not in ('.m4a', '.mp3', '.flac', '.mka'):
+            return
+        # The MKA writer needs MKVToolNix.
+        matroska = matroska_package_tools() if extension == '.mka' else None
+        # What the staged file says about itself.
+        record = library.music_from_file(partial, probe, matroska[1] if matroska else None)
+        # A snapshot, so a lookup that changed nothing is noticed.
+        snapshot = json.dumps(record, sort_keys=True, default=str)
+        # The lookup: sure matches are applied, the rest asked, held or skipped (D-214 to D-216).
+        extras = {}
+        status = lookup_automatic(record, source, None, destination, extras, found=written)
+        for line in extras.get('notes', []):
+            report(line)
+        if status != 'applied' or json.dumps(record, sort_keys=True, default=str) == snapshot:
+            report('MusicBrainz: no tags were added to this file.')
+            return
+        # Stop with a clear message if the drive cannot hold a tagged copy.
+        require_room(partial.parent, file_bytes(partial), 'writing the music tags')
+        tagged = partial.with_name('tagged' + extension)
+        cover = extras.get('cover')
+        names = library.music_names_to_write(record)
+        try:
+            # Each format's writer works on a copy; the staged file stays as it was until the copy is checked.
+            if extension == '.mp3':
+                chapter_sound.write_music_mp3(partial, tagged, names, cover)
+            elif extension == '.flac':
+                for line in chapter_sound.write_music_flac(partial, tagged, names, cover)['notes']:
+                    report(line)
+            else:
+                shutil.copy2(partial, tagged)
+                if extension == '.m4a':
+                    library.write_mp4(tagged, record, None, cover)
+                else:
+                    with tempfile.TemporaryDirectory(prefix='.music-', dir=partial.parent) as scratch:
+                        library.write_matroska(tagged, record, Path(scratch), matroska)
+                    if cover:
+                        report('MKV and MKA files do not hold a cover picture here, so the cover was not written.')
+            # Every sound packet must be as it was.
+            after = probe(tagged)
+            if (track_digests(partial, audio_export.audio_tracks(written))
+                    != track_digests(tagged, audio_export.audio_tracks(after))):
+                raise ValueError('the sound in the tagged copy differs from the original')
+            # The checked copy replaces the staged file.
+            os.replace(tagged, partial)
+        finally:
+            # A copy left behind by a failure is removed.
+            Path(tagged).unlink(missing_ok=True)
+        report('Wrote the MusicBrainz tags into the file. The sound is unchanged.')
+    # Tagging must never fail the export.
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, LookupError, struct.error, subprocess.CalledProcessError,
+            ElementTree.ParseError) as error:
+        LOG.warning('Music tagging failed', exc_info=True)
+        report(f'MusicBrainz tags could not be written ({type(error).__name__}: {error}). The file was saved without them.')
 
 
 # Plan, stage and verify a same- or cross-container export before publishing it.
@@ -14661,15 +14738,201 @@ def film_providers(year):
             P('imdb', imdb_find, lambda record, c: apply_imdb_match(record, *c['raw']), imdb_id)]
 
 
+# ---------------------------------------------------------------- music (MusicBrainz, #391, D-242 to D-246)
+
+# The MusicBrainz ID in a pasted web address or bare, with the kind of page it names ('release' or 'recording'), or None.
+# Input: text typed in the "Enter a catalog ID or link" row. Pure.
+def music_link(text):
+    # musicbrainz.org/release/<id>, /recording/<id>, /release-group/<id> or a bare ID.
+    found = re.search(r'(?:musicbrainz\.org/(release|recording|release-group)/)?([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})',
+                      text or '')
+    # No ID in the text.
+    if not found:
+        return None
+    # The page kind (None for a bare ID) and the ID in lower case.
+    return found.group(1), found.group(2).lower()
+
+
+# True when MusicBrainz is ticked in Settings, Catalogs (it needs no key, so it is on unless the person turned it off, D-243).
+def music_ticked():
+    # None means "every usable catalog"; a list names the ticked ones.
+    return catalog_settings.get('music') is None or 'musicbrainz' in catalog_settings['music']
+
+
+# What the lookup knows about a sound file, as the 'wanted' dict the rules in catalog_lookup compare (D-246).
+# Inputs: record (a music record), source (Path, for its name), found (the probe result of the file, or None).
+# Returns (kind, wanted): kind is 'album' for a whole album or concert (the person marked it, or the file has chapters and
+# no song of its own), else 'track'. The file name fills only what the tags left empty.
+def music_wanted(record, source, found=None, concert=False):
+    # The length of the file and of each chapter, in seconds, from the probe.
+    seconds, chapters = None, []
+    if found:
+        try:
+            seconds = float(found['format']['duration'])
+        except (KeyError, TypeError, ValueError):
+            seconds = None
+        for chapter in found.get('chapters') or []:
+            try:
+                chapters.append(float(chapter['end_time']) - float(chapter['start_time']))
+            except (KeyError, TypeError, ValueError):
+                chapters = []
+                break
+    # An album file when marked, or when it has several chapters and no song title apart from its album.
+    song_apart = bool(record.get('title')) and catalog_lookup.identity(record.get('title')) != catalog_lookup.identity(record.get('album'))
+    kind = 'album' if concert or (len(chapters) >= 2 and not song_apart) else 'track'
+    # Fill empty fields from the file name; the tags win.
+    named = library.music_from_filename(source, kind) or {}
+    for key in ('artist', 'title', 'album', 'track'):
+        if named.get(key) and not record.get(key):
+            record[key] = named[key]
+    year = str(record.get('date') or named.get('year') or '')[:4]
+    wanted = {'title': (record.get('album') or record.get('title')) if kind == 'album' else record.get('title'),
+              'artist': record.get('artist') or record.get('album_artist') or '', 'album': record.get('album') or '',
+              'year': year if re.fullmatch(r'[0-9]{4}', year) else '', 'seconds': seconds, 'chapters': chapters,
+              'track_total': record.get('track_total'), 'barcode': record.get('barcode') or '',
+              'catalog_number': record.get('catalog_number') or '', 'isrc': record.get('isrc') or ''}
+    return kind, wanted
+
+
+# Put what a certain MusicBrainz release says into a music record: album-level facts first, then, for a song, its place on
+# the release (disc, track, totals, release-track ID). Inputs: record; release (music_catalog.parse_release of a full
+# lookup); recording_id the song's ID or None. Edition facts (label, catalogue number, barcode, release ID) are written only by
+# callers that hold a certain edition (D-246 rule 9). Returns None.
+def apply_release_facts(record, release, recording_id=None):
+    ids = record.setdefault('ids', {})
+    # Album title, album artist, release date.
+    record['album'] = release.get('title') or record.get('album') or ''
+    record['album_artist'] = release.get('artist_credit') or record.get('album_artist') or ''
+    record['date'] = (release.get('date') or record.get('date') or '')[:10]
+    # IDs: the release, its group, and the album artist when there is exactly one.
+    ids['musicbrainz_release'] = release['id']
+    if (release.get('group') or {}).get('id'):
+        ids['musicbrainz_release_group'] = release['group']['id']
+    if len(release.get('artists') or []) == 1 and release['artists'][0].get('id'):
+        ids['musicbrainz_album_artist'] = release['artists'][0]['id']
+    # The label and catalogue number only when the release names exactly one of each pair; the barcode as it is.
+    labels = [label for label in release.get('labels') or [] if label.get('name') or label.get('catalog_number')]
+    if len(labels) == 1:
+        record['label'], record['catalog_number'] = labels[0].get('name') or '', labels[0].get('catalog_number') or ''
+    if release.get('barcode'):
+        record['barcode'] = release['barcode']
+    # The song's place: the disc, the track number and the track count of that disc.
+    if recording_id:
+        for medium in release.get('media') or []:
+            spot = next((t for t in medium.get('tracks') or [] if t.get('recording_id') == recording_id), None)
+            if spot:
+                record['disc'], record['disc_total'] = medium.get('position'), len(release['media'])
+                record['track'], record['track_total'] = spot.get('position'), medium.get('track_count')
+                if spot.get('id'):
+                    ids['musicbrainz_release_track'] = spot['id']
+                break
+
+
+# The one catalog for music: MusicBrainz. Inputs: kind ('track' or 'album'); wanted (music_wanted); extras, a dict the
+# apply step fills with 'cover' (bytes) and 'notes' (plain lines for the Run Log); client, a music_catalog.MusicClient (made
+# when None: one per file, so the request cap counts per file). Returns a list of one catalog_lookup.Provider.
+# A MusicBrainz failure is raised as ValueError so resolve() notes it and the job carries on (D-218).
+def music_providers(kind, wanted, extras=None, client=None):
+    extras = extras if extras is not None else {}
+    client = client or music_catalog.MusicClient()
+
+    # Run one MusicBrainz call; a lookup problem becomes a ValueError that resolve() logs.
+    def guarded(call, *args):
+        try:
+            return call(*args)
+        except music_catalog.MusicLookupError as error:
+            raise ValueError(str(error)) from None
+
+    # Candidates for a name, searched with the ": " and "(year)" retries (D-213).
+    def find(name):
+        if kind == 'track':
+            # An ISRC, when the file has one, is exact: asked first.
+            if wanted.get('isrc'):
+                found = guarded(client.lookup_isrc, wanted['isrc'])
+                if found:
+                    return [catalog_lookup.track_candidate(r) for r in found]
+            rows, _ = catalog_lookup.search_with_variants(
+                lambda n: guarded(client.search_recordings, n, wanted.get('artist') or '', wanted.get('album') or ''), name,
+                usable=lambda found: any(_loose(name)([r.get('title')]) for r in found), note=catalog_note)
+            return [catalog_lookup.track_candidate(r) for r in rows]
+        rows, _ = catalog_lookup.search_with_variants(
+            lambda n: guarded(client.search_releases, n, wanted.get('artist') or ''), name,
+            usable=lambda found: any(_loose(name)([r.get('title')]) for r in found), note=catalog_note)
+        # With chapters, the full track lists of the best few editions are fetched, so the rules can compare them.
+        if wanted.get('chapters'):
+            same = [r for r in rows if catalog_lookup.name_matches(name, [r.get('title')])][:3]
+            rows = [guarded(client.lookup_release, r['id']) if r in same else r for r in rows]
+        return catalog_lookup.album_candidates(rows)
+
+    # Candidates for a typed MusicBrainz link or ID.
+    def find_id(text):
+        parsed = music_link(text)
+        if not parsed:
+            return None
+        page, mbid = parsed
+        if kind == 'track' and page in (None, 'recording'):
+            return [catalog_lookup.track_candidate(guarded(client.lookup_recording, mbid))]
+        if kind == 'album' and page in (None, 'release'):
+            return catalog_lookup.album_candidates([guarded(client.lookup_release, mbid)])
+        return None
+
+    # Write the chosen entry's data into the record.
+    def apply(record, candidate):
+        ids = record.setdefault('ids', {})
+        edition, why = catalog_lookup.select_edition(kind, wanted, candidate)
+        if kind == 'track':
+            recording = candidate['raw']
+            record['title'] = recording.get('title') or record.get('title') or ''
+            record['artist'] = recording.get('artist_credit') or record.get('artist') or ''
+            ids['musicbrainz_recording'] = recording['id']
+            if len(recording.get('artists') or []) == 1 and recording['artists'][0].get('id'):
+                ids['musicbrainz_artist'] = recording['artists'][0]['id']
+            # The ISRC only when it is the file's own, or the recording has exactly one.
+            isrcs = recording.get('isrcs') or []
+            if len(isrcs) == 1 or (wanted.get('isrc') and wanted['isrc'] in isrcs):
+                record['isrc'] = wanted['isrc'] if wanted.get('isrc') in isrcs else isrcs[0]
+            if recording.get('genres'):
+                record['genres'] = list(recording['genres'])
+            # The first release date of the recording is its original date.
+            dates = sorted(r['date'] for r in recording.get('releases') or [] if re.match(r'\d{4}', r.get('date') or ''))
+            if dates:
+                record['original_date'] = dates[0][:10]
+        else:
+            first = candidate['raw']
+            record['title'] = record['album'] = first.get('title') or record.get('album') or ''
+            record['artist'] = record['album_artist'] = first.get('artist_credit') or record.get('artist') or ''
+            group = first.get('group') or {}
+            if group.get('id'):
+                ids['musicbrainz_release_group'] = group['id']
+            if group.get('first_release_date'):
+                record['original_date'] = group['first_release_date'][:10]
+            if group.get('genres') or first.get('genres'):
+                record['genres'] = list(group.get('genres') or first.get('genres'))
+        # The edition: its facts and its cover only when exactly one release fits; otherwise album-level facts only.
+        if edition is None:
+            extras.setdefault('notes', []).append(f'MusicBrainz: edition facts and cover left out ({why}).')
+            return
+        release = edition if (edition.get('media') and kind == 'album') else guarded(client.lookup_release, edition['id'])
+        apply_release_facts(record, release, ids.get('musicbrainz_recording') if kind == 'track' else None)
+        cover, lines = music_catalog.music_cover(release['id'])
+        extras.setdefault('notes', []).extend(lines)
+        if cover:
+            extras['cover'] = cover
+
+    return [catalog_lookup.Provider('musicbrainz', find, apply, find_id)]
+
+
 # The providers ticked in Settings (every configured one when the person has not chosen) that can be used right now.
 # Returns the providers that are both ticked in Settings and usable right now. Inputs: kind ('episode' or 'movie'); providers.
 # Returns a filtered list. Pure apart from reading credentials and dataset presence.
 def ticked_providers(kind, providers):
     # Which providers can work now: Apple always; TheTVDB with a key; TMDB with a token; IMDb with its datasets.
     available = {'apple': True, 'tvdb': bool(tvdb_credentials[0]), 'tmdb': bool(tmdb_token()),
-                 'imdb': bool(imdb_dataset('basics') and (kind == 'movie' or imdb_dataset('episode')))}
-    # The owner's choice for this kind; None means every available one.
-    chosen = catalog_settings['episode' if kind == 'episode' else 'movie']
+                 'imdb': bool(imdb_dataset('basics') and (kind == 'movie' or imdb_dataset('episode'))),
+                 # MusicBrainz needs no key (D-243).
+                 'musicbrainz': True}
+    # The owner's choice for this kind; None means every available one. Music has its own row of ticks.
+    chosen = catalog_settings['music' if kind in catalog_lookup.MUSIC_KINDS else 'episode' if kind == 'episode' else 'movie']
     # Keep providers that are available and chosen.
     return [p for p in providers if available[p.key] and (chosen is None or p.key in chosen)]
 
@@ -14680,13 +14943,25 @@ def ticked_providers(kind, providers):
 # Looks one file up in the catalogs without asking which provider (D-214 to D-216). Inputs: record, changed in place; source
 # Path; episode_hint, details from the file name; destination Path for review messages. Returns 'applied', 'held',
 # 'skipped' or 'none'. Side effects: network, dialogs, app messages, run log lines.
-def lookup_automatic(record, source, episode_hint=None, destination=None):
+def lookup_automatic(record, source, episode_hint=None, destination=None, extras=None, found=None, concert=False):
     # Allows this function to set the module-level skip-all flag.
     global catalog_skip_all
-    # Episode or movie.
+    # Episode or movie (a music record is a track or an album, below).
+    music = record['type'] == 'music'
     kind = 'episode' if record['type'] == 'episode' else 'movie'
+    # Music branch (#391): MusicBrainz only. `extras` collects the cover and the Run Log lines the apply step makes;
+    # `found` is the probe of the file (its length and chapters), `concert` marks an album or concert file.
+    if music:
+        # A music lookup needs the tick, an artist, and a title (or an album title for a whole album).
+        if not music_ticked():
+            return 'none'
+        kind, wanted = music_wanted(record, source, found, concert)
+        if not catalog_identity(wanted['title']) or not catalog_identity(wanted['artist']):
+            batch_metadata_warning(source, 'Music lookup needs an artist and a title (from the tags or the file name).')
+            return 'none'
+        providers = ticked_providers(kind, music_providers(kind, wanted, extras))
     # Episode branch.
-    if kind == 'episode':
+    elif kind == 'episode':
         # Read show, season and episode from the record.
         show, season, number = (record.get(key) for key in ('show', 'season', 'episode'))
         # The show must have letters, and season and episode must be whole numbers.
@@ -14778,6 +15053,9 @@ def lookup_automatic(record, source, episode_hint=None, destination=None):
 # Does the catalog lookup for one job: either the asking workflow or the automatic one (see the comment above).
 # Inputs: record, source, episode_hint, destination, batch (True for a queue). Returns the lookup result.
 def lookup_for_job(record, source, episode_hint, destination, batch):
+    # Music has one catalog, so there is no provider question for it.
+    if record.get('type') == 'music':
+        return lookup_automatic(record, source, episode_hint, destination)
     # In 'ask' mode and a single job, use the provider question.
     if catalog_settings['mode'] == 'ask' and not batch:
         # Ask the owner.

@@ -194,10 +194,13 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(rules.decide('track', dict(wanted, artist=''), [song])[0], 'none')
 
     def test_settings(self):
-        self.assertEqual(rules.parse_settings(None), {'mode': 'automatic', 'uncertain': 'ask', 'episode': None, 'movie': None})
+        self.assertEqual(rules.parse_settings(None), {'mode': 'automatic', 'uncertain': 'ask', 'episode': None, 'movie': None, 'music': None})
         parsed = rules.parse_settings({'mode': 'ask', 'uncertain': 'hold', 'episode': ['tmdb', 'apple', 'bogus'],
                                        'movie': []})
-        self.assertEqual(parsed, {'mode': 'ask', 'uncertain': 'hold', 'episode': ['apple', 'tmdb'], 'movie': []})
+        self.assertEqual(parsed, {'mode': 'ask', 'uncertain': 'hold', 'episode': ['apple', 'tmdb'], 'movie': [], 'music': None})
+        # Music has its own row of ticks (#391): only listed providers are kept, in the fixed order.
+        self.assertEqual(rules.parse_settings({'music': ['musicbrainz', 'nope']})['music'], ['musicbrainz'])
+        self.assertEqual(rules.parse_settings({'music': []})['music'], [])
         self.assertEqual(rules.parse_settings({'uncertain': 'whatever'})['uncertain'], 'ask')
 
 

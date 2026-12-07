@@ -666,3 +666,298 @@ def flac_inventory(path):
                     comments.append(('comment', entry))
     return {'prefix': prefix, 'blocks': [(k, d) for k, d in blocks if k not in (4, 1)],
             'streaminfo': [d for k, d in blocks if k == 0], 'comments': comments, 'rest': digest.hexdigest()}
+
+
+# ---------------------------------------------------------------- music tags in MP3 and FLAC (#391, D-246)
+# Writers for the tags of a looked-up song or album. Like the chapter writers above they change only the tag: every frame
+# or comment they do not write, every picture they do not replace and every sound byte is copied exactly, and the written
+# file is checked against the source before it is returned. A tag they cannot rewrite safely is refused with the reason.
+# The values come as the Vorbis-style names library_metadata.music_names_to_write makes: {NAME: [text]}.
+
+# ID3 frames that hold one name each (the same table library_metadata reads them back with).
+ID3_TEXT_FRAMES = {'TITLE': 'TIT2', 'ARTIST': 'TPE1', 'ALBUM': 'TALB', 'ALBUMARTIST': 'TPE2', 'LABEL': 'TPUB',
+                   'ISRC': 'TSRC', 'GENRE': 'TCON'}
+# Names stored in a TXXX frame under Picard's description (library_metadata.MUSIC_ID_NAMES says the same; a test checks it).
+ID3_TXXX_NAMES = {'MUSICBRAINZ_TRACKID': 'MusicBrainz Track Id', 'MUSICBRAINZ_ALBUMID': 'MusicBrainz Album Id',
+                  'MUSICBRAINZ_RELEASEGROUPID': 'MusicBrainz Release Group Id',
+                  'MUSICBRAINZ_ARTISTID': 'MusicBrainz Artist Id',
+                  'MUSICBRAINZ_ALBUMARTISTID': 'MusicBrainz Album Artist Id',
+                  'MUSICBRAINZ_RELEASETRACKID': 'MusicBrainz Release Track Id',
+                  'CATALOGNUMBER': 'CATALOGNUMBER', 'BARCODE': 'BARCODE', 'ORIGINALDATE': 'ORIGINALDATE'}
+# The owner of the UFID frame that holds the recording's MusicBrainz ID.
+MUSICBRAINZ_UFID = b'http://musicbrainz.org'
+
+
+def _picture_size(data):
+    """(width, height) read from the header of a JPEG or PNG, or ValueError."""
+    if data[:8] == b'\x89PNG\r\n\x1a\n' and len(data) >= 24:
+        return struct.unpack('>II', data[16:24])
+    if data[:2] == b'\xff\xd8':
+        at = 2
+        while at + 9 < len(data):
+            if data[at] != 0xFF:
+                at += 1
+                continue
+            marker = data[at + 1]
+            if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7 or marker == 0xFF:
+                at += 1 if marker == 0xFF else 2
+                continue
+            length = struct.unpack('>H', data[at + 2:at + 4])[0]
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                height, width = struct.unpack('>HH', data[at + 5:at + 9])
+                return width, height
+            at += 2 + length
+    raise ValueError('The cover picture is not a JPEG or PNG that can be read.')
+
+
+def _txxx_description(raw):
+    """The description of a TXXX frame (full bytes), or None when it cannot be read."""
+    body = raw[10:]
+    if not body:
+        return None
+    try:
+        text, _ = _split_term(body[1:], body[0])
+        return _decode(text, body[0])
+    except (UnicodeDecodeError, IndexError):
+        return None
+
+
+def _apic_type(raw):
+    """The picture type byte of an APIC frame (full bytes), or None when it cannot be read."""
+    body = raw[10:]
+    end = body.find(b'\0', 1)
+    return body[end + 1] if 0 < end < len(body) - 1 else None
+
+
+def _id3_music_frames(names, version, cover):
+    """([new frames (full bytes)], {frame ids replaced}, {TXXX descriptions replaced, lower case}, replace a front cover?)
+    for the names in `names`, written as version 2.3 or 2.4."""
+    made, replaced, descriptions = [], set(), set()
+
+    def text_body(value):
+        return _text_body(value, version)
+
+    def txxx(description, value):
+        if version == 4:
+            return b'\x03' + description.encode('utf-8') + b'\0' + value.encode('utf-8') + b'\0'
+        return b'\x01' + _utf16(description) + _utf16(value)
+
+    for name, frame in ID3_TEXT_FRAMES.items():
+        values = [v for v in names.get(name, []) if v]
+        if not values:
+            continue
+        replaced.add(frame)
+        if name == 'GENRE' and version == 4:
+            body = b'\x03' + b'\0'.join(v.encode('utf-8') for v in values) + b'\0'
+        else:
+            body = text_body(', '.join(values) if name == 'GENRE' else values[0])
+        made.append(_frame(frame, body, version))
+    # Track and disc numbers: "n" or "n/total". A total with no number is not written (the number would be unknown).
+    for number, total, frame in (('TRACKNUMBER', 'TOTALTRACKS', 'TRCK'), ('DISCNUMBER', 'TOTALDISCS', 'TPOS')):
+        if names.get(number):
+            replaced.add(frame)
+            made.append(_frame(frame, text_body(names[number][0] + ('/' + names[total][0] if names.get(total) else '')), version))
+    # The release date: version 2.4 holds it whole in TDRC; version 2.3 splits it (year, day and month).
+    if names.get('DATE'):
+        value = names['DATE'][0]
+        replaced.update({'TDRC', 'TYER', 'TDAT', 'TIME'})
+        if version == 4:
+            made.append(_frame('TDRC', text_body(value), version))
+        else:
+            made.append(_frame('TYER', text_body(value[:4]), version))
+            if re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+                made.append(_frame('TDAT', text_body(value[8:10] + value[5:7]), version))
+    # The original release date: TDOR in 2.4; in 2.3 TORY (the year) and the whole date in a TXXX frame.
+    if names.get('ORIGINALDATE'):
+        value = names['ORIGINALDATE'][0]
+        replaced.update({'TDOR', 'TORY'})
+        descriptions.add('originaldate')
+        if version == 4:
+            made.append(_frame('TDOR', text_body(value), version))
+        else:
+            # The whole date first, so a reader that takes the first value gets it (the year frame follows).
+            if len(value) > 4:
+                made.append(_frame('TXXX', txxx('ORIGINALDATE', value), version))
+            made.append(_frame('TORY', text_body(value[:4]), version))
+    # Other names live in TXXX frames under Picard's descriptions (ORIGINALDATE is handled above).
+    for name, description in ID3_TXXX_NAMES.items():
+        if name == 'ORIGINALDATE' or name == 'MUSICBRAINZ_TRACKID' or not names.get(name):
+            continue
+        replaced.add('TXXX')
+        descriptions.add(description.lower())
+        made.append(_frame('TXXX', txxx(description, names[name][0]), version))
+    # The recording's ID goes in the UFID frame Picard uses; an old TXXX copy of it is replaced too.
+    if names.get('MUSICBRAINZ_TRACKID'):
+        replaced.add('UFID')
+        descriptions.add(ID3_TXXX_NAMES['MUSICBRAINZ_TRACKID'].lower())
+        made.append(_frame('UFID', MUSICBRAINZ_UFID + b'\0' + names['MUSICBRAINZ_TRACKID'][0].encode('ascii'), version))
+    # The front cover: picture type 3.
+    if cover:
+        mime = b'image/png' if cover[:8] == b'\x89PNG\r\n\x1a\n' else b'image/jpeg'
+        made.append(_frame('APIC', b'\x00' + mime + b'\x00\x03\x00' + cover, version))
+    return made, replaced, descriptions, bool(cover)
+
+
+def _replaced_by_music(identifier, raw, replaced, descriptions, cover):
+    """True when an existing frame is one the music tags write again."""
+    if identifier == 'TXXX':
+        return (_txxx_description(raw) or '').lower() in descriptions
+    if identifier == 'UFID':
+        return 'UFID' in replaced and raw[10:].startswith(MUSICBRAINZ_UFID + b'\0')
+    if identifier == 'APIC':
+        return cover and _apic_type(raw) == 3
+    return identifier in replaced and identifier not in ('TXXX', 'UFID')
+
+
+def write_music_mp3(source, target, names, cover=None):
+    """Copy `source` to `target` with the music tags in `names` written (see above) and the front cover replaced when
+    `cover` (JPEG or PNG bytes) is given. The tag keeps its version (2.3 or 2.4); a file with no tag gets 2.4. Every frame
+    not written again, the chapter frames included, and all sound are copied exactly; the result is checked before it is
+    returned. ValueError, with nothing written to `target`, for a tag this module will not rewrite (version 2.2,
+    unsynchronisation, an extended header or a footer, damage) or when the result does not match the source.
+    Returns {'version', 'written': [frame ids], 'kept': count of frames kept}."""
+    with open(source, 'rb') as file:
+        head = file.read(10)
+        size = _syncsafe(head[6:10]) + 10 if head[:3] == b'ID3' and len(head) == 10 and not any(
+            byte & 0x80 for byte in head[6:10]) else 0
+        if size > MAX_TAG_BYTES:
+            raise ValueError('The tag of this file is too large to rewrite. Nothing was changed.')
+        file.seek(0)
+        old_version, frames, end = read_tag(file.read(size))
+        version = old_version or 4
+        made, replaced, descriptions, with_cover = _id3_music_frames(names, version, cover)
+        keep = [raw for identifier, raw in frames if not _replaced_by_music(identifier, raw, replaced, descriptions, with_cover)]
+        body = b''.join(keep + made)
+        total = len(body) + 128
+        tag = b'ID3' + bytes([version, 0, 0]) + _syncsafe_bytes(total) + body + b'\0' * 128
+        file.seek(end)
+        digest_before = hashlib.sha256()
+        with open(target, 'xb') as out:
+            out.write(tag)
+            while block := file.read(COPY_BLOCK):
+                digest_before.update(block)
+                out.write(block)
+    # The check: the kept frames come first and unchanged, the new ones follow, and the sound is the same.
+    try:
+        with open(target, 'rb') as file:
+            after_version, after_frames, after_end = read_tag(file.read(size_of_tag(target)))
+            digest_after = hashlib.sha256()
+            file.seek(after_end)
+            while block := file.read(COPY_BLOCK):
+                digest_after.update(block)
+        if (after_version != version or [raw for _, raw in after_frames] != keep + made
+                or digest_after.hexdigest() != digest_before.hexdigest()):
+            raise ValueError('The written MP3 does not match the original apart from the new tags.')
+    except ValueError:
+        Path(target).unlink(missing_ok=True)
+        raise
+    return {'version': version, 'written': [raw[:4].decode('latin-1') for raw in made], 'kept': len(keep)}
+
+
+def size_of_tag(path):
+    """The byte length of the ID3v2 tag at the start of a file (0 when there is none)."""
+    with open(path, 'rb') as file:
+        head = file.read(10)
+    return _syncsafe(head[6:10]) + 10 if head[:3] == b'ID3' and len(head) == 10 else 0
+
+
+def _read_comments(block):
+    """(vendor bytes, [entry bytes]) of a Vorbis comment block, or (b'', []) for None."""
+    if block is None:
+        return b'', []
+    (length,) = struct.unpack_from('<I', block)
+    vendor = block[4:4 + length]
+    (count,) = struct.unpack_from('<I', block, 4 + length)
+    at, entries = 8 + length, []
+    for _ in range(count):
+        (size,) = struct.unpack_from('<I', block, at)
+        entries.append(block[at + 4:at + 4 + size])
+        at += 4 + size
+    return vendor, entries
+
+
+def _picture_block(cover):
+    """The FLAC picture block (RFC 9639 section 8.8) of a front cover: type 3, no description."""
+    width, height = _picture_size(cover)
+    mime = b'image/png' if cover[:8] == b'\x89PNG\r\n\x1a\n' else b'image/jpeg'
+    return (struct.pack('>I', 3) + struct.pack('>I', len(mime)) + mime + struct.pack('>I', 0)
+            + struct.pack('>IIII', width, height, 24, 0) + struct.pack('>I', len(cover)) + cover)
+
+
+def write_music_flac(source, target, names, cover=None):
+    """Copy `source` to `target` with the music comments in `names` replaced (the same names in any case are removed
+    first; every other comment stays) and a front cover (picture type 3) replaced when `cover` is given. Every other
+    block (stream info, seek table, cue sheet, other pictures, padding) and all sound are copied exactly, and the result is
+    checked. ValueError, with nothing written to `target`, for a file this module cannot rewrite or a result that does not
+    match. Returns {'written': [names], 'notes': [plain lines]}."""
+    prefix, blocks, audio = flac_blocks(source)
+    notes = []
+    # A cover too large for one block (16 MB) is left out, with a line, rather than failing the tagging.
+    picture = None
+    if cover:
+        try:
+            picture = _picture_block(cover)
+        except ValueError as error:
+            # A picture whose size cannot be read is left out, with the reason; the tags are still written.
+            picture = None
+            notes.append(f'The cover picture was not written ({error}).')
+        if picture and len(picture) >= 1 << 24:
+            picture = None
+            notes.append('The cover picture is too large for a FLAC picture block, so it was not written.')
+    # The comments: old ones of other names stay in order, then the new ones.
+    wanted = {name.upper() for name in names}
+    if 'TOTALTRACKS' in wanted:
+        wanted.add('TRACKTOTAL')
+    if 'TOTALDISCS' in wanted:
+        wanted.add('DISCTOTAL')
+    done, made = False, []
+    for kind, data in blocks:
+        if kind == 4 and not done:
+            vendor, entries = _read_comments(data)
+            kept = [e for e in entries if e.split(b'=', 1)[0].decode('latin-1').upper() not in wanted]
+            added = [(name + '=' + value).encode('utf-8') for name, values in names.items() for value in values if value]
+            entries = kept + added
+            made.append((4, struct.pack('<I', len(vendor)) + vendor + struct.pack('<I', len(entries))
+                         + b''.join(struct.pack('<I', len(e)) + e for e in entries)))
+            done = True
+            if picture:
+                made.append((6, picture))
+        elif kind == 6 and picture and len(data) >= 4 and struct.unpack('>I', data[:4])[0] == 3:
+            continue   # the old front cover is replaced
+        else:
+            made.append((kind, data))
+    if not done:
+        entries = [(name + '=' + value).encode('utf-8') for name, values in names.items() for value in values if value]
+        made.insert(1, (4, struct.pack('<I', 0) + struct.pack('<I', len(entries)) + b''.join(
+            struct.pack('<I', len(e)) + e for e in entries)))
+        if picture:
+            made.insert(2, (6, picture))
+    for _, data in made:
+        if len(data) >= 1 << 24:
+            raise ValueError('The tag of this FLAC file would be too large for its metadata block.')
+    with open(source, 'rb') as file, open(target, 'xb') as out:
+        out.write(prefix + b'fLaC')
+        for index, (kind, data) in enumerate(made):
+            last = 0x80 if index == len(made) - 1 else 0
+            out.write(bytes([kind | last]) + len(data).to_bytes(3, 'big') + data)
+        file.seek(audio)
+        while block := file.read(COPY_BLOCK):
+            out.write(block)
+    # The check: same prefix, every block but the comments and the replaced front cover whole, the kept comments, the sound.
+    try:
+        before, after = flac_inventory(source), flac_inventory(target)
+        old_pictures = [d for k, d in blocks if k == 6 and not (picture and struct.unpack('>I', d[:4])[0] == 3)]
+        new_pictures = [d for k, d in flac_blocks(target)[1] if k == 6]
+        others_before = [(k, d) for k, d in before['blocks'] if k != 6]
+        others_after = [(k, d) for k, d in after['blocks'] if k != 6]
+        kept_before = [c for c in before['comments'] if c[0] == 'vendor' or c[1].split(b'=', 1)[0].decode('latin-1').upper() not in wanted]
+        kept_after = [c for c in after['comments'] if c in kept_before or c[0] == 'vendor']
+        if (before['prefix'] != after['prefix'] or others_before != others_after or before['rest'] != after['rest']
+                or kept_after[:len(kept_before)] != kept_before
+                or [p for p in new_pictures if p in old_pictures] != old_pictures
+                or (picture and picture not in new_pictures)):
+            raise ValueError('The written FLAC does not match the original apart from the new tags.')
+    except (ValueError, struct.error):
+        Path(target).unlink(missing_ok=True)
+        raise ValueError('The written FLAC does not match the original apart from the new tags.') from None
+    return {'written': sorted(wanted & {n.upper() for n in names}), 'notes': notes}

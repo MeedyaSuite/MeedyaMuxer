@@ -150,7 +150,8 @@ def parse_settings(raw, configured=None):
 
     mode       'automatic' (default) or 'ask' (the provider question each time)
     uncertain  'ask' (default: pause and ask), 'hold' (carry on, ask at the end) or 'skip'
-    episode / movie   the providers ticked; None means every configured one."""
+    episode / movie / music   the providers ticked; None means every configured one. For music (#391, D-243, D-246) that
+                       is MusicBrainz, which needs no key, so it is ticked unless the person unticks it."""
     raw = raw if isinstance(raw, dict) else {}
 
     def chosen(key):
@@ -160,7 +161,8 @@ def parse_settings(raw, configured=None):
         return [name for name in PROVIDERS if name in value]
     mode = raw.get('mode') if raw.get('mode') in ('automatic', 'ask') else 'automatic'
     uncertain = raw.get('uncertain') if raw.get('uncertain') in UNCERTAIN_CHOICES else 'ask'
-    return {'mode': mode, 'uncertain': uncertain, 'episode': chosen('episode'), 'movie': chosen('movie')}
+    return {'mode': mode, 'uncertain': uncertain, 'episode': chosen('episode'), 'movie': chosen('movie'),
+            'music': chosen('music')}
 
 
 # ---------------------------------------------------------------- what counts as sure and possible (D-214)

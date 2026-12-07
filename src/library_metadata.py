@@ -2059,6 +2059,10 @@ def _fuller_date(items, day):
 # Returns the new list: unchanged tags, then rewritten ones, then freeform additions. Raises ValueError for an unsupported cover. Pure function: no file is touched.
 # Why: tags set by the app replace older ones, but unrelated tags from the source file are kept.
 def packaged_items(current, record, resolution, cover=None, edited_fields=()):
+    # A music record (#391) has its own tag list: songs and albums, not films and episodes.
+    if record.get('type') == 'music':
+        # The music tag list does the whole job.
+        return packaged_music_items(current, record, resolution, cover, edited_fields)
     # The numeric video quality code (0 SD to 3 4K).
     quality = video_quality_code(record, resolution)
     # Tags that are always set: hd video flag ('hdvd'), title ('(c)nam') and media kind ('stik'; 10 is TV show, 9 is movie).
@@ -2635,6 +2639,10 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
     episode = record['type'] == 'episode'
     # Level 50 holds the item tags. NOTE: this group shares the same list object as fields, so the IMDB, TMDB and part number pairs appended below still go into level 50.
     groups = {'50': ('EPISODE' if episode else 'MOVIE', fields)}
+    # Music (#391): the song at level 30 and the album or concert at level 50, laid out as matroska_music_groups says.
+    if record['type'] == 'music':
+        groups = matroska_music_groups(record)
+        fields = groups['50'][1]
     # The provider IDs from the record, if any.
     ids = record.get('ids', {})
     # A known IMDb ID is written as the IMDB tag.
@@ -2800,13 +2808,14 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
               if matroska_tag_level(tag) is not None for simple in tag.findall('Simple')
               if simple.findtext('Name', '').upper() == 'TITLE'}
     # Change the segment title only if a person edited the title, the file has none, or the new title matches none of the existing ones.
-    retitle = ('title' in edited_fields or segment is None or record['title'] not in titles | {segment})
+    title_text = record['title'] or (record.get('album') or '' if record['type'] == 'music' else '')
+    retitle = (bool(title_text) or record['type'] != 'music') and ('title' in edited_fields or segment is None or title_text not in titles | {segment})
     # Build the mkvpropedit command: file, then --tags all:FILE replaces all tags with the written XML.
     command = [edit, str(path), '--tags', f'all:{tags_file}']
     # When the title must change.
     if retitle:
         # Insert '--edit info --set title=...' just after the file name (slice assignment at index 2).
-        command[2:2] = ['--edit', 'info', '--set', f'title={record["title"]}']
+        command[2:2] = ['--edit', 'info', '--set', f'title={title_text}']
     # Each distinct track selector from names and properties (dict.fromkeys removes duplicates and keeps order).
     for selector in dict.fromkeys([*(track_names or {}), *(track_properties or {})]):
         # Select that track for editing.
@@ -3010,8 +3019,11 @@ ID3_MUSIC_FRAMES = {'TIT2': 'TITLE', 'TPE1': 'ARTIST', 'TALB': 'ALBUM', 'TPE2': 
 MP4_MUSIC_ATOMS = {b'\xa9nam': 'TITLE', b'\xa9ART': 'ARTIST', b'\xa9alb': 'ALBUM', b'aART': 'ALBUMARTIST',
                    b'\xa9day': 'DATE', b'\xa9gen': 'GENRE', b'\xa9cmt': 'COMMENT'}
 # Matroska tag -> Vorbis-style name, for names that differ. The Matroska layout (which target level holds what) is read
-# in matroska_music_names; the write side is a later package and must agree with this table (#391).
-MATROSKA_MUSIC_NAMES = {'DATE_RELEASED': 'DATE', 'PUBLISHER': 'LABEL', 'CATALOG_NUMBER': 'CATALOGNUMBER'}
+# in music_names_from_matroska; the writer (matroska_music_groups) agrees with this table (#391). Checked on 7 December 2026
+# against the Matroska tagging page: TOTAL_PARTS counts the parts of the first LOWER level, so the track total sits at level
+# 50 (album) and the track number (PART_NUMBER) at level 30; LABEL is the record label and PUBLISHER the older TPUB form.
+MATROSKA_MUSIC_NAMES = {'DATE_RELEASED': 'DATE', 'PUBLISHER': 'LABEL', 'CATALOG_NUMBER': 'CATALOGNUMBER',
+                        'TOTAL_PARTS': 'TOTALTRACKS'}
 
 
 # A music record with every field present and empty, so readers and writers never meet a missing key.
@@ -3126,6 +3138,9 @@ def music_names_from_id3(head):
             # Old genre numbers such as "(17)" carry no name here; strip a leading "(number)" and keep the rest.
             if identifier == 'TCON':
                 values = [re.sub(r'^\(\d+\)', '', value).strip() for value in values]
+                # Version 2.3 has no list of strings: this app writes several genres joined with ", " (as M4A does), so split them.
+                if version == 3:
+                    values = [part.strip() for value in values for part in value.split(', ')]
             # Keep the values under the Vorbis-style name.
             names.setdefault(ID3_MUSIC_FRAMES[identifier], []).extend(v for v in values if v)
         # A user text frame: description, then value.
@@ -3147,6 +3162,10 @@ def music_names_from_id3(head):
         # The recording ID: owner "http://musicbrainz.org", a terminator, then the ID as ASCII.
         elif identifier == 'UFID' and body.startswith(b'http://musicbrainz.org\0'):
             names.setdefault('MUSICBRAINZ_TRACKID', []).append(body.split(b'\0', 1)[1].decode('ascii', 'ignore'))
+    # Version 2.3 keeps the day and month apart in TDAT (DDMM): joined to the year when TYER is all the date there is.
+    day = next((id3_strings(raw[10:]) for identifier, raw in frames if identifier == 'TDAT'), [])
+    if day and re.fullmatch(r'\d{4}', day[0]) and any(re.fullmatch(r'\d{4}', d) for d in names.get('DATE', [])[:1]):
+        names['DATE'][0] = '%s-%s-%s' % (names['DATE'][0], day[0][2:], day[0][:2])
     # Return the names.
     return names
 
@@ -3222,6 +3241,172 @@ def music_names_from_matroska(tags_xml):
         names[mapped] = list(values)
     # Return the names.
     return names
+
+
+# ---------------------------------------------------------------- writing music tags (#391, D-246)
+
+# The record field behind each Vorbis-style name, so a field a person emptied by hand can clear its tag (edited_fields).
+MUSIC_FIELD_NAMES = {'title': 'TITLE', 'artist': 'ARTIST', 'album': 'ALBUM', 'album_artist': 'ALBUMARTIST', 'date': 'DATE',
+                     'original_date': 'ORIGINALDATE', 'label': 'LABEL', 'catalog_number': 'CATALOGNUMBER',
+                     'barcode': 'BARCODE', 'isrc': 'ISRC', 'genres': 'GENRE'}
+# Apple's media kind ('stik') for music: 1 is Music (a sound file), 6 is Music Video (D-245: a matched concert is labelled so).
+MP4_KIND_MUSIC, MP4_KIND_MUSIC_VIDEO = 1, 6
+
+
+# The tag values a music record writes, in the Vorbis style every writer starts from: {NAME: [text, ...]}.
+# music_names_to_write(record): empty fields are left out (nothing is written for what is not known, and what is not
+# certain is never put in the record: edition facts are added to it only for a certain edition, D-246). The track and disc
+# numbers come as separate TRACKNUMBER, TOTALTRACKS, DISCNUMBER and TOTALDISCS so each format can join them as it needs.
+# Returns a new dict; the record is not changed. Only core MusicBrainz data is ever in a record, so only that is written.
+def music_names_to_write(record):
+    # The result, filled name by name.
+    names = {}
+    # Plain text fields (the order is the order tags are written in).
+    for field, name in (('title', 'TITLE'), ('artist', 'ARTIST'), ('album', 'ALBUM'), ('album_artist', 'ALBUMARTIST'),
+                        ('date', 'DATE'), ('original_date', 'ORIGINALDATE'), ('label', 'LABEL'),
+                        ('catalog_number', 'CATALOGNUMBER'), ('barcode', 'BARCODE'), ('isrc', 'ISRC')):
+        # A non-empty text value only.
+        value = record.get(field)
+        if isinstance(value, str) and value.strip():
+            names[name] = [value.strip()]
+    # Track and disc numbers and their totals, as text numbers.
+    for field, name in (('track', 'TRACKNUMBER'), ('track_total', 'TOTALTRACKS'), ('disc', 'DISCNUMBER'),
+                        ('disc_total', 'TOTALDISCS')):
+        # A whole number above zero (0 means "not given" in tags).
+        value = record.get(field)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            names[name] = [str(value)]
+    # Genres, each once (core MusicBrainz genres only; never folksonomy tags).
+    genres = [g.strip() for g in record.get('genres') or [] if isinstance(g, str) and g.strip()]
+    if genres:
+        names['GENRE'] = list(dict.fromkeys(genres))
+    # The MusicBrainz IDs, only when well formed.
+    import music_catalog
+    for key, name in MUSIC_IDS.items():
+        value = (record.get('ids') or {}).get(key)
+        if music_catalog.valid_mbid(value):
+            names[name] = [value]
+    # Return the names.
+    return names
+
+
+# The iTunes-style tag list for a music record: M4A, and MP4 or MOV for a concert or music video.
+# packaged_music_items(current, record, resolution, cover=None, edited_fields=()): same arguments and result as
+# packaged_items. Replaces only the tags it writes; every other tag, and every other picture, stays (D-044). `resolution`
+# is None for a sound file; for a video it is the result of dimensions() and the media kind is Music Video (D-245) unless
+# the record says another kind in 'media_kind' (the person's choice in the Metadata tab).
+def packaged_music_items(current, record, resolution, cover=None, edited_fields=()):
+    # The values to write.
+    names = music_names_to_write(record)
+    # Tags that are rewritten (None means remove): the media kind first.
+    kind = record.get('media_kind') if record.get('media_kind') in (MP4_KIND_MUSIC, MP4_KIND_MUSIC_VIDEO, 9) else (
+        MP4_KIND_MUSIC_VIDEO if resolution else MP4_KIND_MUSIC)
+    changes = {b'stik': data(bytes([kind]), 21)}
+    # A video also carries its quality flag, as films do.
+    if resolution:
+        quality = video_quality_code(record, resolution)
+        changes[b'hdvd'] = data(bytes([quality]), 21) if quality is not None else None
+    # The plain text atoms, written when there is a value, cleared when a person emptied the field.
+    for field, atom in (('title', b'\xa9nam'), ('artist', b'\xa9ART'), ('album', b'\xa9alb'), ('album_artist', b'aART'),
+                        ('date', b'\xa9day')):
+        name = MUSIC_FIELD_NAMES[field]
+        if names.get(name):
+            changes[atom] = data(names[name][0])
+        elif field in edited_fields:
+            changes[atom] = None
+    # Genres: the old numbered genre goes, a text genre (comma separated, as the reader splits it) is written.
+    if names.get('GENRE'):
+        changes[b'gnre'] = None
+        changes[b'\xa9gen'] = data(', '.join(names['GENRE']))
+    elif 'genres' in edited_fields:
+        changes[b'gnre'] = None
+        changes[b'\xa9gen'] = None
+    # Track and disc numbers: 'trkn' holds two reserved bytes, the number, the total and two more reserved bytes; 'disk' the same without the last two.
+    if record.get('track'):
+        changes[b'trkn'] = data(struct.pack('>HHHH', 0, record['track'], record.get('track_total') or 0, 0), 0)
+    if record.get('disc'):
+        changes[b'disk'] = data(struct.pack('>HHH', 0, record['disc'], record.get('disc_total') or 0), 0)
+    # A new front cover is put first and the other pictures stay.
+    if cover is not None:
+        if not cover.startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')):
+            raise ValueError('Cover must be a JPEG or PNG.')
+        current = with_front_cover(current, cover)
+    # The freeform tags in Apple's own domain, named as Picard names them (MUSIC_ID_NAMES, MUSIC_OTHER_NAMES).
+    additions, cleared = [], []
+    for vorbis, apple in list(MUSIC_ID_NAMES.items()) + [(n, n) for n in MUSIC_OTHER_NAMES]:
+        field = next((f for f, n in MUSIC_FIELD_NAMES.items() if n == vorbis), None)
+        if names.get(vorbis):
+            additions.append((b'----', freeform(apple, names[vorbis][0], b'com.apple.iTunes')))
+        elif field in edited_fields:
+            cleared.append((bytes(4) + b'com.apple.iTunes', bytes(4) + apple.encode()))
+    # Provenance: the whole record as compact JSON, and the video size for a video.
+    additions.append((b'----', freeform('Library Metadata', json.dumps(record, ensure_ascii=False, separators=(',', ':')))))
+    if resolution:
+        additions.append((b'----', freeform('Video Resolution', json.dumps(resolution))))
+    # The identity of a freeform tag: its domain box and its name box.
+    def identity(payload):
+        parts = dict(atoms(payload))
+        return parts.get(b'mean'), parts.get(b'name')
+    managed = {identity(payload) for _, payload in additions} | set(cleared)
+    # Keep every tag this function does not write; the freeform ones it writes replace their old copies.
+    keep = [(key, payload) for key, payload in current
+            if key not in changes and not (key == b'----' and identity(payload) in managed)]
+    # Kept tags, then the rewritten ones, then the freeform additions.
+    return keep + [(key, payload) for key, payload in changes.items() if payload is not None] + additions
+
+
+# The Matroska tag groups for a music record: {level: (TargetType, [(name, text)])}. Layout (checked on 7 December 2026
+# against the Matroska tagging page and Picard's mapping, and the same one music_names_from_matroska reads):
+#   level 30 (TRACK) the song: TITLE, ARTIST, PART_NUMBER (the track number), ISRC, GENRE, the recording, release-track
+#     and artist IDs. Written only when the file is a song of an album (a title that is not the album's).
+#   level 50 (ALBUM, or CONCERT when record['concert']) the release: TITLE (the album), ARTIST (the album artist),
+#     TOTAL_PARTS (the track total, which Matroska defines at the level above the tracks), DATE_RELEASED, LABEL,
+#     CATALOG_NUMBER, BARCODE, DISCNUMBER and TOTALDISCS and ORIGINALDATE and the MUSICBRAINZ_* IDs (no Matroska name
+#     exists for these, so Picard's Vorbis names are used, as MeedyaSuite does; a tracker issue asks Matroska for them),
+#     and MEEDYASUITE_LIBRARY_METADATA, the whole record.
+# A file with no separate song (a whole album or concert) has level 50 only, with the song's fields on it.
+def matroska_music_groups(record):
+    # The values, by Vorbis-style name.
+    names = music_names_to_write(record)
+    # A level for the song when the record names a song apart from its album.
+    title, album = names.get('TITLE', [''])[0], names.get('ALBUM', [''])[0]
+    song = bool(title) and (bool(album) or 'TRACKNUMBER' in names) and title.casefold() != album.casefold()
+    # One text value or each value of a list as pairs.
+    def pairs(*items):
+        out = []
+        for name, source in items:
+            for value in names.get(source, []):
+                out.append((name, value))
+        return out
+    # The song's own fields.
+    track = pairs(('TITLE', 'TITLE'), ('ARTIST', 'ARTIST'), ('PART_NUMBER', 'TRACKNUMBER'), ('ISRC', 'ISRC'),
+                  ('GENRE', 'GENRE'), ('MUSICBRAINZ_TRACKID', 'MUSICBRAINZ_TRACKID'),
+                  ('MUSICBRAINZ_RELEASETRACKID', 'MUSICBRAINZ_RELEASETRACKID'),
+                  ('MUSICBRAINZ_ARTISTID', 'MUSICBRAINZ_ARTISTID'))
+    # The release's fields.
+    album_fields = pairs(('TOTAL_PARTS', 'TOTALTRACKS'), ('DISCNUMBER', 'DISCNUMBER'), ('TOTALDISCS', 'TOTALDISCS'),
+                         ('DATE_RELEASED', 'DATE'), ('ORIGINALDATE', 'ORIGINALDATE'), ('LABEL', 'LABEL'),
+                         ('CATALOG_NUMBER', 'CATALOGNUMBER'), ('BARCODE', 'BARCODE'),
+                         ('MUSICBRAINZ_ALBUMID', 'MUSICBRAINZ_ALBUMID'),
+                         ('MUSICBRAINZ_RELEASEGROUPID', 'MUSICBRAINZ_RELEASEGROUPID'),
+                         ('MUSICBRAINZ_ALBUMARTISTID', 'MUSICBRAINZ_ALBUMARTISTID'))
+    # The record as compact JSON, so a later read returns exactly what was written.
+    saved = (MATROSKA_RECORD, json.dumps(record, ensure_ascii=False, separators=(',', ':')))
+    # The release level's name: ALBUM, or CONCERT for a matched concert.
+    target = 'CONCERT' if record.get('concert') else 'ALBUM'
+    if song:
+        # The album's title and artist are the release's; the album artist is the release's ARTIST.
+        head = ([('TITLE', album)] if album else []) + pairs(('ARTIST', 'ALBUMARTIST'))
+        return {'30': ('TRACK', track), '50': (target, head + album_fields + [saved])}
+    # No separate song: everything on one level, the song's fields beside the release's.
+    single = [pair for pair in track if pair[0] not in ('PART_NUMBER',)]
+    if not title and album:
+        # The album is the title.
+        single = [('TITLE', album)] + [pair for pair in single if pair[0] != 'TITLE']
+    if not names.get('ARTIST'):
+        # The album artist stands in for the artist.
+        single += pairs(('ARTIST', 'ALBUMARTIST'))
+    return {'50': (target, single + album_fields + [saved])}
 
 
 # Read the record of a sound-only file: tags from M4A (iTunes atoms), MP3 (ID3v2), FLAC and Ogg (Vorbis comments) and
@@ -3986,36 +4171,82 @@ def chosen_poster(path):
     return '.jpg', done['data'], done['details']
 
 
-# catalog_artwork(url): download one catalog picture and return (extension, bytes).
-# Download a supported image with bounds checks before packaging it.
-# Only TMDB (image.tmdb.org) and Apple (*.mzstatic.com) image servers over HTTPS are accepted, with no embedded credentials, and
-# the final address after any redirect must pass the same test. The download is capped at 16 MiB and the content must really be
-# a JPEG or PNG (checked by its first bytes, not by the URL). Errors: ValueError with a plain sentence; urllib errors for network
-# failure (20 second time-out). Side effect: network access. TMDB images: https://developer.themoviedb.org/docs/image-basics
-def catalog_artwork(url):
-    # Allow artwork requests only to recognized HTTPS hosts and reject embedded credentials.
-    # allowed(value): True when the address is https on the default port, has no user name or password, and its host is one of the catalog image servers.
-    def allowed(value):
-        # urlsplit() cuts the address into scheme, host, port, user name and so on without fetching anything.
+# The Cover Art Archive hosts (#391, D-246 rule 5): the archive's own address, and the Internet Archive that stores the
+# pictures. The archive answers with a 307 redirect to archive.org and from there to one of its servers
+# (for example ia800000.us.archive.org), so the exact name archive.org and every name below it are allowed.
+COVER_ARCHIVE_HOST = 'coverartarchive.org'
+ARCHIVE_ORG_HOST = 'archive.org'
+
+
+# True when a host is the Cover Art Archive or the Internet Archive (an exact match or a real sub-domain, so
+# "evilarchive.org" is not one).
+def cover_archive_host(host):
+    # No name, no match.
+    host = (host or '').lower()
+    return host == COVER_ARCHIVE_HOST or host == ARCHIVE_ORG_HOST or host.endswith('.' + ARCHIVE_ORG_HOST)
+
+
+# True for an address catalog_artwork may fetch: HTTPS on port 443, no credentials, and a known image host.
+def artwork_address_allowed(value):
+    # An address that cannot be read is not allowed.
+    try:
         address = urllib.parse.urlsplit(value)
-        # Scheme must be https; the port must be absent or 443 so nothing is sent to an unusual service on a known host.
-        return (address.scheme == 'https' and address.port in (None, 443)
-                # A user name or password in the address is refused (a classic way to disguise the real host).
-                and not address.username and not address.password and
-                # The TMDB image host exactly, or any Apple artwork host ending in .mzstatic.com ((x or '') guards a missing host).
-                (address.hostname == 'image.tmdb.org' or
-                 (address.hostname or '').endswith('.mzstatic.com')))
-    # Check the address before any network traffic happens.
-    if not allowed(url):
-        # Plain sentence for the person; nothing was downloaded.
+        port = address.port
+    except ValueError:
+        return False
+    return (address.scheme == 'https' and port in (None, 443) and not address.username and not address.password and
+            (address.hostname == 'image.tmdb.org' or (address.hostname or '').endswith('.mzstatic.com')
+             or cover_archive_host(address.hostname)))
+
+
+# Redirects for artwork: each hop must itself be an allowed image address. The Cover Art Archive's own documentation shows
+# its redirects as plain http addresses; an http redirect to one of its hosts is followed as https (nothing secret goes
+# with an image request, and the page is not downgraded).
+class StayOnArtworkHosts(urllib.request.HTTPRedirectHandler):
+    # Called for each redirect: raise to refuse, return the next request to follow.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Read the new address (a bad address is refused).
+        try:
+            new = urllib.parse.urlsplit(newurl)
+            host = new.hostname
+        except ValueError:
+            new, host = None, None
+        # Upgrade an http address on a Cover Art Archive host to https; every other plain http address stays refused.
+        if new is not None and new.scheme == 'http' and cover_archive_host(host):
+            newurl = urllib.parse.urlunsplit(('https',) + tuple(new)[1:])
+        # Refuse the hop unless it is allowed.
+        if not artwork_address_allowed(newurl):
+            raise urllib.error.HTTPError(req.full_url, code, 'The artwork was redirected outside the supported image servers.',
+                                         headers, fp)
+        # Follow it in the normal way.
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# The opener for artwork on the Cover Art Archive hosts.
+ARTWORK_OPENER = urllib.request.build_opener(StayOnArtworkHosts)
+
+
+# Download a supported image with bounds checks before packaging it.
+# Only TMDB (image.tmdb.org), Apple (*.mzstatic.com) and the Cover Art Archive hosts over HTTPS are accepted, with no embedded credentials,
+# and the final address after any redirect must pass the same test. The download is capped at 16 MiB and the content must really be
+# a JPEG or PNG (checked by its first bytes, not by the URL). Side effect: network access. TMDB images: https://developer.themoviedb.org/docs/image-basics
+# catalog_artwork(url, opener=None, request=None): `opener` and `request` are for tests and for the Cover Art Archive:
+# `request` is a function that makes the request object for an address (it sets the User-Agent, which only
+# music_catalog does, D-244). Returns (extension, bytes). Raises ValueError for an address, redirect, size or type that is not allowed.
+def catalog_artwork(url, opener=None, request=None):
+    # Allow artwork requests only to recognized HTTPS hosts and reject embedded credentials.
+    if not artwork_address_allowed(url):
         raise ValueError('The artwork URL is outside the supported catalog image servers.')
     # Largest download accepted: 16 MiB (16 * 1024 * 1024 bytes), so a hostile server cannot fill memory.
     limit = 16 * 1024 * 1024
-    # The address passed allowed() above: https, port 443, no credentials, a known image host.
-    with urllib.request.urlopen(url, timeout=20) as response:  # noqa: S310  # nosec B310
-        # geturl() is the address finally reached; a redirect to another host is refused with the same rule.
-        if not allowed(response.geturl()):
-            # Plain sentence: the server tried to send the download somewhere else.
+    # The address passed artwork_address_allowed above: https, port 443, no credentials, a known image host.
+    if cover_archive_host(urllib.parse.urlsplit(url).hostname):
+        # The Cover Art Archive: each redirect hop is checked as it is met, and the header names the app.
+        source = (opener or ARTWORK_OPENER).open(request(url) if request else url, timeout=20)  # noqa: S310  # nosec B310
+    else:
+        source = urllib.request.urlopen(url, timeout=20)  # noqa: S310  # nosec B310
+    with source as response:
+        if not artwork_address_allowed(response.geturl()):
             raise ValueError('The artwork was redirected outside the supported image servers.')
         # Read one byte more than the limit so "too large" can be told apart from "exactly at the limit".
         image = response.read(limit + 1)
