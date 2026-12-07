@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Audit check: confirms the decision register in docs/decisions/ is well formed, indexed and never rewritten; run by hand or CI,
+# exit 0 when sound, 1 with FAIL lines otherwise (see the long description below for the eight checks).
+# Copyright © 2026 MWBM Partners. All rights reserved.
 """
 The decision register is kept, and rows are superseded rather than edited.
 
@@ -21,12 +24,12 @@ convoluted/fragmented code"*.
 **The structural cause was that decisions were recorded in four places and
 none of them was complete**: `.claude/CLAUDE.md`, several memory files,
 `.claude/HANDOFF.md`, and issue comments. Scattered records read as no record,
-because there is nothing to search. `.claude/DECISIONS.md` is the one register,
+because there is nothing to search. `docs/decisions/` is the one register,
 and this check is what stops it quietly falling out of use.
 
 WHAT IT CHECKS
 --------------
-  1. `.claude/DECISIONS.md` exists and holds rows.
+  1. `docs/decisions/` exists and holds one file per decision.
   2. **Every row is well formed** — a `D-NNN` number, a date, and the four
      labelled parts a row has to carry. A row missing its answer is a row
      nobody can follow.
@@ -122,7 +125,8 @@ MINIMUM_ROWS = 157
 # `## D-014 · 2026-10-30 · One job per document`
 # NOTE: ROW (a "## D-NNN · date · title" heading, the shape of a row in a single register file) is not used anywhere in this
 # file; decision files are read through the first-line pattern in main() instead. The header text also still names
-# .claude/DECISIONS.md, while the code reads docs/decisions/ only.
+# .claude/DECISIONS.md, while the code reads docs/decisions/ only. (Second pass C corrected that header text to name
+# docs/decisions/; this NOTE keeps the record that ROW is unused.)
 ROW = re.compile(r"^##\s+(D-(\d{3}))\s+·\s+(\d{4}-\d{2}-\d{2})\s+·\s+(.+?)\s*$")
 
 # The parts every row carries.
