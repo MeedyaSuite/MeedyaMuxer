@@ -8705,28 +8705,47 @@ struct MacRemuxHelperApp: App {
                         .allowsHitTesting(false)
                 }
             }
+            // Row: unit choice on the left, trim buttons on the right.
             HStack {
+                // Segmented choice between times and frame numbers; joinUnitChoice clears typed values when changed.
                 Picker("Start and end by", selection: joinUnitChoice) {
+                    // Stored value 'time'.
                     Text("Time").tag("time")
+                    // Stored value 'frames'.
                     Text("Frame").tag("frames")
                 }
+                // Shown as a segmented control.
                 .pickerStyle(.segmented)
+                // Keeps the control compact.
                 .frame(maxWidth: 260)
+                // Locked during a join.
                 .disabled(workflow.joining)
+                // Flexible empty space that pushes later items to the far edge.
                 Spacer()
+                // Opens the trim player on the selected clip.
                 Button("Preview and Trim…") {
+                    // If a clip is selected, setting trimming to its id shows the sheet; with nothing selected nothing happens.
                     if let clip = workflow.joinSelection { workflow.trimming = TrimTarget(id: clip) }
                 }
+                // Command-T shortcut (the tooltip says so).
                 .keyboardShortcut("t")
+                // Needs a selected clip and no join running.
                 .disabled(workflow.joinSelection == nil || workflow.joining)
+                // Tooltip shown when the pointer rests on the control.
                 .help("Play the selected clip and set its start and end (Command-T)")
+                // Appends a second copy of the selected clip, so another section of the same file can be used.
                 Button("Use Again") {
+                    // Copies the selected clip to the end of the list.
                     if let clip = workflow.joinSelection { workflow.repeatJoinClip(clip) }
                 }
+                // Needs a selection.
                 .disabled(workflow.joinSelection == nil)
+                // Tooltip shown when the pointer rests on the control.
                 .help("Add the selected clip's file again at the end, to use another section of it")
+                // Also locked during a join (a second .disabled modifier: the button is disabled if either condition holds).
                 .disabled(workflow.joining)
             }
+            // Help text under the clip list; its wording switches on the unit (frames are counted from 1 and the end frame is included; times accept seconds, mm:ss or hh:mm:ss to the nanosecond). It also explains the start rules: video is copied; in MKV an HEVC start between keyframes can be exact by re-encoding only up to the next keyframe, in MP4/MOV many such starts are exact with earlier pictures hidden (edit list), otherwise a start moves back to a keyframe.
             Text("Blank uses the very start and very end of a clip. "
                  + (workflow.joinUnit == "frames" ? "Frames count from 1, and the end frame is included. "
                                                   : "Enter seconds, mm:ss or hh:mm:ss, to the nanosecond (up to nine decimal places). ")
@@ -8735,464 +8754,812 @@ struct MacRemuxHelperApp: App {
                  + "between keyframes are exact, with the pictures before them hidden. Otherwise a start moves back to "
                  + "a keyframe. An end is exact where the video allows. "
                  + "Drag clips to change their order.")
+                // Caption-size text in grey (secondary), because it is supporting help.
                 .font(.caption).foregroundStyle(.secondary)
+            // Row: output format, catalog lookup, buttons.
             HStack {
+                // Output container choice for the joined file.
                 Picker("Output", selection: $workflow.joinFormat) {
+                    // Matroska.
                     Text("MKV").tag("mkv")
+                    // MP4.
                     Text("MP4").tag("mp4")
+                    // QuickTime MOV.
                     Text("MOV").tag("mov")
                 }
+                // Draw the picker as a segmented control (a row of joined buttons).
                 .pickerStyle(.segmented)
+                // Shrink-wraps the control to its natural size instead of stretching.
                 .fixedSize()
+                // Locked during a join.
                 .disabled(workflow.joining)
+                // Switch: tag the joined file from online catalogs; the value is kept in joinLookup (a stored property of this view).
                 Toggle("Look Up Catalog Metadata", isOn: $joinLookup)
+                    // Locked during a join.
                     .disabled(workflow.joining)
+                    // Tooltip: tags go only into the joined file, never into the sources.
                     .help("Tag the joined file from the catalogs chosen in Settings, under Catalogs. Tags go into the joined file only.")
+                // Flexible empty space that pushes later items to the far edge.
                 Spacer()
+                // Stop button while a join is running.
                 if workflow.joining { stopButton }
+                // Starts the join; primaryWorkflowButton gives it the prominent look.
                 primaryWorkflowButton(Button("Join Clips", action: workflow.joinClips))
+                    // Disabled while anything runs or inspects, with no clips, with a clip-order problem, or when the output name is not usable.
                     .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty
                               || workflow.joinOrderProblem != nil || !workflow.joinNameUsable)
             }
+            // Row showing where the joined file is saved.
             HStack {
+                // Label.
                 Text("Save to").font(.caption).foregroundStyle(.secondary)
+                // The chosen folder, or text saying the first clip's folder is used.
                 Text(workflow.joinSaveFolder?.path ?? "The first clip's folder")
+                    // Caption size.
                     .font(.caption)
+                    // One line.
                     .lineLimit(1)
+                    // Middle cut.
                     .truncationMode(.middle)
+                    // Tooltip: the full path, or empty when no folder is chosen.
                     .help(workflow.joinSaveFolder?.path ?? "")
+                // Shows free space on the chosen folder.
                 FreeSpaceLabel(folder: workflow.joinSaveFolder)
+                // Flexible empty space that pushes later items to the far edge.
                 Spacer()
+                // Opens a folder chooser.
                 Button("Choose Folder…", action: workflow.chooseJoinFolder)
+                // Offer the way back only when a folder was chosen.
                 if workflow.joinFolder != nil {
+                    // Clears the choice, so the output goes beside the first clip.
                     Button("Beside First Clip") { workflow.joinFolder = nil }
                 }
             }
+            // Folder choice locked during a join.
             .disabled(workflow.joining)
+            // While joining, show a job progress view.
             if workflow.joining {
+                // Title, fraction done, and estimator for remaining time.
                 JobProgressView(title: "Join progress", fraction: workflow.progressValue, estimator: workflow.estimator)
+            // After a finished join, show a static bar with percent.
             } else if workflow.joinedFile != nil {
+                // Horizontal stack that lays its children out left to right.
                 HStack {
+                    // Progress bar with VoiceOver label.
                     ProgressView(value: workflow.progressValue).accessibilityLabel("Join progress")
+                    // Percent text with no decimals, in monospaced digits.
                     Text(workflow.progressValue, format: .percent.precision(.fractionLength(0))).font(.callout.monospacedDigit())
                 }
             }
+            // While joining, show the name being written.
             if let running = workflow.joiningName {
+                // Message.
                 Text("Saving as \(running)").font(.caption).foregroundStyle(.secondary)
+                    // One line, middle cut, selectable.
                     .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            // Otherwise show the editable name for the planned join output, when a plan exists.
             } else if let output = workflow.plannedJoin() {
+                // Name field; typed is the user's own text (empty means default).
                 OutputNameField(subject: "the joined file", typed: $workflow.joinTypedName,
+                                // defaultStem, plan (validation) and fileExtension come from the planned output.
                                 defaultStem: output.defaultStem, plan: output.plan, fileExtension: output.fileExtension)
             }
+            // If the clip order breaks a rule (for example mixed incompatible files), show the problem in red.
             if let problem = workflow.joinOrderProblem {
+                // The problem text.
                 Text(problem).font(.caption).foregroundStyle(.red)
             }
+            // Extra information lines about the join (such as adjusted start points), one per line.
             ForEach(workflow.joinInformation, id: \.self) { line in
+                // Small grey wrapping text.
                 Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            // Status row.
             HStack {
+                // Status text.
                 Text(workflow.status).font(.caption)
+                // Flexible empty space that pushes later items to the far edge.
                 Spacer()
+                // After a join, offer buttons for the finished file.
                 if let joined = workflow.joinedFile {
+                    // Reveals it in Finder.
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([joined]) }
+                    // Sends it to the Remuxing input list.
                     Button("Add Output to Remuxing", action: workflow.useJoinedFile)
+                        // Not while busy.
                         .disabled(workflow.running || workflow.inspecting)
+                        // Tooltip shown when the pointer rests on the control.
                         .help("Add the joined file to the existing Remuxing input list")
                 }
             }
+            // Thin dividing line between sections.
             Divider()
+            // Log of the run; follows the newest output.
             RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
+                // Fixed height 130 points.
                 .frame(height: 130)
         }
+        // Margin around the whole tab.
         .padding(16)
     }
 
     /// The grouped Properties view, or one tool's own report, for the selected file.
+    // Properties tab; scrolls when the window is shorter than 440 points of content.
     private var propertiesPane: some View {
+        // Builds the content inside the scrolling wrapper.
         ScrollsWhenCramped(minimumHeight: 440) { propertiesContent }
     }
 
+    // Properties tab body: file chooser, report controls, measurement options, status, and the report itself.
     private var propertiesContent: some View {
+        // Vertical stack.
         VStack(alignment: .leading, spacing: 12) {
+            // Top row: chooser and report buttons.
             HStack {
+                // Opens a file chooser for the file to inspect.
                 Button("Choose File…", action: workflow.choosePropertiesSource)
+                // Menu of other files already known to the app.
                 Menu("Switch File") {
+                    // One entry per known file.
                     ForEach(workflow.knownFiles, id: \.self) { file in
+                        // Button whose label closure shows a tick for the current file.
                         Button {
+                            // Switches the Properties view to that file.
                             workflow.showProperties(of: file)
                         } label: {
+                            // Current file gets a checkmark.
                             if file == workflow.propertiesSource {
+                                // The checkmark marks the file currently shown.
                                 Label(file.lastPathComponent, systemImage: "checkmark")
+                            // Others plain.
                             } else {
+                                // Other files are listed by name only.
                                 Text(file.lastPathComponent)
                             }
                         }
+                        // Tooltip with the full path.
                         .help(file.path)
                     }
                 }
+                // Shrink-wraps the control to its natural size instead of stretching.
                 .fixedSize()
+                // Nothing to switch to.
                 .disabled(workflow.knownFiles.isEmpty)
+                // Flexible empty space that pushes later items to the far edge.
                 Spacer()
+                // Find in report; needs a loaded report.
                 Button("Find", action: findInReport).disabled(!workflow.hasPropertiesReport)
+                // Saves the report to a file; needs a loaded report.
                 Button("Save Report…", action: workflow.saveReport).disabled(!workflow.hasPropertiesReport)
+                // Copies the report text to the clipboard.
                 Button("Copy Report") {
+                    // Clears the pasteboard first (required before writing new data).
                     NSPasteboard.general.clearContents()
+                    // Puts the report text on it as plain string.
                     NSPasteboard.general.setString(propertiesText, forType: .string)
                 }
+                // Needs a loaded report.
                 .disabled(!workflow.hasPropertiesReport)
             }
+            // Row is locked while a first read is in progress.
             .disabled(workflow.readingProperties && workflow.propertiesModel == nil)
+            // Level, mode (grouped or raw), search, source columns, sidebar and long-line wrapping controls.
             PropertiesControls(level: $workflow.propertiesLevel, mode: $workflow.propertiesMode, search: $workflow.propertiesSearch,
+                               // More two-way bindings.
                                show: $workflow.propertiesShow, showSources: $workflow.propertiesShowSources,
                                sidebarShown: $workflow.propertiesSidebarShown,
+                               // Long-line choice is stored in AppStorage as raw text; this Binding converts to and from it.
                                longLines: Binding(get: { PropertiesLongLines.value(of: longLines) }, set: { longLines = $0.rawValue }),
+                               // Count of search matches in the report, or nil when no report is loaded.
                                matches: workflow.propertiesModel.map { $0.matchCount(level: workflow.propertiesLevel, search: workflow.propertiesSearch, show: workflow.propertiesShow) })
+            // Row: whole-file measurements to run.
             HStack {
+                // Label.
                 Text("Measure whole file:")
+                // Bit rate, timing and Dolby settings scan.
                 Toggle("Bit rates, timing and Dolby settings", isOn: $workflow.analysisChoices.scan)
+                // Loudness and peaks measurement.
                 Toggle("Loudness and peaks", isOn: $workflow.analysisChoices.loudness)
+                    // Tooltip: it decodes audio so it is slower.
                     .help("Decodes the audio, so it takes longer")
+                // Picture check (decodes video).
                 Toggle("Picture check", isOn: $workflow.analysisChoices.picture)
+                    // Tooltip: slower.
                     .help("Decodes the video, so it takes longer")
+                // Flexible empty space that pushes later items to the far edge.
                 Spacer()
+                // While measuring, offer Stop.
                 if workflow.analysing {
+                    // Stops the analysis (by: true means the user asked).
                     Button("Stop") { workflow.stopAnalysis(by: true) }
+                // Otherwise, with a file and at least one measurement ticked, offer to run it again.
                 } else if let source = workflow.propertiesSource, !workflow.analysisChoices.stages.isEmpty {
+                    // Re-runs the measurements even if results exist.
                     Button("Measure Again") { workflow.analyseProperties(source, again: true) }
                 }
             }
+            // Show the toggles as checkboxes.
             .toggleStyle(.checkbox)
+            // When no report is loaded yet but a file is chosen, show its name.
             if workflow.propertiesModel == nil, let source = workflow.propertiesSource {
+                // File name.
                 Text(source.lastPathComponent)
+                    // Headline-size heading text.
                     .font(.headline)
+                    // One line.
                     .lineLimit(1)
+                    // Middle cut.
                     .truncationMode(.middle)
+                    // Tooltip with path.
                     .help(source.path)
             }
+            // While reading the file, show a spinner and progress text.
             if workflow.readingProperties {
+                // Horizontal stack that lays its children out left to right.
                 HStack {
+                    // Small spinner.
                     ProgressView().controlSize(.small)
+                    // Text with any progress detail.
                     Text(workflow.propertiesProgress.isEmpty ? "Reading file…" : "Reading file… \(workflow.propertiesProgress)")
+                        // Grey text.
                         .foregroundStyle(.secondary)
+                    // Elapsed time note.
                     ElapsedNote(what: "Reading")
                 }
+            // If reading ended with a message (such as an error), show it, selectable.
             } else if !workflow.propertiesStatus.isEmpty {
+                // The message.
                 Text(workflow.propertiesStatus).foregroundStyle(.secondary).textSelection(.enabled)
+            // With no report and no message, show the drop hint.
             } else if workflow.propertiesModel == nil {
+                // Hint.
                 Text("Drop a media file here to see its properties.")
+                    // Grey text.
                     .foregroundStyle(.secondary)
             }
+            // Measurement status, when present.
             if !workflow.analysisStatus.isEmpty {
+                // Horizontal stack that lays its children out left to right.
                 HStack {
+                    // Spinner while measuring.
                     if workflow.analysing { ProgressView().controlSize(.small) }
+                    // Status text, selectable.
                     Text(workflow.analysisStatus).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
+            // Group lets one set of modifiers apply to either branch.
             Group {
+                // Grouped mode with a loaded report: structured view.
                 if let model = workflow.propertiesModel, workflow.propertiesMode == .grouped {
+                    // Passes the model and the display choices.
                     PropertiesBody(model: model, level: workflow.propertiesLevel, search: workflow.propertiesSearch,
+                                   // More display choices.
                                    show: workflow.propertiesShow, showSources: workflow.propertiesShowSources,
+                                   // Shows progress text while measuring.
                                    sidebarShown: workflow.propertiesSidebarShown, progress: workflow.analysing ? workflow.analysisStatus : "")
+                        // Contains the sub-elements for VoiceOver.
                         .accessibilityElement(children: .contain)
+                        // Label.
                         .accessibilityLabel("File properties")
                 } else {
+                    // Otherwise the raw text view, wrapping lines when the long-line setting says so.
                     PropertiesTextView(text: propertiesText, wrap: PropertiesLongLines.value(of: longLines) == .wrap)
+                        // Label.
                         .accessibilityLabel("Media report")
                 }
             }
+            // Fill all the room.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Tinted while a drag hovers.
             .background(workflow.dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
         }
+        // Adds blank space around this block so it does not touch the window edge.
         .padding(16)
     }
 
+    // Handles Command-F in the Properties tab: in grouped mode posts a notification that focuses the search field (NotificationCenter is a broadcast; the field listens for propertiesFocusSearch); in raw mode opens the text view's find bar.
     /// Command-F: the grouped view's search field, or the text find bar of a raw view.
     private func findInReport() {
+        // Grouped mode: send the focus notification.
         if workflow.propertiesMode == .grouped { NotificationCenter.default.post(name: .propertiesFocusSearch, object: nil) }
+        // Raw mode: show the find bar.
         else { PropertiesTextView.find() }
     }
 
+    // The text of the properties report as shown or copied.
     private var propertiesText: String { workflow.propertiesText }
 
+    // NOTE: the attribute @ViewBuilder is followed by a doc comment before the declaration. Harmless to the compiler, but unusual placement.
     @ViewBuilder
     /// Shows the file picker or its loaded viewer inside the assigned tab.
+    // Metadata tab: shows the editor once a document is loaded, otherwise the file picker pane.
     private var metadataPane: some View {
+        // If a metadata document is loaded...
         if let document = workflow.metadataDocument {
+            // ...show the editor on it with its draft changes.
             MetadataEditor(workflow: workflow, document: document, draft: workflow.metadataDraft)
         } else {
+            // Otherwise show the file picker.
             metadataFilePane
         }
     }
 
+    // Metadata file picker tab; scrolls when the window is shorter than 380 points of content.
     private var metadataFilePane: some View {
+        // Content inside the scroll wrapper.
         ScrollsWhenCramped(minimumHeight: 380) { metadataFileContent }
     }
 
+    // Content of the metadata file picker: drop hint, chooser, status and log.
     private var metadataFileContent: some View {
+        // Vertical stack.
         VStack(alignment: .leading, spacing: 12) {
+            // Hint of the accepted types (editable: MKV, MP4, M4V, MOV; TS family read-only).
             Text("Drop one MKV, MP4, M4V or MOV file, or a television recording (TS, M2TS, MTS), here to view metadata. Only MKV, MP4, M4V and MOV files can be edited.")
+                // Full width.
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // Inner space.
                 .padding(8)
+                // Tint while a drag hovers.
                 .background(workflow.dropTargeted ? Color.accentColor.opacity(0.15) : Color.clear)
+                // Rounded corners.
                 .clipShape(RoundedRectangle(cornerRadius: 6))
+                // Allow wrapping.
                 .fixedSize(horizontal: false, vertical: true)
+            // Row: chooser and chosen file.
             HStack(alignment: .top, spacing: 12) {
+                // Opens the chooser.
                 Button("Choose File…", action: workflow.chooseMetadataSource)
+                    // Not while another task is busy.
                     .disabled(workflow.running || workflow.inspecting || workflow.joining)
+                // If a file is chosen...
                 if let source = workflow.metadataSource {
+                    // ...show its name and folder.
                     VStack(alignment: .leading, spacing: 4) {
+                        // Name.
                         Text(source.lastPathComponent).fontWeight(.medium)
+                        // Folder path.
                         Text(source.deletingLastPathComponent().path)
+                            // Small text.
                             .font(.caption)
+                            // Grey text.
                             .foregroundStyle(.secondary)
                     }
+                    // Lets the user select and copy the text.
                     .textSelection(.enabled)
                 }
+                // Flexible empty space that pushes later items to the far edge.
                 Spacer()
+                // Offer a retry once a file is chosen and nothing is running.
                 if workflow.metadataSource != nil && !workflow.running {
+                    // Reads the metadata again.
                     Button("Retry Metadata") { workflow.viewMetadata() }
+                        // Not while busy.
                         .disabled(workflow.inspecting || workflow.joining)
                 }
             }
+            // Show a status area when there is a message.
             if !workflow.metadataStatus.isEmpty {
+                // Show a progress bar while metadata work runs.
                 if workflow.running && workflow.tab == .metadata {
+                    // Fraction from the estimator, or 0.
                     JobProgressView(title: "Metadata progress", fraction: workflow.estimator?.fraction ?? 0,
                                     estimator: workflow.estimator)
                 }
+                // The status message.
                 Text(workflow.metadataStatus).font(.caption)
             }
+            // Thin dividing line between sections.
             Divider()
+            // Log pane.
             RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
+                // At least 130 points tall.
                 .frame(minHeight: 130)
         }
+        // Adds blank space around this block so it does not touch the window edge.
         .padding(16)
     }
 
     /// Align a live metric with its label and keep changing digits stable.
+    // Small label-over-value block for one live metric. Parameters: label is the caption, value is the text (monospaced digits so changing numbers do not jitter). Returns the stacked view.
     private func stat(_ label: String, _ value: String) -> some View {
+        // Vertical stack that lays its children out top to bottom.
         VStack(alignment: .leading, spacing: 4) {
+            // Label.
             Text(label).font(.caption).foregroundStyle(.secondary)
+            // Value.
             Text(value).monospacedDigit()
         }
+        // Fill width, left aligned.
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Format elapsed or media time consistently for queue statistics.
+    // Formats whole seconds as hours:minutes:seconds. Parameter seconds: the count. Returns text such as 1:02:03 using Duration formatting.
     private func formatJobTime(_ seconds: Int) -> String {
+        // Duration.seconds wraps the count; .time(pattern:) formats it.
         Duration.seconds(seconds).formatted(.time(pattern: .hourMinuteSecond))
     }
 
     /// Keeps waiting jobs above a separate view of the active job’s statistics.
+    // Queue tab: waiting jobs on top and the current job statistics below, split by a draggable divider (VSplitView).
     private var queuePane: some View {
+        // Vertical split view.
         VSplitView {
+            // Top part stack.
             VStack(alignment: .leading, spacing: 8) {
+                // Row of buttons.
                 HStack {
+                    // Add files.
                     Button("Add Files…", action: workflow.addFiles)
+                        // Not while inspecting.
                         .disabled(workflow.inspecting)
+                    // Queue all ready files.
                     Button("Queue Ready Files", action: workflow.addToQueue)
+                        // Needs something runnable.
                         .disabled(workflow.inspecting || workflow.runnable.isEmpty)
+                    // Flexible empty space that pushes later items to the far edge.
                     Spacer()
+                    // Stop only when there is an active job.
                     if workflow.activeJob != nil { stopButton }
+                    // Per-run choice of the after-queue action.
                     Picker("When finished", selection: $workflow.finishOverride) {
+                // First entry: use the Settings choice (tag nil).
                 Text("Use setting (\(CompletionAvailability.label(CompletionChoice.setting(in: UserDefaults.standard), automation.status)))").tag(CompletionChoice?.none)
+                // One entry per completion choice.
                 ForEach(CompletionChoice.allCases) { choice in
+                    // Label and tag.
                     Text(CompletionAvailability.label(choice, automation.status)).tag(CompletionChoice?.some(choice))
+                        // Greyed unless already selected.
                         .disabled(!CompletionAvailability.isAvailable(choice, automation.status) && workflow.finishOverride != choice)
                 }
             }
+            // Shrink-wraps the control to its natural size instead of stretching.
             .fixedSize()
+            // Tooltip shown when the pointer rests on the control.
             .help("What the Mac does when every queued job has finished, for this run only. Settings, General, sets the usual choice.")
+            // VoiceOver hint when permission was denied.
             .accessibilityHint(automation.status == .denied ? "Sleep, Restart and Shut down are not available. " + CompletionAvailability.help : "")
+            // Refresh permission when shown.
             .onAppear { automation.refresh() }
+            // Only when denied...
             if automation.status == .denied {
+                // ...button to open System Settings.
                 Button("Allow in System Settings…") {
+                    // Opens the Automation page if the address is valid.
                     if let address = URL(string: AutomationStatus.settingsAddress) { NSWorkspace.shared.open(address) }
                 }
+                // Tooltip shown when the pointer rests on the control.
                 .help("Sleep, Restart and Shut down are not available: macOS has not allowed MeedyaMuxer to control System Events. " + CompletionAvailability.help)
+                // Spoken name for VoiceOver users, because the visible label is not enough.
                 .accessibilityLabel("Open Automation settings. Sleep, Restart and Shut down are not available until you allow it.")
             }
+            // Starts the queue.
             primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
+                        // Needs pending jobs and an idle app.
                         .disabled(workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
                 }
+                // Adds blank space left and right of this block.
                 .padding(.horizontal, 16)
+                // Top margin.
                 .padding(.top, 10)
+                // When no files...
                 if workflow.sources.isEmpty {
+                    // ...hint.
                     Text("Drop files here or click Add Files.").foregroundStyle(.secondary)
+                        // Caption-size text, smaller than body text.
                         .font(.caption)
+                        // Adds blank space around this block so it does not touch the window edge.
                         .padding(.horizontal, 16)
+                // Otherwise...
                 } else {
+                    // ...counts of inputs and ready inputs.
                     Text("\(workflow.sources.count) input(s) · \(workflow.runnable.count) ready. Queue uses the settings in Remuxing.")
+                        // Grey text.
                         .foregroundStyle(.secondary)
+                        // Caption-size text, smaller than body text.
                         .font(.caption)
+                        // Adds blank space around this block so it does not touch the window edge.
                         .padding(.horizontal, 16)
+                    // If some inputs are not ready and inspection has finished...
                     if workflow.runnable.count != workflow.sources.count && !workflow.inspecting {
+                        // ...link to the Remuxing tab to review them.
                         Button("Review Inputs in Remuxing") { workflow.tab = .remuxing }
+                            // Link style.
                             .buttonStyle(.link)
+                            // Adds blank space around this block so it does not touch the window edge.
                             .padding(.horizontal, 16)
                     }
                 }
                 // The same overall bar as the Remuxing tab, with which job of how many is running (#404).
                 if workflow.activeJob != nil || workflow.progressValue > 0 {
+                    // Label and fraction, plus which job of how many (position).
                     QueueOverallProgressView(label: workflow.progressLabel, fraction: workflow.progressValue,
                                              position: workflow.queuePosition)
+                        // Adds blank space around this block so it does not touch the window edge.
                         .padding(.horizontal, 16)
                 }
+                // Waiting jobs list, full height.
                 if !workflow.pendingJobs.isEmpty {
+                    // Expanded list.
                     pendingQueue(expanded: true)
                 } else {
+                    // Otherwise a note.
                     Text("No jobs waiting.").foregroundStyle(.secondary).padding(.horizontal, 16)
                 }
+                // Finished jobs when there are any.
                 if !workflow.finishedJobs.isEmpty { finishedJobsList }
+                // Stopped jobs.
                 if !workflow.stoppedReviews.isEmpty { stoppedJobs }
+                // Held lookups.
                 if !workflow.heldLookups.isEmpty { heldLookups }
+                // Spacer with no minimum size pushes content up.
                 Spacer(minLength: 0)
             }
+            // At least 130 points tall.
             .frame(minHeight: 130, maxHeight: .infinity)
+            // Tint while a drag hovers.
             .background(workflow.dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
+            // Bottom part scrolls.
             ScrollView {
+                // Vertical stack that lays its children out top to bottom.
                 VStack(alignment: .leading, spacing: 10) {
+                    // Heading text.
                     Text("Current Job").font(.headline)
+                    // When a job is active and has a start time...
                     if let job = workflow.activeJob, let started = workflow.jobStartedAt {
+                        // ...row with a Running badge and the job name.
                         HStack {
+                            // Badge.
                             JobStateBadge(state: .running)
+                            // Name, selectable.
                             Text(job.name).fontWeight(.medium).textSelection(.enabled)
                         }
+                        // Current phase text, or a starting message.
                         Text(workflow.jobStatistics?.phase ?? "Starting worker…")
+                            // Grey text.
                             .foregroundStyle(.secondary)
+                        // Progress view for the current job.
                         JobProgressView(title: "Current job progress", fraction: workflow.jobFraction,
+                                        // Estimator and phase.
                                         estimator: workflow.estimator, phase: workflow.jobStatistics?.phase,
+                                        // Bytes for the queue.
                                         queue: workflow.queueBytes)
+                        // Latest worker statistics (speed, media time, bytes), or nil.
                         let metrics = workflow.jobStatistics
+                        // TimelineView re-draws once per second so elapsed time keeps ticking even if no new statistics arrive.
                         TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            // Row of stats.
                             HStack(alignment: .top, spacing: 12) {
+                                // Percent done.
                                 stat("Progress", workflow.jobFraction.formatted(.percent.precision(.fractionLength(0))))
+                                // Elapsed time: started.duration(to: .now) is a Duration; .components.seconds gives whole seconds.
                                 stat("Elapsed", formatJobTime(Int(started.duration(to: .now).components.seconds)))
+                                // Speed multiple (ffmpeg's speed= value), shown only when finite and above zero, else a dash; flatMap turns the optional into formatted text.
                                 stat("Processing speed", metrics?.speed.flatMap { speed in
                                     speed.isFinite && speed > 0 ? speed.formatted(.number.precision(.fractionLength(0...2))) + "×" : nil
                                 } ?? "—")
+                                // Tooltip: speed relative to playback time.
                                 .help("FFmpeg processing speed relative to playback time")
+                                // Media time the encoder has processed so far (non-negative), else dash.
                                 stat("FFmpeg media time", metrics?.mediaSeconds.flatMap { $0 >= 0 ? formatJobTime($0) : nil } ?? "—")
+                                // Bytes written so far, formatted as file size, else dash.
                                 stat("Muxed data", metrics?.outputBytes.flatMap {
                                     $0 >= 0 ? ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) : nil
                                 } ?? "—")
                             }
                         }
+                    // No active job...
                     } else {
+                        // ...show the last result, or that no remux job runs.
                         Text(workflow.queueResult.isEmpty ? "No remux job is running." : workflow.queueResult)
+                            // Grey text.
                             .foregroundStyle(.secondary)
                     }
                 }
+                // Adds blank space around this block so it does not touch the window edge.
                 .padding(16)
+                // Left aligned full width.
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            // At least 160 points tall.
             .frame(minHeight: 160)
         }
     }
 
+    // The app's scenes: main window, Guide window and Settings window.
     var body: some Scene {
+        // Main window; id lets the app open it by name.
         Window(appTitle, id: "main") {
+            // Column layout with no spacing.
             VStack(spacing: 0) {
+                // Banner offering to install the app into Applications once the user is done.
                 if workflow.pendingInstallOffer {
+                    // Horizontal stack that lays its children out left to right.
                     HStack(spacing: 10) {
+                        // Message.
                         Text("MeedyaMuxer can install itself into Applications › MeedyaSuite when you have finished.")
+                            // Callout size.
                             .font(.callout)
+                            // Allow wrapping.
                             .fixedSize(horizontal: false, vertical: true)
+                        // Flexible empty space that pushes later items to the far edge.
                         Spacer()
+                        // Runs the install-move offer; asked: true means the user clicked.
                         Button("Install…") { InstallAlerts.offerMove(asked: true) }
+                        // Hides the banner for now.
                         Button("Not Now") { workflow.pendingInstallOffer = false }
                     }
+                    // Adds blank space around this block so it does not touch the window edge.
                     .padding(.horizontal, 16)
+                    // Adds blank space around this block so it does not touch the window edge.
                     .padding(.vertical, 6)
+                    // Faint grey background.
                     .background(Color.secondary.opacity(0.12))
                 }
+                // Tab selector bound to the workflow tab.
                 Picker("Workflow", selection: $workflow.tab) {
+                    // Tab Remuxing.
                     Text("Remuxing").tag(WorkflowTab.remuxing)
+                    // Tab Joining.
                     Text("Joining").tag(WorkflowTab.joining)
                     // A count of waiting jobs on the tab itself, so the Queue tab shows there is work in it (#387).
+                    // Queue tab text includes the waiting count when there are jobs.
                     Text(workflow.pendingJobs.isEmpty ? "Queue" : "Queue (\(workflow.pendingJobs.count))").tag(WorkflowTab.queue)
+                    // Tab Properties.
                     Text("Properties").tag(WorkflowTab.properties)
+                    // Tab Metadata.
                     Text("Metadata").tag(WorkflowTab.metadata)
                 }
+                // Draw the picker as a segmented control (a row of joined buttons).
                 .pickerStyle(.segmented)
+                // No visible label.
                 .labelsHidden()
+                // Max width.
                 .frame(maxWidth: 560)
+                // Adds blank space around this block so it does not touch the window edge.
                 .padding(.vertical, 8)
+                // Adds blank space around this block so it does not touch the window edge.
                 .padding(.horizontal, 36)
+                // Centre within the window width.
                 .frame(maxWidth: .infinity)
+                // Guide button on the right edge, opening the page for the selected tab.
                 .overlay(alignment: .trailing) {
+                    // The topic is the tab's name capitalised; padding keeps it off the edge.
                     GuideButton(topic: workflow.tab.rawValue.capitalized).padding(.trailing, 12)
                 }
+                // Thin dividing line between sections.
                 Divider()
+                // Show the pane for the chosen tab.
                 switch workflow.tab {
+                // Joining.
                 case .joining:
+                    // Joining pane.
                     joiningPane
+                // Metadata.
                 case .metadata:
+                    // Metadata pane.
                     metadataPane
+                // Queue.
                 case .queue:
+                    // Queue pane.
                     queuePane
+                // Properties.
                 case .properties:
+                    // Properties pane.
                     propertiesPane
+                // Remuxing.
                 case .remuxing:
+                    // Toolbar above the list.
                     queueToolbar
+                        // Adds blank space around this block so it does not touch the window edge.
                         .padding(.horizontal, 16)
+                        // Adds blank space around this block so it does not touch the window edge.
                         .padding(.vertical, 10)
+                    // The three-part column.
                     queueColumn
                 }
+                // Thin dividing line between sections.
                 Divider()
+                // Version text at the foot.
                 Text(appVersion)
+                    // Small monospaced-digit text.
                     .font(.caption.monospacedDigit())
+                    // Grey text.
                     .foregroundStyle(.secondary)
+                    // Selectable for copying into bug reports.
                     .textSelection(.enabled)
+                    // Tooltip: build time in UTC, or a fallback message.
                     .help(appBuildTime.map { "Built \($0) (UTC)" } ?? "Build time not recorded")
+                    // Right aligned.
                     .frame(maxWidth: .infinity, alignment: .trailing)
+                    // Adds blank space around this block so it does not touch the window edge.
                     .padding(.horizontal, 12)
+                    // Adds blank space around this block so it does not touch the window edge.
                     .padding(.vertical, 5)
             }
+            // Minimum window size.
             .frame(minWidth: 580, minHeight: 600, alignment: .topLeading)
+            // Accepts dropped files (file URLs); dropTargeted tracks the hover and dropFiles handles the drop.
             .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: workflow.dropFiles)
+            // Chapter editor sheet shown when chapterTarget is set.
             .sheet(item: $workflow.chapterTarget) { target in
+                // Editor; its closure receives the finished edit.
                 ChapterEditorView(target: target) { workflow.finishChapters(target, $0) }
+                    // Guide button.
                     .overlay(alignment: .topTrailing) { GuideButton(topic: "Chapter editor").padding(6) }
             }
+            // Per-file options sheet shown when editor is set.
             .sheet(item: $workflow.editor) { selection in
+                // Only if the file has been inspected.
                 if let inspection = workflow.inspections[selection.source] {
+                    // Editor view for this file.
                     QueueFileEditor(source: selection.source, inspection: inspection,
+                                    // trimmed: whether a trim is set.
                                     trimmed: workflow.trimRange(selection.source) != nil,
+                                    // Draft options are edited in place.
                                     options: $workflow.draft,
+                                    // apply: stores the result as this file's override.
                                     apply: { workflow.overrides[selection.source] = $0 },
+                                    // Starting custom name.
                                     initialName: workflow.customNames[selection.source],
+                                    // preview: computes the output name for given options and typed name.
                                     preview: { workflow.previewOutput(selection.source, options: $0, typed: $1) },
+                                    // saveName: stores the typed name.
                                     saveName: { workflow.customNames[selection.source] = $0 })
+                    // Guide button.
                     .overlay(alignment: .topTrailing) { GuideButton(topic: "Remuxing").padding(6) }
                 }
             }
         }
+        // Default window size.
         .defaultSize(width: 760, height: 620)
+        // App-wide menu commands.
         .commands {
+            // Main app menu commands.
             AppCommands(workflow: workflow)
+            // Chapter menu commands.
             ChapterCommands()
         }
+        // Guide window with its own id.
         Window("MeedyaMuxer Guide", id: GuideSelection.window) { GuideView() }
+            // Default size.
             .defaultSize(width: 820, height: 600)
+        // Settings window (Command-comma).
         Settings {
             // One fixed frame for every section, so changing section never resizes the window (D-180).
+            // Settings shell builds each section's page from this closure.
             SettingsShell(page: { section in
+                // Choose by section.
                 switch section {
+                // General.
                 case .general: GeneralSettings()
+                // Remuxing.
                 case .remuxing: RemuxSettings()
+                // Output names.
                 case .outputNames: OutputNameSettings()
+                // Joining.
                 case .joining: JoiningSettings()
+                // Track titles.
                 case .trackTitles: TrackTitleSettings()
+                // Chapters.
                 case .chapters: ChapterSettings()
+                // Pictures.
                 case .pictures: PictureLimitSettings()
+                // Subtitles.
                 case .subtitles: SubtitleSettings()
+                // Audio.
                 case .audio: AudioSettings()
+                // Catalogs.
                 case .catalogs: CatalogSettings()
+                // Credits.
                 case .credits: CatalogCredits()
                 }
+            // Footer guide button.
             }, footer: { GuideButton(topic: "Settings") })
         }
         // The window takes its size from the shell's frame, not from the section shown, and the user can resize it.
+        // Min size from content, resizable.
         .windowResizability(.contentMinSize)
     }
 }
