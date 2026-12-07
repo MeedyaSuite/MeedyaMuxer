@@ -12,6 +12,7 @@ import re
 import struct
 import subprocess
 
+import language_tags
 from library_metadata import atoms, box, encode_boxes, find_boxes, mp4_track_header
 
 
@@ -623,3 +624,164 @@ def position_timed_text(path, tracks):
         file.write(box(b'moov', encode_boxes(updated)))
         file.seek(old_index + 4)
         file.write(b'free')
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The CEA plan (issue #388, D-233). One place decides which subtitles still need a CEA-608 or CEA-708 caption track, so
+# the screen (the file inspection) and the job (the run) cannot disagree.
+# Subtitle and caption codec names are as ffprobe reports them: https://ffmpeg.org/ffprobe.html
+# ---------------------------------------------------------------------------------------------------------------------
+
+# Text subtitle codecs the worker can turn into caption tracks.
+CEA_TEXT_CODECS = {'subrip', 'ass', 'ssa', 'mov_text'}
+# Bitmap (picture) subtitle codecs; text recognition may turn them into text first.
+CEA_BITMAP_CODECS = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}
+# The codec tag ffprobe gives a separate caption track, mapped to the caption kind it holds.
+CEA_TRACK_TAGS = {'c608': 608, 'c708': 708}
+# The caption kinds this plan judges, each on its own.
+CEA_KINDS = (608, 708)
+# Language codes that say nothing about the language ("undetermined", "no linguistic content", "uncoded", "multiple").
+CEA_UNKNOWN_LANGUAGES = {'und', 'zxx', 'mis', 'mul', ''}
+
+
+# The language of a track as one comparable key, or None when the track does not say.
+# Input: stream (an ffprobe stream dict). Output: a short language code such as 'en' or 'fr', or None for "cannot tell".
+# Two codes for the same language (eng and en, fre and fra) give the same key. No side effects.
+def cea_language_key(stream):
+    # The language tag lives under "tags" in the ffprobe output; dict.get with a default avoids a KeyError when absent.
+    code = str((stream.get('tags') or {}).get('language') or '').strip().lower()
+    # Only the main language part counts, so 'en-US' and 'en' match.
+    code = code.replace('_', '-').split('-')[0]
+    # A code that names no language means "cannot tell".
+    if code in CEA_UNKNOWN_LANGUAGES:
+        # None keeps the option available (owner rule: when unsure, keep it available).
+        return None
+    # A two-letter code is already the key; a three-letter code is turned into its two-letter form where one exists.
+    key = code if len(code) == 2 else language_tags.tag_from_code(code)
+    # An unrecognised code also means "cannot tell".
+    return None if key in CEA_UNKNOWN_LANGUAGES else key
+
+
+# Whether a language already has a caption track of one kind in the file.
+# Inputs: plan (the dict from cea_plan), kind (608 or 708), language_key (from cea_language_key, or None).
+# Output: True only when the language is known and the file already has a separate caption track of that kind in it.
+# A language of None is never covered, so such a subtitle never blocks the option. No side effects.
+def cea_covered(plan, kind, language_key):
+    # "in" on a list of keys; the keys are stored under the kind as text because JSON object keys are text.
+    return language_key is not None and language_key in plan['existing'][str(kind)]
+
+
+# The words for a language in a reason line.
+# Inputs: stream, name_of (a function from a language tag to a readable name, or None). Output: for example "English",
+# or the raw tag when no name function was given, or "no language" when the track has none. No side effects.
+def cea_language_words(stream, name_of=None):
+    # The key, or None when the track does not say.
+    key = cea_language_key(stream)
+    # No language: say so.
+    if key is None:
+        return 'no language'
+    # Use the readable name when the caller gave one.
+    return name_of(key) if name_of else key
+
+
+# Works out, for each of CEA-608 and CEA-708, which subtitles still need a caption track, and why the others do not.
+# Inputs: movie (an ffprobe dict with "streams"); embedded ('present', 'absent' or 'unknown': whether caption data was
+# found inside the video picture data, which does NOT count as an existing caption track for MP4 and MOV); name_of
+# (optional function from a language tag to a readable name, used in the reason lines).
+# Output: a JSON-ready dict:
+#   motionVideo: True when the file has a moving video track (captions are linked to one);
+#   embedded: the value passed in;
+#   existing: {"608": [language keys], "708": [language keys]} of the separate caption tracks already in the file;
+#   "608" and "708" (the shape the app decodes), each holding
+#     from: stream numbers (ffprobe index, as numbers) a caption track would still be made from,
+#     skipped: {"stream number as text": reason line} for the others,
+#     kinds: {"stream number as text": "text" or "bitmap"} for every subtitle the plan looked at,
+#     unsure: the streams in "from" that are there only because the app cannot tell (no language, or a bitmap
+#       subtitle that needs text recognition first),
+#     covered: readable names of the languages that already have a caption track of this kind.
+# Rules (owner decision A, 7 December 2026): the two kinds are judged separately and matched by language; a subtitle or
+# caption track with no language never blocks; a bitmap subtitle marked SDH stays a sidecar and is not a source; with no
+# moving video nothing is made. No side effects.
+def cea_plan(movie, embedded='unknown', name_of=None):
+    # All streams of the file.
+    streams = movie.get('streams', [])
+    # A moving video track: a video stream that is not attached cover art.
+    motion = any(stream.get('codec_type') == 'video' and not (stream.get('disposition') or {}).get('attached_pic')
+                 for stream in streams)
+    # The separate caption tracks already present, by kind (the codec tag tells them apart).
+    existing = {str(kind): [] for kind in CEA_KINDS}
+    # Look at each stream once.
+    for stream in streams:
+        # A separate caption track has the tag c608 or c708.
+        kind = CEA_TRACK_TAGS.get(stream.get('codec_tag_string'))
+        # Not a caption track.
+        if kind is None:
+            # Next stream.
+            continue
+        # Its language, or None when it has none.
+        key = cea_language_key(stream)
+        # Only a known language can cover a subtitle; a track with no language is ignored here.
+        if key is not None and key not in existing[str(kind)]:
+            # Remember the language for this kind.
+            existing[str(kind)].append(key)
+    # The result so far; the per-kind answers are filled in below.
+    plan = {'motionVideo': motion, 'embedded': embedded, 'existing': existing,
+            **{str(kind): {'from': [], 'skipped': {}, 'kinds': {}, 'unsure': [], 'covered': []} for kind in CEA_KINDS}}
+    # Each stream that could be a source.
+    for stream in streams:
+        # Only subtitle streams.
+        if stream.get('codec_type') != 'subtitle':
+            # Next stream.
+            continue
+        # Separate caption tracks are results, never sources.
+        if stream.get('codec_tag_string') in CEA_TRACK_TAGS:
+            # Next stream.
+            continue
+        # Text or bitmap; any other codec cannot be made into captions.
+        codec = stream.get('codec_name')
+        # Classify it.
+        form = 'text' if codec in CEA_TEXT_CODECS else 'bitmap' if codec in CEA_BITMAP_CODECS else None
+        # Not usable as a source.
+        if form is None:
+            # Next stream.
+            continue
+        # The stream number used in the plan.
+        number = stream['index']
+        # A bitmap subtitle for the deaf and hard of hearing stays as a sidecar (the job keeps it to retain the role).
+        label = ' '.join(str((stream.get('tags') or {}).get(key, '')) for key in ('title', 'handler_name'))
+        # SDH is the disposition flag or the word in the title.
+        sdh = (stream.get('disposition') or {}).get('hearing_impaired') or re.search(r'\bSDH\b', label, re.I)
+        # Language words for the reasons.
+        language = cea_language_words(stream, name_of)
+        # Judge each kind on its own.
+        for kind in CEA_KINDS:
+            # This kind's lists.
+            entry = plan[str(kind)]
+            # Record what sort of subtitle it is.
+            entry['kinds'][str(number)] = form
+            # No moving video: captions need one to link to.
+            if not motion:
+                # Say why nothing is made.
+                entry['skipped'][str(number)] = 'This file has no video track to link captions to.'
+            # SDH picture subtitles are not made into captions.
+            elif form == 'bitmap' and sdh:
+                # Say why.
+                entry['skipped'][str(number)] = 'An SDH picture subtitle is kept as it is, not made into captions.'
+            # The language already has this kind of caption track.
+            elif cea_covered(plan, kind, cea_language_key(stream)):
+                # The wording the owner asked for, for example "English CEA-608 already present, not added."
+                entry['skipped'][str(number)] = f'{language} CEA-{kind} already present, not added.'
+                # Remember the language name once, for the app's "Every subtitle already has ..." line.
+                if language not in entry['covered']:
+                    # Add it.
+                    entry['covered'].append(language)
+            # Otherwise a caption track would be made from it.
+            else:
+                # Add the stream number.
+                entry['from'].append(number)
+                # A guess, not a sure thing: a bitmap subtitle (text recognition may fail) or no language to compare.
+                if form == 'bitmap' or cea_language_key(stream) is None:
+                    # Mark it unsure so the app can say so and stay enabled.
+                    entry['unsure'].append(number)
+    # Return the plan.
+    return plan

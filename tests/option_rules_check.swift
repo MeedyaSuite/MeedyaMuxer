@@ -160,6 +160,16 @@ struct OptionRulesCheck {
         let mkvOther = facts(#"{"capabilities":["video","motion-video","subtitle"],"container":"MKV","ceaPlans":{}}"#)
         expect(judge(.cea608, mkvOther, mkv) == .doesNotApply(OptionRules.mkvNeedsSource), "MKV unsuitable video or subtitles")
 
+        // WP4: no subtitles is said first even when Keep Subtitles is off (that toggle is itself greyed), and trickplay
+        // needs the package.
+        var mkvNoKeep = mkv
+        mkvNoKeep.keepSubtitles = false
+        expect(judge(.cea608, mkvNoSub, mkvNoKeep) == .doesNotApply(OptionRules.noSubtitlesForCaptions), "MKV: no subtitles beats Keep off")
+        expect(judge(.cea608, mkvOK, mkvNoKeep) == .doesNotApply(OptionRules.keepOffForCaptions), "MKV: Keep off with subtitles")
+        var previewsNoPackage = OptionChoice()
+        previewsNoPackage.package = false
+        expect(judge(.trickplay, owner, previewsNoPackage) == .doesNotApply(OptionRules.trickplayNeedsPackage), "trickplay needs the package")
+
         // --- Track names, keep, trickplay (rows 2 to 5, 18) -------------------------------------------------------------
         let coverArt = facts(#"{"capabilities":["video","audio"],"container":"MP4","ceaPlans":{"embedded":"absent"}}"#)
         expect(judge(.renameVideo, coverArt) == .doesNotApply(OptionRules.noVideoToRename), "cover art is not a video track")

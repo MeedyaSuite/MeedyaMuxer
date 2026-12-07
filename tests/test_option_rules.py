@@ -110,6 +110,78 @@ class RulesProgram(unittest.TestCase):
         self.assertEqual(answers['cea608']['text'], 'Embedded CEA was detected and stays with the copied video.')
 
 
+APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+
+
+def body_of(name, source=APP):
+    """The text of one declaration in the app file, from its line to the next top-level `}` at column 0."""
+    start = source.index(name)
+    end = source.index('\n}\n', start)
+    return source[start:end]
+
+
+class WiringRules(unittest.TestCase):
+    """WP4: the panels ask the rules; nothing is decided by a check left in a view. Source-level, as the window is not opened."""
+
+    def test_every_option_row_in_the_panel_goes_through_the_rules(self):
+        panel = body_of('private struct QueueOptionControls')
+        for rule in ('.renameVideo', '.renameAudio', '.renameSubtitles', '.keepSubtitles', '.cea608', '.cea708', '.aac',
+                     '.audioChanges', '.alac', '.flac', '.replaceSources', '.trashSource', '.package', '.lookup',
+                     '.catalogArtwork', '.trickplay'):
+            self.assertIn(rule, panel, rule)
+
+    def test_the_view_local_checks_the_rules_replaced_are_gone(self):
+        panel = body_of('private struct QueueOptionControls')
+        for gone in ('ceaUnavailableReason', 'hdrUnavailableReason', 'sameFormat', 'mediaTypes.contains("video")',
+                     'mediaTypes.contains("audio")', 'mediaTypes.contains("subtitle")', 'mediaTypes.contains("companion-alac")'):
+            self.assertNotIn(gone, panel, gone)
+        self.assertNotIn('hasSameFormat', APP)
+        self.assertNotIn("HDR conversion can't be combined", APP)  # the words live in OptionRules.hdrWithCEA only
+
+    def test_a_greyed_option_is_unticked_but_the_stored_choice_is_never_written(self):
+        panel = body_of('private struct QueueOptionControls')
+        self.assertIn('options[keyPath: key] && answer.enabled', panel)  # shown unticked
+        # The only writes are the person's own click (the binding setter); nothing assigns false.
+        self.assertNotRegex(panel, r'options\.[A-Za-z0-9]+\s*=\s*false')
+        self.assertNotRegex(panel, r'options\[keyPath: key\]\s*=\s*false')
+
+    def test_a_note_is_shown_only_when_the_rules_give_text(self):
+        panel = body_of('private struct QueueOptionControls')
+        self.assertIn('if let text = answer.caption', panel)
+        judge = body_of('private func fileJudge')
+        self.assertIn('caption: answer.text', judge)
+
+    def test_the_job_and_the_row_summary_use_the_effective_choices(self):
+        jobs = body_of('private func prepareJobs')
+        self.assertIn('selected.effective(for: info, trimmed: trimmed)', jobs)
+        summary = body_of('func queueSummary(for source: URL)')
+        self.assertIn('.effective(for: info', summary)
+        self.assertIn('OptionRules.effective(choice()', body_of('func effective(for info: QueueInspection'))
+
+    def test_the_effective_copy_only_switches_choices_off(self):
+        copy = body_of('func effective(for info: QueueInspection')
+        for line in re.findall(r'copy\.[A-Za-z0-9]+ = (\w+)', copy):
+            self.assertEqual(line, 'false')
+
+    def test_batch_defaults_judge_the_files_that_use_them(self):
+        batch = body_of('fileprivate func batchJudge()')
+        self.assertIn('usesDefaults: overrides[source] == nil', batch)
+        self.assertIn('OptionRules.batchApplicability', batch)
+        self.assertIn('judge: workflow.batchJudge()', APP)
+
+    def test_the_edit_options_sheet_knows_about_a_trim(self):
+        self.assertIn('trimmed: workflow.trimRange(selection.source) != nil', APP)
+        self.assertIn('inspection.optionFacts(trimmed:', body_of('private struct QueueFileEditor'))
+
+    def test_picture_shape_and_speaker_setting_are_greyed_by_the_rules(self):
+        editor = body_of('private struct QueueFileEditor')
+        self.assertIn('.disabled(!judge(.pictureShape).enabled)', editor)
+        self.assertIn('.disabled(!judge(.speakerFallback).enabled)', editor)
+
+    def test_the_inspection_is_read_a_second_time_into_the_facts(self):
+        self.assertIn('result.facts = try? JSONDecoder().decode(OptionFacts.self, from: data)', APP)
+
+
 class SourceRules(unittest.TestCase):
     def test_the_file_is_in_the_build_list_and_does_not_use_windows_or_settings(self):
         self.assertIn('OptionApplicability.swift', app_sources())

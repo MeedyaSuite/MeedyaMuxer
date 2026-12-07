@@ -296,7 +296,9 @@ class Wiring(unittest.TestCase):
 
     def test_flac_is_offered_for_mkv_and_mp4_and_never_for_mov(self):
         self.assertIn('((format == "MKV" || format == "MP4") && addFLAC, "flac")', APP)
-        self.assertIn('Not available in MOV: MOV cannot hold FLAC.', APP)
+        # The reason moved into the option rules (#388); the panel still shows the row for MOV, greyed, through them.
+        self.assertIn('Not available in MOV: MOV cannot hold FLAC.', (ROOT / 'src/OptionApplicability.swift').read_text())
+        self.assertIn('option("Add FLAC Companions", \\.addFLAC, .flac,', APP)
 
 
 if __name__ == '__main__':

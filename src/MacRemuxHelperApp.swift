@@ -537,6 +537,43 @@ private struct QueueOptions {
     /// The choice that applies: this file's own, or the setting.
     var effectiveSpeakerFallback: String { speakerFallback ?? SpeakerFallback.setting() }
 
+    /// The choices the pure option rules look at (OptionRules, #388), copied from the stored options. The stored options
+    /// are never changed by the rules.
+    func choice() -> OptionChoice {
+        OptionChoice(format: format, keepSubtitles: includeSubtitles, cea608: cea608, cea708: cea708,
+                     renameVideo: renameVideo, renameAudio: renameAudio, renameSubtitles: renameSubtitles,
+                     aac: aac, audioChanges: audioChanges, addALAC: addALAC, addFLAC: addFLAC,
+                     speakerFallback: effectiveSpeakerFallback, overwrite: overwrite,
+                     trashSource: trashSourceAfterExport, package: package, lookup: lookup,
+                     catalogArtwork: catalogArtwork, trickplay: trickplay)
+    }
+
+    /// A copy of these options with every on/off choice switched off that the rules say cannot change anything for this
+    /// file (OptionRules.effective). This copy is what a job and the row summary are built from; the stored options keep
+    /// the person's choice, which comes back into force for a file or format where it applies (#388).
+    func effective(for info: QueueInspection, trimmed: Bool = false) -> QueueOptions {
+        let sent = OptionRules.effective(choice(), facts: info.optionFacts(trimmed: trimmed)) // what is actually sent
+        var copy = self // the copy that is returned
+        // Only ever switch a choice OFF (never on), so the didSet on `aac` cannot turn Allow AAC Parameter Changes back on.
+        if !sent.keepSubtitles { copy.includeSubtitles = false } // nothing to keep
+        if !sent.cea608 { copy.cea608 = false } // no CEA-608 to add
+        if !sent.cea708 { copy.cea708 = false } // no CEA-708 to add
+        if !sent.renameVideo { copy.renameVideo = false } // no moving video
+        if !sent.renameAudio { copy.renameAudio = false } // no audio
+        if !sent.renameSubtitles { copy.renameSubtitles = false } // no subtitles, or Keep off
+        if !sent.aac { copy.aac = false } // no AAC copy needed
+        if !sent.audioChanges { copy.audioChanges = false } // no change to make
+        if !sent.addALAC { copy.addALAC = false } // no ALAC copy
+        if !sent.addFLAC { copy.addFLAC = false } // no FLAC copy
+        if !sent.overwrite { copy.overwrite = false } // not a same-format, untrimmed file
+        if !sent.trashSource { copy.trashSourceAfterExport = false } // trimmed, or already replaced
+        if !sent.package { copy.package = false } // trimmed
+        if !sent.lookup { copy.lookup = false } // needs the package
+        if !sent.catalogArtwork { copy.catalogArtwork = false } // needs the lookup
+        if !sent.trickplay { copy.trickplay = false } // no moving video, or no package
+        return copy
+    }
+
     /// Intersect requested HDR changes with each track’s verified eligibility.
     func hdrJobs(for info: QueueInspection) -> [HDRStreamJob] {
         info.videoHdr.compactMap { video in
@@ -574,8 +611,9 @@ private struct QueueOptions {
 
     /// Explain why a requested Dolby Vision generation will be skipped for this file.
     func skippedDolbyVisionNote(for info: QueueInspection) -> String? {
-        let embeddedCEA = format == "MKV" && includeSubtitles && (cea608 || cea708)
-            && info.capabilities.contains("mkv-cea-source")
+        // Judged by the rules, so a CEA choice that does not apply to this file no longer clashes with HDR (#388).
+        let applied = effective(for: info)
+        let embeddedCEA = format == "MKV" && applied.includeSubtitles && (applied.cea608 || applied.cea708)
         let skipped = info.videoHdr.compactMap { video -> String? in
             let choices = hdrByStream[video.stream] ?? hdr
             let requested = [
@@ -872,6 +910,17 @@ private struct QueueInspection: Decodable {
     let programmes: [ProgrammeChoice]?
     /// The picture shapes of a recording that changes shape, with where each is shown. Empty or absent otherwise.
     let pictureShapes: [ShapeChoice]?
+    /// The same inspection read for the option rules (OptionRules, #388). Not part of the worker's JSON: the app fills it
+    /// in right after decoding, so it is nil only for an inspection built some other way.
+    var facts: OptionFacts? = nil
+
+    /// What the option rules need to know about this file, with whether the file is trimmed in the queue (app state).
+    func optionFacts(trimmed: Bool) -> OptionFacts {
+        // When the second decoding failed, fall back to the few fields the app already holds.
+        var found = facts ?? OptionFacts(capabilities: capabilities, container: container)
+        found.trimmed = trimmed // the trim is not in the worker's data
+        return found
+    }
 
     /// The details this file would not keep in a format. An older worker gives plain names, read as items.
     func lossItems(for format: String) -> [LossItem] {
@@ -914,6 +963,8 @@ private struct HDRToggles: View {
     let reason: (String) -> String?
     let videos: [VideoHDRInspection]
     var showsApplicableChecksOnly = false
+    /// A short line to show under a toggle (the Batch Defaults panel, #388). Nil shows no lines.
+    var caption: ((String) -> String?)? = nil
 
     /// Bind a toggle without carrying an inapplicable selection into the per-track display.
     private func checked(_ key: WritableKeyPath<HDRChoices, Bool>, _ action: String) -> Binding<Bool> {
@@ -921,30 +972,58 @@ private struct HDRToggles: View {
                 set: { choices[keyPath: key] = $0 })
     }
 
+    /// The line under one toggle, when the caller gave one for it.
+    @ViewBuilder private func line(_ action: String) -> some View {
+        if let text = caption?(action) {
+            Text(text).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.leading, 20)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Toggle("Add Dolby Vision 8.1 from HDR10+", isOn: checked(\.dolbyVisionFromHDR10Plus, "dv-from-hdr10plus"))
                 .disabled(!available("dv-from-hdr10plus"))
                 .help(reason("dv-from-hdr10plus") ?? "Generate Dolby Vision Profile 8.1 metadata from HDR10+ and keep HDR10+. The video is not re-encoded. Needs dovi_tool and hdr10plus_tool.")
+            line("dv-from-hdr10plus")
             Toggle("Add Dolby Vision 8.1 from HDR10", isOn: checked(\.dolbyVisionFromHDR10, "dv-from-hdr10"))
                 .disabled(!available("dv-from-hdr10"))
                 .help(reason("dv-from-hdr10") ?? "Generate Dolby Vision Profile 8.1 metadata from static HDR10 values. The video is not re-encoded. Needs dovi_tool.")
+            line("dv-from-hdr10")
             Toggle(dolbyVisionRemovalLabel(for: videos, alsoRemovingHDR10Plus: choices.removeHDR10Plus),
                    isOn: checked(\.removeDolbyVision, "strip-dv"))
                 .disabled(!available("strip-dv"))
                 .help(reason("strip-dv") ?? "Keeps the HDR10 base and any HDR10+ metadata. To keep only the HDR10 base, also select Remove HDR10+ Metadata. Dolby Vision Profile 7 enhancement layers are discarded.")
+            line("strip-dv")
             Toggle("Remove HDR10+ Metadata", isOn: checked(\.removeHDR10Plus, "strip-hdr10plus"))
                 .disabled(!available("strip-hdr10plus"))
                 .help(reason("strip-hdr10plus") ?? "Keeps the HDR10 base and any Dolby Vision metadata unless you also select Remove Dolby Vision.")
+            line("strip-hdr10plus")
         }
     }
 }
 
+/// The per-file judge for the option rules: what the panel shows for one option of one file (#388). A caption and a tooltip
+/// are given only when the rules have text for them; a note shows only when `Applicability.text` is non-nil.
+private func fileJudge(_ options: QueueOptions, _ facts: OptionFacts) -> (RemuxOption) -> BatchApplicability {
+    let choice = options.choice() // the stored choices, read once; the rules never change them
+    return { option in
+        let answer = OptionRules.applicability(of: option, facts: facts, choice: choice) // applies, cannot tell or not
+        return BatchApplicability(enabled: answer.isEnabled, caption: answer.text, tooltip: answer.text)
+    }
+}
+
 /// Shares the remux options between batch defaults and the per-file editor.
+///
+/// Every option asks `judge` (the pure rules in OptionApplicability.swift, #388) whether it can change anything. An option
+/// that cannot is DISABLED with its reason as a caption and tooltip, and shown unticked; the stored choice is never
+/// changed, so it comes back for a file or format where it applies.
 private struct QueueOptionControls: View {
     @Binding var options: QueueOptions
+    /// The capability words of the file or files, used only for the missing-tools note.
     let mediaTypes: Set<String>
-    let sameFormat: Bool
+    /// What the panel shows for one option: enabled or not, the caption, and the tooltip.
+    let judge: (RemuxOption) -> BatchApplicability
     /// The formats the file or files in question can have.
     let formats: [String]
     /// The chosen format is a complete copy, so no track options apply.
@@ -953,27 +1032,42 @@ private struct QueueOptionControls: View {
     var showsHDR = true
     var hdrVideos: [VideoHDRInspection] = []
 
-    private var hdrUnavailableReason: String? {
-        options.format == "MKV" && options.includeSubtitles && (options.cea608 || options.cea708)
-            && ceaUnavailableReason == nil ? "HDR conversion can't be combined with embedded MKV CEA yet." : nil
-    }
-
     private var hdrToolsMissing: Bool {
         (mediaTypes.contains("hdr-dv-from-hdr10plus")
             && !(mediaTypes.contains("tool-dovi_tool") && mediaTypes.contains("tool-hdr10plus_tool")))
             || (mediaTypes.contains("hdr-dv-from-hdr10") && !mediaTypes.contains("tool-dovi_tool"))
     }
 
-    private var ceaUnavailableReason: String? {
-        if !options.includeSubtitles { return "Turn on Keep Subtitles and Captions to add CEA." }
-        if options.format == "MKV" {
-            if mediaTypes.contains("mkv-cea-source") { return nil }
-            if mediaTypes.contains("embedded-cea") {
-                return "Embedded CEA was detected and stays with the copied video."
+    /// A checkbox bound to one on/off choice, disabled and unticked (but never changed) when the rules say it cannot apply.
+    /// The caption under it appears only when the rules have text for it.
+    @ViewBuilder private func option(_ title: String, _ key: WritableKeyPath<QueueOptions, Bool>, _ rule: RemuxOption,
+                                     help: String, indented: Bool = false) -> some View {
+        let answer = judge(rule) // what the rules say for this option
+        VStack(alignment: .leading, spacing: 2) {
+            // Read: the stored choice, shown unticked while the option cannot apply. Write: only the person's own click.
+            Toggle(title, isOn: Binding(get: { options[keyPath: key] && answer.enabled },
+                                        set: { options[keyPath: key] = $0 }))
+                // The reason is the tooltip while the option is greyed; otherwise the ordinary help.
+                .help(answer.tooltip ?? help)
+                // Greyed when the rules say nothing can change; the stored choice is not touched.
+                .disabled(!answer.enabled)
+            // A caption appears only when the rules have text for it (a reason, or a note when the app cannot tell).
+            if let text = answer.caption {
+                Text(text).font(.caption).foregroundStyle(.secondary)
+                    // Wrap long reasons instead of cutting them off; line the text up under the checkbox label.
+                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 20)
             }
-            return "Embedded CEA needs one compatible H.264 or HEVC video track and text subtitles."
         }
-        return mediaTypes.contains("cea-source") ? nil : "Adding separate CEA tracks needs an eligible subtitle track."
+        // The dependent options (AAC changes, artwork, previews) sit slightly in from their parent.
+        .padding(.leading, indented ? 16 : 0)
+    }
+
+    /// The caption lines for the two CEA checkboxes: one line when both say the same, else one line each, named.
+    private var ceaCaptions: [String] {
+        let first = judge(.cea608).caption, second = judge(.cea708).caption // what each kind says
+        if first == second { return [first].compactMap { $0 } } // the same, or both silent
+        // Different texts: name the kind on each line (the two are judged separately, D-233); nil entries are dropped.
+        return [first.map { "CEA-608: " + $0 }, second.map { "CEA-708: " + $0 }].compactMap { $0 }
     }
 
     private var formatPicker: some View {
@@ -1020,50 +1114,63 @@ private struct QueueOptionControls: View {
         }
     }
 
+    /// The two CEA checkboxes with their shared lines (embedded in MKV, separate tracks in MP4 and MOV).
+    @ViewBuilder private var captionControls: some View {
+        let mkv = options.format == "MKV" // MKV writes captions into the video; the others make separate tracks
+        let first = judge(.cea608), second = judge(.cea708) // each kind is judged on its own
+        HStack(spacing: 12) {
+            // CEA-608: shown unticked and greyed when the rules say it cannot add anything for this file.
+            Toggle(mkv ? "Embed CEA-608" : "Add CEA-608 Track",
+                   isOn: Binding(get: { options.cea608 && first.enabled }, set: { options.cea608 = $0 }))
+                .disabled(!first.enabled)
+                .help(first.tooltip ?? (mkv
+                      ? "Generate captions from text subtitles and write them into the copied video. Existing captions are protected."
+                      : "Create separate MP4 or MOV caption tracks from eligible subtitles. Requires GStreamer."))
+            // CEA-708: judged on its own, so a file with English 608 only can still be offered 708.
+            Toggle(mkv ? "Embed CEA-708" : "Add CEA-708 Track",
+                   isOn: Binding(get: { options.cea708 && second.enabled }, set: { options.cea708 = $0 }))
+                .disabled(!second.enabled)
+                .help(second.tooltip ?? (mkv
+                      ? "Generate captions from text subtitles and write them into the copied video. Existing captions are protected."
+                      : "Create separate MP4 or MOV caption tracks from eligible subtitles. Requires GStreamer."))
+        }
+        .padding(.leading, 16)
+        // The shared reason or note lines, shown only when the rules have text.
+        ForEach(ceaCaptions, id: \.self) { text in
+            Text(text).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.leading, 16)
+        }
+        // The MKV limits are worth saying only while at least one of the two can be used.
+        if mkv && (first.enabled || second.enabled) {
+            Text("Up to 6 CEA-708 services and 2 CEA-608 channels. The full scan protects existing CEA.")
+                .font(.caption).foregroundStyle(.secondary).padding(.leading, 16)
+        }
+    }
+
     private var videoControls: some View {
         HStack(alignment: .top, spacing: 24) {
             VStack(alignment: .leading, spacing: 5) {
                 formatPicker
-                Toggle("Rename Video Tracks", isOn: $options.renameVideo)
-                    .help("Use resolution and detected HDR formats for video titles.")
-                    .disabled(!mediaTypes.contains("video"))
-                Toggle("Rename Audio Tracks", isOn: $options.renameAudio)
-                    .help("Name main audio tracks by language, codec and layout. Keep contextual secondary titles.")
-                    .disabled(!mediaTypes.contains("audio"))
-                Toggle("Rename Subtitle and Caption Tracks", isOn: $options.renameSubtitles)
-                    .help("Name subtitles and captions by language, codec and role.")
-                    .disabled(!options.includeSubtitles || !mediaTypes.contains("subtitle"))
-                Toggle("Keep Subtitles and Captions", isOn: $options.includeSubtitles)
-                    .help("Copy supported subtitle and caption tracks, convert text for MP4 or MOV and retain bitmap sidecars. Captions embedded in copied video stay with the video.")
-                    .disabled(!mediaTypes.contains("subtitle"))
-                HStack(spacing: 12) {
-                    Toggle(options.format == "MKV" ? "Embed CEA-608" : "Add CEA-608 Track", isOn: $options.cea608)
-                    Toggle(options.format == "MKV" ? "Embed CEA-708" : "Add CEA-708 Track", isOn: $options.cea708)
-                }
-                .padding(.leading, 16)
-                .disabled(ceaUnavailableReason != nil)
-                .help(options.format == "MKV"
-                      ? "Generate captions from text subtitles and write them into the copied video. Existing captions are protected."
-                      : "Create separate MP4 or MOV caption tracks from eligible subtitles. Requires GStreamer.")
-                if let note = ceaUnavailableReason ?? (options.format == "MKV"
-                    ? "Up to 6 CEA-708 services and 2 CEA-608 channels. The full scan protects existing CEA." : nil) {
-                    Text(note)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 16)
-                }
+                option("Rename Video Tracks", \.renameVideo, .renameVideo,
+                       help: "Use resolution and detected HDR formats for video titles.")
+                option("Rename Audio Tracks", \.renameAudio, .renameAudio,
+                       help: "Name main audio tracks by language, codec and layout. Keep contextual secondary titles.")
+                option("Rename Subtitle and Caption Tracks", \.renameSubtitles, .renameSubtitles,
+                       help: "Name subtitles and captions by language, codec and role.")
+                option("Keep Subtitles and Captions", \.includeSubtitles, .keepSubtitles,
+                       help: "Copy supported subtitle and caption tracks, convert text for MP4 or MOV and retain bitmap sidecars. Captions embedded in copied video stay with the video.")
+                captionControls
                 if showsHDR {
                     Text("Video HDR (copied video, no re-encode)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
                     HDRToggles(choices: $options.hdr,
-                               available: { mediaTypes.contains("hdr-" + $0) },
-                               reason: { _ in nil }, videos: hdrVideos)
-                        .disabled(hdrUnavailableReason != nil)
-                    if let note = hdrUnavailableReason {
-                        Text(note).font(.caption).foregroundStyle(.secondary)
-                    } else if hdrToolsMissing {
+                               available: { judge(.hdr($0)).enabled },
+                               reason: { judge(.hdr($0)).tooltip }, videos: hdrVideos,
+                               showsApplicableChecksOnly: true,
+                               caption: { judge(.hdr($0)).caption })
+                    if hdrToolsMissing {
                         Text("dovi_tool and hdr10plus_tool are offered for install when a single job runs. Queued runs skip conversions whose tools are missing.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -1073,46 +1180,33 @@ private struct QueueOptionControls: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(alignment: .leading, spacing: 5) {
-                Toggle("Add AAC Companions When Needed", isOn: $options.aac)
-                    .help("Pick one compatible AAC source per language and audio role. Prefer more channels, then lossless. Original tracks are kept.")
-                    .disabled(!mediaTypes.contains("audio"))
-                Toggle("Allow AAC Parameter Changes", isOn: $options.audioChanges)
-                    .help("Allow lower sample rate, reduced encoder input precision or speaker relabelling. Use Advanced to approve a downmix.")
-                    .disabled(!options.aac || !mediaTypes.contains("audio"))
-                    .padding(.leading, 16)
-                Toggle("Add ALAC Companions", isOn: $options.addALAC)
-                    .help("Add ALAC from eligible lossless audio and keep the original track.")
-                    .disabled(!mediaTypes.contains("companion-alac"))
-                if options.format == "MKV" || options.format == "MP4" {
-                    Toggle("Add FLAC Companions", isOn: $options.addFLAC)
-                        .help("Add FLAC from eligible lossless audio and keep the original track.")
-                        .disabled(!mediaTypes.contains("companion-flac"))
-                } else if options.format == "MOV" && mediaTypes.contains("companion-flac") {
-                    Toggle("Add FLAC Companions", isOn: .constant(false))
-                        .disabled(true)
-                    Text("Not available in MOV: MOV cannot hold FLAC.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 16)
+                option("Add AAC Companions When Needed", \.aac, .aac,
+                       help: "Pick one compatible AAC source per language and audio role. Prefer more channels, then lossless. Original tracks are kept.")
+                option("Allow AAC Parameter Changes", \.audioChanges, .audioChanges,
+                       help: "Allow lower sample rate, reduced encoder input precision or speaker relabelling. Use Advanced to approve a downmix.",
+                       indented: true)
+                option("Add ALAC Companions", \.addALAC, .alac,
+                       help: "Add ALAC from eligible lossless audio and keep the original track.")
+                if options.format == "MKV" || options.format == "MP4" || (options.format == "MOV" && mediaTypes.contains("companion-flac")) {
+                    // MOV is shown greyed with the rules' reason (it cannot hold FLAC); other formats hide the row.
+                    option("Add FLAC Companions", \.addFLAC, .flac,
+                           help: "Add FLAC from eligible lossless audio and keep the original track.")
                 }
-                Toggle("Replace Same-Format Sources (Move Originals to Trash)", isOn: $options.overwrite)
-                    .help("Verify same-container output before moving the original to Trash and saving under the original name.")
-                    .disabled(!sameFormat)
-                Toggle("Move Source to Trash After Export", isOn: $options.trashSourceAfterExport)
-                    .help("For new copies, move the original to Trash only after the output and any sidecars are verified and saved.")
-                Toggle("Save Tagged Media and Sidecars", isOn: $options.package)
-                    .help("Embed native tags and save library files beside the output. MKV tagging requires MKVToolNix.")
+                option("Replace Same-Format Sources (Move Originals to Trash)", \.overwrite, .replaceSources,
+                       help: "Verify same-container output before moving the original to Trash and saving under the original name.")
+                option("Move Source to Trash After Export", \.trashSourceAfterExport, .trashSource,
+                       help: "For new copies, move the original to Trash only after the output and any sidecars are verified and saved.")
+                option("Save Tagged Media and Sidecars", \.package, .package,
+                       help: "Embed native tags and save library files beside the output. MKV tagging requires MKVToolNix.")
                 VStack(alignment: .leading, spacing: 5) {
-                    Toggle("Look Up Catalog Metadata", isOn: $options.lookup)
-                        .help("Search a provider and review its matches before applying one.")
-                    Toggle("Download Catalog Artwork", isOn: $options.catalogArtwork)
-                        .help("Download available artwork from the selected catalog match.")
-                        .disabled(!options.lookup)
-                    Toggle("Generate Jellyfin Trickplay", isOn: $options.trickplay)
-                        .help("Create SDR JPEG previews for seeking in Jellyfin, including tone mapping compatible HDR video.")
+                    option("Look Up Catalog Metadata", \.lookup, .lookup,
+                           help: "Search a provider and review its matches before applying one.")
+                    option("Download Catalog Artwork", \.catalogArtwork, .catalogArtwork,
+                           help: "Download available artwork from the selected catalog match.")
+                    option("Generate Jellyfin Trickplay", \.trickplay, .trickplay,
+                           help: "Create SDR JPEG previews for seeking in Jellyfin, including tone mapping compatible HDR video.")
                 }
                 .padding(.leading, 16)
-                .disabled(!options.package)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1793,7 +1887,19 @@ final class Workflow: ObservableObject {
     var mediaTypes: Set<String> {
         Set(inspections.values.flatMap(\.capabilities))
     }
-    var hasSameFormat: Bool { inspections.values.contains { $0.container == options.format } }
+    /// What the Batch Defaults panel shows for each option (#388): every inspected file that follows the defaults is judged
+    /// with the batch choices and format, and the option stays enabled when it applies to at least one of them. A file
+    /// with its own options is judged on its own sheet, so it is left out unless every file has its own.
+    fileprivate func batchJudge() -> (RemuxOption) -> BatchApplicability {
+        // One entry per listed file; a file still being inspected has no facts and is left out of the count by the rules.
+        let files = sources.map { source in
+            BatchFile(name: source.lastPathComponent, usesDefaults: overrides[source] == nil,
+                      facts: inspections[source].map { $0.optionFacts(trimmed: trimRange(source) != nil) })
+        }
+        let choice = options.choice() // the batch choices, read once
+        // Each option is judged when the panel asks for it, with the files and choices captured above.
+        return { OptionRules.batchApplicability(of: $0, files: files, choice: choice) }
+    }
     /// Formats at least one listed file can have.
     fileprivate var batchFormats: [String] {
         let usable = Set(inspections.values.flatMap { $0.formats(for: options) })
@@ -1956,9 +2062,12 @@ final class Workflow: ObservableObject {
         guard let info = inspections[source] else {
             return inspectionFailures.contains(source) ? "Inspection failed" : "Inspecting…"
         }
-        let selected = overrides[source] ?? options
-        if let blocker = info.blocker(for: selected) { return blocker }
+        let stored = overrides[source] ?? options
+        if let blocker = info.blocker(for: stored) { return blocker }
         if let why = trimBlocker(source) { return why }
+        // The summary says what will happen, so a choice that does not apply to this file is left out of it (#388).
+        let selected = stored.isAudio || info.copiesWhole(stored.format) ? stored
+            : stored.effective(for: info, trimmed: trimRange(source) != nil)
         if info.copiesWhole(selected.format) {
             var choices = [selected.format, "Tracks copied as they are"]
             if let left = info.leftOut?[selected.format], !left.isEmpty {
@@ -1978,11 +2087,9 @@ final class Workflow: ObservableObject {
         if info.capabilities.contains("embedded-cea") { choices.append("Embedded CEA detected") }
         if selected.includeSubtitles && info.capabilities.contains("subtitle") {
             choices.append("Keep subtitles")
-            let captionCapability = selected.format == "MKV" ? "mkv-cea-source" : "cea-source"
-            if info.capabilities.contains(captionCapability) {
-                if selected.cea608 { choices.append("CEA-608") }
-                if selected.cea708 { choices.append("CEA-708") }
-            }
+            // `selected` already has the captions that do not apply switched off (OptionRules.effective, #388).
+            if selected.cea608 { choices.append("CEA-608") }
+            if selected.cea708 { choices.append("CEA-708") }
         }
         let hdrSummary = info.videoHdr.map(\.summary).filter { $0 != "SDR" }
         if !hdrSummary.isEmpty { choices.append(hdrSummary.joined(separator: " / ")) }
@@ -2279,7 +2386,9 @@ final class Workflow: ObservableObject {
                         let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         worker.waitUntilExit()
                         if worker.terminationStatus == 0,
-                           let result = try? JSONDecoder().decode(QueueInspection.self, from: data), !result.capabilities.isEmpty {
+                           var result = try? JSONDecoder().decode(QueueInspection.self, from: data), !result.capabilities.isEmpty {
+                            // The same JSON read again for the option rules (#388); a failure leaves `facts` nil.
+                            result.facts = try? JSONDecoder().decode(OptionFacts.self, from: data)
                             found[url] = result
                         } else {
                             let detail = String(decoding: data, as: UTF8.self)
@@ -3242,11 +3351,12 @@ final class Workflow: ObservableObject {
             }
             let folder = output.folder
             let types = info.capabilities
+            // A choice that does not apply to this file is not applied; the stored choice is untouched (OptionRules, #388).
+            selected = selected.effective(for: info, trimmed: trimmed)
             let titles = [(selected.renameVideo, "video"), (selected.renameAudio, "audio"),
                           (selected.renameSubtitles, "subtitle")]
-                .compactMap { $0.0 && types.contains($0.1) ? $0.1 : nil }
-            let captionCapability = selected.format == "MKV" ? "mkv-cea-source" : "cea-source"
-            let cea = selected.includeSubtitles && types.contains(captionCapability)
+                .compactMap { $0.0 ? $0.1 : nil }
+            let cea = selected.includeSubtitles
                 ? [(selected.cea608, 608), (selected.cea708, 708)].compactMap { $0.0 ? $0.1 : nil } : []
             let hdr = selected.isAudio || info.copiesWhole(selected.format) || selected.format == "MKV" && !cea.isEmpty ? [] : selected.hdrJobs(for: info)
             // Exactly the details the person was shown and agreed to (or the setting agreed to for them).
@@ -3256,7 +3366,7 @@ final class Workflow: ObservableObject {
             let filename = output.plan.name
             let job = RemuxJob(source: source.path, destination: folder.appendingPathComponent(filename).path,
                                subtitles: selected.includeSubtitles, cea_formats: cea,
-                               aac: selected.aac && types.contains("audio"),
+                               aac: selected.aac,
                                lossless_codecs: selected.losslessCodecs(for: types),
                                alac_sources: (alacOverrides[source] ?? [:]).filter { item in
                                    info.alacSourceGroups?.contains { group in
@@ -4911,6 +5021,8 @@ private struct MetadataEditor: View {
 private struct QueueFileEditor: View {
     let source: URL
     let inspection: QueueInspection
+    /// True when this file has a Start or End set in the queue: a trimmed file is always a new file, without tags (D-156).
+    let trimmed: Bool
     @Binding var options: QueueOptions
     let apply: (QueueOptions?) -> Void
     /// The name typed for this file so far, what a name and options not yet saved would give, and where to keep it.
@@ -4919,6 +5031,11 @@ private struct QueueFileEditor: View {
     let saveName: (String?) -> Void
     @State private var typedName: String? = nil
     @Environment(\.dismiss) private var dismiss
+
+    /// What the option rules say for this file with the choices made so far (OptionRules, #388).
+    private var judge: (RemuxOption) -> BatchApplicability {
+        fileJudge(options, inspection.optionFacts(trimmed: trimmed && !options.isAudio && !inspection.copiesWhole(options.format)))
+    }
 
     /// Lossless companions: the speaker choice for this file and what each track gets, as the worker planned it.
     /// Swift only words the plan; it does not work out what can be made.
@@ -4933,7 +5050,11 @@ private struct QueueFileEditor: View {
                 Text("Use setting (\(SpeakerFallback.title(SpeakerFallback.setting())))").tag("setting")
                 ForEach(SpeakerFallback.all, id: \.self) { Text(SpeakerFallback.title($0)).tag($0) }
             }
-            .help("Applies to a lossless track whose speakers ALAC cannot hold, such as an ordinary 7.1 mix.")
+            .disabled(!judge(.speakerFallback).enabled)
+            .help(judge(.speakerFallback).tooltip ?? "Applies to a lossless track whose speakers ALAC cannot hold, such as an ordinary 7.1 mix.")
+            if let why = judge(.speakerFallback).caption {
+                Text(why).font(.caption).foregroundStyle(.secondary)
+            }
             if outcomes == nil {
                 Text(options.addALAC || options.addFLAC ? "The plan for this file is not available." : "Turn on Add ALAC Companions or Add FLAC Companions to see what each lossless track gets.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -5002,9 +5123,10 @@ private struct QueueFileEditor: View {
                             if let note = options.skippedDolbyVisionNote(for: inspection) {
                                 Text(note).font(.caption).foregroundStyle(.secondary)
                             }
-                            if options.format == "MKV" && options.includeSubtitles && (options.cea608 || options.cea708) {
-                                Text("HDR conversion can't be combined with embedded MKV CEA yet.")
-                                    .font(.caption).foregroundStyle(.secondary)
+                            // The clash with embedded MKV captions is now one of the rules (.hdr), not a check here (#388).
+                            if ["dv-from-hdr10plus", "dv-from-hdr10", "strip-dv", "strip-hdr10plus"]
+                                .contains(where: { judge(.hdr($0)).caption == OptionRules.hdrWithCEA }) {
+                                Text(OptionRules.hdrWithCEA).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -5044,10 +5166,13 @@ private struct QueueFileEditor: View {
                                     Text("\(shape.name), shown at \(shape.times)").tag("choose:\(shape.number)")
                                 }
                             }
+                            // Only MKV states one shape; for MP4 and MOV the choice is greyed with the rules' reason (#388).
+                            .disabled(!judge(.pictureShape).enabled)
+                            .help(judge(.pictureShape).tooltip ?? "")
                         }
                     }
                     QueueOptionControls(options: $options, mediaTypes: inspection.capabilities,
-                                        sameFormat: inspection.container == options.format,
+                                        judge: judge,
                                         formats: inspection.formats(for: options),
                                         copiesWhole: inspection.copiesWhole(options.format),
                                         copyNote: inspection.copyNote ?? "", showsHDR: false)
@@ -5461,7 +5586,7 @@ struct MacRemuxHelperApp: App {
                             .foregroundStyle(.secondary)
                     }
                     QueueOptionControls(options: $workflow.options, mediaTypes: workflow.mediaTypes,
-                                        sameFormat: workflow.hasSameFormat, formats: workflow.batchFormats,
+                                        judge: workflow.batchJudge(), formats: workflow.batchFormats,
                                         hdrVideos: workflow.sources.filter { workflow.overrides[$0] == nil }
                                             .flatMap { workflow.inspections[$0]?.videoHdr ?? [] })
                 }
@@ -6288,6 +6413,7 @@ struct MacRemuxHelperApp: App {
             .sheet(item: $workflow.editor) { selection in
                 if let inspection = workflow.inspections[selection.source] {
                     QueueFileEditor(source: selection.source, inspection: inspection,
+                                    trimmed: workflow.trimRange(selection.source) != nil,
                                     options: $workflow.draft,
                                     apply: { workflow.overrides[selection.source] = $0 },
                                     initialName: workflow.customNames[selection.source],
