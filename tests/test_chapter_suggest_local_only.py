@@ -10,12 +10,16 @@ HOME and TMPDIR must be scratch folders when this runs. The run needs FFmpeg and
 import ast  # parses source without running it
 # Path gives file paths as objects, used to find the repository root.
 from pathlib import Path
+# io.StringIO feeds source text to the tokenizer.
+import io
 # re compiles the Swift network-type pattern below.
 import re
 # subprocess starts the separate offline Python process.
 import subprocess
 # sys gives the import path and the interpreter to re-run.
 import sys
+# tokenize splits Python source into tokens so comments can be left out of the word search.
+import tokenize
 # unittest supplies TestCase, skipUnless and the runner.
 import unittest
 
@@ -79,28 +83,34 @@ class NoNetworkInTheCode(unittest.TestCase):
 
     # Scenario: scan the two product modules (not the fixtures) for words that would start another program or a shell.
     # Failure means someone added a way to reach the network or run arbitrary commands (curl, ssh, shell=True and so on).
-    # This is a plain text search, so a comment containing one of the words would also trip it.
+    # The search ignores comments (they are cut out with the tokenizer first) and matches whole words, so a comment that
+    # explains why a tool is NOT used, or a word such as 'func' that merely ends in "nc", does not trip it.
     def test_the_only_programs_started_are_ffmpeg_and_ffprobe(self):
         # The first two entries are chapter_signals.py and chapter_suggest.py.
         for name in PYTHON_FILES[:2]:
             # Read the whole product source file as text.
-            text = (ROOT / name).read_text(encoding='utf-8')
+            source = (ROOT / name).read_text(encoding='utf-8')
+            # Rebuild the text from every token that is not a comment (strings and code stay).
+            text = ' '.join(token.string for token in tokenize.generate_tokens(io.StringIO(source).readline)
+                            if token.type != tokenize.COMMENT)
             # Words for download tools, remote shells and ways of running a shell command.
-            for word in ('curl', 'wget', 'nc ', 'ssh', 'scp', 'osascript', 'shell=True', 'os.system', 'os.popen'):
+            for word in ('curl', 'wget', 'nc', 'ssh', 'scp', 'osascript', 'shell=True', 'os.system', 'os.popen'):
+                # The word as a whole word (a dot or equals sign inside it is matched literally).
+                found = re.search(r'(?<![\w.])' + re.escape(word) + r'(?![\w])', text)
                 # Fail showing which file holds which forbidden word.
-                self.assertNotIn(word, text, f'{name} mentions {word}')
+                self.assertIsNone(found, f'{name} mentions {word}')
 
     # Scenario: search the Swift streaming helper for network type names. Failure means that helper started to use the
-    # network. The file is optional so the test passes if it has been renamed or removed (a weak point).
+    # network, or the file was renamed or removed (it must then be re-listed in SWIFT_FILES, so the check never goes quiet).
     def test_no_new_swift_helper_uses_a_network_type(self):
-        # Check each optional Swift helper in turn.
+        # Check each Swift helper in turn.
         for name in SWIFT_FILES:
             # Build the path from the repository root.
             path = ROOT / name
-            # Only check a file that exists.
-            if path.exists():
-                # Search the source for any network type name; search() returns None when there is no match, which is what we require.
-                self.assertIsNone(SWIFT_NETWORK.search(path.read_text(encoding='utf-8')), name)
+            # The file must exist; a missing file is a failure, not a pass.
+            self.assertTrue(path.exists(), f'{name} is missing, so nothing was checked')
+            # Search the source for any network type name; search() returns None when there is no match, which is what we require.
+            self.assertIsNone(SWIFT_NETWORK.search(path.read_text(encoding='utf-8')), name)
 
 
 # NoNetworkInARun protects the same promise at run time: the whole analyse-then-suggest path, run in a separate Python
