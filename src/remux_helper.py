@@ -2439,8 +2439,8 @@ def read_mux_progress(lines, duration, hdr_share, update_progress, report_statis
         if key == 'out_time_us' and duration > 0 and value.lstrip('-').isdigit():
             # The fraction of the duration done, never below 0.
             fraction = max(0, int(value) / 1_000_000 / duration)
-            # Report overall progress: the HDR step's share first, then up to 75 per cent as copying completes (the rest
-            # is for later checks).
+            # Report overall progress: it starts at the share the HDR step already used and rises to at most 0.75 (75 per
+            # cent) as copying completes; why the ceiling is 0.75 is not recorded here.
             update_progress(min(0.75, hdr_share + fraction * (0.75 - hdr_share)))
         # A 'progress' line ends a block of values.
         if key == 'progress':
