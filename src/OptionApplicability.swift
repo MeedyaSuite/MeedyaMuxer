@@ -37,10 +37,11 @@
 //       from". Used for MP4, MOV and M4V (separate caption tracks). MKV uses the capability words instead.
 //
 //   "aacPlan": {                        NEW (WP2). Absent when no AAC encoder was found or an older worker.
-//       "withChanges":    ["eng 5.1", "fra 2.0"],           the AAC tracks that would be added when parameter changes are allowed
-//       "withoutChanges": ["eng 2.0"],                      the AAC tracks that would be added when they are not
-//       "skipReason": "..." }                               optional: the one reason when nothing would be added
-//       Entries are plain text labels; the rules only compare them as sets and test for empty.
+//       "withChanges":    [3, 5],           source stream numbers (JSON integers) that get an AAC copy when parameter changes are allowed
+//       "withoutChanges": [3],              the stream numbers that get one when they are not
+//       "changing":       [5],              the ones in "withChanges" whose copy changes rate, precision or speaker labels
+//       "notes": ["..."] }                  the run's own skip lines (text), from the changes-allowed pass; may be empty
+//       The rules compare the two lists as sets and test them for empty. The worker is queue_aac_plan in remux_helper.py.
 //
 //   "companionPlans", "appleCopy", "plainFormats", "container", "videoHdr", "programmes": exactly as the app already decodes
 //   them in `QueueInspection` (see CompanionPlans.swift for the companion shapes).
@@ -91,12 +92,18 @@ struct CEAPlans: Decodable, Equatable {
 
 /// The worker's `aacPlan`: the AAC copies that would be made with and without parameter changes.
 struct AACPlan: Decodable, Equatable {
-    /// AAC tracks added when parameter changes are allowed. Nil means unknown.
-    var withChanges: [String]?
-    /// AAC tracks added when they are not allowed. Nil means unknown.
-    var withoutChanges: [String]?
-    /// The single reason nothing is added, when the worker gives one.
-    var skipReason: String?
+    /// Source stream numbers that get an AAC copy when parameter changes are allowed. Nil means unknown.
+    var withChanges: [Int]?
+    /// Source stream numbers that get an AAC copy when they are not allowed. Nil means unknown.
+    var withoutChanges: [Int]?
+    /// The skip lines the worker wrote while planning with changes allowed (text people can read); may be absent.
+    var notes: [String]?
+
+    /// The worker's reason why nothing would be added, or nil when it gave none.
+    var skipReason: String? {
+        guard let lines = notes, !lines.isEmpty else { return nil } // no lines, no reason
+        return lines.joined(separator: " ") // one sentence per skipped track, joined
+    }
 }
 
 /// What one video track says about the Dolby Vision and HDR10+ changes it can take (the app's `VideoHDRInspection`).
@@ -324,6 +331,8 @@ enum OptionRules {
     static let mkvNeedsSource = "Embedded CEA needs one compatible H.264 or HEVC video track and text subtitles."
     /// AAC: nothing to add.
     static let noAACNeeded = "No AAC copy is needed: every language already has a matching AAC track."
+    /// AAC: the only copies need a change that is not allowed.
+    static let noAACWithoutChange = "The only AAC copies needed would change rate, precision or speaker labels. Turn on Allow AAC Parameter Changes to make them."
     /// AAC changes: nothing would change.
     static let noAACChange = "No AAC copy for this file needs a change of rate, precision or speaker labels."
     /// ALAC: nothing to add.
@@ -405,7 +414,7 @@ enum OptionRules {
         case .hdr(let action):
             return hdr(action, facts: facts, choice: choice) // per operation across the video tracks
         case .aac:
-            return aac(facts: facts) // rule 9
+            return aac(facts: facts, choice: choice) // rule 9
         case .audioChanges:
             return audioChanges(facts: facts, choice: choice) // rule 10
         case .alac:
@@ -415,7 +424,7 @@ enum OptionRules {
         case .replaceSources:
             if facts.trimmed { return .doesNotApply(trimmedReplace) } // a trim never replaces
             if facts.copiesWhole(choice.format) { return .doesNotApply(wholeCopyReplace) } // complete copies are new files
-            if facts.container.isEmpty { return .unknown("") } // source container not known
+            // The job replaces only when the worker's container name is exactly the output format (plannedOutput in the app).
             return sameContainer(facts, choice) ? .applies : .doesNotApply(replaceNeedsSameFormat) // same format only
         case .trashSource:
             if facts.trimmed { return .doesNotApply(trimmedReplace) } // the original stays with a trim
@@ -444,14 +453,10 @@ enum OptionRules {
         }
     }
 
-    /// True when the output format is the same container as the source (M4V counts as MP4).
+    /// True when the output format is exactly the source container, which is the job's own test (`plannedOutput`). An
+    /// empty container (the worker sends one for every .m4v, for example) is never the same, so nothing is replaced.
     private static func sameContainer(_ facts: OptionFacts, _ choice: OptionChoice) -> Bool {
-        /// Upper-case and fold M4V into MP4, because the app writes both through the same path.
-        func normal(_ name: String) -> String {
-            let upper = name.uppercased() // compare without regard to capitals
-            return upper == "M4V" ? "MP4" : upper // M4V is written as MP4
-        }
-        return normal(facts.container) == normal(choice.format) // equal after folding
+        return !facts.container.isEmpty && facts.container == choice.format // exact match, as the job decides
     }
 
     // MARK: Captions (rows 6 and 7)
@@ -528,11 +533,17 @@ enum OptionRules {
 
     // MARK: AAC (rows 9 and 10)
 
-    /// Add AAC Companions When Needed: some AAC track would be made.
-    private static func aac(facts: OptionFacts) -> Applicability {
+    /// Add AAC Companions When Needed: some AAC track would be made under the person's own choice of "Allow AAC
+    /// Parameter Changes", which is the list the job uses (`queued_aac_companions` with `audio_changes`).
+    private static func aac(facts: OptionFacts, choice: OptionChoice) -> Applicability {
         if !facts.capabilities.contains("audio") { return .doesNotApply(noAudio) } // no audio, no companion
-        guard let plan = facts.aacPlan, let withChanges = plan.withChanges else { return .unknown("") } // not checked
-        return withChanges.isEmpty ? .doesNotApply(plan.skipReason ?? noAACNeeded) : .applies // something to add?
+        guard let plan = facts.aacPlan, let withChanges = plan.withChanges, let withoutChanges = plan.withoutChanges else {
+            return .unknown("") // not checked
+        }
+        if !(choice.audioChanges ? withChanges : withoutChanges).isEmpty { return .applies } // something to add
+        // Empty for this choice. If allowing changes would add a copy, say that instead of "every language is covered".
+        if !choice.audioChanges && !withChanges.isEmpty { return .doesNotApply(noAACWithoutChange) }
+        return .doesNotApply(plan.skipReason ?? noAACNeeded) // the worker's own reason when it gave one
     }
 
     /// Allow AAC Parameter Changes: the plan differs when changes are allowed.
