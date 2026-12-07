@@ -11,7 +11,7 @@ is a list of such pairs. Number, text and float values are converted; everything
 Main entry points: read() (Info, Tracks, Chapters, Tags and Attachments of a file, with attached file data replaced
 by its SHA-256), attachment_data(), frame_digests() (a count and SHA-256 of every wanted track's frames, with stored
 compression undone), blocks() (what a block carries beyond its frame), set_date() (rewrite the file date in place) and
-codec_private_place(). Callers are the copy-verification code that compares a source file with its copy. Damaged
+codec_private_place(). It is imported by matroska_keep.py, properties_ours.py and remux_helper.py. Damaged
 files raise ValueError, which callers turn into a plain message. Specifications: Matroska (RFC 9559,
 https://www.rfc-editor.org/rfc/rfc9559.html) and EBML, its binary format (RFC 8794,
 https://www.rfc-editor.org/rfc/rfc8794.html).
