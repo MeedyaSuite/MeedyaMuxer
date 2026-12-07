@@ -1576,67 +1576,108 @@ def close_chapter_gaps(chapters):
 
 # Find timestamp-only chapter labels that can be replaced with readable chapter names.
 def timestamp_chapter_titles(movie):
+    # Chapter index -> replacement name.
     names = {}
+    # Look at every chapter of the file, counting from 0.
     for index, chapter in enumerate(movie.get('chapters', [])):
+        # The chapter's title tag (generated tags are ignored), or an empty text.
         title = user_tags(chapter).get('title', '')
+        # Match a title that is only a time: optional '(number)' prefix, then hours:minutes:seconds (minutes and seconds
+        # 00-59) and optional milliseconds after ':', '.' or ','; fullmatch requires the whole title to fit.
         timestamp = re.fullmatch(
             r'\s*(?:\(\d+\)\s*)?(\d+):([0-5]\d):([0-5]\d)(?:[:.,](\d{3}))?\s*', title)
+        # Not a timestamp title, so it is a real name and is left alone.
         if not timestamp:
+            # Go on to the next chapter.
             continue
+        # Split the match into its parts (the milliseconds part is None when absent).
         hours, minutes, seconds, millis = timestamp.groups()
+        # Convert the title's time to milliseconds.
         milliseconds = (int(hours) * 3600 + int(minutes) * 60 + int(seconds)) * 1000 + int(millis or 0)
+        # The chapter's real start in seconds: FFprobe gives the start as a count of ticks and the time base as a
+        # fraction such as 1/1000 (exact fractions avoid rounding).
         start = Fraction(chapter['start']) * Fraction(chapter['time_base'])
+        # Only a title that states the chapter's own start time (within half a millisecond) counts as a timestamp
+        # label...
         if abs(start * 1000 - milliseconds) <= Fraction(1, 2):
+            # ...and gets a readable name such as 'Chapter 07' (numbered from 1, two digits).
             names[index] = f'Chapter {index + 1:02d}'
+    # Return the replacements.
     return names
 
 
 # Check track start and duration within the destination clock’s precision.
 def verify_track_offset(source, output):
+    # Only audio, video and subtitle tracks are checked, and cover pictures (attached_pic) are not timed media.
     if (source['codec_type'] not in {'audio', 'video', 'subtitle'}
             or source.get('disposition', {}).get('attached_pic')):
+        # Nothing to check.
         return
+    # The start time each side reports, in seconds as text, or None when absent.
     start, written = source.get('start_time'), output.get('start_time')
+    # Both missing: a start cannot be verified, which is refused rather than assumed fine.
     if start is None and written is None:
+        # Say which track, counting from 1.
         raise RuntimeError(f'Track {source["index"] + 1} has no reported start offset to verify.')
+    # Only one has a start offset.
     if start is None or written is None:
+        # That is a change in itself.
         raise RuntimeError(f'Track {source["index"] + 1} lost or gained a reported start offset.')
     # FFprobe prints six decimal places. Allow a timestamp tick for container rounding.
     tolerance = max(Fraction(source['time_base']), Fraction(output['time_base'])) + Fraction(1, 1000000)
+    # Fail when the two starts differ by more than the tolerance (exact fractions, so no rounding trouble).
     if abs(Fraction(start) - Fraction(written)) > tolerance:
+        # Name the track and both values.
         raise RuntimeError(f'Track {source["index"] + 1} start offset changed from {start} to {written} seconds.')
 
 
 # Read the earliest displayed time from the opening packets. Reordered pictures can be
 # stored after the first one, and containers differ in which of the two they report as the start.
 def earliest_presentation_time(path, index):
+    # Ask FFprobe for the presentation time (pts_time) of the first 64 packets of one stream (-read_intervals '%+#64')
+    # as bare CSV values.
     output = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-read_intervals', '%+#64',
                  '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', str(path))
+    # Keep lines that start with a decimal number (a minus sign is allowed); re.M makes ^ match at every line start.
+    # Fraction keeps them exact.
     times = [Fraction(value) for value in re.findall(r'^-?\d+\.\d+', output, re.M)]
+    # The smallest time is the first picture shown, as text; None when nothing was read.
     return str(min(times)) if times else None
 
 
 # Check a video start offset by displayed time when the two containers report it differently.
 def verify_video_offset(source_path, source, output_path, output):
     try:
+        # First compare the start times the containers report.
         verify_track_offset(source, output)
+    # They disagree beyond tolerance.
     except RuntimeError as error:
+        # Work out the earliest displayed time of each file.
         starts = (earliest_presentation_time(source_path, source['index']),
                   earliest_presentation_time(output_path, output['index']))
+        # If one of them cannot be read, the original failure stands.
         if None in starts:
+            # Raise the first error again.
             raise error
+        # Compare again using the displayed times in place of the reported start times (dict(source, start_time=...)
+        # makes a modified copy); this raises if they still differ.
         verify_track_offset(dict(source, start_time=starts[0]), dict(output, start_time=starts[1]))
 
 
+# The two QuickTime-family output types (MP4 and MOV) that share the same box structure.
 QUICKTIME_EXTENSIONS = {'.mp4', '.mov'}
+# Output types that get the fast-start layout (index first) when the setting is on.
 WEB_OPTIMISED_EXTENSIONS = {'.mp4', '.m4v', '.mov', '.m4a'}
 
 
 def optimise_layout(path, report, update_progress=None):
     """The one fast-start step (D-116): last on every MP4, M4V, MOV and M4A output, after every in-place index edit.
     With the setting off, or for another file type, it does nothing."""
+    # Only those file types can have the layout.
     if Path(path).suffix.lower() not in WEB_OPTIMISED_EXTENSIONS:
+        # Report 'off': no fast-start step applies.
         return 'off'
+    # Run the step; web_optimised.optimise decides from the setting whether to move the index, and returns what it did.
     return web_optimised.optimise(path, say=report, update_progress=update_progress)
 
 
@@ -1645,11 +1686,16 @@ def layout_step(keep_fast_start=False):
     With keep_fast_start (kept for a FLAC removal, which rewrites the index) the step runs even with the setting off,
     so that edit never turns a fast-start file into another layout. Otherwise the setting decides (D-122): an edit of
     an existing file is web-optimised when the setting is on, and keeps its layout when it is off."""
+    # The returned function is what the library package calls with the file's path and a progress callback.
     def step(path, update_progress=None):
+        # Run the fast-start step: say() reports in words, and setting=True forces it on (for FLAC removal), while None
+        # lets the saved setting decide.
         return web_optimised.optimise(path, say=progress, update_progress=update_progress,
                                       setting=True if keep_fast_start else None)
+    # Hand back the step function.
     return step
 
+# The FFmpeg output format name for each output file extension.
 MEDIA_MUXERS = {'.mkv': 'matroska', '.mp4': 'mp4', '.mov': 'mov'}
 # Video files with the full workflow. M4V is MP4 under Apple's name for video.
 VIDEO_INPUTS = plain_copy.FULL_INPUTS
@@ -1662,198 +1708,336 @@ JOIN_FILES = JOIN_INPUTS | plain_copy.PROGRAM_STREAMS
 AUDIO_INPUTS = plain_copy.AUDIO_FILES
 
 
+# Picture-based subtitle formats (Blu-ray PGS, DVD, DVB) that MP4 and MOV cannot hold.
 BITMAP_SUBTITLE_CODECS = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}
 
 
 # Explain which native stereoscopic signals cannot survive the chosen container.
 def stereo_export_blockers(movie, extension):
+    # Only MP4 and MOV outputs can lose stereo signals; also nothing is lost when the source is already MP4 or MOV.
     if extension not in QUICKTIME_EXTENSIONS or any(same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS):
+        # So there are no blockers.
         return []
+    # Track numbers that would lose stereoscopic information.
     blockers = []
+    # Look at each track.
     for stream in movie['streams']:
+        # Cover pictures are not video.
         if not is_motion_video(stream):
+            # Skip them.
             continue
+        # The stereo layout tag (side by side, top and bottom and so on), or None.
         mode = stereo_video.stereo_mode(stream)
+        # The 'Stereo 3D' side data, or None.
         stereo = stereo_video.stereo_data(stream)
+        # A track blocks if it is multiview (several views), a dependent view, has a layout MP4 cannot store (only top-
+        # bottom and left-right, or mono, can), or stereo data that is not one of those layouts or is inverted.
         if (stereo_video.is_multiview(stream) or stream.get('disposition', {}).get('dependent')
                 or (mode and mode not in (*stereo_video.PACKED_MP4_MODES, 'mono'))
                 or (stereo and (mode not in stereo_video.PACKED_MP4_MODES or stereo.get('inverted')))):
+            # Add the track number counted from 1.
             blockers.append(str(stream['index'] + 1))
+    # Return the list of numbers.
     return blockers
 
 
 # Reject exports that would silently lose native video relationships.
 def check_native_video_compatibility(path, movie, extension):
+    # Matroska to MP4 or MOV.
     if extension in QUICKTIME_EXTENSIONS and same_container(movie, '.mkv'):
         # A projection that only turns or mirrors the picture is carried across and checked as orientation.
         if any(relationships or 0x53b9 in fields
                or (0x7670 in fields and not stereo_video.only_orientation(fields[0x7670]))
                for fields, relationships in stereo_video.mkv_video_signals(path)):
+            # Refuse: it has track relationships (0x53b9 is the old stereo mode element) or a projection (0x7670) that
+            # does more than turn or mirror the picture.
             raise RuntimeError('The source has Matroska video relationships or projection metadata. Use MKV to retain them.')
+    # MP4 or MOV to Matroska.
     elif extension == '.mkv' and any(same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS):
+        # Refuse when a track has stereo boxes or references that are not one of the plain layouts MKV can express.
         if any((any(entries) or refs) and not stereo_video.plain_mp4_stereo_mode((entries, refs))
                for entries, refs in stereo_video.mp4_video_signals(path).values()):
+            # Say so plainly and name the way out.
             raise RuntimeError('This MP4 has native stereoscopic metadata that cannot be mapped losslessly to MKV.')
 
 
 # Retrieve the decoder’s configuration bytes independently of picture packets.
 def video_extradata(path, index):
+    # Ask FFprobe for the stream's decoder configuration bytes ('extradata') as a hex dump in JSON.
     value = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index),
                            '-show_data', '-show_entries', 'stream=extradata', '-of', 'json', str(path)))
+    # The dump text, or an empty text when none.
     dump = value['streams'][0].get('extradata', '')
+    # Rebuild the bytes: each dump line looks like 'offset: hex bytes  ascii'; take the part after the first colon and
+    # before the two spaces, join the lines and convert hex to bytes.
     return bytes.fromhex(' '.join(line.split(':', 1)[1].split('  ', 1)[0]
                                   for line in dump.splitlines() if ':' in line))
 
 
 # Group Matroska laces when one source container exposes packets differently.
 def laced_packet_groups(path, indices):
+    # Packet numbers per stream where a packet shares its position in the file with the one before (laced packets).
     groups = {index: [] for index in indices}
+    # Last position seen per stream.
     previous = {}
+    # Packets counted so far per stream, starting at 0 (dict.fromkeys sets every index to the same start value).
     counts = dict.fromkeys(indices, 0)
+    # Keep FFprobe's error text in a temporary file so a large amount cannot fill a pipe.
     with tempfile.TemporaryFile(mode='w+t') as errors:
+        # List the position in the file (pos) of every video packet.
         with subprocess.Popen((tool('ffprobe'), '-v', 'error', '-select_streams', 'v',
                                '-show_packets', '-show_entries', 'packet=stream_index,pos', '-of', 'compact=p=0',
                                str(path)), stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+            # Read FFprobe's lines as they arrive.
             for line in process.stdout:
+                # Make a dict from the 'key=value' pieces of the line.
                 fields = dict(token.split('=', 1) for token in line.strip().split('|') if '=' in token)
+                # Skip lines without a stream number.
                 if 'stream_index' not in fields:
+                    # Go on.
                     continue
+                # The stream the packet belongs to.
                 index = int(fields['stream_index'])
+                # Ignore streams that were not asked for.
                 if index not in groups:
+                    # Go on.
                     continue
+                # The packet's byte position in the file, or 'N/A' when the reader does not know it.
                 location = fields.get('pos', 'N/A')
+                # Without positions laces cannot be told apart.
                 if location == 'N/A':
+                    # Refuse rather than guess.
                     raise RuntimeError('Could not verify the original stereoscopic block structure.')
+                # This is packet number counts[index] of the stream, counting from 1.
                 counts[index] += 1
+                # The same position as the previous packet means both are stored in the same block (a lace)...
                 if previous.get(index) == location:
+                    # ...so record this packet's number.
                     groups[index].append(counts[index])
+                # Remember the position for the next packet.
                 previous[index] = location
+            # Non-zero exit status means FFprobe failed.
             if process.wait():
+                # Go back to the start of the error file.
                 errors.seek(0)
+                # Use its message, or a general one when it is empty.
                 raise RuntimeError(errors.read().strip() or 'Stereoscopic block verification failed.')
+    # A stream with no packets at all cannot be verified.
     if not all(counts.values()):
+        # Say so.
         raise RuntimeError('No packets were available to verify stereoscopic block structure.')
+    # Return stream -> list of packet numbers that share a block with the previous one.
     return groups
 
 
 # The streams a container stores as video tracks, which leaves out cover pictures.
 def video_track_streams(movie):
+    # Keep tracks of type video that are not cover pictures.
     return [stream for stream in movie['streams'] if stream['codec_type'] == 'video'
             and not stream.get('disposition', {}).get('attached_pic')]
 
 
 # Compare decoder configuration and presentation signals for copied video tracks.
 def verify_video_signals(source, destination, before, after, planned, expected, shape_tracks=()):
+    # Pair each planned track with the written track at the same position, keeping only motion video (the plan items are
+    # triples; only the first part, the source track, is used).
     pairs = [(original, written) for (original, _, _), written in zip(planned, after['streams'])
              if is_motion_video(original)]
+    # Check each pair.
     for original, written in pairs:
+        # These fields describe the stereo views, the codec profile and level; they must not change.
         for key in ('view_ids_available', 'view_pos_available', 'profile', 'level'):
+            # A difference...
             if original.get(key) != written.get(key):
+                # ...is an error, naming the track from 1 and the field.
                 raise RuntimeError(f'Video track {original["index"] + 1} changed its {key}.')
+        # For tracks with any stereo information...
         if (stereo_video.is_multiview(original) or stereo_video.stereo_data(original) or stereo_video.stereo_mode(original)):
+            # ...compare the hash of the decoder configuration; if it differs...
             if original.get('extradata_hash') != written.get('extradata_hash'):
+                # ...read both configurations (the 'old, new =' unpacks a generator of two values).
                 old, new = (video_extradata(path, track['index'])
                             for path, track in ((source, original), (destination, written)))
+                # ...only an HEVC track whose configuration is the same after FFmpeg's known rewrite of its completeness
+                # flags is accepted.
                 if (original.get('codec_name') != 'hevc' or
                         stereo_video.normalized_hevc_configuration(old) != stereo_video.normalized_hevc_configuration(new)):
+                    # Any other change fails.
                     raise RuntimeError(f'Video track {original["index"] + 1} changed its stereoscopic codec configuration.')
+    # Is the source a Matroska file, and is the output?
     source_mkv, dest_mkv = same_container(before, '.mkv'), same_container(after, '.mkv')
+    # Matroska to Matroska: compare the stereo and projection elements.
     if source_mkv and dest_mkv:
+        # Read the source's per-track signals (stereo mode, projection, relationships).
         old_signals = stereo_video.mkv_video_signals(source)
+        # Read the output's signals.
         new_signals = stereo_video.mkv_video_signals(destination)
         # Cover pictures are attachments in Matroska, not video tracks.
         source_video = video_track_streams(before)
+        # The output's video tracks, in file order.
         dest_video = video_track_streams(after)
+        # Source signals by the track's stream index.
         old_by_index = {stream['index']: signal for stream, signal in zip(source_video, old_signals)}
+        # Output signals by stream index.
         new_by_index = {stream['index']: signal for stream, signal in zip(dest_video, new_signals)}
+        # Each video track must have exactly one set of signals.
         if len(old_signals) != len(source_video) or len(new_signals) != len(dest_video):
+            # Otherwise they cannot be matched.
             raise RuntimeError('Could not match the Matroska video metadata to all video tracks.')
+        # Check each pair.
         for original, written in pairs:
+            # Signals of the source track.
             old_signal = old_by_index[original['index']]
+            # Signals of the written track.
             new_signal = new_by_index[written['index']]
+            # Compare them in a normal form (order and number width ignored).
             if stereo_video.comparable_signals(old_signal) != stereo_video.comparable_signals(new_signal):
+                # Fail if they differ.
                 raise RuntimeError(f'Video track {original["index"] + 1} changed its Matroska stereo or projection metadata.')
+        # Tracks whose stereo mode is 13 or 14 (both eyes laced into one block, left or right eye first): the block
+        # grouping must be checked.
         laced = [(a['index'], b['index']) for a, b in pairs
                  if old_by_index[a['index']][0].get(0x53b8) in (13, 14)]
+        # Only when there are such tracks.
         if laced:
+            # Find which packets share a block in the source.
             old = laced_packet_groups(source, [a for a, _ in laced])
+            # And in the output.
             new = laced_packet_groups(destination, [b for _, b in laced])
+            # Compare the grouping for each pair.
             if any(old[a] != new[b] for a, b in laced):
+                # Fail if the muxer changed it.
                 raise RuntimeError('The muxer changed the grouping of laced stereoscopic video blocks.')
+    # Is the source an MP4 or MOV, and is the output?
     source_mp4, dest_mp4 = (any(same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS)
                             for movie in (before, after))
+    # Only when either is.
     if source_mp4 or dest_mp4:
+        # Read the source's stereo boxes and references by track id, if it is MP4 or MOV.
         old = stereo_video.mp4_video_signals(source) if source_mp4 else {}
+        # And the output's.
         new = stereo_video.mp4_video_signals(destination) if dest_mp4 else {}
         # MP4 track references contain IDs. Match their targets by the actual output mapping.
         mapped_ids = {int(a['id'], 0): int(b['id'], 0) for a, b in pairs} if source_mp4 and dest_mp4 else {}
+        # Compare each pair.
         for original, written in pairs:
+            # The source track's boxes and references, or empty ones when it has none.
             source_signal = old.get(int(original.get('id', '0'), 0), ([], ()))
+            # The same for the written track.
             dest_signal = new.get(int(written.get('id', '0'), 0), ([], ()))
+            # Split the source pair.
             original_boxes, original_refs = source_signal
+            # Split the written pair.
             written_boxes, written_refs = dest_signal
+            # MP4 or MOV to MP4 or MOV: boxes and references must match exactly.
             if source_mp4 and dest_mp4:
+                # Translate the track ids inside the source's references to the ids the output uses.
                 refs = stereo_video.mapped_references(original_refs, mapped_ids)
                 # A track given one description per picture shape (keep_picture_shapes) has more descriptions than its
                 # source; each one must carry what the source's single description carried (R19-A S1).
                 if original['index'] in shape_tracks and len(original_boxes) == 1 and written_boxes:
+                    # Repeat the source's single description so each description of the output has something to compare
+                    # with.
                     original_boxes = original_boxes * len(written_boxes)
+                # Everything must be the same.
                 if (original_boxes, refs) != dest_signal:
+                    # Fail otherwise.
                     raise RuntimeError(f'Video track {original["index"] + 1} changed its MP4 stereoscopic boxes or references.')
+            # MP4 or MOV to something else (MKV) with stereo information.
             elif source_mp4 and (any(original_boxes) or original_refs):
+                # Find the plain layout the boxes mean.
                 mode = stereo_video.plain_mp4_stereo_mode(source_signal)
+                # It must be a plain one, and the output must state the same layout.
                 if not mode or stereo_video.stereo_mode(written) != mode:
+                    # Fail otherwise.
                     raise RuntimeError('This MP4 has native stereoscopic metadata that cannot be mapped losslessly to MKV.')
+                # The expected description of this track, which is adjusted below.
                 predicted = expected['streams'][written['index']]
+                # Add the stereo mode tag the output is expected to carry.
                 predicted.setdefault('tags', {})['stereo_mode'] = mode
+                # The expected Stereo 3D data...
                 side = stereo_video.stereo_data(predicted)
+                # ...and the actual one.
                 actual_side = stereo_video.stereo_data(written)
+                # If the expectation says 'unspecified' while the output states a type...
                 if side and actual_side and side.get('type') == 'unspecified':
+                    # ...take the output's type, since FFprobe may not know it for the source.
                     side['type'] = actual_side['type']
+            # Something to MP4 or MOV with a packed layout (side by side or top-bottom).
             elif dest_mp4 and stereo_video.stereo_mode(original) in stereo_video.PACKED_MP4_MODES:
+                # The code the 'st3d' box uses for that layout (1 top-bottom, 2 left-right).
                 mode = stereo_video.PACKED_MP4_MODES[stereo_video.stereo_mode(original)]
+                # Each description must contain a 'st3d' box with the layout code (4 zero bytes for version and flags,
+                # then the mode).
                 if not written_boxes or any((b'st3d', bytes([0, 0, 0, 0, mode])) not in entry
                                             for entry in written_boxes):
+                    # Fail otherwise.
                     raise RuntimeError(f'Video track {original["index"] + 1} lost its MP4 stereo layout box.')
+                # The expected description of this track.
                 predicted = expected['streams'][written['index']]
+                # Drop the stereo_mode tag from it, because MP4 states the layout in a box instead.
                 predicted['tags'] = {key: value for key, value in predicted.get('tags', {}).items()
                                      if key.casefold() != 'stereo_mode'}
                 # FFprobe can report the st3d layout as unspecified when it also sees vexu.
                 # The exact edition of st3d was checked above; compare the remaining attributes.
                 side = stereo_video.stereo_data(written)
+                # The expected Stereo 3D data.
                 old_side = stereo_video.stereo_data(predicted)
+                # If it says 'unspecified'...
                 if side and old_side and side.get('type') == 'unspecified':
+                    # ...take the type that the written file states.
                     side['type'] = old_side['type']
 
 
 # Reject unsupported track and container combinations before staging the export.
 def check_mux_compatibility(movie, extension, pgs_sidecars=False):
+    # APAC (Apple spatial audio) is refused because FFmpeg and MKVToolNix lose its decoder settings.
     library.refuse_apac(movie)
+    # Closed captions in CEA-608 or CEA-708 form ('c608', 'c708') cannot be put in Matroska this way.
     if extension == '.mkv' and any(stream.get('codec_tag_string') in {'c608', 'c708'}
                                   for stream in movie['streams']):
+        # Say how to proceed.
         raise RuntimeError('Separate CEA tracks require MP4 or MOV. To make an MKV without those tracks, turn off separate subtitles and captions in the queue.')
+    # Checks for MP4 and MOV outputs.
     if extension in QUICKTIME_EXTENSIONS:
+        # The name used in messages, such as 'MP4'.
         container = extension[1:].upper()
+        # Track numbers whose stereo layout MP4 and MOV cannot keep.
         stereo = stereo_export_blockers(movie, extension)
+        # Any such track blocks the output.
         if stereo:
+            # Say which, and suggest MKV.
             raise RuntimeError(f'{container} cannot preserve the verified stereoscopic layout for video track(s) {", ".join(stereo)}. Use MKV.')
+        # Subtitle formats these containers cannot hold.
         unsupported = BITMAP_SUBTITLE_CODECS | {'dvb_teletext'}
+        # Tracks that cannot go in: a listed subtitle format (unless it is carried as a separate file), or an attachment
+        # or a cover picture that is not a QuickTime picture type and cannot be converted.
         blockers = [s for s in movie['streams'] if (
             s.get('codec_name') in unsupported and not (
                 pgs_sidecars and s.get('codec_name') in BITMAP_SUBTITLE_CODECS))
             or (s['codec_type'] == 'attachment' or (s.get('disposition', {}).get('attached_pic')
                                                     and s.get('codec_name') not in QUICKTIME_PICTURES))
             and not converts_cover(s, extension)]
+        # Anything found blocks the output.
         if blockers:
+            # Describe each as 'number (codec)', counting from 1.
             names = ', '.join(f'{s["index"]+1} ({s.get("codec_name", s["codec_type"])})' for s in blockers)
+            # Say which tracks and suggest MKV.
             raise RuntimeError(f'These tracks cannot be kept in {container}: {names}. Use MKV to retain them.')
+        # MLP (Dolby TrueHD's older form) cannot be kept in MP4 or MOV.
         if any(s.get('codec_name') == 'mlp' for s in movie['streams']):
+            # Say so.
             raise RuntimeError('This file contains MLP. Use MKV to retain it.')
+        # MOV is stricter than MP4.
         if extension == '.mov':
+            # Audio formats MP4 can hold but FFmpeg cannot copy into MOV, with display names.
             mp4_only = {'flac': 'FLAC', 'truehd': 'Dolby TrueHD', 'opus': 'Opus'}
+            # The sorted display names of the formats present.
             blocked = sorted({mp4_only[s['codec_name']] for s in movie['streams']
                               if s.get('codec_name') in mp4_only})
+            # Anything found blocks it.
             if blocked:
+                # Say so, naming them.
                 raise RuntimeError(f'MOV cannot copy {" or ".join(blocked)} with FFmpeg. Use MP4 or MKV.')
 
 
