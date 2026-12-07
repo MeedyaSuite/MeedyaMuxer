@@ -521,7 +521,7 @@ def stereo_describe(stream, mp4=None, mkv_mode=None):
     stri = next((e['stri'] for e in entries if e['stri'] is not None), None)
     # FFprobe's own view list, when this FFprobe version prints one (for example "0,1").
     views = [v for v in str(stream.get('view_ids_available') or '').split(',') if v.strip()]
-    # Dolby Vision profile numbers from the file's own boxes.
+    # Dolby Vision configurations from the file's own boxes: (profile number, level) pairs, so c[0] is the profile.
     dolby = [c for e in entries for c in e['dolby']]
     # Only when some Dolby Vision configuration was found.
     if dolby:
@@ -535,7 +535,7 @@ def stereo_describe(stream, mp4=None, mkv_mode=None):
             count = f'{len(views)} views (view numbers {", ".join(v.strip() for v in views)})'
         # One view each for the left and right eye is implied by the Apple vexu box or the Dolby Vision value.
         elif vexu is not None or any(c[0] == 20 for c in dolby):
-            # An Apple vexu box, or a Dolby Vision configuration whose first value is 20 (taken to be the profile), implies two views.
+            # An Apple vexu box, or a Dolby Vision configuration of profile 20 (c[0] is the profile number, see dolby_vision_config; profile 20 is the two-view profile), implies two views.
             count = 'Two views, one for each eye'
         else:
             # Several layers are known, but nothing says how many views.

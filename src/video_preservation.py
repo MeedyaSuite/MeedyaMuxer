@@ -321,11 +321,11 @@ def mkv_video_signals(path):
                     file.seek(start)
                     # Fields of one track entry.
                     for kind, start, end in ebml_children(file, end):
-                        # 0x83 = TrackType (1 = video); 0x6624 is kept as the track relationship value
-                        # (NOTE: 0x6624 is TrackTranslate in the Matroska element list, not a track join; why it is
-                        # compared as a relationship is not recorded). Raw bytes kept.
+                        # 0x83 = TrackType (1 = video); 0x6624 is TrackTranslate in the Matroska element list. It is not a track
+                        # join; it is kept only so the raw bytes can be compared before and after the copy (a changed value
+                        # means the track was altered).
                         if kind in (0x83, 0x6624):
-                            # Keep raw bytes: the track type (0x83) and the 0x6624 field that this code compares as a relationship.
+                            # Keep raw bytes: the track type (0x83) and the 0x6624 field, compared as raw bytes.
                             values[kind] = file.read(end - start)
                         # 0xe0 = Video settings sub-element.
                         elif kind == 0xe0:
@@ -457,7 +457,8 @@ def only_orientation(projection):
 
     # True only if: just the known parts are present (type, yaw 0x7673, pitch 0x7674, roll 0x7675),
     # the type is rectangular (zero), pitch is zero, and yaw is 0 or +/-180 degrees.
-    # NOTE: roll (0x7675) is allowed but its value is never checked, so any roll counts as "orientation only".
+    # Roll (0x7675) is the picture's in-plane rotation, which counts as orientation (D-043), so any roll value is allowed on
+    # purpose and its value is not checked.
     return (set(values) <= {0x7671, 0x7673, 0x7674, 0x7675} and not any(values.get(0x7671, b''))
             and angle(0x7674) == 0 and abs(angle(0x7673)) in (0.0, 180.0))
 

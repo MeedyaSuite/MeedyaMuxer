@@ -429,11 +429,10 @@ def codec_key(raw):
 
 # The codec name as shown. Input: a name, or a tuple (name, extra) where extra is MediaInfo's commercial name. Output:
 # text such as 'HEVC' or 'Dolby TrueHD (Dolby TrueHD + Dolby Atmos)'; the extra text is appended only when it differs
-# from the main text. NOTE: only a tuple is unpacked here, while codec_key() also accepts a list; a list would be shown
-# as its text. The catalogue only ever gives tuples, so nothing is affected today.
+# from the main text. A list of the same shape is read like a tuple.
 def codec_text(raw):
     # Pad the tuple with None and keep two items, so a one-item tuple has extra=None; other input is the name alone.
-    name, extra = (raw + (None,))[:2] if isinstance(raw, tuple) else (raw, None)
+    name, extra = (tuple(raw) + (None,))[:2] if isinstance(raw, (tuple, list)) else (raw, None)
     # Friendly name by exact FFprobe name, then by normalised key, then the raw name.
     text = PRETTY_CODEC.get(str(name)) or PRETTY_KEY.get(codec_key(name)) or str(name)
     # Add the extra text in brackets unless it only repeats the name (compared without case).
@@ -1755,8 +1754,6 @@ def chapters_section(ffprobe, menus, chapter_tracks, ours):
     """One list per source that has chapters, our reader's lists first (editions and languages)."""
     # groups are the chapter lists found; lists numbers them for their ids.
     groups, lists = [], 0
-    # NOTE: `notes` is never used afterwards (the per-list notes are written straight into each group).
-    notes = []
     # Our own reader supplies lists with editions and languages; a missing list gives an empty loop.
     for item in (ours or {}).get('chapters', []) if isinstance(ours, dict) else []:
         # Skip an item that is not an object or has no list of rows.
@@ -1797,10 +1794,6 @@ def chapters_section(ffprobe, menus, chapter_tracks, ours):
                 continue
             # True when this menu is one of the QuickTime chapter tracks.
             via_track = any(menu is m for m in chapter_tracks.values())
-            # NOTE: this skip can never run: this code is reached only when there is no group yet (so `groups` is empty) or when there is more than one menu (so `len(mi_menus) == 1` is false).
-            if groups and not via_track and len(rows) == len(groups[0]['rows']) and len(mi_menus) == 1:
-                # Skip this duplicate (never reached).
-                continue
             # Keeps the ids unique.
             lists += 1
             # Note text: a chapter track is the list most players use; with several menus a list that is not a chapter track is taken to be the Nero list (the 'chpl' box in MP4); otherwise no note. The Nero assumption is not checked against the box itself.
@@ -2262,27 +2255,27 @@ def build_model(file=None, ffprobe=None, mediainfo=None, ours=None, scan=None, s
         mismatches += sum(1 for f in facts if 'differs' in f)
         # Extra groups of facts: other details and measured values.
         extras = {}
-        # NOTE: this condition is always true because of `or True`, so the 'other details' lists are built for every section, the file section included.
-        if kind != 'file' or True:
-            # MediaInfo values the catalogue did not use, hiding bookkeeping keys with MI_SKIP.
-            mi_other = other_facts('mediainfo', mi, read_mi, f'{kind}.mi', lambda k: bool(MI_SKIP.search(k)))
-            # FFprobe values the catalogue did not use or FF_SKIP lists; nothing is hidden by the lambda.
-            ff_other = other_facts('ffprobe', ff, read_ff | FF_SKIP, f'{kind}.ff', lambda k: False)
-            # Add MediaInfo's group if it has facts.
-            if mi_other:
-                # Store the group under its heading.
-                extras['Other details from MediaInfo'] = mi_other
-            # Add FFprobe's group if it has facts.
-            if ff_other:
-                # Store the group under its heading.
-                extras['Other details from FFprobe'] = ff_other
+        # The 'other details' lists are built for every section, the file section included.
+        # MediaInfo values the catalogue did not use, hiding bookkeeping keys with MI_SKIP.
+        mi_other = other_facts('mediainfo', mi, read_mi, f'{kind}.mi', lambda k: bool(MI_SKIP.search(k)))
+        # FFprobe values the catalogue did not use or FF_SKIP lists; nothing is hidden by the lambda.
+        ff_other = other_facts('ffprobe', ff, read_ff | FF_SKIP, f'{kind}.ff', lambda k: False)
+        # Add MediaInfo's group if it has facts.
+        if mi_other:
+            # Store the group under its heading.
+            extras['Other details from MediaInfo'] = mi_other
+        # Add FFprobe's group if it has facts.
+        if ff_other:
+            # Store the group under its heading.
+            extras['Other details from FFprobe'] = ff_other
         # Facts the scan measured for this stream or the file.
         measured = scan_groups(scan, target)
         # Each group of measured facts is added to the extra groups below.
         for name, items in measured.items():
-            # Groups named Measured, Loudness, Picture check or Dolby keep their name; others go under 'Measured across the whole file'. NOTE: for the others the code adds to extras.get(name) (the original name) instead of the generic key, so a second such group would replace the first one's facts. The usual group name starts with 'Measured', so this does not show today.
-            extras[name if name.startswith(('Measured', 'Loudness', 'Picture check', 'Dolby')) else 'Measured across the whole file'] = \
-                extras.get(name, []) + items
+            # Groups named Measured, Loudness, Picture check or Dolby keep their name; others go under 'Measured across the whole file', where later groups are added to earlier ones.
+            key = name if name.startswith(('Measured', 'Loudness', 'Picture check', 'Dolby')) else 'Measured across the whole file'
+            # Add to what that heading already holds (read under the same key, so no group replaces another).
+            extras[key] = extras.get(key, []) + items
         # How many facts this section would hold in all.
         total = len(facts) + sum(len(v) for v in extras.values())
         # Over the remaining budget (MAX_FACTS in total).
@@ -2451,16 +2444,6 @@ def build_model(file=None, ffprobe=None, mediainfo=None, ours=None, scan=None, s
     if chapter_count:
         # Add the chapter count to the summary line.
         line += f' - {chapter_count} chapters'
-    # Audio badges too. NOTE: the stream loop above already added every video and audio badge, so this loop adds nothing new.
-    for section in sections:
-        # Video badges were added in the stream loop.
-        if section['kind'] == 'audio':
-            # Walk this audio section's badges.
-            for item in section['badges']:
-                # Keep each badge text once.
-                if not any(b['text'] == item['text'] for b in summary_badges):
-                    # Add to the summary badges.
-                    summary_badges.append(item)
     # The file name for the fallback summary.
     name = (file or {}).get('name') if isinstance(file, dict) else None
     # Raw outputs must be an object.
