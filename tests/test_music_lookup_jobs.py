@@ -418,10 +418,23 @@ class ExportTests(Base):
         destination = self.dir / 'out.flac'
         report = []
         with patch.object(worker, 'agree_to_losses', lambda *a, **k: None):
-            worker.export_audio(source, destination, report.append)
+            worker.export_audio(source, destination, report.append, lookup=True)
         self.assertTrue(destination.exists())
         self.assertEqual(library.music_from_file(destination)['ids']['musicbrainz_recording'], REC)
         self.assertTrue(any('Wrote the MusicBrainz tags' in line for line in report), report)
+
+    def test_no_lookup_switch_means_no_network_call_and_an_untouched_file(self):
+        source = self.make('Pink Floyd - Money.flac')
+        destination = self.dir / 'out.flac'
+        report = []
+        with patch.object(worker, 'agree_to_losses', lambda *a, **k: None), \
+                patch.object(worker, 'tag_audio_output') as tagger:
+            worker.export_audio(source, destination, report.append)
+        tagger.assert_not_called()
+        self.assertEqual(self.client.calls if hasattr(self.client, 'calls') else [], [])
+        self.assertTrue(destination.exists())
+        self.assertEqual(library.music_from_file(destination)['ids'], {})
+        self.assertFalse(any('MusicBrainz' in line for line in report), report)
 
     def test_a_failed_lookup_still_publishes_the_checked_file(self):
         self.client = FakeClient(error=music_catalog.MusicLookupError('down', 'failed'))
@@ -429,7 +442,7 @@ class ExportTests(Base):
         destination = self.dir / 'out.flac'
         report = []
         with patch.object(worker, 'agree_to_losses', lambda *a, **k: None):
-            worker.export_audio(source, destination, report.append)
+            worker.export_audio(source, destination, report.append, lookup=True)
         self.assertTrue(destination.exists())
         self.assertEqual(library.music_from_file(destination)['ids'], {})
         self.assertTrue(any('no tags were added' in line for line in report), report)
@@ -440,7 +453,7 @@ class ExportTests(Base):
         destination = self.dir / 'out.flac'
         with patch.object(worker, 'agree_to_losses', lambda *a, **k: None):
             with self.assertRaises(job_control.Cancelled):
-                worker.export_audio(source, destination, lambda line: None)
+                worker.export_audio(source, destination, lambda line: None, lookup=True)
         self.assertFalse(destination.exists())
 
 

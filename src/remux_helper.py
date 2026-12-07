@@ -5721,10 +5721,10 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
 
 
 # Copy the audio into an M4A, MP3 or OGG file and verify it before publishing.
-# Inputs: source, destination, report, update_progress. Returns a message. Raises RuntimeError when anything fails;
-# nothing is published then.
+# Inputs: source, destination, report, update_progress, lookup (True only when the job asks for a MusicBrainz lookup;
+# off by default). Returns a message. Raises RuntimeError when anything fails; nothing is published then.
 # Spatial (Apple APAC) sound is copied with macOS's own tool; other sound with FFmpeg.
-def export_audio(source, destination, report, update_progress=None):
+def export_audio(source, destination, report, update_progress=None, lookup=False):
     # Absolute source path, Path object for the destination.
     source, destination = Path(source).resolve(), Path(destination)
     # The output kind from its extension.
@@ -5836,7 +5836,8 @@ def export_audio(source, destination, report, update_progress=None):
                 # Say that languages and chapters were checked.
                 report('Track languages and chapters were checked in the new file.')
         # Look the music up and tag the staged copy (never fails the export, D-218).
-        tag_audio_output(partial, source, destination, extension, report, written)
+        if lookup:
+            tag_audio_output(partial, source, destination, extension, report, written)
         # Block stop requests while the file moves.
         with job_control.unstoppable():
             # Publish it atomically.
@@ -19095,7 +19096,7 @@ def run_native_job(job, batch=False):
             with job_progress.writing('Copying the audio', source, destination.parent, '.meedya-'):
                 # Export the audio and print the message.
                 progress(export_audio(source, destination, progress,
-                                      job_progress.report))
+                                      job_progress.report, lookup=job.get('lookup') is True))
             # Progress 100 percent.
             print('MEEDYA_PROGRESS=1.000', flush=True)
             # Job complete.
