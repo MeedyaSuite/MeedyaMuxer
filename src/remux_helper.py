@@ -27376,6 +27376,8 @@ def read_join_inputs(sources):
     refuse_mixed_dolby_vision(sources, movies)
     # All clips must have the same placement.
     refuse_mixed_placement(sources, movies)
+    # All clips must have the same 3D layout (or all be flat).
+    refuse_mixed_stereo(sources, movies)
     # The probe results, in order, for the later steps.
     return movies
 
@@ -27439,6 +27441,68 @@ def refuse_mixed_dolby_vision(sources, movies):
         f'{words(kinds[first])}. A joined file can declare only one Dolby Vision setting, and a television that '
         'trusts it could show the other clip wrongly, so nothing was joined. Join clips that match, or remove '
         'Dolby Vision from the others first.')
+
+
+# What a clip's picture says about 3D packed into one frame: None for a flat (2D) clip, else (layout words, True when
+# the left eye comes first). Two-view clips are refused before this is reached.
+def stereo_kind(movie):
+    # The first motion video track, ignoring cover pictures.
+    video = next((track for track in movie['streams'] if is_motion_video(track)), None)
+    # A clip with no video has nothing to say about 3D.
+    if video is None:
+        # Treated as flat, so an audio-only clip never causes a refusal.
+        return None
+    # FFprobe's 'Stereo 3D' side data, when the file states a layout.
+    data = stereo_video.stereo_data(video)
+    # The file states a layout in side data.
+    if data:
+        # 'side by side' or 'top and bottom'; text kept as FFprobe gives it.
+        layout = str(data.get('type') or 'unspecified')
+        # FFprobe says 1 when the eyes are swapped, that is, the right eye comes first.
+        swapped = str(data.get('inverted', 0)) not in ('0', 'False', 'false')
+        # The layout and which eye is first.
+        return (layout, not swapped)
+    # No side data: the Matroska tag, for example 'left_right' or 'bottom_top', when the file has one.
+    tag = stereo_video.stereo_mode(video)
+    # No tag either: the clip is flat.
+    if not tag:
+        # Flat clip.
+        return None
+    # Tag names that put the right eye first; the rest put the left eye first.
+    right_first = str(tag).casefold() in {'right_left', 'bottom_top', 'row_interleaved_rl', 'col_interleaved_rl'}
+    # The tag text stands for the layout, with its two halves joined by a space.
+    return (str(tag).replace('_', ' '), not right_first)
+
+
+# Say a 3D kind (from stereo_kind) in plain words for a refusal.
+def stereo_words(kind):
+    # A flat clip.
+    if kind is None:
+        # Plain description of 2D.
+        return 'flat (2D, one picture for both eyes)'
+    # Take the layout and eye order out of the pair.
+    layout, left_first = kind
+    # Layout, then which eye comes first.
+    return f'3D {layout} with the {"left" if left_first else "right"} eye first'
+
+
+# Clips that differ in 3D (flat against 3D, another layout, or another eye order) cannot share one file: a joined file
+# holds one layout, and the picture of the other clips would be shown wrongly. When unsure, change nothing.
+# Input: clip paths and probe results. Raises ValueError (nothing is written) naming the first clip that differs.
+def refuse_mixed_stereo(sources, movies):
+    # The 3D kind of each clip, in clip order.
+    kinds = [stereo_kind(movie) for movie in movies]
+    # All clips alike: nothing to refuse.
+    if all(kind == kinds[0] for kind in kinds):
+        # Return without raising.
+        return
+    # First clip that differs from clip 1.
+    first = next(position for position, kind in enumerate(kinds) if kind != kinds[0])
+    # Refuse, naming both clips and what each one is.
+    raise ValueError(
+        f'Clip 1 ({sources[0].name}) is {stereo_words(kinds[0])}, but clip {first + 1} ({sources[first].name}) is '
+        f'{stereo_words(kinds[first])}. A joined file holds one 3D layout, so nothing was joined. Join clips that '
+        'match, or give the others the same 3D layout first.')
 
 
 # Clips turned the same way but placed differently in their frame cannot share one file: a track holds one placement
