@@ -605,6 +605,8 @@ def picture_subtitle_lines(packets):
     captions, updates, on_screen, since = 0, 0, 0.0, None
     # Look at each display set in time order.
     for when, size in display_sets(packets):
+        # NOTE: the 64-byte limit for 'this display set draws something' is a heuristic, not taken from the PGS
+        # specification; Reason not recorded.
         # A set bigger than 64 bytes draws something; smaller ones are 'clear the screen' sets. The threshold is an
         # assumption that these small sets carry no picture.
         if size > 64:
@@ -708,6 +710,8 @@ def structure_lines(stream, packets, total_bytes):
         return lines + subtitle_lines(stream.get('codec_name'), packets)
     # Number of pictures (video) or audio packets.
     lines.append(report_line('Pictures' if kind == 'video' else 'Audio packets', f'{len(packets):,}', 'scan.packets', len(packets)))
+    # NOTE: the recorded fact 'scan.packet_sizes' holds only the largest packet size, although the text line shows
+    # both the smallest and the largest.
     # Smallest and largest packet in bytes; the fact records only the largest.
     lines.append(report_line('Smallest / largest packet', f'{min(packets.sizes):,} / {max(packets.sizes):,} bytes', 'scan.packet_sizes',
                       max(packets.sizes)))
@@ -1317,6 +1321,8 @@ def loudness(path, movie, failures):
                                      'loudness.range', float(spread_value) if spread_value is not None else None))
         # Only when a peak was measured.
         if peak:
+            # NOTE: the test 'peak not in ("-inf",)' is redundant, because float('-inf') is below 0 anyway; harmless
+            # but looks like a leftover.
             # A peak at or above 0 dBFS means full scale and possible clipping.
             warning = '  (reaches full scale: possible clipping)' if peak not in ('-inf',) and float(peak) >= 0 else ''
             # True peak line with the warning as note.
@@ -1539,6 +1545,9 @@ def analyse(path, stages, emit=print):
 def main(arguments):
     # Let SIGTERM stop the tools.
     signal.signal(signal.SIGTERM, stop)
+    # NOTE: there is no check that two arguments were given or that the stage names are known: a missing argument
+    # raises IndexError, and an unknown stage name is silently ignored. The app is the only caller. Reason not
+    # recorded.
     # Read the path and the stages.
     path, stages = arguments[0], set(arguments[1].split(','))
     # Flush output after each line so the app sees progress at once.
