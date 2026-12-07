@@ -30,14 +30,14 @@ import chapter_sound
 import library_metadata as library
 # media_fixtures says where FFmpeg is.
 import media_fixtures as media
-# Helpers that build ID3 frames and tags byte by byte (frame, tag, text, txxx); REC, REL, GRP and ART are MusicBrainz ids. Several of these names are imported but unused here (NOTE: unused imports).
+# Helpers that build ID3 frames and tags byte by byte (frame, tag, text, txxx); REC, REL, GRP and ART are MusicBrainz ids that are imported but never used here (NOTE: unused imports).
 from test_music_record import frame, tag, text, txxx, REC, REL, GRP, ART
 # full_record builds a complete music record and COMPARED lists the fields that must survive a write and read back.
 from test_music_tags_mp4_mkv import full_record, COMPARED
 
 # Stand-in sound: an MP3 frame header followed by 5120 bytes; the writers never decode it, they only copy it, so any bytes work.
 SOUND = b'\xff\xfb\x90\x00' + bytes(range(256)) * 20
-# A fixed MusicBrainz release-track id used by the full record.
+# A fixed MusicBrainz release-track id; it is never used in this file (NOTE: unused constant, full_record carries its own copy).
 RTK = '0f2d1c3a-7e0b-4c0e-9b1a-2f2f4d9d3a11'
 
 
