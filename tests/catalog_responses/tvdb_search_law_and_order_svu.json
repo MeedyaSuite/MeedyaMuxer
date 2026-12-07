@@ -1,0 +1,12 @@
+{
+  "_note": "Hand-written sample in the documented shape of TheTVDB v4 GET /search?type=series (fields tvdb_id, name, year, aliases, primary_language, type). Not a recording. The last entry has no numeric tvdb_id and must be dropped.",
+  "status": "success",
+  "data": [
+    {"tvdb_id": "75692", "name": "Law & Order: Special Victims Unit", "year": "1999",
+     "aliases": ["Law and Order SVU"], "primary_language": "eng", "type": "series"},
+    {"tvdb_id": "76111", "name": "Law & Order", "year": "1990",
+     "aliases": [], "primary_language": "eng", "type": "series"},
+    {"tvdb_id": "series-12", "name": "Broken Entry", "year": "2001",
+     "aliases": [], "primary_language": "eng", "type": "series"}
+  ]
+}
