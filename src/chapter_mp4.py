@@ -390,8 +390,9 @@ def movie_header(movie):
 
 
 # Input: the bytes of an 'mp4v' sample description. Output: True when its 'esds' box names JPEG (object type 0x6C).
-# NOTE: the for loop runs at most once, because every path inside it returns; the range(12) suggests a search over
-# several 0x04 bytes was intended but only the first is checked. Not changed here.
+# The descriptors are read in order (the ES descriptor, with its ES_ID and optional fields, then the decoder config
+# descriptor) by mp4_edits._object_type, so an ES_ID that holds a 0x04 byte (FFmpeg writes the track number there, so
+# track 4) is not mistaken for the decoder config tag (#440).
 def _esds_is_jpeg(description):
     """True when an `mp4v` sample description's `esds` box names JPEG (object type 0x6C), as FFmpeg writes it."""
     # Position of the 'esds' text, or -1 when absent.
@@ -400,28 +401,8 @@ def _esds_is_jpeg(description):
     if at < 0:
         # Not a JPEG entry.
         return False
-    # Skip the 'esds' name and the 4-byte version and flags that follow it (the box size sits before the name).
-    body = description[at + 8:]            # after the box name and its version and flags
-    # See the NOTE above: only the first pass can run.
-    for _ in range(12):
-        # Look for the byte 0x04, the decoder config descriptor tag.
-        position = body.find(b'\x04')
-        # Not found.
-        if position < 0:
-            # Not JPEG.
-            return False
-        # Step past the tag byte.
-        position += 1
-        # The length of the descriptor uses 1 to 4 bytes; a set top bit (0x80) means another length byte follows.
-        while position < len(body) and body[position] & 0x80:
-            # Skip one length byte.
-            position += 1
-        # Skip the last length byte; the next byte is the object type.
-        position += 1
-        # True if the object type is 0x6C (JPEG).
-        return position < len(body) and body[position] == 0x6C
-    # Unreachable in practice (see the NOTE).
-    return False
+    # The box payload starts after the 4-byte name (it holds the version and flags first); the box size sits before the name.
+    return mp4_edits._object_type(description[at + 4:]) == 0x6C
 
 
 # Input: a track's box dictionary and the number of chapters. Output: True for a picture track written by this editor
