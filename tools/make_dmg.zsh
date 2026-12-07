@@ -33,8 +33,11 @@ profile=${MEEDYA_NOTARY_PROFILE:-MWBMPartners-Notary}
 usage="Usage: make_dmg.zsh APP.app OUTDIR [--record FILE.txt] [--release]"
 # Values filled in by the argument loop below: the app to package, the output folder, the optional record file, and whether this is a release.
 app=""
+# Folder the finished DMG is written to.
 outdir=""
+# Optional text file that receives the notes of this run (never published).
 record=""
+# Becomes true with --release; release mode refuses test shortcuts.
 release=false
 # Walk the command-line arguments; (( $# )) is arithmetic and is true while any argument remains.
 while (( $# )); do
@@ -52,7 +55,9 @@ while (( $# )); do
 done
 # Check the required arguments: both given, the app is a real folder (not a symbolic link) and its name ends in .app.
 if [[ -z "$app" || -z "$outdir" || ! -d "$app" || -L "$app" || "$app" != *.app ]]; then
+    # print -u2 writes the usage text to standard error.
     print -u2 "$usage"
+    # Exit status 2 means wrong usage.
     exit 2
 fi
 # skip becomes true only in test mode, where signing, notarisation and Gatekeeper checks are left out.
@@ -61,7 +66,9 @@ skip=false
 if [[ -n "${MEEDYA_DMG_TEST_SKIP_NOTARISATION:-}" ]]; then
     # A release must never come from test mode, so refuse the combination.
     if [[ "$release" == true ]]; then
+        # Explain the refusal on standard error.
         print -u2 "MEEDYA_DMG_TEST_SKIP_NOTARISATION is for tests only and is refused for a release. Unset it."
+        # Exit status 1 means the run failed.
         exit 1
     fi
     # Test mode accepted: turn the skips on.
@@ -75,7 +82,9 @@ app=${app:a}
 outdir=${outdir:a}
 # Safety rule: this script never writes into /Applications (the DMG only links to it).
 if [[ "$outdir" == /Applications || "$outdir" == /Applications/* ]]; then
+    # Explain the refusal.
     print -u2 "Refusing to write into /Applications."
+    # Fail without writing anything.
     exit 1
 fi
 # Create the output folder (and parents) if needed; -p makes it harmless when it exists.
@@ -91,7 +100,9 @@ build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist" 2>/dev/null 
 build_id=$(/usr/libexec/PlistBuddy -c 'Print MacRemuxBuildID' "$plist" 2>/dev/null || true)
 # Without both numbers the file name cannot be built, so stop.
 if [[ -z "$version" || -z "$build" ]]; then
+    # Explain what is missing.
     print -u2 "The app has no version and build number in Info.plist."
+    # Fail: no file name can be built.
     exit 1
 fi
 # The architecture comes from the app's own program, and falls back to this Mac's.
@@ -100,6 +111,7 @@ executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$plist" 2>/d
 arch=""
 # lipo -archs lists the architectures inside the app's program (for example arm64).
 if [[ -n "$executable" && -f "$app/Contents/MacOS/$executable" ]]; then
+    # The architectures as text (for example arm64); `|| true` keeps set -e from stopping the script when lipo fails.
     arch=$(/usr/bin/lipo -archs "$app/Contents/MacOS/$executable" 2>/dev/null || true)
 fi
 # If lipo said nothing, or listed several (a universal binary has a space between names), use this Mac's architecture from uname -m.
@@ -112,7 +124,9 @@ dmg="$outdir/$dmg_name"
 [[ -n "$record" ]] || record="$outdir/MeedyaMuxer-macOS-$arch-notarisation.txt"
 # Never overwrite an earlier DMG: refuse and ask for a new output folder.
 if [[ -e "$dmg" ]]; then
+    # Name the existing file.
     print -u2 "$dmg already exists. Choose a new output folder."
+    # Fail without touching the earlier DMG.
     exit 1
 fi
 
@@ -121,7 +135,9 @@ fi
 if [[ "$skip" == false ]]; then
     # stapler validate exits non-zero when no notarisation ticket is attached; the output is not needed.
     if ! /usr/bin/xcrun stapler validate "$app" >/dev/null 2>&1; then
+        # Tell the person how to fix it.
         print -u2 "The app is not stapled (xcrun stapler validate failed). Notarise and staple it first: tools/notarize_release.zsh."
+        # Fail: only a stapled app may be packaged.
         exit 1
     fi
 fi
@@ -155,7 +171,9 @@ vendor="$repo/third_party/dmgbuild"
 # Every file in the folder, at any depth, must be pinned, and nothing else may be there (a stray module would be imported).
 # Check the vendored files against SHA256SUMS before running any of them. -I isolates Python from the environment, -S skips site packages, -B writes no .pyc files.
 if ! /usr/bin/python3 -I -S -B "$repo/tools/check_vendored.py" "$vendor"; then
+    # No DMG was made: the build tool files were changed or damaged.
     print -u2 "The files in third_party/dmgbuild do not match SHA256SUMS. No DMG was made."
+    # Fail before running anything from third_party.
     exit 1
 fi
 # Folder for the generated window background picture.
@@ -181,6 +199,7 @@ submission_id=""
 spctl_line=""
 # Test mode skips every Apple step and is labelled so in the status.
 if [[ "$skip" == true ]]; then
+    # The label that will appear in the record for test runs.
     dmg_status="NOT NOTARISED (test switch; packaging steps only)"
 else
     # 2. Sign the DMG with the same Developer ID Application identity as the app.
@@ -189,8 +208,11 @@ else
         | /usr/bin/awk '/"Developer ID Application:/ { print $2; exit }')}
     # No identity means no signature and so no notarisation: record that and stop.
     if [[ -z "$identity" || "$identity" == - ]]; then
+        # Say why notarisation cannot go on.
         print -u2 "No Developer ID Application identity found; a DMG cannot be notarised without one."
+        # Record it so the build notes say NOT NOTARISED.
         note "DMG $dmg_name: NOT NOTARISED (no Developer ID Application identity)"
+        # Fail.
         exit 1
     fi
     # Sign the DMG; --timestamp adds Apple's secure timestamp, which notarisation requires.
@@ -205,14 +227,20 @@ else
     if ! /usr/bin/xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>"$check_error"; then
         # Only the 'no keychain item for profile' message counts as a missing profile (D-098); the DMG is kept but marked and the script exits 0.
         if /usr/bin/grep -Eiq 'no keychain (password )?item (was )?(found )?for profile' "$check_error"; then
+            # Tell the person which profile is missing.
             print -r -- "Notarisation profile \"$profile\": profile not found."
+            # The one-time command that stores the credentials (the person runs it, never this script).
             print -r -- "NOT NOTARISED: the DMG is built but must not be published. Run once: xcrun notarytool store-credentials $profile --apple-id YOUR_APPLE_ID --team-id $team_id"
+            # Record that this DMG must not be published.
             note "DMG $dmg_name: NOT NOTARISED (profile \"$profile\" not found); never publish this file"
+            # Exit 0: the DMG is kept but marked, so the build is not reported as broken.
             exit 0
         fi
         # Any other notarytool failure is a real error, not a skip: record it and exit 1.
         print -u2 -r -- "Notarisation could not check profile \"$profile\": notarytool failed for a reason other than a missing profile."
+        # Record that the check itself failed.
         note "DMG $dmg_name: NOT CHECKED (notarytool failed for profile \"$profile\"); never publish this file"
+        # Fail: the DMG is not published.
         exit 1
     fi
 
@@ -226,12 +254,17 @@ else
     submission_id=$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id",""))' "$result" 2>/dev/null || true)
     # Read the status word ('Accepted', 'Invalid', ...) the same way.
     outcome=$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$result" 2>/dev/null || true)
+    # Show the submission ID and Apple's status.
     print -r -- "DMG submission ID: ${submission_id:-unknown}   Status: ${outcome:-unknown}"
     # Anything but Accepted is a refusal: show Apple's log if there is an id, record it, exit 1.
     if [[ "$outcome" != Accepted ]]; then
+        # Say Apple refused it.
         print -u2 -r -- "Apple did not accept the DMG (status: ${outcome:-unknown})."
+        # Print Apple's log to standard error when there is a submission ID (`|| true` ignores a failure to fetch it).
         [[ -z "$submission_id" ]] || /usr/bin/xcrun notarytool log "$submission_id" --keychain-profile "$profile" >&2 2>&1 || true
+        # Record the refusal.
         note "DMG $dmg_name: NOT NOTARISED (Apple status ${outcome:-unknown}); submission ID ${submission_id:-unknown}; never publish this file"
+        # Fail.
         exit 1
     fi
     # Attach the notarisation ticket to the DMG so it checks out offline.
@@ -240,15 +273,20 @@ else
     /usr/bin/xcrun stapler validate "$dmg"
     # Ask Gatekeeper (spctl) to assess the DMG as an opened disk image; 2>&1 keeps its message, which goes to standard error.
     assessment=$(/usr/sbin/spctl --assess --type open --context context:primary-signature -vv "$dmg" 2>&1 || true)
+    # Show the assessment in the output.
     print -r -- "$assessment"
     # Both words must appear: 'accepted' and 'source=Notarized Developer ID' (A17.1); otherwise the DMG is not publishable.
     if [[ "$assessment" != *accepted* || "$assessment" != *"source=Notarized Developer ID"* ]]; then
+        # Say what was missing.
         print -u2 -r -- "Gatekeeper did not report \"accepted source=Notarized Developer ID\" for the DMG."
+        # Record that the DMG was not verified.
         note "DMG $dmg_name: NOT VERIFIED (stapled, but Gatekeeper did not accept it as notarised); submission ID $submission_id; never publish this file"
+        # Fail.
         exit 1
     fi
     # zsh expansion: split the text into lines (f flag) and take the first line matching *source=* (subscript (r)), for the record.
     spctl_line=${${(f)assessment}[(r)*source=*]}
+    # The status word recorded for the DMG.
     dmg_status="Accepted, stapled and checked by Gatekeeper"
 fi
 
@@ -267,7 +305,9 @@ fail() { print -u2 -r -- "Check of the app inside the DMG failed: $1"; note "DMG
 [[ -L "$mountpoint/Applications" && "$(/usr/bin/readlink "$mountpoint/Applications")" == /Applications ]] || fail "the Applications link is missing"
 # Version, build number and build ID read from the copy inside the DMG.
 inside_version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$inside/Contents/Info.plist")
+# The build number inside the DMG.
 inside_build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$inside/Contents/Info.plist")
+# The build ID inside the DMG (empty if absent).
 inside_id=$(/usr/libexec/PlistBuddy -c 'Print MacRemuxBuildID' "$inside/Contents/Info.plist" 2>/dev/null || true)
 # All three must equal the app that was packaged.
 [[ "$inside_version" == "$version" && "$inside_build" == "$build" && "$inside_id" == "$build_id" ]] \
@@ -291,6 +331,7 @@ with DSStore.open(sys.argv[1], "r") as found:
     || fail "the icon places or background are not as planned"
 # If the source app has the optional ImagePrepare helper, the copy in the DMG must have it and it must be executable.
 if [[ -e "$app/Contents/MacOS/ImagePrepare" ]]; then
+    # `fail` stops the run with the given message when the helper is missing or not executable.
     [[ -x "$inside/Contents/MacOS/ImagePrepare" ]] || fail "ImagePrepare is missing"
 fi
 # Gatekeeper verdict line for the app inside, for the record.
@@ -303,10 +344,12 @@ if [[ "$skip" == false ]]; then
     /usr/bin/xcrun stapler validate "$inside" >/dev/null || fail "the app inside is not stapled"
     # Gatekeeper's assessment of the app as an executable.
     inside_assessment=$(/usr/sbin/spctl --assess --type execute -vv "$inside" 2>&1 || true)
+    # Show the app's assessment.
     print -r -- "$inside_assessment"
     # Same two-phrase test as for the DMG.
     [[ "$inside_assessment" == *accepted* && "$inside_assessment" == *"source=Notarized Developer ID"* ]] \
         || fail "Gatekeeper did not report Notarized Developer ID for the app inside"
+    # The first line naming the source, for the record.
     inside_spctl=${${(f)inside_assessment}[(r)*source=*]}
 fi
 # Unmount before computing the checksum (the file must not be in use).
@@ -321,13 +364,21 @@ mounted=false
 sha=$(/usr/bin/awk '{ print $1 }' "$dmg.sha256")
 # Blank line, then the record of this DMG. Only the status goes into release notes (A17.2); the record stays on this machine.
 note ""
+# Name of the DMG file.
 note "DMG: $dmg_name"
+# The notarisation status of the DMG.
 note "DMG notarisation status: $dmg_status"
+# The submission ID, only when there is one.
 [[ -z "$submission_id" ]] || note "DMG submission ID: $submission_id"
+# The DMG's spctl line, only when there is one.
 [[ -z "$spctl_line" ]] || note "DMG spctl: $spctl_line"
+# The app's spctl line, only when there is one.
 [[ -z "$inside_spctl" ]] || note "App inside the DMG, spctl: $inside_spctl"
+# The SHA-256 checksum of the DMG.
 note "DMG SHA-256: $sha"
 # Last three lines of output are for the caller: the DMG path, its hash and its status.
 print -r -- "$dmg"
+# Second output line: the checksum.
 print -r -- "SHA-256: $sha"
+# Third output line: the status.
 print -r -- "DMG status: $dmg_status"

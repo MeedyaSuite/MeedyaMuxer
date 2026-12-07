@@ -30,14 +30,19 @@ record=""
 while (( $# )); do
     # Look at the next argument.
     case "$1" in
+        # --bundle PATH.app: remember the app folder; ${2:?} stops with an error if the value is missing; shift 2 drops both words.
         --bundle) bundle=${2:?}; shift 2 ;;
+        # --record PATH.txt: remember where to write the record file.
         --record) record=${2:?}; shift 2 ;;
+        # Any other argument: print the usage text on standard error and stop with status 2.
         *) print -u2 "Usage: notarize_release.zsh --bundle PATH.app --record PATH.txt"; exit 2 ;;
     esac
 done
 # Both options are required, and the bundle must be a folder; otherwise print usage to standard error and stop with status 2 (bad usage).
 if [[ -z "$bundle" || -z "$record" || ! -d "$bundle" ]]; then
+    # Show how to call the script.
     print -u2 "Usage: notarize_release.zsh --bundle PATH.app --record PATH.txt"
+    # Status 2 means wrong usage.
     exit 2
 fi
 
@@ -46,6 +51,7 @@ fi
 # MEEDYA_TOOL_DIR the stand-in in that folder is used, so the tests never contact Apple. Prints the path (print -r -- does
 # not interpret backslashes).
 tool() {
+    # Print the stand-in path when the tests set MEEDYA_TOOL_DIR, otherwise the normal path.
     if [[ -n "${MEEDYA_TOOL_DIR:-}" ]]; then print -r -- "$MEEDYA_TOOL_DIR/$1"; else print -r -- "$2"; fi
 }
 # Apple's command-line tool launcher (it finds notarytool and stapler).
@@ -70,13 +76,17 @@ write_record() {
     # status, then optional lines.
     # Group the prints so one redirection writes them all to the file.
     {
+        # First record line: which app and build this is.
         print -r -- "MeedyaMuxer $version build $build"
+        # When the record was made (UTC).
         print -r -- "Recorded: $now"
+        # The notarisation status sentence passed as the first argument.
         print -r -- "Notarisation status: $1"
         # Drop $1 so "$@" holds only the extra lines.
         shift
         # One extra line per remaining argument.
         for line in "$@"; do print -r -- "$line"; done
+    # Redirect the grouped output into the record file, replacing any older one.
     } > "$record"
 }
 
