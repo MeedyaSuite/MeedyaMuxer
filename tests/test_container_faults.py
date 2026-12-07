@@ -1001,12 +1001,6 @@ class SegmentTitleTests(GeneratedFileTests):
         self.assertFalse(output.exists())
 
 
-# NOTE: unittest.main() runs here, above the classes that follow, so running this file directly collects only the classes above it; discover runs all.
-if __name__ == '__main__':
-    # Run every test in this module.
-    unittest.main()
-
-
 # Protects the rule that a chapter's end moves to the next start only when it would otherwise leave a gap.
 class ChapterGapTests(unittest.TestCase):
     # Builds FFprobe-style chapters from (start, end) pairs.
@@ -1489,3 +1483,8 @@ class CreationDateTests(GeneratedFileTests):
         self.assertEqual(worker.recorded_date({'format': {'tags': {'creation_time': value}}}),
                          '2019-03-04T05:06:07Z')
 
+
+# Run every test class in this file when it is executed directly (the guard is last, so no class is skipped).
+if __name__ == '__main__':
+    # Run every test in this module.
+    unittest.main()

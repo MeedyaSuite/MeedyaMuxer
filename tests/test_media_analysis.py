@@ -209,11 +209,6 @@ class DolbyTests(unittest.TestCase):
         self.assertIn('compr (heavy compression)    : not present', report)
 
 
-# Direct-run entry point. NOTE: it sits before StructuredFacts, so those tests do not run when this file is executed directly (they do under discover).
-if __name__ == '__main__':
-    unittest.main()
-
-
 # Protects the machine-readable facts record: each printed line must carry the same figure as
 # its structured fact (#349, package P3), NaN/infinity must never reach the JSON, and a real run
 # must print matching text and facts. Failure means the app and the text report disagree.
@@ -372,3 +367,9 @@ class StructuredFacts(unittest.TestCase):
         self.assertNotIn('number', self.facts()['loudness.range'])
         # The integrated loudness was still recorded.
         self.assertEqual(self.facts()['loudness.integrated']['number'], -23.0)
+
+
+# Run every test class in this file when it is executed directly (the guard is last, so no class is skipped).
+if __name__ == '__main__':
+    # Start the unittest runner.
+    unittest.main()

@@ -340,14 +340,6 @@ class PcmStretchTests(unittest.TestCase):
                 self.assertNotIn('Choose MP4 or MOV', str(caught.exception))
 
 
-# Run the tests when this file is executed directly.
-if __name__ == '__main__':
-    # Start the unittest runner.
-    unittest.main()
-
-
-# NOTE: this class sits after the main-guard above, so running this file directly (python test_leading_pictures.py)
-# never runs it; discovery (unittest discover) does run it because the whole module is imported.
 # Protects the wording rule for join failures: a failure is blamed on clip 1's left-over pictures only when the
 # exact-start methods are not in use. A failure means errors are misleadingly reworded or not reworded at all (#169).
 class ExplanationTests(unittest.TestCase):
@@ -402,3 +394,9 @@ class ExplanationTests(unittest.TestCase):
             self.failing(RuntimeError('boom'), [], ['keyframe'])
         # It must not have become CannotJoin.
         self.assertNotIsInstance(caught.exception, worker.CannotJoin)
+
+
+# Run the tests when this file is executed directly.
+if __name__ == '__main__':
+    # Start the unittest runner.
+    unittest.main()
