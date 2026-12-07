@@ -27,6 +27,7 @@ struct GuideTopic: Identifiable {
     static func load() -> [GuideTopic] {
         // guard-let exits early with no topics when the bundled copy is absent or is not valid UTF-8.
         guard let url = Bundle.main.url(forResource: "USER_GUIDE", withExtension: "md"),
+              // The second condition of the guard: the file must also be readable as UTF-8 text.
               let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
         // Finished topics so far.
         var topics: [GuideTopic] = []
@@ -44,6 +45,7 @@ struct GuideTopic: Identifiable {
                 title = String(line.dropFirst(3))
                 // Start an empty body for the new topic.
                 lines = []
+            // A non-empty line belongs to the current topic once a heading has been seen; lines before the first heading are skipped.
             } else if title != nil, !line.isEmpty {
                 // Inside a topic: keep every non-empty line (sub-headings, bullets, paragraphs).
                 lines.append(line)
@@ -51,6 +53,7 @@ struct GuideTopic: Identifiable {
         }
         // The last topic has no following heading to close it, so add it here.
         if let title { topics.append(GuideTopic(title: title, lines: lines)) }
+        // Return the finished list of topics.
         return topics
     }
 
@@ -62,6 +65,7 @@ struct GuideTopic: Identifiable {
     func matches(_ search: String) -> Bool {
         // Short-circuits: an empty search is always a match; otherwise test the title plus every line.
         search.isEmpty || ([title] + lines).contains {
+            // Drop the bold markers "**" and ignore case, so the search matches what the person reads.
             $0.replacingOccurrences(of: "**", with: "").localizedCaseInsensitiveContains(search)
         }
     }
@@ -95,6 +99,7 @@ struct GuideView: View {
     // The topic to display: the selected one if it survived the search, otherwise the first match, otherwise nil.
     private var shown: GuideTopic? { found.first { $0.title == selection.topic } ?? found.first }
 
+    /// The guide's layout: a search box and topic list on the left, the chosen topic on the right.
     var body: some View {
         // HSplitView: two side-by-side panes the person can resize
         // (https://developer.apple.com/documentation/swiftui/hsplitview).
@@ -103,8 +108,8 @@ struct GuideView: View {
             VStack(spacing: 0) {
                 // The search box; $search is a two-way binding to the @State text.
                 TextField("Search the guide", text: $search)
-                    .textFieldStyle(.roundedBorder)
-                    .padding(8)
+                    .textFieldStyle(.roundedBorder) // bordered search box
+                    .padding(8) // space around the box
                 // The topic list. The custom Binding reads the shown topic's title and, when the person clicks a
                 // row, stores the new title in the shared selection.
                 List(found, selection: Binding(get: { shown?.title }, set: { selection.topic = $0 })) { topic in
@@ -118,7 +123,7 @@ struct GuideView: View {
             ScrollView {
                 // Show the chosen topic, or the explanatory message in the else branch below.
                 if let topic = shown {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 8) { // a column holding the topic heading and its lines
                         // The topic's heading.
                         Text(topic.title).font(.title)
                         // enumerated() gives each line a numeric offset used as its id, because lines can repeat
@@ -132,7 +137,7 @@ struct GuideView: View {
                     .textSelection(.enabled)
                     // Limits the line length (about 640 points) so paragraphs stay readable on wide windows.
                     .frame(maxWidth: 640, alignment: .leading)
-                    .padding(20)
+                    .padding(20) // space around the topic text
                     // Re-expands to the pane width and left-aligns the capped column.
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
@@ -141,7 +146,7 @@ struct GuideView: View {
                                         : "Nothing in the guide matches your search.")
                         // Grey text marks it as a status message rather than guide content.
                         .foregroundStyle(.secondary)
-                        .padding(20)
+                        .padding(20) // space around the message
                 }
             }
             // A new topic starts at its top.
@@ -172,10 +177,12 @@ struct GuideView: View {
     private func row(_ line: String) -> some View {
         // Sub-heading: drop the four characters "### " and show in headline style.
         if line.hasPrefix("### ") {
+            // Draw the heading text without the "### " marker.
             Text(line.dropFirst(4)).font(.headline).padding(.top, 8)
-        } else if line.hasPrefix("- ") {
+        } else if line.hasPrefix("- ") { // a bullet line
             // Bullet item: the bullet character is the mark, the text after "- " is the body.
             marked("•", String(line.dropFirst(2)))
+        // A numbered line such as "3. text" (digits, a point and a space).
         } else if let dot = line.range(of: #"^\d+\. "#, options: .regularExpression) {
             // Numbered item: the raw string #"..."# keeps the backslashes; the pattern is digits, a dot, a space
             // at the start of the line. The matched "12. " becomes the mark (trimmed) and the rest is the body.
@@ -211,6 +218,7 @@ struct GuideCommand: View {
     // The environment's window-opening action.
     @Environment(\.openWindow) private var openWindow
 
+    /// The button's content: a borderless question-mark button that opens the guide window.
     var body: some View {
         // The button's action opens the window whose id matches the WindowGroup declared in the App.
         Button("MeedyaMuxer Guide") { openWindow(id: GuideSelection.window) }
@@ -229,7 +237,9 @@ struct GuideButton: View {
     // Action that opens a window by id.
     @Environment(\.openWindow) private var openWindow
 
+    /// The button's content: a button that opens the guide window at the stored topic.
     var body: some View {
+        // One button; its action records the topic and opens the window, and its label is the icon.
         Button {
             // Record the wanted topic first so the window shows it on arrival (or switches if already open).
             GuideSelection.shared.topic = topic

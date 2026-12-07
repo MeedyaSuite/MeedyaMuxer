@@ -22,21 +22,23 @@ struct Failure: Error { let message: String }
 
 /// One source track and the pair of objects that copy it.
 // A class, not a struct, because the writer's callback queue changes `finished` while other code holds the same object. `@unchecked Sendable` tells the compiler we accept that responsibility: each lane is used by one queue at a time (its own copy queue), so there is no sharing of one lane between queues. A lane is one track going from the reader to the writer.
+/// One source track with the reader output and writer input that copy it; a class because the writer's queue changes `finished`.
 final class Lane: @unchecked Sendable {
     /// The source track.
-    let track: AVAssetTrack
+    let track: AVAssetTrack // the AVFoundation track being copied
     /// The reader side: hands out the track's samples exactly as stored (outputSettings nil means no decoding).
-    let output: AVAssetReaderTrackOutput
+    let output: AVAssetReaderTrackOutput // reads the samples exactly as stored
     /// The writer side: receives those samples into the new file.
-    let input: AVAssetWriterInput
+    let input: AVAssetWriterInput // writes them into the new file
     /// Set when the track's samples have all been written (or something failed), so the copy loop stops.
-    var finished = false
+    var finished = false // set to true when the track is done or failed
 
     // Plain member-wise initialiser; written out because the class is final and has no default one.
+    /// Stores the three objects; `finished` starts false.
     init(track: AVAssetTrack, output: AVAssetReaderTrackOutput, input: AVAssetWriterInput) {
-        self.track = track
-        self.output = output
-        self.input = input
+        self.track = track // keep the track
+        self.output = output // keep the reader output
+        self.input = input // keep the writer input
     }
 }
 
@@ -54,23 +56,28 @@ struct AppleAudioCopy {
             switch (arguments.first, arguments.count) {
             // Only the two known scopes are accepted.
             case ("copy", 4) where ["audio", "all"].contains(arguments[3]):
+                // Both `copy` arguments (source, destination) are file URLs; `everything` is true when the scope word is "all".
                 try await copy(URL(fileURLWithPath: arguments[1]), to: URL(fileURLWithPath: arguments[2]),
                                everything: arguments[3] == "all")
             // Check every audio track decodes.
             case ("decode", 2):
+                // `decode`: check that every audio track of the file decodes to the end.
                 try await decode(URL(fileURLWithPath: arguments[1]))
             // Anything else is a usage error.
             default:
+                // A wrong command line gets the usage message.
                 throw Failure(message: "Use: copy <source> <destination> audio|all, or decode <file>.")
             }
         // Our own failures carry a ready message; print it as it is.
         } catch let failure as Failure {
+            // Print the message on standard error with a line break.
             FileHandle.standardError.write(Data((failure.message + "\n").utf8))
-            exit(1)
+            exit(1) // exit with status 1 so the caller sees the failure
         // Any other error (from AVFoundation) is printed with its description and its full value, which helps diagnosis.
         } catch {
+            // Print the system's text and the full error value, which helps diagnosis.
             FileHandle.standardError.write(Data(("\(error.localizedDescription) \(error)\n").utf8))
-            exit(1)
+            exit(1) // exit with status 1
         }
     }
 
@@ -80,6 +87,7 @@ struct AppleAudioCopy {
     private static func asset(_ url: URL) -> AVURLAsset {
         // `#available(macOS 14.0, *)` guards use of an option that older systems do not have.
         if url.pathExtension.lowercased() == "qta", #available(macOS 14.0, *) {
+            // A .qta file (QuickTime audio) needs its MIME type set so AVFoundation reads it; macOS 14 and later only.
             return AVURLAsset(url: url, options: [AVURLAssetOverrideMIMETypeKey: "video/quicktime"])
         }
         // Everything else: open as given.
@@ -139,6 +147,7 @@ struct AppleAudioCopy {
         let tracks = try await chosen(try await movie.load(.tracks), everything: everything)
         // A copy with no audio would be pointless: refuse.
         guard tracks.contains(where: { $0.mediaType == .audio }) else {
+            // The helper cannot copy audio that is not there, so say so.
             throw Failure(message: "The file has no audio that macOS can read.")
         }
         // One reader for all tracks.
@@ -171,9 +180,9 @@ struct AppleAudioCopy {
             input.expectsMediaDataInRealTime = false
             // Carry over the track's language (old three-letter code) and the full language tag, its enabled flag and its own tags.
             input.languageCode = try await track.load(.languageCode)
-            input.extendedLanguageTag = try await track.load(.extendedLanguageTag)
-            input.marksOutputTrackAsEnabled = try await track.load(.isEnabled)
-            input.metadata = try await track.load(.metadata)
+            input.extendedLanguageTag = try await track.load(.extendedLanguageTag) // the full language tag, such as "en-GB"
+            input.marksOutputTrackAsEnabled = try await track.load(.isEnabled) // whether the track is enabled
+            input.metadata = try await track.load(.metadata) // the track's own metadata items
             // Only a picture track has a display transform and its own time scale.
             if track.mediaType == .video {
                 // Keeps rotation and flip, so a portrait video still plays upright.
@@ -183,6 +192,7 @@ struct AppleAudioCopy {
             }
             // The chosen container may be unable to hold this track type; say which.
             guard writer.canAdd(input) else {
+                // Name the track and its kind (such as "soun") so the failure can be traced.
                 throw Failure(message: "This format cannot hold track \(track.trackID) (\(track.mediaType.rawValue)).")
             }
             // Register the input with the writer.
@@ -249,6 +259,7 @@ struct AppleAudioCopy {
             for lane in lanes where wanted.contains(lane.track.trackID) && !linkedChapters.contains(lane.track.trackID) {
                 // Add the chapter link from the first sound track, if the writer accepts it. (Both add and check use the raw text of the chapter-list type.)
                 if firstSound.input.canAddTrackAssociation(withTrackOf: lane.input, type: AVAssetTrack.AssociationType.chapterList.rawValue) {
+                    // Link the chapter track to the first sound track, as the source file had.
                     firstSound.input.addTrackAssociation(withTrackOf: lane.input, type: AVAssetTrack.AssociationType.chapterList.rawValue)
                 }
             }
@@ -282,7 +293,7 @@ struct AppleAudioCopy {
                                     lane.input.markAsFinished()
                                     // Release the waiting task.
                                     done.resume()
-                                    return
+                                    return // leave the writer's callback; this lane is done
                                 }
                             }
                         }
@@ -294,6 +305,7 @@ struct AppleAudioCopy {
         guard reader.status == .completed else {
             // Stop and discard the unfinished output.
             writer.cancelWriting()
+            // Stop with the reader's own error if there is one, otherwise a fixed message.
             throw reader.error ?? Failure(message: "macOS stopped reading before the end.")
         }
         // Write the file's index and close it.
@@ -331,6 +343,7 @@ struct AppleAudioCopy {
             while let sample = output.copyNextSampleBuffer() { frames += CMSampleBufferGetNumSamples(sample) }
             // Success means the reader reached the end and produced at least one frame.
             guard reader.status == .completed, frames > 0 else {
+                // A track that stops early or yields no frame is reported by its number (counting from 1).
                 throw Failure(message: "Audio track \(number + 1) did not decode to the end.")
             }
             // Report the track's frame count.

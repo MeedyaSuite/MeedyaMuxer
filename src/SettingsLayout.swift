@@ -20,7 +20,7 @@ enum SettingsLayout {
     // Smallest allowed height in points.
     static let minimumHeight: CGFloat = 440
     /// The width of the sidebar list, in points.
-    static let sidebarWidth: CGFloat = 200
+    static let sidebarWidth: CGFloat = 200 // a fixed 200 points so section names never wrap
     /// The name the size is remembered under (the shared sheet sizing, D-136).
     // Key for the shared sheet-size memory; the window reopens at the size the user last dragged it to.
     static let autosaveName = "settings"
@@ -35,8 +35,9 @@ enum SettingsLayout {
 /// Every section of the Settings window, in the order of the sidebar. The titles are the names the guide uses.
 // The cases are the sections in sidebar order; CaseIterable's `allCases` gives that order to the sidebar list.
 // Identifiable lets SwiftUI's ForEach and List track each section by its `id`.
+/// The sections of the Settings window in sidebar order; the raw text is also the saved name of the chosen section.
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, remuxing, outputNames, joining, trackTitles, chapters, pictures, subtitles, audio, catalogs, credits
+    case general, remuxing, outputNames, joining, trackTitles, chapters, pictures, subtitles, audio, catalogs, credits // the eleven sections in sidebar order
 
     var id: String { rawValue }  // The stable identity of each section: its name as text.
 
@@ -46,16 +47,16 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         // Names for each section follow.
         case .general: return "General"
-        case .remuxing: return "Remuxing"
-        case .outputNames: return "Output Names"
-        case .joining: return "Trimming and Joining"
-        case .trackTitles: return "Track Titles"
-        case .chapters: return "Chapters"
-        case .pictures: return "Pictures"
-        case .subtitles: return "Subtitles"
-        case .audio: return "Audio"
-        case .catalogs: return "Catalogs"
-        case .credits: return "Credits"
+        case .remuxing: return "Remuxing" // sidebar and page title for the Remuxing section
+        case .outputNames: return "Output Names" // sidebar and page title for the Output Names section
+        case .joining: return "Trimming and Joining" // sidebar and page title for the Trimming and Joining section
+        case .trackTitles: return "Track Titles" // sidebar and page title for the Track Titles section
+        case .chapters: return "Chapters" // sidebar and page title for the Chapters section
+        case .pictures: return "Pictures" // sidebar and page title for the Pictures section
+        case .subtitles: return "Subtitles" // sidebar and page title for the Subtitles section
+        case .audio: return "Audio" // sidebar and page title for the Audio section
+        case .catalogs: return "Catalogs" // sidebar and page title for the Catalogs section
+        case .credits: return "Credits" // sidebar and page title for the Credits section
         }
     }
 
@@ -65,16 +66,16 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         // Icon names for each section follow.
         case .general: return "gearshape"
-        case .remuxing: return "arrow.triangle.swap"
-        case .outputNames: return "character.cursor.ibeam"
-        case .joining: return "rectangle.stack"
-        case .trackTitles: return "tag"
-        case .chapters: return "list.bullet.indent"
-        case .pictures: return "photo"
-        case .subtitles: return "captions.bubble"
-        case .audio: return "waveform"
-        case .catalogs: return "tv"
-        case .credits: return "info.circle"
+        case .remuxing: return "arrow.triangle.swap" // SF Symbol arrow.triangle.swap (two arrows swapping)
+        case .outputNames: return "character.cursor.ibeam" // SF Symbol character.cursor.ibeam (a text cursor)
+        case .joining: return "rectangle.stack" // SF Symbol rectangle.stack (stacked clips)
+        case .trackTitles: return "tag" // SF Symbol tag (a label)
+        case .chapters: return "list.bullet.indent" // SF Symbol list.bullet.indent (an indented list)
+        case .pictures: return "photo" // SF Symbol photo (a picture)
+        case .subtitles: return "captions.bubble" // SF Symbol captions.bubble (a caption bubble)
+        case .audio: return "waveform" // SF Symbol waveform (a sound wave)
+        case .catalogs: return "tv" // SF Symbol tv (a television)
+        case .credits: return "info.circle" // SF Symbol info.circle (an information mark)
         }
     }
 }
@@ -82,6 +83,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 /// The whole Settings window: a sidebar of every section (no overflow menu) and the page of the chosen one. The frame is
 /// the same for every section.
 // Generic over the page content and the footer content, so each section's own view is built without type erasure.
+/// The Settings window: a sidebar of every section and the page of the chosen one in a shared frame.
 struct SettingsShell<Page: View, Footer: View>: View {
     // The chosen section, saved by name in UserDefaults so Settings reopens on the same section (https://developer.apple.com/documentation/swiftui/appstorage).
     @AppStorage("settingsSection") private var chosen = SettingsSection.general.rawValue
@@ -106,6 +108,7 @@ struct SettingsShell<Page: View, Footer: View>: View {
     private var section: SettingsSection { SettingsSection(rawValue: chosen) ?? .general }
 
     // The window's content.
+    /// The window's content: the sidebar on the left, the chosen page on the right.
     var body: some View {
         // Sidebar on the left, page on the right, no gap between.
         HStack(spacing: 0) {
@@ -162,6 +165,7 @@ struct SettingsPage<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     // The page's content.
+    /// The page's content: a title and a grouped Form.
     var body: some View {
         // Title on top, the form below, all aligned left.
         VStack(alignment: .leading, spacing: 0) {
@@ -198,6 +202,7 @@ struct SettingNote: View {
     @State private var showing = false
 
     // The note's content.
+    /// The note's content: the short line and, when there is detail, an information button with a popover.
     var body: some View {
         // Summary and button on one row, aligned to the text baseline.
         HStack(alignment: .firstTextBaseline, spacing: 6) {

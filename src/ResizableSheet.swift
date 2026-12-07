@@ -20,9 +20,9 @@ import SwiftUI
 /// The sizing rules, kept apart from the window code so that a test can run them without a window.
 enum SheetSizing {
     /// Space left free around a sheet on a small screen, in points.
-    static let screenMargin: CGFloat = 24
+    static let screenMargin: CGFloat = 24 // a margin of 24 points so the sheet never touches the screen edge
     /// Used when no screen can be asked.
-    static let fallbackScreen = CGSize(width: 1440, height: 900)
+    static let fallbackScreen = CGSize(width: 1440, height: 900) // 1440 x 900 points, a common laptop screen, used only when macOS cannot report a screen
 
     /// The part of the screen a window may use: the visible area of the screen with the keyboard focus.
     static func screenSize() -> CGSize {
@@ -105,6 +105,7 @@ enum SheetSizing {
         // Expect exactly two numbers [width, height], each finite and between 1 and 20,000 points, so a damaged
         // setting cannot produce a tiny or enormous sheet.
         guard let list = defaults.object(forKey: key(name)) as? [Double], list.count == 2,
+              // The second condition: both numbers must be finite and between 1 and 20,000 points, so a damaged saved value is ignored.
               list.allSatisfy({ $0.isFinite && $0 >= 1 && $0 <= 20_000 }) else { return nil }
         // Build the size from the two numbers.
         return CGSize(width: list[0], height: list[1])
@@ -140,32 +141,32 @@ enum SheetSizing {
 /// invisible AppKit view in the sheet; once that view is in a window it can change the window itself.
 private struct SheetWindowConfigurator: NSViewRepresentable {
     /// The name the size is saved under.
-    let name: String
+    let name: String // the saved-size name, for example "chapterEditor"
     /// The smallest content size, already cut to the screen.
-    let minimum: CGSize
+    let minimum: CGSize // the smallest content size, cut to the screen
     /// The size to open at, already fitted.
-    let start: CGSize
+    let start: CGSize // the opening size, fitted to the screen
     /// Called with the visible size of the screen the sheet is on when that changes, so the sizes are worked out again.
-    let screenChanged: (CGSize) -> Void
+    let screenChanged: (CGSize) -> Void // a callback; the owner then recomputes the sizes
 
     /// The invisible AppKit view that does the window work.
     final class Reader: NSView {
         /// The saved-size name (set by `update`).
-        var name = ""
+        var name = "" // set by update(_:)
         /// The minimum content size.
-        var minimum = CGSize.zero
+        var minimum = CGSize.zero // set by update(_:)
         /// The opening size.
-        var start = CGSize.zero
+        var start = CGSize.zero // set by update(_:)
         /// Callback when the screen's usable size changes.
-        var screenChanged: (CGSize) -> Void = { _ in }
+        var screenChanged: (CGSize) -> Void = { _ in } // the default does nothing; update(_:) sets the real callback
         /// The notification observers to remove again when the view leaves its window.
-        private var observers: [NSObjectProtocol] = []
+        private var observers: [NSObjectProtocol] = [] // notification observers, removed when the view leaves its window
         /// False until the sheet has been given its opening size once.
-        private var opened = false
+        private var opened = false // false until the opening size has been applied once
         /// True while `settle` is running, so the resizes it causes do not start it again.
-        private var settling = false
+        private var settling = false // guards against the resizes `settle` itself causes
         /// The last screen size reported, to notice a change.
-        private var lastScreen = CGSize.zero
+        private var lastScreen = CGSize.zero // the last visible screen size, to notice a change
 
         /// Remove every observer when the view is destroyed, so no callback arrives for a dead view.
         deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
@@ -252,6 +253,7 @@ private struct SheetWindowConfigurator: NSViewRepresentable {
             let placed = SheetSizing.place(frame, in: area)
             // Apply it only when it differs by more than a point from where the window is now.
             if abs(placed.minX - window.frame.minX) > 1 || abs(placed.minY - window.frame.minY) > 1
+                // The window is moved or resized only if any edge differs by more than one point, which avoids loops caused by rounding.
                 || abs(placed.width - window.frame.width) > 1 || abs(placed.height - window.frame.height) > 1 {
                 // Set the frame and redraw.
                 window.setFrame(placed, display: true)
@@ -265,7 +267,7 @@ private struct SheetWindowConfigurator: NSViewRepresentable {
         let view = Reader()
         // Copy the current values into it.
         update(view)
-        return view
+        return view // return the configured view to SwiftUI
     }
 
     /// Called by SwiftUI when the values change; copies them into the existing view.
@@ -275,10 +277,10 @@ private struct SheetWindowConfigurator: NSViewRepresentable {
     private func update(_ view: Reader) {
         // Each assignment mirrors one stored property.
         view.name = name
-        view.minimum = minimum
-        view.start = start
-        view.screenChanged = screenChanged
-    }
+        view.minimum = minimum // store the sheet's saved-size name
+        view.start = start // store the minimum content size
+        view.screenChanged = screenChanged // store the opening size
+    } // store the screen-changed callback
 }
 
 /// The sizes of one sheet, worked out from the screen and the saved size. Kept for the life of the sheet so that a redraw of
@@ -290,9 +292,9 @@ final class SheetPlan: ObservableObject {
     /// The two sizes a sheet needs.
     struct Sizes { let minimum: CGSize; let start: CGSize }
     /// The screen size the sizes were worked out for; nil before the first time.
-    private var screen: CGSize?
+    private var screen: CGSize? // nil before the first calculation
     /// The cached result; nil means it has to be worked out.
-    private var sizes: Sizes?
+    private var sizes: Sizes? // nil when the cache is empty
 
     /// Returns the sizes, working them out with `make` only when there is no cached answer.
     /// - Parameter make: computes the sizes for a given screen size.
@@ -305,8 +307,8 @@ final class SheetPlan: ObservableObject {
         let made = make(screen)
         // Remember both so a redraw does not repeat the work.
         self.screen = screen
-        sizes = made
-        return made
+        sizes = made // keep the worked-out sizes for next time
+        return made // return them to the caller
     }
 
     /// Called when the sheet's screen changed; throws away the cache so the sizes are worked out again.
@@ -335,17 +337,17 @@ final class SheetPlan: ObservableObject {
 /// A ViewModifier (https://developer.apple.com/documentation/swiftui/view) wraps a view and returns a changed one.
 struct ResizableSheet: ViewModifier {
     /// The name the size is saved under.
-    let name: String
+    let name: String // the saved-size name
     /// The minimum size the sheet was designed for.
-    let wanted: CGSize
+    let wanted: CGSize // the minimum size the sheet was designed for, before it is cut to the screen
     /// The size to open at when nothing is saved, if any.
-    let ideal: CGSize?
+    let ideal: CGSize? // nil when no ideal size was given
     /// The share of the screen to open at, if any.
-    let share: CGFloat?
+    let share: CGFloat? // nil when no share of the screen was given
     /// The cap on a share-of-screen opening size.
-    let largest: CGSize
+    let largest: CGSize // the upper limit for a share-of-screen opening size
     /// Holds the worked-out sizes for the life of the sheet; `@StateObject` keeps one instance across redraws.
-    @StateObject private var plan = SheetPlan()
+    @StateObject private var plan = SheetPlan() // one SheetPlan for the sheet's lifetime
 
     /// Creates the modifier.
     /// - Parameters:
@@ -364,6 +366,7 @@ struct ResizableSheet: ViewModifier {
         wanted = CGSize(width: minWidth, height: minHeight)
         // An ideal size exists when either side is given; a missing side falls back to the minimum.
         ideal = (idealWidth != nil || idealHeight != nil)
+            // The second half of the ternary: when neither ideal size was given, there is no ideal size (nil).
             ? CGSize(width: idealWidth ?? minWidth, height: idealHeight ?? minHeight) : nil
         // Store the share.
         share = screenShare
@@ -379,12 +382,14 @@ struct ResizableSheet: ViewModifier {
             let minimum = SheetSizing.minimum(wanted, on: screen)
             // The opening size; if nothing asks for one, open at the minimum.
             let start = SheetSizing.start(name: name, minimum: wanted, ideal: ideal, share: share, largest: largest, on: screen) ?? minimum
+            // Return the pair of minimum and start sizes for this screen.
             return SheetPlan.Sizes(minimum: minimum, start: start)
         }
         // True when the screen is smaller than the sheet's designed minimum.
         let squeezed = sizes.minimum.width < wanted.width || sizes.minimum.height < wanted.height
+        // Choose between a scrolling layout (a small screen) and the normal layout.
         return Group {
-            if squeezed {
+            if squeezed { // a screen smaller than the designed minimum
                 // A screen smaller than the sheet's own minimum: the content keeps the minimum it was laid out for and scrolls.
                 GeometryReader { box in
                     // Scroll in both directions so nothing is unreachable.
@@ -422,9 +427,9 @@ extension View {
 /// For work that has no measure at all: what it is and how long it has been running (#310).
 struct ElapsedNote: View {
     /// A short description of the work, shown before the time.
-    let what: String
+    let what: String // for example "Working" or "Reading"
     /// When the note appeared; reset on appear so the time starts from when it is visible.
-    @State private var began = Date()
+    @State private var began = Date() // the time the note appeared
 
     /// A caption that updates once a second: the description, the minutes and seconds elapsed, and after a minute
     /// a note that the time left cannot be estimated.

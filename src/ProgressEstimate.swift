@@ -23,30 +23,30 @@ struct StepReport: Decodable, Equatable {
         let bytes: Double
     }
     /// The step in plain words, as shown to the person (for example "Checking the result"); also the identity used to notice that a new step has begun.
-    let step: String
+    let step: String // a plain sentence; a change of step text is how a new step is noticed
     /// 'read' or 'write'; optional because older workers may not send it.
-    let kind: String?
+    let kind: String? // "read" or "write"; nil from an older worker
     /// How far the step is, or nil where it cannot be told.
-    let inner: Double?
+    let inner: Double? // nil when the step cannot say how far it is
     /// The step's expected bytes; nil if not sent.
-    let bytes: Double?
+    let bytes: Double? // nil if the worker did not send it
     /// The bytes of the step still to go, as the worker counts them; nil if not sent.
-    let left: Double?
+    let left: Double? // nil if the worker did not send it
     /// The steps still waiting after this one, nil if not sent.
-    let later: [Later]?
+    let later: [Later]? // nil if the worker did not send it
 }
 
 /// What can be said about the time left.
 /// The answer the progress line shows, one case per honest thing that can be said. Equatable so tests and SwiftUI can compare it.
 enum TimeLeft: Equatable {
     /// Not enough measured yet.
-    case estimating
+    case estimating // too little measured to say anything
     /// The step in words that cannot be estimated.
-    case cannot(String)
+    case cannot(String) // the String is the step name
     /// A measured estimate, in seconds.
-    case remaining(Double)
+    case remaining(Double) // the Double is seconds
     /// Nothing has advanced for this many seconds. The job is not stopped.
-    case stalled(Double)
+    case stalled(Double) // the Double is seconds without progress
 }
 
 /// Estimates the time left from the progress of the last minute and from the speeds measured on this Mac for steps
@@ -54,11 +54,11 @@ enum TimeLeft: Equatable {
 /// A value type (struct) so a test can copy it; its mutating methods take the current time as an argument instead of reading the clock. Fed by MEEDYA_PROGRESS (progress), MEEDYA_STEP (step) and MEEDYA_BEAT (alive) lines, read by timeLeft(now:). The speeds learned for each kind are saved in settings so the next job can estimate earlier.
 struct ProgressEstimator {
     /// Seconds of recent measurements kept for working out the speed.
-    static let window = 60.0
+    static let window = 60.0 // 60 seconds of samples
     /// Seconds without any advance after which the job is reported as stalled (not stopped: it may be a long silent step).
-    static let stallAfter = 60.0
+    static let stallAfter = 60.0 // 60 seconds without advance
     /// Where the learned speeds (bytes a second, by kind of step) are kept in the app's settings.
-    static let ratesKey = "progress.rates"
+    static let ratesKey = "progress.rates" // the settings key; learned speeds survive between runs
 
     /// The most measurements kept, however fast they arrive.
     // Upper limit on stored measurements, so a chatty worker cannot grow the arrays without end.
@@ -67,7 +67,7 @@ struct ProgressEstimator {
     // The time the job began (seconds on the caller's clock); readable outside, changeable only inside.
     private(set) var started: Double
     /// Time only goes forward here: a clock that is set back (or a Mac that slept) is read as no time passing.
-    private var latest: Double
+    private var latest: Double // the latest clock reading seen; only moves forward
     // The time of the last MEEDYA_BEAT line, nil until one arrives.
     private(set) var beat: Double?
     // How many measurements are held, whole-job and step together; tests use it to check that the arrays stay bounded.
@@ -91,6 +91,7 @@ struct ProgressEstimator {
 
     // - Parameter now: the time the job began; `store`: where earlier learned speeds are kept (nil in tests).
     // The speeds are read as a dictionary of Doubles, and any that is zero, negative, infinite or not a number is dropped so a damaged setting cannot give a nonsense estimate.
+    /// Starts the model at time `now`; earlier learned speeds are read from `store` (nil in tests).
     init(now: Double, store: SettingsStore? = nil) {
         // The job begins at the time given.
         started = now
@@ -124,6 +125,7 @@ struct ProgressEstimator {
     /// The worker reported the whole job's fraction.
     /// - Parameter value: 0 to 1; a value that is not finite is ignored, and one lower than before is raised to the old value, so it never goes back. `rawNow`: the time on the caller's clock.
     // NOTE: the doc line "The whole job's fraction. It never goes back." above alive() is a leftover that belongs to this function; reason not recorded.
+    /// Records the whole job's fraction at time `rawNow`; it never goes back (a lower value is raised to the old one).
     mutating func progress(_ value: Double, now rawNow: Double) {
         // Time only moves forward: a clock set back, or a Mac that slept, counts as no time passing.
         let now = max(rawNow, latest)
@@ -177,6 +179,7 @@ struct ProgressEstimator {
             // The last number was about the last step. It is measured afresh rather than carried over.
             // Drop the old smoothed value.
             shown = nil
+        // The first report (there is no report yet): the step is taken to have begun about now.
         } else if report == nil {
             // The very first report: the step began about now.
             stepStarted = now
@@ -246,6 +249,7 @@ struct ProgressEstimator {
         // Otherwise the whole job's own recent speed.
         // Approach (2): the whole job's progress needs at least 10 seconds of points that moved by at least 1 percent. The estimate is the fraction left divided by the fraction per second.
         guard let first = samples.first, let last = samples.last, last.time - first.time >= 10,
+              // The second condition: the fraction must have grown by at least 0.01 (one percent) over those samples, otherwise there is no usable speed.
               last.fraction - first.fraction >= 0.01 else { return nil }
         // Seconds left = (1 - fraction) / (fraction per second).
         return (1 - fraction) / ((last.fraction - first.fraction) / (last.time - first.time))
@@ -318,18 +322,19 @@ struct ProgressEstimator {
     static func words(_ left: TimeLeft, step: String?, now: Date, clock: (Date) -> String) -> String {
         // One sentence for each kind of answer.
         switch left {
-        case .estimating:
+        case .estimating: // the model has too little data
             // Not enough measured yet.
             return "Estimating…"
-        case .cannot(let name):
+        case .cannot(let name): // the step cannot be timed
             // The step cannot be timed; say which.
             return "Time left cannot be estimated during: \(name)"
-        case .remaining(let seconds):
+        case .remaining(let seconds): // a measured estimate
             // The countdown and the time of day when it should finish.
             return "\(duration(seconds)) left, finishing about \(clock(now.addingTimeInterval(seconds)))"
-        case .stalled(let seconds):
+        case .stalled(let seconds): // no movement for a long time
             // Stalled: reassure that the job is not stopped and say how to stop it.
             return "No progress seen for \(duration(seconds))\(step.map { " in: \($0)" } ?? ""). The job is still "
+                // The second half of the sentence, joined with `+` so the line stays readable.
                 + "running; large files can take a long time. You can wait or press Stop."
         }
     }

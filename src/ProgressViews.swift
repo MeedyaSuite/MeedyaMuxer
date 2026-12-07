@@ -15,22 +15,24 @@ import SwiftUI
 /// whole queue. It also tells VoiceOver once when progress has stalled.
 struct JobProgressView: View {
     /// Used as the spoken label of the bar, for VoiceOver.
-    let title: String
+    let title: String // spoken label of the bar
     /// How much of the job is done, 0 to 1 (values outside are clamped when drawn).
-    let fraction: Double
+    let fraction: Double // 0 to 1; clamped when drawn
     /// The timing model for this job; nil before the job has started reporting, in which case only the bar is shown.
-    let estimator: ProgressEstimator?
+    let estimator: ProgressEstimator? // nil until the job reports, then the time-left model is used
     /// The step to name where the worker sends no step of its own.
-    var phase: String? = nil
+    var phase: String? = nil // optional fallback step text; nil means none
     /// For a queue: the size of the running job's source and of those waiting.
-    var queue: (current: Double, waiting: Double)? = nil
+    var queue: (current: Double, waiting: Double)? = nil // sizes in bytes of the running job and of those waiting; nil outside the queue
     // Remembers that the "no progress" announcement was already made, so it is said once per stall.
     @State private var saidStalled = false
 
     // Formats a time of day for "finishes at ..." text, in the person's own time style (for example 14:05 or 2:05 PM).
+    /// Formats a time of day for "finishes at ..." text in the person's own style.
     private static func clock(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }
 
     // Body: a TimelineView re-runs its content every second, so the elapsed time and time left keep moving even when no new progress line arrives.
+    /// The progress bar with elapsed time, time left and the current step; a one-second timeline keeps the times moving.
     var body: some View {
         // .periodic(from:by:) fires once a second.
         TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -54,7 +56,7 @@ struct JobProgressView: View {
                         .accessibilityValue("\(percent)\(step.map { ", \($0)" } ?? "")")
                     // The percentage, in digits of equal width so it does not jiggle while counting; hidden from VoiceOver because the bar already speaks it.
                     Text(percent).font(.callout.monospacedDigit()).frame(minWidth: 40, alignment: .trailing)
-                        .accessibilityHidden(true)
+                        .accessibilityHidden(true) // VoiceOver is told once by the bar, so the percentage text is hidden from it
                 }
                 // Only when there is a timing model and an estimate can be said.
                 if let estimator, let left {
@@ -73,7 +75,7 @@ struct JobProgressView: View {
                     if case .stalled = left, let age = estimator.beatAge(now: now), age < 6 {
                         // Reassurance for the person.
                         Text("The worker is still answering, so the app is not frozen; this step simply has not moved.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) // small grey text
                     }
                     // For a queue run: also estimate the whole queue.
                     if let queue {
@@ -87,8 +89,8 @@ struct JobProgressView: View {
                         Text("Whole queue: " + (whole.map {
                             ProgressEstimator.words(.remaining($0), step: nil, now: context.date, clock: Self.clock)
                         } ?? "Estimating…"))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .font(.caption.monospacedDigit()) // small text with digits of equal width so the time does not jiggle
+                            .foregroundStyle(.secondary) // grey, secondary information
                     }
                 }
             }
@@ -110,6 +112,7 @@ struct JobProgressView: View {
     }
 
     // True only for the .stalled case of TimeLeft (nil and other cases give false). A helper because `if case` cannot be used inside the onChange expression.
+    /// True only for the stalled case of TimeLeft; a helper because `if case` cannot be used inside the onChange expression.
     private func isStalled(_ left: TimeLeft?) -> Bool {
         // Pattern match on the enum case, ignoring its associated number of seconds.
         if case .stalled = left { return true }
@@ -124,15 +127,16 @@ struct JobProgressView: View {
 /// Used by two tabs so the numbers can never differ.
 struct QueueOverallProgressView: View {
     /// The words above the bar, for example "Queue Progress".
-    let label: String
+    let label: String // heading text
     /// The share of the whole run that is finished, 0 to 1.
-    let fraction: Double
+    let fraction: Double // 0 to 1 share of the whole run
     /// The "N of M" line with the file name, or nil to leave it out where the status line already says it.
-    var position: String? = nil
+    var position: String? = nil // nil leaves the "N of M" line out
 
     // A bar with a label and percentage, and optionally a "N of M" line.
+    /// The overall bar: the label with its percentage, the bar, and the optional position line.
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 2) { // a vertical stack with the label row, the bar and the position line
             // The bar with its label and percentage, as the Remuxing tab has always shown it.
             // The trailing closures give the bar its label (the first) and its current-value label (the second).
             ProgressView(value: min(max(fraction, 0), 1)) {
@@ -157,7 +161,7 @@ struct QueueOverallProgressView: View {
 /// Used in the Queue tab rows. Each state has its own symbol and word.
 struct JobStateBadge: View {
     /// The state to show.
-    let state: QueueJobState
+    let state: QueueJobState // the job's state, which also picks the icon and the word
 
     /// The symbol that goes with each word, so the meaning does not rest on colour alone.
     private var symbol: String {
@@ -176,10 +180,11 @@ struct JobStateBadge: View {
         }
     }
 
+    /// The badge: the state's symbol and word, red only for a failure.
     var body: some View {
         // Icon plus word. The word comes from QueueJobState.label.
         Label(state.label, systemImage: symbol)
-            .font(.caption)
+            .font(.caption) // small text
             // Only a failure is red; every other state is plain grey. Colour is never the only cue because the symbol and word differ too.
             .foregroundStyle(state == .failed ? Color.red : Color.secondary)
             // VoiceOver reads the word.

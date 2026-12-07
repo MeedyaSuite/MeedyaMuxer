@@ -13,18 +13,19 @@ import SwiftUI
 /// The person edits only the part before the extension; the extension follows the output format and is shown beside it.
 struct OutputNameField: View {
     /// What the file is, for VoiceOver: "the joined file", or the source's name.
-    let subject: String
+    let subject: String // what the file is, spoken by VoiceOver
     /// What the person typed, or nil for the default.
     // Two-way link to the job's typed name; assigning nil goes back to the default. https://developer.apple.com/documentation/swiftui/binding
     @Binding var typed: String?
     /// The default name without its extension.
-    let defaultStem: String
+    let defaultStem: String // the stem is shown in the box when nothing was typed
     /// The checked result for the current name: full name, errors, warnings, a note and a suggested free name.
-    let plan: OutputNamePlan
+    let plan: OutputNamePlan // the checked result for the current name
     /// The extension without its dot, for example "mkv".
-    let fileExtension: String
+    let fileExtension: String // shown after the name, for example "mkv"
 
     // Adapts the optional `typed` to a plain String binding for the text field: it shows the default when nothing was typed.
+    /// A text binding for the box: the typed text, or the default stem when nothing was typed.
     private var text: Binding<String> {
         // get: what the field shows.
         Binding(get: { typed ?? defaultStem },
@@ -38,6 +39,7 @@ struct OutputNameField: View {
 
     /// The state of the name in words, read by VoiceOver after the full name.
     // One sentence used for VoiceOver: either "Cannot be used" plus the first error, or the note and warnings.
+    /// The name's status in one sentence for VoiceOver.
     private var state: String {
         // Errors win; only the first is read to keep it short.
         if let first = plan.errors.first { return "Cannot be used. " + first }
@@ -46,6 +48,7 @@ struct OutputNameField: View {
     }
 
     // Layout: field row, full-name line, error lines, a "use free name" button, then notes and warnings.
+    /// The layout: the field row, the full name, errors, a "use free name" button, then notes and warnings.
     var body: some View {
         // Everything stacked, left aligned, tightly spaced.
         VStack(alignment: .leading, spacing: 3) {
@@ -74,11 +77,11 @@ struct OutputNameField: View {
             }
             // The full file name that will be written, so the person can see the extension and any added number.
             Text("Will be saved as \(plan.name)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.caption) // small text
+                .foregroundStyle(.secondary) // grey, so it reads as secondary information
                 // At most two lines; a very long name is shortened in the middle so both its start and its ending show.
                 .lineLimit(2)
-                .truncationMode(.middle)
+                .truncationMode(.middle) // when shortened, the middle is replaced with an ellipsis so the start and the ending both show
                 // Lets the person copy the name.
                 .textSelection(.enabled)
                 // Hover tooltip with the whole name.
@@ -87,8 +90,8 @@ struct OutputNameField: View {
             ForEach(plan.errors, id: \.self) { line in
                 // A warning triangle with the words, so a problem is not shown by colour alone.
                 Label(line, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.caption) // small text
+                    .fixedSize(horizontal: false, vertical: true) // wraps onto more lines instead of being cut off
                     // Spoken with a prefix so VoiceOver says it is a problem.
                     .accessibilityLabel("Name problem: \(line)")
             }
@@ -103,9 +106,9 @@ struct OutputNameField: View {
             ForEach([plan.note].compactMap { $0 } + plan.warnings, id: \.self) { line in
                 // Information, not an error.
                 Label(line, systemImage: "info.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.caption) // small text
+                    .foregroundStyle(.secondary) // grey text for information
+                    .fixedSize(horizontal: false, vertical: true) // wraps onto more lines instead of being cut off
             }
         }
     }
@@ -121,6 +124,7 @@ struct OutputNameSettings: View {
         uniqueKeysWithValues: OutputWorkflow.allCases.map { ($0, $0.pattern(in: UserDefaults.standard)) })
 
     // A settings page with one text field per workflow, a Restore Defaults button and a note.
+    /// The Output names settings page: one pattern box per workflow, a Restore Defaults button and a note.
     var body: some View {
         // Common page frame (SettingsLayout.swift) with the section title.
         SettingsPage(title: SettingsSection.outputNames.title) {
@@ -151,8 +155,8 @@ struct OutputNameSettings: View {
                     // Warning with the reason.
                     Label("\(problem) The last pattern that worked stays in use.",
                           systemImage: "exclamationmark.triangle")
-                        .font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .font(.callout) // medium-small text
+                        .fixedSize(horizontal: false, vertical: true) // wraps onto more lines instead of being cut off
                 }
             }
             // Resets every workflow.
