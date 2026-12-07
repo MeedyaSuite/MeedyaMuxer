@@ -1,0 +1,20 @@
+{
+ "_note": "Hand-written sample in the documented shape of the MusicBrainz reply (IDs are made up). Not a recording.",
+ "isrc": "GBAYE7900498",
+ "recordings": [
+  {
+   "id": "00000101-0000-4000-8000-000000000101",
+   "title": "Comfortably Numb",
+   "length": 382000,
+   "artist-credit": [
+    {
+     "name": "Pink Floyd",
+     "artist": {
+      "id": "00000201-0000-4000-8000-000000000201",
+      "name": "Pink Floyd"
+     }
+    }
+   ]
+  }
+ ]
+}

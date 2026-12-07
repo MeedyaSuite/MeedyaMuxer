@@ -1,0 +1,123 @@
+{
+ "_note": "Hand-written sample in the documented shape of the MusicBrainz reply (IDs are made up). Not a recording.",
+ "created": "2026-11-20T10:00:00.000Z",
+ "count": 2,
+ "offset": 0,
+ "recordings": [
+  {
+   "id": "00000101-0000-4000-8000-000000000101",
+   "score": 100,
+   "title": "Comfortably Numb",
+   "length": 382000,
+   "video": null,
+   "artist-credit": [
+    {
+     "name": "Pink Floyd",
+     "artist": {
+      "id": "00000201-0000-4000-8000-000000000201",
+      "name": "Pink Floyd",
+      "sort-name": "Pink Floyd"
+     }
+    }
+   ],
+   "first-release-date": "1979-11-30",
+   "isrcs": [
+    "GBAYE7900498"
+   ],
+   "releases": [
+    {
+     "id": "00000301-0000-4000-8000-000000000301",
+     "title": "The Wall",
+     "status": "Official",
+     "date": "1979-11-30",
+     "country": "GB",
+     "release-group": {
+      "id": "00000401-0000-4000-8000-000000000401",
+      "primary-type": "Album",
+      "title": "The Wall"
+     },
+     "media": [
+      {
+       "position": 2,
+       "format": "Vinyl",
+       "track-count": 13,
+       "track-offset": 5
+      }
+     ]
+    },
+    {
+     "id": "00000302-0000-4000-8000-000000000302",
+     "title": "The Wall (remastered)",
+     "status": "Official",
+     "date": "2011-03-07",
+     "country": "XE",
+     "release-group": {
+      "id": "00000401-0000-4000-8000-000000000401",
+      "primary-type": "Album",
+      "title": "The Wall"
+     },
+     "media": [
+      {
+       "position": 2,
+       "format": "CD",
+       "track-count": 13
+      }
+     ]
+    }
+   ],
+   "tags": [
+    {
+     "count": 3,
+     "name": "seen live"
+    }
+   ]
+  },
+  {
+   "id": "00000102-0000-4000-8000-000000000102",
+   "score": 88,
+   "title": "Comfortably Numb (live)",
+   "length": 412000,
+   "video": true,
+   "artist-credit": [
+    {
+     "name": "Roger Waters",
+     "joinphrase": " feat. ",
+     "artist": {
+      "id": "00000202-0000-4000-8000-000000000202",
+      "name": "Roger Waters"
+     }
+    },
+    {
+     "name": "Van Morrison",
+     "artist": {
+      "id": "00000203-0000-4000-8000-000000000203",
+      "name": "Van Morrison"
+     }
+    }
+   ],
+   "releases": [
+    {
+     "id": "00000303-0000-4000-8000-000000000303",
+     "title": "The Wall: Live in Berlin",
+     "status": "Official",
+     "date": "1990-09-01",
+     "country": "DE",
+     "release-group": {
+      "id": "00000402-0000-4000-8000-000000000402",
+      "primary-type": "Album",
+      "secondary-types": [
+       "Live"
+      ]
+     },
+     "media": [
+      {
+       "position": 1,
+       "format": "CD",
+       "track-count": 14
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

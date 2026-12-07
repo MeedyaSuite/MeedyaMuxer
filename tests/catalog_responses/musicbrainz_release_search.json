@@ -1,0 +1,75 @@
+{
+ "_note": "Hand-written sample in the documented shape of the MusicBrainz reply (IDs are made up). Not a recording.",
+ "created": "2026-12-01T09:00:00.000Z",
+ "count": 2,
+ "offset": 0,
+ "releases": [
+  {
+   "id": "00000301-0000-4000-8000-000000000301",
+   "score": 100,
+   "title": "The Wall",
+   "status": "Official",
+   "country": "GB",
+   "date": "1979-11-30",
+   "barcode": "",
+   "artist-credit": [
+    {
+     "name": "Pink Floyd",
+     "artist": {
+      "id": "00000201-0000-4000-8000-000000000201",
+      "name": "Pink Floyd"
+     }
+    }
+   ],
+   "release-group": {
+    "id": "00000401-0000-4000-8000-000000000401",
+    "primary-type": "Album"
+   },
+   "track-count": 26,
+   "media": [
+    {
+     "format": "Vinyl",
+     "disc-count": 0,
+     "track-count": 13
+    },
+    {
+     "format": "Vinyl",
+     "track-count": 13
+    }
+   ]
+  },
+  {
+   "id": "00000302-0000-4000-8000-000000000302",
+   "score": 95,
+   "title": "The Wall",
+   "status": "Official",
+   "country": "XE",
+   "date": "2011-03-07",
+   "barcode": "5099902988320",
+   "artist-credit": [
+    {
+     "name": "Pink Floyd",
+     "artist": {
+      "id": "00000201-0000-4000-8000-000000000201",
+      "name": "Pink Floyd"
+     }
+    }
+   ],
+   "release-group": {
+    "id": "00000401-0000-4000-8000-000000000401",
+    "primary-type": "Album"
+   },
+   "track-count": 26,
+   "media": [
+    {
+     "format": "CD",
+     "track-count": 13
+    },
+    {
+     "format": "CD",
+     "track-count": 13
+    }
+   ]
+  }
+ ]
+}
