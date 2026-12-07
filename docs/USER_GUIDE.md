@@ -14,6 +14,8 @@ The window has five tabs:
 
 Drop files on the window, press **Command-O**, use **Open With** in Finder, or drop files on the Dock icon.
 
+The label at the bottom right of the window shows the version and the build number, for example `v0.24.0 · build 72`, the same numbers as in the release name and the disk image name. Hold the pointer over it to see the date and time the app was built. That time is also in the first lines of the Run Log and in saved reports, so support can tell two builds apart.
+
 ### Installing
 
 Open the downloaded disk image (DMG). Its window shows how: drag MeedyaMuxer onto **Applications**, then open it. You can also open MeedyaMuxer straight from that window, or from Downloads or another folder: it asks **Install MeedyaMuxer?** and puts itself in the **MeedyaSuite** folder inside Applications, where MeedyaDL and the other MeedyaSuite apps go, then opens from there. From the disk image it makes a copy and checks it; from a folder on the same disk it moves itself. A tick box offers to eject the disk image afterwards. **Not Now** leaves things as they are; tick **Don't ask again** to stop the question.
