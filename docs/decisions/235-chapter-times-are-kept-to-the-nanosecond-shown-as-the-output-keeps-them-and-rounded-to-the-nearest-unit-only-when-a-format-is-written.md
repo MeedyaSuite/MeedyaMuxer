@@ -8,5 +8,6 @@
 **Rules out:** rounding a time in the editing list; showing a time the file will not hold; silent rounding that nothing tells the person about; rounding halves to the even unit (it can merge times a whole unit apart); an automatic fix that moves a chapter off its picture.
 **Where:** `src/chapters.py` (the rounding helper and the collision check), `src/chapter_mp4.py`, `src/chapter_sound.py`, `src/chapter_save.py`; the editor display and players follow in later packages of #390 (plan: scratchpad plan for #390, packages WP0 to WP8).
 **Supersedes:** nothing. It builds on earlier answers and replaces none.
+**Superseded in part by:** [D-278](278-the-chapter-editor-always-shows-chapter-times-to-nine-decimal-places-whatever-the-output-keeps.md) (point 2: the editor always shows nine decimal places; the setting is removed).
 
 **Issue:** [#390](https://github.com/MeedyaSuite/MacRemuxHelper/issues/390)

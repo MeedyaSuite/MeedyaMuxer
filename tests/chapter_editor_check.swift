@@ -225,15 +225,19 @@ struct ChapterEditorCheck {
             let nine = entry["alwaysNine"] as! Bool, shown = entry["shown"] as! String
             expect(ChapterClock.parse(input) == ns, "\(name): \(input) means \(ns) ns, got \(String(describing: ChapterClock.parse(input)))")
             expect(ChapterClock.saved(ns, output: output) == saved, "\(name): saved \(ChapterClock.saved(ns, output: output)), wanted \(saved)")
-            expect(ChapterClock.shown(ns, output: output, alwaysNine: nine) == shown,
-                   "\(name): shown \(ChapterClock.shown(ns, output: output, alwaysNine: nine)), wanted \(shown)")
+            // The editor always shows nine places (D-278); the 'shown' text is what the "saved as" note says is saved, or
+            // the exact time when the case has alwaysNine set.
+            expect(ChapterClock.shown(ns) == ChapterClock.label(ns, places: 9), "\(name): the editor shows nine places")
+            let savedText = nine ? ChapterClock.label(ns, places: 9)
+                : ChapterClock.label(saved, places: ChapterClock.savedPlaces(for: output))
+            expect(savedText == shown, "\(name): saved text \(savedText), wanted \(shown)")
         }
         expect(cases.count >= 13, "the shared case file has its cases")
         // Places, and the typing rules of D-235 point 3: fewer digits fill from the left, a point or a comma both work.
-        expect(ChapterClock.places(for: "mkv", alwaysNine: false) == 9 && ChapterClock.places(for: "m4a", alwaysNine: false) == 9, "nine places for MKV and MP4 family")
-        expect(ChapterClock.places(for: "mp3", alwaysNine: false) == 3 && ChapterClock.places(for: "flac", alwaysNine: false) == 3
-               && ChapterClock.places(for: "ogg", alwaysNine: false) == 3, "three places for MP3, FLAC and Ogg")
-        expect(ChapterClock.places(for: "mp3", alwaysNine: true) == 9, "the setting shows nine places for every format")
+        expect(ChapterClock.savedPlaces(for: "mkv") == 9 && ChapterClock.savedPlaces(for: "m4a") == 9, "nine saved places for MKV and MP4 family")
+        expect(ChapterClock.savedPlaces(for: "mp3") == 3 && ChapterClock.savedPlaces(for: "flac") == 3
+               && ChapterClock.savedPlaces(for: "ogg") == 3, "three saved places for MP3, FLAC and Ogg")
+        expect(ChapterClock.shown(41_174_499_999) == "0:00:41.174499999", "the editor shows nine places for any output")
         expect(ChapterClock.parse("0:41.5") == 41_500_000_000 && ChapterClock.parse("0:41,1745") == 41_174_500_000, "fewer digits fill from the left")
         // The rounding note says what is saved, and says nothing when nothing moves.
         expect(ChapterClock.roundingNote(41_174_500_000, output: "mp3")

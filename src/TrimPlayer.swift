@@ -2230,8 +2230,8 @@ struct TrimPlayerView: View {
         // The last frame the user asked for (the clip's last when no end).
         let wantedLast = end.map { timeline.frame(atOrBefore: $0 - 0.001) } ?? timeline.count - 1
         // The headline: frame numbers counted from 1, and the times.
-        Text("The join will keep frames \(first + 1) to \(last + 1) (\(ClipTimeline.label(from)) to "
-             + "\(ClipTimeline.label(to))).")
+        Text("The join will keep frames \(first + 1) to \(last + 1) (\(ClipTimeline.label(nanoseconds: Int64((from * 1e9).rounded()))) to "
+             + "\(ClipTimeline.label(nanoseconds: Int64((to * 1e9).rounded())))).")
             .monospacedDigit()  // digits of equal width
         // The explanation of an exact start, in small grey text.
         if let exact {

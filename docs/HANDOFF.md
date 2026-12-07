@@ -14,6 +14,9 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 7 Decem
 - **Not yet done:** an Opus review of the whole 0.24 line; the app has not been launched with the new label.
 - **`.meedyameta` sidecar:** draft spec, schema and vectors in [specs/README.md](specs/README.md) (D-248 to D-263);
   next is the reader and writer, #408; umbrella #406.
+- **Chapter times to the nanosecond (#390, D-235, D-236, D-278):** WP1 to WP6 are built (worker rounding, writers, editor,
+  players, join chapters kept exact, Run Log note when FFmpeg rounds a remux). The editor always shows nine places; the
+  output's rounding shows only in the "saved as" note. Not yet done: an Opus review (WP8); the app has not been launched.
 - **Known failing test:** `join_speed` aud (#364).
 - **Waits on the owner:** the click-throughs and deletions listed in the tracker (#299, #302, #303, #295, #253, #275,
   #286, #196, #283); whether FFmpeg should later be bundled; any move to `beta`, `release-candidate` or `main`, any tag.

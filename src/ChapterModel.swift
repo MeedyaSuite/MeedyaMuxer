@@ -269,17 +269,6 @@ enum ChapterClock {
         return clock + "." + String(String(format: "%09d", rest).prefix(kept))
     }
 
-    // The setting (Settings, Chapters) that shows every chapter time to nine decimal places whatever the output keeps (D-235).
-    static let alwaysNineKey = "ChapterTimesAlwaysNinePlaces"
-    // Off until the person turns it on: the editor then shows the time as the output will hold it.
-    static let alwaysNineDefault = false
-
-    /// The setting's current value, read from the app's preferences.
-    static var alwaysNine: Bool {
-        // `object(forKey:)` is nil until the person has chosen, so the default applies then.
-        (UserDefaults.standard.object(forKey: alwaysNineKey) as? Bool) ?? alwaysNineDefault
-    }
-
     /// How many of the output's own time units make one second; mirrors `chapters.PER_SECOND` (D-235).
     ///
     /// - Parameter output: the worker's format name ("mkv", "webm", "mp4", "m4a", "mov", "mp3", "flac", "ogg").
@@ -328,32 +317,20 @@ enum ChapterClock {
         return whole * second + (2 * rest * second + per) / (2 * per)
     }
 
-    /// How many decimal places to show for this output; mirrors `chapters.places_for` (D-235).
+    /// How many decimal places the saved time is written with in the note under a time box (D-235, D-278): three for the
+    /// formats that keep thousandths of a second, nine for the others.
     ///
-    /// - Parameters:
-    ///   - output: the worker's format name.
-    ///   - alwaysNine: true when the setting asks for nine places everywhere.
-    /// - Returns: 9 for Matroska and the MP4 family or when the setting is on; 3 for MP3, FLAC and Ogg.
-    static func places(for output: String, alwaysNine: Bool) -> Int {
-        // The setting wins; an unknown output is shown in full so nothing is hidden.
-        if alwaysNine { return 9 }
-        // Three for the formats that keep thousandths, nine for the rest.
-        return (perSecond(output) ?? second) > 1000 ? 9 : 3
+    /// - Parameter output: the worker's format name.
+    static func savedPlaces(for output: String) -> Int {
+        // Three for the formats that keep thousandths, nine for the rest (an unknown output is shown in full).
+        (perSecond(output) ?? second) > 1000 ? 9 : 3
     }
 
-    /// A chapter time the way the editor shows it: the time the output will save, to the places that output keeps, or the
-    /// exact stored time to nine places when the setting is on (D-235).
+    /// A chapter time the way the editor always shows it: the exact stored time to nine decimal places, whatever the
+    /// output keeps, as MKVToolNix does (D-278). Rounding to the output's unit happens only when a file is written.
     ///
-    /// - Parameters:
-    ///   - nanoseconds: the exact stored time.
-    ///   - output: the worker's format name.
-    ///   - alwaysNine: true for the setting "Always show chapter times to nine decimal places".
-    static func shown(_ nanoseconds: Int64, output: String, alwaysNine: Bool) -> String {
-        // The setting shows the stored time exactly.
-        if alwaysNine { return label(nanoseconds, places: 9) }
-        // Otherwise show what will be saved, so what is shown is what the file holds (D-113).
-        return label(saved(nanoseconds, output: output), places: places(for: output, alwaysNine: false))
-    }
+    /// - Parameter nanoseconds: the exact stored time.
+    static func shown(_ nanoseconds: Int64) -> String { label(nanoseconds, places: 9) }
 
     /// The note under a time box when the output would round the time, or nil when it would not (D-235 point 5).
     ///
@@ -372,7 +349,7 @@ enum ChapterClock {
         // The unit in words.
         let unit = per == 1000 ? "thousandths of a second" : "1/90,000 of a second"
         // The time as saved, to the places the output shows, and the stored time in full.
-        let savedText = label(kept, places: places(for: output, alwaysNine: false))
+        let savedText = label(kept, places: savedPlaces(for: output))
         return "\(name) files keep \(unit), so this is saved as \(savedText) (exactly \(label(nanoseconds, places: 9)))."
     }
 
@@ -1234,7 +1211,7 @@ struct ChapterDocument: Codable, Equatable {
     }
 
     /// Move a chapter up or down among its siblings. Only a chapter of an ordered set can be moved, because only there
-    /// does the stored order mean something (the play order); a simple set stays in time order (D-238, #250).
+    /// does the stored order mean something (the play order); a simple set stays in time order (D-278, #250).
     ///
     /// - Parameters:
     ///   - path: the chapter.
@@ -1298,7 +1275,7 @@ struct ChapterDocument: Codable, Equatable {
             guard var clone = edition(path) else { return nil }
             // A set that links to other files or carries chapter commands is kept exactly as it is and is never copied:
             // a copy would have to be written from the model and would silently lose those links and commands. A
-            // same-file ordered set is copied and stays ordered (D-238); its chapters keep their stored order.
+            // same-file ordered set is copied and stays ordered (D-278); its chapters keep their stored order.
             guard !clone.readOnly else { return nil }
             // New UID for the set.
             clone.uid = Self.newUID(avoiding: &used)
@@ -1364,7 +1341,7 @@ struct ChapterDocument: Codable, Equatable {
             guard let target = number else { return nil }
             // The chapter with its UIDs checked.
             let fresh = renew(chapter)
-            // An ordered set plays in stored order, so the pasted chapter goes last rather than in time order (D-238).
+            // An ordered set plays in stored order, so the pasted chapter goes last rather than in time order (D-278).
             if editions[target].ordered { return insert(fresh, into: ChapterPath(edition: target), at: editions[target].chapters.count) }
             // Find the first top-level chapter that starts after the new one, so the new one goes before it; the `?? count` puts it last when none does.
             let place = editions[target].chapters.firstIndex {
@@ -1403,7 +1380,7 @@ struct ChapterDocument: Codable, Equatable {
                 .map { $0.element.0 }
         }
         // Skip read-only sets (written back exactly as read) and ordered sets (the stored order is the play order, so
-        // sorting would silently change what plays, D-238).
+        // sorting would silently change what plays, D-278).
         for number in editions.indices where !editions[number].readOnly && !editions[number].ordered {
             // Replace the set's chapters with the sorted ones.
             editions[number].chapters = sorted(editions[number].chapters)
@@ -2680,7 +2657,7 @@ struct OrderedTimeline: Equatable {
     var complete = true
 }
 
-/// The clock of an ordered set (D-238), with no window.
+/// The clock of an ordered set (D-278), with no window.
 extension ChapterDocument {
     /// The timeline of one set, or nil when it is not an ordered set.
     /// - Parameters:

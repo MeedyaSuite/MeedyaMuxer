@@ -475,7 +475,7 @@ private struct EditionConditionRow: View {
     let remove: () -> Void
 
     /// The start range's limits as text ("" for no limit).
-    private func limit(_ value: Int64?) -> String { value.map { ChapterClock.label($0) } ?? "" }
+    private func limit(_ value: Int64?) -> String { value.map { ChapterClock.shown($0) } ?? "" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -562,14 +562,14 @@ private struct EditionConditionRow: View {
             .frame(width: 70)
             .help("1 is a top-level chapter, 2 a sub-chapter inside one, and so on.")
         case .length:
-            EditionTypedField(title: "Length", text: ChapterClock.label(rule.number), prompt: "0:01:00.000",
-                              invalid: "Use hours:minutes:seconds.milliseconds.") { typed in
+            EditionTypedField(title: "Length", text: ChapterClock.shown(rule.number), prompt: "0:01:00.000000000",
+                              invalid: "Use hours:minutes:seconds, with up to nine decimal places, such as 0:01:00.5.") { typed in
                 guard let nanoseconds = ChapterClock.parse(typed) else { return false }
                 rule.number = nanoseconds
                 return true
             }
-            .frame(width: 120)
-            .help("How long the chapter lasts, as hours:minutes:seconds.milliseconds. A chapter with no end has no known length and never matches.")
+            .frame(width: 160)
+            .help("How long the chapter lasts, as hours:minutes:seconds with up to nine decimal places. A chapter with no end has no known length and never matches.")
         case .hidden, .enabled:
             Picker("Value", selection: $rule.flag) {
                 Text(rule.kind == .hidden ? "is hidden" : "is enabled").tag(true)
@@ -581,21 +581,21 @@ private struct EditionConditionRow: View {
             .accessibilityLabel("Wanted value")
         case .start:
             HStack {
-                EditionTypedField(title: "From", text: limit(rule.from), prompt: "from start", invalid: "Use hours:minutes:seconds.milliseconds, or leave empty.") { typed in
+                EditionTypedField(title: "From", text: limit(rule.from), prompt: "from start", invalid: "Use hours:minutes:seconds, with up to nine decimal places, or leave empty.") { typed in
                     if typed.trimmingCharacters(in: .whitespaces).isEmpty { rule.from = nil; return true }
                     guard let nanoseconds = ChapterClock.parse(typed) else { return false }
                     rule.from = nanoseconds
                     return true
                 }
-                .frame(width: 110)
+                .frame(width: 150)
                 Text("to")
-                EditionTypedField(title: "Up to", text: limit(rule.to), prompt: "to end", invalid: "Use hours:minutes:seconds.milliseconds, or leave empty.") { typed in
+                EditionTypedField(title: "Up to", text: limit(rule.to), prompt: "to end", invalid: "Use hours:minutes:seconds, with up to nine decimal places, or leave empty.") { typed in
                     if typed.trimmingCharacters(in: .whitespaces).isEmpty { rule.to = nil; return true }
                     guard let nanoseconds = ChapterClock.parse(typed) else { return false }
                     rule.to = nanoseconds
                     return true
                 }
-                .frame(width: 110)
+                .frame(width: 150)
             }
             .help("The chapter's start must be at or after the first time and before the second. Leave one empty for no limit on that side.")
         }
@@ -795,10 +795,10 @@ struct EditionFilterSheet: View {
             if let reply = model.reply {
                 // The totals line.
                 let totals = reply.preview.totals
-                Text("\(totals.count) chapters, plays \(ChapterClock.label(totals.length)) of \(ChapterClock.label(totals.sourceLength)); \(ChapterClock.label(totals.difference)) left out.")
+                Text("\(totals.count) chapters, plays \(ChapterClock.shown(totals.length)) of \(ChapterClock.shown(totals.sourceLength)); \(ChapterClock.shown(totals.difference)) left out.")
                     .font(.callout)
                     .help("The new set plays this many chapters for this long (exact to the nanosecond in the file). The second time is the length of the chapter set it was taken from.")
-                    .accessibilityLabel("Totals: \(totals.count) chapters, \(ChapterClock.label(totals.length)) of \(ChapterClock.label(totals.sourceLength))")
+                    .accessibilityLabel("Totals: \(totals.count) chapters, \(ChapterClock.shown(totals.length)) of \(ChapterClock.shown(totals.sourceLength))")
                 // The problems the worker found.
                 ForEach(reply.problems) { problem in
                     Label(problem.message, systemImage: problem.isError ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
@@ -808,10 +808,10 @@ struct EditionFilterSheet: View {
                 HStack(spacing: 0) {
                     Text("#").frame(width: 28, alignment: .leading)
                     Text("Name").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("From").frame(width: 92, alignment: .leading)
-                    Text("To").frame(width: 92, alignment: .leading)
-                    Text("Length").frame(width: 92, alignment: .leading)
-                    Text("Plays at").frame(width: 92, alignment: .leading)
+                    Text("From").frame(width: 148, alignment: .leading)
+                    Text("To").frame(width: 148, alignment: .leading)
+                    Text("Length").frame(width: 148, alignment: .leading)
+                    Text("Plays at").frame(width: 148, alignment: .leading)
                 }
                 .font(.caption.bold()).foregroundStyle(.secondary)
                 .padding(.horizontal, 10)
@@ -826,16 +826,16 @@ struct EditionFilterSheet: View {
                                 Text(row.reasons.joined(separator: "; ")).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(ChapterClock.label(row.sourceStart)).frame(width: 92, alignment: .leading)
-                            Text(ChapterClock.label(row.sourceEnd)).frame(width: 92, alignment: .leading)
-                            Text(ChapterClock.label(row.length)).frame(width: 92, alignment: .leading)
-                            Text(ChapterClock.label(row.virtualStart)).frame(width: 92, alignment: .leading)
+                            Text(ChapterClock.shown(row.sourceStart)).frame(width: 148, alignment: .leading)
+                            Text(ChapterClock.shown(row.sourceEnd)).frame(width: 148, alignment: .leading)
+                            Text(ChapterClock.shown(row.length)).frame(width: 148, alignment: .leading)
+                            Text(ChapterClock.shown(row.virtualStart)).frame(width: 148, alignment: .leading)
                         }
                         .font(.callout.monospacedDigit())
                         .tag(row.order)
                         .help(row.reasons.joined(separator: "; "))
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Number \(row.order), \(row.name), from \(ChapterClock.label(row.sourceStart)) to \(ChapterClock.label(row.sourceEnd)), \(ChapterClock.label(row.length)) long, plays at \(ChapterClock.label(row.virtualStart)). \(row.reasons.joined(separator: ". "))")
+                        .accessibilityLabel("Number \(row.order), \(row.name), from \(ChapterClock.shown(row.sourceStart)) to \(ChapterClock.shown(row.sourceEnd)), \(ChapterClock.shown(row.length)) long, plays at \(ChapterClock.shown(row.virtualStart)). \(row.reasons.joined(separator: ". "))")
                     }
                     .onMove { from, to in model.moveRows(from: from, to: to) }
                 }

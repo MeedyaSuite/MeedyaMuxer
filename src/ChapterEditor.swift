@@ -803,20 +803,18 @@ final class ChapterSession: ObservableObject, Identifiable {
             // Nothing known: show nothing.
             return ""
         }
-        // A known time: the time the output will save, to the places it keeps (or nine when the setting is on; D-235).
-        return ChapterClock.shown(value, output: output, alwaysNine: ChapterClock.alwaysNine)
+        // A known time: always the exact stored time to nine decimal places, whatever the output keeps (D-278).
+        return ChapterClock.shown(value)
     }
 
-    /// The width of a time column: wide enough for nine decimal places ("0:00:41.174000000") or for three.
-    var timeColumnWidth: CGFloat {
-        ChapterClock.places(for: output, alwaysNine: ChapterClock.alwaysNine) == 9 ? 148 : 104
-    }
+    /// The width of a time column: wide enough for nine decimal places ("0:00:41.174000000"), the only form shown (D-278).
+    var timeColumnWidth: CGFloat { 148 }
 
     /// Text for a length or position that is never written to the file as a chapter time (the file's length, a position on
-    /// an ordered set's own clock): cut, not rounded, to the same number of places as the chapter times (D-235).
+    /// an ordered set's own clock): cut, not rounded, to nine places like the chapter times (D-278).
     /// - Parameter nanoseconds: the length or position.
     func lengthText(_ nanoseconds: Int64) -> String {
-        ChapterClock.label(nanoseconds, places: ChapterClock.places(for: output, alwaysNine: ChapterClock.alwaysNine))
+        ChapterClock.label(nanoseconds, places: 9)
     }
 
     /// The note under a time box when the output would round the time, or nil when it would not (D-235 point 5).
@@ -1372,7 +1370,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         // Nothing was copied (the path points at nothing), so there is nothing to duplicate.
         guard let clip = document.copy(of: path) else { return }
         // A set is duplicated only when it can be edited. (`copy(of:)` already gives nil for a read-only set; this
-        // keeps the rule visible here.) A same-file ordered set is duplicated and stays ordered (D-238).
+        // keeps the rule visible here.) A same-file ordered set is duplicated and stays ordered (D-278).
         if path.isEdition, !document.editions[path.edition].readOnly {
             // Only a set clip fits here.
             guard case .edition(let clone) = clip else { return }
@@ -2710,8 +2708,6 @@ private struct ChapterRowView: View {
     let row: ChapterSession.Row
     // The shared "show chapter pictures" setting (stored in UserDefaults), on by default.
     @AppStorage(ChapterPictureSettings.showKey) private var showPictures = true
-    // The "nine decimal places" setting; read here so the row is drawn again when the person changes it (D-235).
-    @AppStorage(ChapterClock.alwaysNineKey) private var alwaysNine = ChapterClock.alwaysNineDefault
     // The "Plays at" column (#392): where the row plays on an ordered set's own clock, or the set's total length on its
     // own row. Nil in a set that is not ordered; `showPlays` says whether any set needs the column at all.
     var playsAt: String?
@@ -2808,8 +2804,6 @@ private struct ChapterTreeView: View {
     let model: ChapterEditorModel
     // The shared "show chapter pictures" setting (stored in UserDefaults), on by default.
     @AppStorage(ChapterPictureSettings.showKey) private var showPictures = true
-    // The "nine decimal places" setting; read here so the header is drawn again when the person changes it (D-235).
-    @AppStorage(ChapterClock.alwaysNineKey) private var alwaysNine = ChapterClock.alwaysNineDefault
 
     // SwiftUI's List selects a set of paths; this adapter turns the session's single selection into a set and back.
     private var selection: Binding<Set<ChapterPath>> {
@@ -3444,8 +3438,6 @@ private struct ChapterDetailView: View {
     @ObservedObject var video: TrimModel
     // Show times or picture numbers (kept in the settings).
     @AppStorage("chapterTimeUnit") private var unit = "time"
-    // The "nine decimal places" setting; read here so the fields are drawn again when the person changes it (D-235).
-    @AppStorage(ChapterClock.alwaysNineKey) private var alwaysNine = ChapterClock.alwaysNineDefault
 
     // The player model of the window.
     private var player: ChapterPlayerModel { model.player }
@@ -3921,7 +3913,7 @@ private struct ChapterBulkSheet: View {
         _inside = State(initialValue: request.kind == .generate || request.kind == .renumber)
     }
 
-    // Sorting by start time is not offered for an ordered set: its stored order is its play order (D-238).
+    // Sorting by start time is not offered for an ordered set: its stored order is its play order (D-278).
     private var chosenKinds: [ChapterBulkKind] {
         // The set the sheet works on (the first one when nothing is selected).
         let orderedSet = session.document.edition(request.selection ?? ChapterPath(edition: 0))?.ordered == true

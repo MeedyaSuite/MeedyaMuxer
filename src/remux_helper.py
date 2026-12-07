@@ -8195,6 +8195,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Other outputs cannot hold chapter pictures: say how many are lost.
         elif source.suffix.lower() in CHAPTER_PICTURE_SOURCES and (kept := chapter_picture_losses(source)):
             report(f'{len(kept)} chapter picture(s) of the source are not kept in {extension.upper().lstrip(".")} files.')
+        # Chapters FFmpeg wrote itself may have been rounded to the output's own unit; say so once (#390, D-235).
+        if edited_chapters is None and extension in CHAPTER_ROUNDING_EXTENSIONS and before.get('chapters'):
+            # One Run Log line when any chapter time moved; nothing when none did.
+            report_rounded_chapter_times(source, partial, report)
         # MP4 and MOV: check hidden pictures against the finished index.
         if extension in QUICKTIME_EXTENSIONS:
             # Read last, from the finished index, whatever the source: FFmpeg's reading of both files can agree
@@ -17559,6 +17563,53 @@ def _carry_chapter_pictures(source, partial, report, folder):
     report(f'Carried {len(held)} chapter picture(s) into the new file ({written} chapters checked).')
 
 
+# Output types whose chapter times FFmpeg rounds to a coarser unit than a Matroska file keeps (#390, D-235).
+CHAPTER_ROUNDING_EXTENSIONS = {'.mp4', '.m4a', '.m4b', '.m4v', '.mov', '.mp3'}
+
+
+# Read a file's chapter start and end times as whole nanoseconds, exact (from FFprobe's whole numbers and time base).
+# Input: path. Output: a list of (start, end) pairs of whole nanoseconds; [] when the file has no chapters or cannot be read.
+# Side effects: runs ffprobe, read-only.
+def chapter_times_ns(path):
+    # try: an unreadable file must not stop a remux that already succeeded.
+    try:
+        # Ask FFprobe for the chapters only, as JSON.
+        data = json.loads(run(tool('ffprobe'), '-v', 'error', '-show_chapters', '-of', 'json', str(path)))
+    # Failed run, or text that is not JSON.
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+        # No times means no note.
+        return []
+    # Reuse the exact-time conversion, which rewrites start_time and end_time as nine-place text.
+    exact_chapter_times(data)
+    # Whole nanoseconds from that text (Fraction reads the nine-place text exactly).
+    return [tuple(round(Fraction(chapter[key]) * 1_000_000_000) for key in ('start_time', 'end_time'))
+            for chapter in data.get('chapters') or []]
+
+
+# Tell the person, once, when FFmpeg rounded chapter times into the output (#390, D-235, D-056).
+# Inputs: source file, finished output, report (the Run Log writer). Output: None. Side effect: at most one report line.
+# It compares the source's chapter times with the output's, in whole nanoseconds. It says nothing when the two lists differ
+# in length (a different problem) or when no time moved.
+def report_rounded_chapter_times(source, output, report):
+    # The source's and the output's chapter times.
+    before, after = chapter_times_ns(source), chapter_times_ns(output)
+    # A different number of chapters is not a rounding matter.
+    if not before or len(before) != len(after):
+        # Nothing to say here.
+        return
+    # For each chapter, the largest change of its start or end, in nanoseconds.
+    changes = [max(abs(a - b) for a, b in zip(old, new)) for old, new in zip(before, after)]
+    # Chapters that moved at all.
+    moved = [change for change in changes if change]
+    # Nothing moved, so no line.
+    if not moved:
+        # Whole-millisecond chapters in a file that keeps milliseconds land here.
+        return
+    # Plain wording: count, and the largest change in milliseconds.
+    report(f'{len(moved)} chapter time(s) were rounded to the unit {Path(output).suffix.upper().lstrip(".")} files keep '
+           f'(largest change {max(moved) / 1_000_000:.3f} ms).')
+
+
 # Chapter pictures a source MP4, M4A or MOV holds that an MKV cannot (D-125): one phrase for each picture.
 # Lists the chapter pictures that an MKV cannot hold, one phrase per picture, for a source MP4/M4A/MOV (D-125).
 # Input: path. Output: list of phrases; empty for other extensions or when the chapters cannot be read. Side effects: reads the file (extracts pictures into a temporary location handled by the reader).
@@ -20251,8 +20302,41 @@ def join_probe(path):
         if setup and b'\x00\x00\x01\xb3' in first:
             # Store the hash with an 'mpeg2:' prefix.
             track['join_setup_hash'] = 'mpeg2:' + hashlib.sha256(setup).hexdigest()
+    # FFprobe's own start_time text has only six decimal places; swap in the exact times (#390, D-236).
+    exact_chapter_times(movie)
     # Return the prepared probe dict.
     return movie
+
+
+# Replace each chapter's start_time and end_time text with the exact time, to the nearest nanosecond (#390, D-236).
+# FFprobe prints start_time and end_time with six decimal places only, but it also gives the whole-number start and end
+# and the time_base they count in (for a Matroska file 1/1000000000). Multiplying those gives the exact time, so a join
+# does not lose the last digits of a chapter time.
+# Input: a probe dict. Output: None; the chapter dicts in movie['chapters'] are changed in place. A chapter without
+# whole-number times or a time base keeps FFprobe's text. No other side effects.
+def exact_chapter_times(movie):
+    # Visit each chapter FFprobe listed (the list is missing for a file without chapters).
+    for chapter in movie.get('chapters') or []:
+        # Both whole-number times need the chapter's time base to mean anything.
+        if 'time_base' not in chapter:
+            # Keep the six-place text as it is.
+            continue
+        # The time base text looks like '1/1000000000'; Fraction reads it exactly.
+        base = Fraction(chapter['time_base'])
+        # Do the start and the end the same way.
+        for number, text in (('start', 'start_time'), ('end', 'end_time')):
+            # Skip a chapter that lacks this whole-number time.
+            if number not in chapter:
+                # Keep FFprobe's text for it.
+                continue
+            # Exact seconds, then whole nanoseconds to the nearest one.
+            nanoseconds = round(Fraction(int(chapter[number])) * base * 1_000_000_000)
+            # Keep the sign apart so a tiny negative time still prints as '-0.000000001'.
+            sign = '-' if nanoseconds < 0 else ''
+            # Split into whole seconds and the nanoseconds left over.
+            seconds, rest = divmod(abs(nanoseconds), 1_000_000_000)
+            # Text with nine decimal places; float() and Fraction() both read it, so older code keeps working.
+            chapter[text] = f'{sign}{seconds}.{rest:09}'
 
 
 # Accept seconds, minutes:seconds or hours:minutes:seconds, with optional decimals.
@@ -20279,16 +20363,26 @@ def parse_clip_time(value):
     return total
 
 
-# clip_time_label: formats a time (seconds, a number or Fraction) as 'h:mm:ss.mmm' for messages.
+# clip_time_label: formats a time (seconds, a number or Fraction) as 'h:mm:ss.mmm' for messages. A time that is not a whole
+# number of milliseconds is shown to nine decimal places, to the nearest nanosecond, so a message never hides the digits a
+# person typed (#390, D-236).
 def clip_time_label(value):
-    # Round to whole milliseconds.
-    milliseconds = round(value * 1000)
-    # divmod gives (quotient, remainder): hours then the remainder.
-    hours, rest = divmod(milliseconds, 3_600_000)
-    # Minutes and the remainder in milliseconds.
-    minutes, rest = divmod(rest, 60_000)
-    # Build the label; ':02' pads to two digits, ':03' to three.
-    return f'{hours}:{minutes:02}:{rest // 1000:02}.{rest % 1000:03}'
+    # Exact value, so the whole-millisecond test below has no floating-point error.
+    exact = Fraction(value)
+    # Whole nanoseconds, to the nearest.
+    nanoseconds = round(exact * 1_000_000_000)
+    # Three places when this is a whole number of milliseconds, nine otherwise.
+    places = 3 if nanoseconds % 1_000_000 == 0 else 9
+    # divmod gives (quotient, remainder): whole seconds, then the nanoseconds left over.
+    total, rest = divmod(nanoseconds, 1_000_000_000)
+    # Hours then the remainder in seconds.
+    hours, total = divmod(total, 3600)
+    # Minutes and whole seconds.
+    minutes, seconds = divmod(total, 60)
+    # The nanosecond remainder cut to the chosen number of places (9 - places digits dropped).
+    fraction = f'{rest:09}'[:places]
+    # Build the label; ':02' pads to two digits.
+    return f'{hours}:{minutes:02}:{seconds:02}.{fraction}'
 
 
 # How many samples of start-up sound a track says a player should skip: the first packet's mark, or else
@@ -26104,11 +26198,12 @@ def write_chapter_metadata(path, expected):
     lines = [';FFMETADATA1']
     # Each chapter with its shift in seconds.
     for chapter, shift in expected:
-        # Times in microseconds (TIMEBASE 1/1000000): seconds plus shift, times 1,000,000, rounded.
-        start, end = (round((Fraction(chapter[key]) + shift) * 1_000_000)
+        # Times in nanoseconds (TIMEBASE 1/1000000000): seconds plus shift, times 1,000,000,000, rounded to a whole
+        # nanosecond. This was microseconds before #390 (D-236).
+        start, end = (round((Fraction(chapter[key]) + shift) * 1_000_000_000)
                       for key in ('start_time', 'end_time'))
-        # A chapter section: the time base is one microsecond, then the start and end in that unit.
-        lines.extend(('[CHAPTER]', 'TIMEBASE=1/1000000', f'START={start}', f'END={end}'))
+        # A chapter section: the time base is one nanosecond, then the start and end in that unit.
+        lines.extend(('[CHAPTER]', 'TIMEBASE=1/1000000000', f'START={start}', f'END={end}'))
         # Then each tag (such as the title) as key=value.
         lines.extend(f'{escape(key)}={escape(value)}' for key, value in user_tags(chapter).items())
     # Write the whole text with a closing newline.

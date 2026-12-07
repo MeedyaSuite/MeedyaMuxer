@@ -206,12 +206,12 @@ final class ChapterPlayerModel: ObservableObject {
     let sound = SoundModel()
     @Published private(set) var hasVideo = true
     @Published private(set) var source: URL?
-    /// The worker's name of the output the editor is working for ("mkv", "mp3" and so on); decides how many decimal
-    /// places the position readout shows (D-235). Set by the editor when it loads the file.
+    /// The worker's name of the output the editor is working for ("mkv", "mp3" and so on). It no longer changes the
+    /// position readout, which always shows nine places (D-278). Set by the editor when it loads the file.
     var output = "mkv"
 
-    /// Decimal places for the position readout: the same as the chapter times in the list.
-    var places: Int { ChapterClock.places(for: output, alwaysNine: ChapterClock.alwaysNine) }
+    /// Decimal places for the position readout: nine, like the chapter times in the list (D-278).
+    var places: Int { 9 }
 
     func load(_ url: URL, hasVideo: Bool, durationNanoseconds: Int64?) {
         close()
