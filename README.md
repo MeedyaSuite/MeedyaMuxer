@@ -217,6 +217,15 @@ To run the tests against a second FFmpeg (for example a build of 9.0.2 beside Ho
 
 `tests/test_fuzz_parsers.py` feeds the file parsers damaged copies of small generated files (offline, 60 inputs or 3 seconds per parser). `MEEDYA_FUZZ_ITERATIONS=5000 MEEDYA_FUZZ_SECONDS=40` makes a long run, and `MEEDYA_FUZZ_SEED` changes the random sequence ([D-092](docs/decisions/092-parsers-are-fuzzed-offline-and-stop-with-a-plain-error.md)). It needs FFmpeg and MKVToolNix to make its seed files and skips without them.
 
+### Code comment checks
+
+Two tools in `tools/audit-checks/` support the comment standard (B1: a header on every file, a block comment before every function and class, a comment on every line that does something). Both run on the system Python 3.9.
+
+- `/usr/bin/python3 tools/audit-checks/check_comments_only.py BASE HEAD` takes two git refs (or two folders) and proves that every changed `.py`, `.swift`, `.zsh`, `.command` and `.c` file differs only in comments (and Python docstrings). It exits 0 only when all pass, prints one line per file with the reason for any failure, and also fails on a changed file mode or an added or deleted file. Run it before every commit of a comment sweep, for example `check_comments_only.py origin/wip HEAD`. Its header lists what it can and cannot prove.
+- `/usr/bin/python3 tools/audit-checks/check_comment_coverage.py [--paths ...] [--fail-under N]` reports header, doc-comment and line-comment coverage per language, the worst 20 files and an overall percentage (`--all` lists every file). It only reports unless `--fail-under N` (alias `--min-line-coverage N`) is given. It is a heuristic; the limits are in its header.
+
+Their tests are `tests/test_check_comments_only.py` and `tests/test_check_comment_coverage.py`.
+
 ## Edit or remux a file
 
 Automatic subtitle and caption track titles use the language with specific qualifiers where applicable, such as `English`, `English · Forced`, `English · SDH`, or `English · CEA-708 · SDH`. Existing titles are kept when automatic renaming is off.
