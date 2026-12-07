@@ -262,8 +262,11 @@ def gigabytes(size, up=True):
     if value >= 10:
         # Round down with int(); add one only when rounding up and the value was not already whole.
         return f'{int(value) + (1 if up and value != int(value) else 0)} GB'
-    # Under 10 GB show one decimal place. NOTE: when rounding up this adds 0.1 even when the value is already an exact tenth (2.0 shows as 2.1 GB).
-    return f'{(int(value * 10) + (1 if up else 0)) / 10:.1f} GB'
+    # Under 10 GB show one decimal place, counted in whole tenths of a gigabyte (100,000,000 bytes) with integer arithmetic so a float error cannot nudge an exact tenth (#440).
+    # Rounding up uses ceiling division, so 2.0 GB stays 2.0 and one byte more becomes 2.1; rounding down uses floor division.
+    tenths = -(-size // 100_000_000) if up else size // 100_000_000
+    # Show the tenths with one decimal place.
+    return f'{tenths / 10:.1f} GB'
 
 
 # Builds the message shown before a join starts. Inputs: needed, finished, free in bytes, stage the stage name, folder the destination folder,
