@@ -49,6 +49,8 @@ KINDS = {
     '.meedya-metadata-': 'Metadata save', '.remux-titles-': 'Track titles', '.remux-captions-': 'Captions',
     '.meedya-captions-': 'Settings of the Advanced workflow', '.library-package-': 'Library package',
     'mp4-offset-tool-': 'FLAC removal',
+    # The scratch folder for writing MKV/MKA music tags (#391); kept in the job's staging area so a stop or failure cleans it.
+    '.meedya-music-': 'Music tag copy',
 }
 MARKER = '.meedya-working.json'
 LOCK = '.meedya-working.lock'

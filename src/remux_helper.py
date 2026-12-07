@@ -5944,7 +5944,7 @@ def tag_audio_output(partial, source, destination, extension, report, written):
                 if extension == '.m4a':
                     library.write_mp4(tagged, record, None, cover)
                 else:
-                    with tempfile.TemporaryDirectory(prefix='.music-', dir=partial.parent) as scratch:
+                    with job_control.staging('.meedya-music-', partial.parent) as scratch:
                         library.write_matroska(tagged, record, Path(scratch), matroska)
                     if cover:
                         report('MKV and MKA files do not hold a cover picture here, so the cover was not written.')
