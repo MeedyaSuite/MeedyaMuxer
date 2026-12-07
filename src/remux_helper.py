@@ -30483,6 +30483,12 @@ def save_chapters(job, tools):
     return {'saved': str(source), 'revision': chapter_save.revision(source)}
 
 
+# The commands the user can stop. dispatch() switches stop handling on for them and the end of the program winds it down.
+# One list for both places, so a command can never be switched on and then not wound down.
+STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
+                      ['--metadata-edit'])
+
+
 # Read worker settings from standard input and route the requested operation.
 def dispatch():
     # These module-level names are rebound below, so global is needed.
@@ -30534,8 +30540,7 @@ def dispatch():
         # Take the flag off the argument list so later checks see only the job's own arguments.
         del sys.argv[1]
     # These commands may be stopped by the user, so stop handling (job_control) is switched on first.
-    if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
-                         ['--metadata-edit']):
+    if sys.argv[1:2] in STOPPABLE_COMMANDS:
         # Commands that may be stopped by the app turn on stop handling.
         job_control.enable()
     # --job: run a native job (a remux or similar) described by the JSON argument.
@@ -30635,8 +30640,8 @@ if __name__ == '__main__':
             # Choose and run the command from the arguments.
             dispatch()
         finally:
-            # NOTE: stop handling is switched on in dispatch() for --metadata-edit as well, but this finish() call is not made for it; reason not recorded.
-            if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect'], ['--save-chapters']):
+            # The same list that switched stop handling on, so no command is left switched on (#440 A6).
+            if sys.argv[1:2] in STOPPABLE_COMMANDS:
                 # End stop handling so a late stop request cannot kill the worker after it has reported its result.
                 job_control.finish()
     # A user stop: Cancelled is not an Exception, so it is caught on its own.
