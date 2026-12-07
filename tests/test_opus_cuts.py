@@ -420,6 +420,10 @@ class JoinTests(Base):
         picture, packet = self.section_facts(output)
         # The second picture starts less than that after 4.0 s.
         self.assertLess(picture - 4.0, 0.080 + 0.020 + 0.0015)
+        # The kept sound starts before that picture (it is the pre-roll) and by no more than the same limit.
+        self.assertGreater(picture - packet, 0)
+        # The pre-roll is no longer than 80 ms plus one 20 ms packet plus 1.5 ms.
+        self.assertLess(picture - packet, 0.080 + 0.020 + 0.0015)
 
     # Scenario: an MP4 join of two sections that carry Opus stays refused with a message naming Opus. A failure means a join that MP4 cannot hold properly is attempted.
     def test_mp4_joins_of_two_sections_with_opus_stay_refused(self):

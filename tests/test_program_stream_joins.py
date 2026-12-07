@@ -294,8 +294,9 @@ class ProgramStreamJoinTests(unittest.TestCase):
         # Run the metadata inspection on a.vob through the same job runner.
         text, failed = self.run_job(lambda job: worker.run_metadata_job(job['path'], '--metadata-inspect'),
                                     {'path': str(self.folder / 'a.vob')})
-        # Any failure counts; the exact message is not pinned here (a weak assertion: it does not check the reason).
+        # It failed, and the reason says which kinds of file the metadata tool does take (a VOB is not among them).
         self.assertTrue(failed)
+        self.assertIn('Choose an existing MKV, MP4, M4V or MOV file', failed)
 
     # Scenario: the pre-join check on two MPG clips. A failure means the app's Join screen would say a valid pair is not ready.
     def test_the_join_check_reads_program_streams(self):
