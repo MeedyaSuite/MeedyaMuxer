@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SWIFTC = shutil.which('swiftc')
-FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift',
+FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift',
          'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift', 'OutputPump.swift', 'ChapterWorkerStream.swift')
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 
@@ -43,6 +43,9 @@ class Sessions(unittest.TestCase):
 
     def test_undo_is_per_tab_and_closing_leaves_no_step_behind(self):
         self.run_mode('undo')
+
+    def test_a_generated_edition_is_one_undo_step_and_a_new_default_takes_the_flag(self):
+        self.run_mode('generate')
 
     def test_a_list_cannot_change_while_locked_and_a_reread_keeps_newer_edits(self):
         self.run_mode('locked')

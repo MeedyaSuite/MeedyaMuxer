@@ -24,12 +24,14 @@ import chapter_files
 import chapter_fixtures as fx
 import chapter_saving as saving
 import chapters
+import edition_filter as ef
 import media_fixtures as media
+import test_edition_filter as tef
 import remux_helper as worker
 
 SWIFTC = shutil.which('swiftc')
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
-NEW_FILES = ('ChapterModel.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'ChapterWorkerStream.swift')
+NEW_FILES = ('ChapterModel.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'ChapterWorkerStream.swift')
 MODEL_FILES = ('ChapterModel.swift', 'LossNotice.swift', 'SettingsStore.swift')
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 
@@ -122,6 +124,66 @@ class FromTheWorker(unittest.TestCase):
 
     def test_the_fixed_rules_of_the_model(self):
         self.swift('rules')
+
+    def test_the_generate_edition_rules_run_in_swift(self):
+        # Rule tree round trip, the Songs preset, and the clock of an ordered set (#392).
+        self.swift('editionrules')
+
+    def test_the_songs_preset_is_the_same_json_in_the_app_and_the_worker(self):
+        presets = ef.builtin_presets()
+        file = self.folder / 'presets.json'
+        file.write_text(json.dumps(presets), encoding='utf-8')
+        both = json.loads(self.swift('presets', file))
+        self.assertEqual(both['app'], presets['songs'])
+        self.assertEqual(both['worker'], presets)
+
+    def generate_with_the_apps_job(self, change=None):
+        """The job the sheet sends for the Songs preset on the plan's concert, run through the worker's own job function."""
+        document = tef.concert()
+        if change:
+            change(document)
+        document_file = self.folder / 'concert.json'
+        document_file.write_text(json.dumps(document), encoding='utf-8')
+        job = json.loads(self.swift('filterjob', document_file))
+        return job, chapter_files.generate_job(json.loads(json.dumps(job)))
+
+    def test_the_job_the_sheet_sends_is_accepted_by_the_worker(self):
+        job, result = self.generate_with_the_apps_job()
+        self.assertEqual(set(job), {'document', 'request', 'source', 'duration'})
+        self.assertEqual(set(job['request']), {'rules', 'source', 'strategy', 'cutInner', 'overrides', 'workedOutEnds',
+                                                'names', 'default'})
+        self.assertEqual(job['request']['rules'], ef.builtin_presets()['songs']['rules'])
+        self.assertEqual(job['request']['overrides'], {'103': 'include'})
+        self.assertIs(job['request']['default'], False)
+        # The hand override added the "Welcome and Prayer" chapter to the four songs.
+        self.assertEqual(result['preview']['totals']['count'], 5)
+        self.assertIn('Welcome and Prayer', [row['name'] for row in result['preview']['rows']])
+        self.assertEqual(result['problems'], [])
+
+    def test_the_app_reads_the_workers_preview_back_unchanged(self):
+        _job, result = self.generate_with_the_apps_job()
+        file = self.folder / 'generate.reply.json'
+        file.write_text(json.dumps(result), encoding='utf-8')
+        seen = json.loads(self.swift('filterreply', file))
+        # Every key and exact nanosecond of every row, the not-added and left-out lists, the merges and the totals.
+        self.assertEqual(seen['preview'], result['preview'])
+        self.assertEqual(seen['chapters'], 5)
+        self.assertTrue(seen['ordered'])
+        self.assertFalse(seen['isDefault'])
+        self.assertEqual(seen['firstUID'], result['edition']['chapters'][0]['uid'])
+        self.assertEqual(seen['problems'], [])
+
+    def test_a_refusal_has_no_set_but_still_a_preview_the_app_can_read(self):
+        def no_end(document):
+            document['editions'][0]['chapters'][5]['end'] = None
+        _job, result = self.generate_with_the_apps_job(no_end)
+        self.assertIsNone(result['edition'])
+        file = self.folder / 'refused.reply.json'
+        file.write_text(json.dumps(result), encoding='utf-8')
+        seen = json.loads(self.swift('filterreply', file))
+        self.assertEqual(seen['chapters'], -1)
+        self.assertEqual(seen['problems'], ['generate-missing-end'])
+        self.assertEqual(seen['preview'], result['preview'])
 
     def test_the_chapter_picture_rules(self):
         self.swift('pictures')

@@ -36,5 +36,17 @@ class BuildListTests(unittest.TestCase):
         self.assertEqual(missing, [], f'not copied by BuildApp.command: {missing}')
 
 
+    def test_the_generate_edition_sheet_is_in_the_app_compile_list(self):
+        build = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
+        line = next(line for line in build.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
+        listed = re.findall(r'"\$sources/([A-Za-z_]+\.swift)"', line)
+        # The sheet is compiled with the app, and every file named there exists.
+        self.assertIn('EditionFilterSheet.swift', listed)
+        self.assertEqual([name for name in listed if not (SRC / name).is_file()], [])
+        # The worker side of the sheet is copied too (the sheet calls --generate-edition).
+        copied = set(re.search(r'cp "\$sources"/\{([^}]*)\}', build).group(1).split(','))
+        self.assertLessEqual({'edition_filter.py', 'ordered_editions.py', 'chapter_files.py'}, copied)
+
+
 if __name__ == '__main__':
     unittest.main()

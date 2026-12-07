@@ -2178,3 +2178,422 @@ struct BarsPreview: Identifiable {
     // The worker's offer to show.
     let offer: ChapterBarsOffer
 }
+
+// MARK: - Generate Edition from Chapter Filter (#392; D-239, D-240)
+
+/// One node of the rule tree of "Generate Edition from Chapter Filter": either a group (all of, any of, none of the
+/// items inside it) or one condition (a test of a chapter's name, skip type, depth, length, hidden or enabled flag,
+/// or start time). It is the same JSON the worker's `edition_filter.compile_rules` reads, so a rule that is saved as a
+/// preset and a rule that is sent for a preview are one shape (D-239).
+///
+/// Group: `{"op": "all" | "any" | "not", "items": [...]}`. "all" is and, "any" is or, and "not" is true when none of its
+/// items is. Condition: `{"kind": ..., "op": ..., ...}` with the fields each kind uses (see `encode`).
+/// `id` is only for SwiftUI lists and is neither written nor compared.
+struct EditionRule: Codable, Equatable, Identifiable {
+    /// How a group joins its items.
+    enum Combine: String, CaseIterable, Identifiable {
+        // Every item must be true (and).
+        case all
+        // At least one item must be true (or).
+        case any
+        // No item may be true (not).
+        case not
+        // The raw text is the id, so a picker can list the cases.
+        var id: String { rawValue }
+    }
+
+    /// What a condition looks at.
+    enum Kind: String, CaseIterable, Identifiable {
+        // The chapter's names (any language, or the chosen languages).
+        case name
+        // The chapter's ChapterSkipType (0 to 7).
+        case skipType
+        // How deep the chapter sits (1 is a top-level chapter).
+        case depth
+        // The chapter's length (end minus start).
+        case length
+        // The chapter's hidden flag.
+        case hidden
+        // The chapter's enabled flag.
+        case enabled
+        // Where the chapter starts, inside a time range.
+        case start
+        // The raw text is the id, so a picker can list the cases.
+        var id: String { rawValue }
+    }
+
+    // A fresh id for each node so a list can tell nodes apart; never encoded and never compared.
+    var id = UUID()
+    // Non-nil for a group; nil for a condition.
+    var combine: Combine?
+    // The items of a group (empty for a condition).
+    var items: [EditionRule] = []
+    // What a condition looks at.
+    var kind: Kind = .name
+    // The worker's name for the test: contains, notContains, startsWith, endsWith, equals, regex (name); is, isNot, atMost, atLeast (numbers).
+    var op = "contains"
+    // The text a name condition looks for (or the pattern of a regular expression).
+    var text = ""
+    // True when capital letters must match too; off by default.
+    var caseSensitive = false
+    // The language tags a name condition is limited to; empty means every language.
+    var languages: [String] = []
+    // The number a skip type, depth or length condition compares with (length is whole nanoseconds).
+    var number: Int64 = 0
+    // The wanted value of a hidden or enabled condition.
+    var flag = true
+    // The earliest start (included) of a start condition, in nanoseconds; nil means no limit.
+    var from: Int64?
+    // The latest start (excluded) of a start condition, in nanoseconds; nil means no limit.
+    var to: Int64?
+
+    // The JSON keys this type writes and reads.
+    private enum Keys: String, CodingKey { case op, items, kind, text, caseSensitive, languages, value, from, to }
+
+    /// A group with these items.
+    /// - Parameters:
+    ///   - combine: how the items are joined.
+    ///   - items: the items inside the group.
+    init(group combine: Combine, items: [EditionRule] = []) {
+        // Store both values.
+        self.combine = combine
+        self.items = items
+    }
+
+    /// A condition of this kind with the first test that kind offers and a sensible starting value.
+    /// - Parameter kind: what the condition looks at.
+    init(kind: Kind) {
+        // Remember what it looks at.
+        self.kind = kind
+        // Start with the first test the kind offers, so the row is never in a state the worker would refuse.
+        op = Self.operations(for: kind).first?.op ?? "is"
+        // A depth starts at 1 (a top-level chapter) and a skip type at 1; a length starts at one minute.
+        switch kind {
+        case .depth: number = 1
+        case .skipType: number = 1
+        case .length: number = 60 * ChapterClock.second
+        // The other kinds start from the defaults above.
+        default: break
+        }
+    }
+
+    /// Reads a node from JSON, telling a group from a condition by the absence of "kind".
+    /// - Parameter decoder: the decoder positioned at the node.
+    /// - Throws: a decoding error for a field of the wrong type or a kind this app does not know.
+    init(from decoder: Decoder) throws {
+        // Open the JSON object with the keys named above.
+        let c = try decoder.container(keyedBy: Keys.self)
+        // A node without "kind" is a group; its "op" is all, any or not.
+        guard c.contains(.kind) else {
+            // Read the joining word; anything else is not a group the worker would accept either.
+            guard let word = Combine(rawValue: try c.decode(String.self, forKey: .op)) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "A rule group must be all, any or not."))
+            }
+            combine = word
+            // The items, each decoded recursively.
+            items = try c.decodeIfPresent([EditionRule].self, forKey: .items) ?? []
+            return
+        }
+        // A condition: the kind and the test.
+        guard let found = Kind(rawValue: try c.decode(String.self, forKey: .kind)) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "This rule kind is not known."))
+        }
+        kind = found
+        op = try c.decodeIfPresent(String.self, forKey: .op) ?? op
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        caseSensitive = try c.decodeIfPresent(Bool.self, forKey: .caseSensitive) ?? false
+        languages = try c.decodeIfPresent([String].self, forKey: .languages) ?? []
+        // The value is a true or false for the two flag kinds and a whole number for the others.
+        if found == .hidden || found == .enabled {
+            flag = try c.decodeIfPresent(Bool.self, forKey: .value) ?? true
+        } else {
+            number = try c.decodeIfPresent(Int64.self, forKey: .value) ?? 0
+        }
+        // The two limits of a start condition.
+        from = try c.decodeIfPresent(Int64.self, forKey: .from)
+        to = try c.decodeIfPresent(Int64.self, forKey: .to)
+    }
+
+    /// Writes exactly the fields the worker reads for this kind of node, and no others.
+    /// - Parameter encoder: the encoder to write into.
+    /// - Throws: whatever the underlying encoder throws.
+    func encode(to encoder: Encoder) throws {
+        // Open a JSON object.
+        var c = encoder.container(keyedBy: Keys.self)
+        // A group is only "op" and "items".
+        if let combine {
+            try c.encode(combine.rawValue, forKey: .op)
+            try c.encode(items, forKey: .items)
+            return
+        }
+        // A condition always has its kind and its test.
+        try c.encode(kind.rawValue, forKey: .kind)
+        try c.encode(op, forKey: .op)
+        switch kind {
+        case .name:
+            // The text; the case flag only when it is on (the worker's default is off, which keeps the preset JSON identical to the worker's).
+            try c.encode(text, forKey: .text)
+            if caseSensitive { try c.encode(true, forKey: .caseSensitive) }
+            // The language limit only when there is one.
+            if !languages.isEmpty { try c.encode(languages, forKey: .languages) }
+        case .skipType, .depth, .length:
+            // A whole number (nanoseconds for a length).
+            try c.encode(number, forKey: .value)
+        case .hidden, .enabled:
+            // A true or false value.
+            try c.encode(flag, forKey: .value)
+        case .start:
+            // The limits that are set; nil means no limit on that side.
+            if let from { try c.encode(from, forKey: .from) }
+            if let to { try c.encode(to, forKey: .to) }
+        }
+    }
+
+    /// Compares two nodes by what they say, not by their list ids.
+    static func == (left: EditionRule, right: EditionRule) -> Bool {
+        left.combine == right.combine && left.items == right.items && left.kind == right.kind && left.op == right.op
+            && left.text == right.text && left.caseSensitive == right.caseSensitive && left.languages == right.languages
+            && left.number == right.number && left.flag == right.flag && left.from == right.from && left.to == right.to
+    }
+
+    /// The tests a kind offers, each as the worker's word and the plain words shown to the person.
+    /// - Parameter kind: what the condition looks at.
+    /// - Returns: the (worker word, shown words) pairs in menu order; empty for the flag kinds and the start range.
+    static func operations(for kind: Kind) -> [(op: String, title: String)] {
+        switch kind {
+        case .name:
+            return [("contains", "contains"), ("notContains", "does not contain"), ("startsWith", "starts with"),
+                    ("endsWith", "ends with"), ("equals", "is exactly"), ("regex", "matches the pattern")]
+        case .skipType:
+            return [("is", "is"), ("isNot", "is not")]
+        case .depth:
+            return [("is", "is"), ("atMost", "is at most"), ("atLeast", "is at least")]
+        case .length:
+            return [("atLeast", "is at least"), ("atMost", "is at most")]
+        case .hidden, .enabled, .start:
+            return []
+        }
+    }
+
+    /// The plain words for each skip type number of the Matroska element list (ChapterSkipType), shown in the menu.
+    static let skipTypes: [(number: Int64, title: String)] = [
+        (0, "Not skippable"), (1, "Opening credits"), (2, "End credits"), (3, "Recap"), (4, "Next-episode preview"),
+        (5, "Preview"), (6, "Advertisement"), (7, "Intro")]
+
+    /// How many conditions and groups this node holds, itself included. The worker refuses more than 200.
+    var nodeCount: Int { 1 + items.reduce(0) { $0 + $1.nodeCount } }
+}
+
+/// A saved set of rules and settings that the sheet can load: the built-in "Songs" preset, and any the person saves.
+/// The JSON is exactly what the worker's `edition_filter.builtin_presets` prints for one preset.
+struct EditionPreset: Codable, Equatable {
+    // The name shown in the preset menu.
+    var title: String
+    // The rule tree.
+    var rules: EditionRule
+    // "outermost" or "innermost".
+    var strategy: String
+    // True to cut unmatched inner parts out of a kept chapter (only with "outermost").
+    var cutInner: Bool
+
+    /// The built-in preset: a name that contains the music note symbol (U+266B) in any language, outermost match wins,
+    /// inner parts kept. The same as the worker's `builtin_presets()["songs"]`, which a test compares.
+    /// - Parameter extraSymbols: true to also match U+266A and U+1F3B5 (off by default, D-239).
+    static func songs(extraSymbols: Bool = false) -> EditionPreset {
+        // One "name contains" condition per symbol.
+        let symbols = ["\u{266B}"] + (extraSymbols ? ["\u{266A}", "\u{1F3B5}"] : [])
+        let conditions = symbols.map { symbol -> EditionRule in
+            var rule = EditionRule(kind: .name)
+            rule.op = "contains"
+            rule.text = symbol
+            return rule
+        }
+        // Any of the symbols joins them with "or".
+        return EditionPreset(title: "Songs", rules: EditionRule(group: .any, items: conditions), strategy: "outermost", cutInner: false)
+    }
+}
+
+/// What the person asked the generator for. The same keys as the worker's `edition_filter.generate` request.
+struct EditionFilterRequest: Encodable, Equatable {
+    // The rule tree.
+    var rules: EditionRule
+    // Position of the set to take chapters from; nil lets the worker use the default set.
+    var source: Int?
+    // "outermost" (default) or "innermost".
+    var strategy = "outermost"
+    // True to cut parts that do not match out of a kept chapter.
+    var cutInner = false
+    // Chapter UID (as text, because JSON keys are text) to "include" or "exclude".
+    var overrides: [String: String] = [:]
+    // True when the person agreed to ends being worked out for chapters that have none.
+    var workedOutEnds = false
+    // Source chapter UIDs in the order the person dragged them to; nil keeps time order.
+    var order: [UInt64]?
+    // The names of the new set.
+    var names: [ChapterName] = []
+    // True to make the new set the default set (off by default, D-240).
+    var makeDefault = false
+
+    // The JSON keys; `makeDefault` is written as "default" (a Swift keyword cannot be a property name).
+    private enum Keys: String, CodingKey { case rules, source, strategy, cutInner, overrides, workedOutEnds, order, names, `default` }
+
+    /// Writes the request with the worker's key names, leaving out the fields that are nil.
+    /// - Parameter encoder: the encoder to write into.
+    /// - Throws: whatever the underlying encoder throws.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(rules, forKey: .rules)
+        try c.encodeIfPresent(source, forKey: .source)
+        try c.encode(strategy, forKey: .strategy)
+        try c.encode(cutInner, forKey: .cutInner)
+        try c.encode(overrides, forKey: .overrides)
+        try c.encode(workedOutEnds, forKey: .workedOutEnds)
+        try c.encodeIfPresent(order, forKey: .order)
+        try c.encode(names, forKey: .names)
+        try c.encode(makeDefault, forKey: .default)
+    }
+}
+
+/// `--generate-edition`: the job the editor sends. The worker changes nothing on disk; the editor adds the answer's set
+/// to the list only when the person presses Add.
+struct EditionFilterJob: Encodable {
+    // The checked chapter list (exact times).
+    var document: ChapterDocument
+    // The rules and settings.
+    var request: EditionFilterRequest
+    // The media file, so the worker can read its exact length and the numbers that tags point at.
+    var source: String?
+    // The file's length in nanoseconds when the app knows it; the worker's own exact reading wins.
+    var duration: Int64?
+}
+
+/// One row of the preview: one range that will play, in the order it will play.
+struct EditionPreviewRow: Codable, Equatable, Identifiable {
+    // Position in the stored (play) order, from 1.
+    var order: Int
+    // The name shown, with "(part n)" when a chapter was cut into parts.
+    var name: String
+    // Where the source chapter is, as positions at each level of the source set.
+    var path: [Int]
+    // Where the range starts and ends in the file, and how long it is (all exact nanoseconds).
+    var sourceStart: Int64
+    var sourceEnd: Int64
+    var length: Int64
+    // Where the range starts and ends on the new set's own clock (the sum of the lengths before it).
+    var virtualStart: Int64
+    var virtualEnd: Int64
+    // Why the row is there: rule matched, always included, merged with, worked-out end, part n of a cut.
+    var reasons: [String]
+    // The row's number is its identity within one preview.
+    var id: Int { order }
+}
+
+/// A chapter that matched but was not added, with the reason (for example "inside a chapter that already plays").
+struct EditionNotAdded: Codable, Equatable, Identifiable {
+    // Where the chapter is in the source set.
+    var path: [Int]
+    // Its name.
+    var name: String
+    // Why it was not added.
+    var reason: String
+    // Path and name together tell two entries apart.
+    var id: String { "\(path)/\(name)" }
+}
+
+/// A chapter that was neither matched nor inside one that plays.
+struct EditionLeftOut: Codable, Equatable, Identifiable {
+    // Where the chapter is in the source set.
+    var path: [Int]
+    // Its name.
+    var name: String
+    // The path tells two entries apart.
+    var id: String { "\(path)" }
+}
+
+/// The totals line of the preview: how many ranges, how long they play, and how that compares with the source set.
+struct EditionTotals: Codable, Equatable {
+    // The number of ranges.
+    var count: Int
+    // Their total length, exact nanoseconds.
+    var length: Int64
+    // The span the source set covers, exact nanoseconds.
+    var sourceLength: Int64
+    // The source's length minus the new set's length.
+    var difference: Int64
+}
+
+/// What the worker says the new set would be, row by row. The app and the worker agree on this shape (a test runs the
+/// worker and decodes its answer here).
+struct EditionPreview: Codable, Equatable {
+    // One row per range, in play order.
+    var rows: [EditionPreviewRow]
+    // Matched chapters that were not added, with reasons.
+    var notAdded: [EditionNotAdded]
+    // Chapters left out.
+    var leftOut: [EditionLeftOut]
+    // One sentence for each merge of overlapping ranges.
+    var merged: [String]
+    // The totals line.
+    var totals: EditionTotals
+}
+
+/// The worker's answer to `--generate-edition`.
+struct EditionFilterReply: Decodable {
+    // The new ordered set, or nil when something blocks it (such as a chosen chapter with no end).
+    var edition: ChapterEdition?
+    // The preview, which is present even when the set is not.
+    var preview: EditionPreview
+    // Errors and warnings about the set (the ordered-set checks) and about chapters that were refused.
+    var problems: [ChapterProblem]
+}
+
+/// Where each chapter of an ordered set plays on the set's own clock, worked out from the chapters' own times.
+/// Only the chapters that play count: a chapter with sub-chapters plays its leaves (RFC 9559, section 20.1.3), and a chapter with no end
+/// plays nothing (VLC) and is counted as zero long.
+struct OrderedTimeline: Equatable {
+    // Where each chapter starts on the set's clock, keyed by its positions in the set.
+    var starts: [[Int]: Int64] = [:]
+    // The total length of the set, exact nanoseconds.
+    var total: Int64 = 0
+    // False when a chapter that plays had no known end or start, so the total may be short.
+    var complete = true
+}
+
+/// The clock of an ordered set (D-238), with no window.
+extension ChapterDocument {
+    /// The timeline of one set, or nil when it is not an ordered set.
+    /// - Parameters:
+    ///   - number: the set's position.
+    ///   - resolve: turns a chapter time into exact nanoseconds, or nil when it cannot be (a picture number with no table).
+    /// - Returns: where each chapter plays on the set's own clock and the total.
+    func orderedTimeline(of number: Int, resolve: (ChapterTime) -> Int64?) -> OrderedTimeline? {
+        // Only an existing, ordered set has a clock of its own.
+        guard editions.indices.contains(number), editions[number].ordered else { return nil }
+        // The result and the running total.
+        var result = OrderedTimeline()
+        var running: Int64 = 0
+        // Walk the chapters in stored order, visiting a chapter's children before the next sibling.
+        func visit(_ list: [Chapter], _ base: [Int]) {
+            for (position, chapter) in list.enumerated() {
+                let here = base + [position]
+                // A chapter is at the clock where its first leaf starts, which is the running total now.
+                result.starts[here] = running
+                if chapter.children.isEmpty {
+                    // A leaf plays from its start to its end; both must be known and the end must not be before the start.
+                    if let start = resolve(chapter.start), let end = chapter.end.flatMap(resolve) {
+                        running += max(end - start, 0)
+                    } else {
+                        // No usable end: it plays nothing, and the total is marked as possibly short.
+                        result.complete = false
+                    }
+                } else {
+                    // A parent plays its children, not itself.
+                    visit(chapter.children, here)
+                }
+            }
+        }
+        visit(editions[number].chapters, [])
+        result.total = running
+        return result
+    }
+}

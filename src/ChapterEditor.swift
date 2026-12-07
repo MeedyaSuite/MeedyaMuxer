@@ -663,6 +663,8 @@ final class ChapterSession: ObservableObject, Identifiable {
     @Published private(set) var loaded = false
     // The open bulk-change sheet, if any.
     @Published var bulk: ChapterBulkRequest?
+    // The open "Generate Edition from Chapter Filter" sheet, if any (#392; the sheet is in EditionFilterSheet.swift).
+    @Published var editionFilter: EditionFilterOpening?
     /// The black-bar offer being looked at (D-133): nothing is cropped until the person chooses "Remove Bars" in its sheet.
     // What the black-bar sheet is showing.
     @Published var barsPreview: BarsPreview?
@@ -1101,7 +1103,7 @@ final class ChapterSession: ObservableObject, Identifiable {
 
     /// The language new names are written in: the one the first chapter's first name has.
     // The first name found on any chapter, or "und" (undetermined) when there are no names yet.
-    private var mainLanguage: String {
+    var mainLanguage: String {
         // Paths of chapters only (not sets).
         for path in document.allPaths where !path.isEdition {
             // Use the language of that first name.
@@ -2338,6 +2340,10 @@ struct ChapterActions {
     var canGo = false
     // True when saving is allowed (an in-place edit, not busy, no errors).
     var canSave = false
+    // True when "Generate Edition from Chapter Filter" can be opened (a loaded list that holds a chapter set).
+    var canGenerateEdition = false
+    // Opens the "Generate Edition from Chapter Filter" sheet (#392).
+    var generateEdition: () -> Void = {}
     // Menu command closures: each one does nothing until the window supplies the real action.
     var addAtPlayer: () -> Void = {}
     // Add a chapter at the very start of the file.
@@ -2464,6 +2470,11 @@ struct ChapterCommands: Commands {
             .keyboardShortcut("z", modifiers: [.command, .shift])
             // Same rule as Undo: disabled only when nothing can be redone.
             .disabled(actions != nil && !textFieldCanUndo(redo: true) && !(actions?.canRedo ?? false))
+        }
+        // The Edit menu entry that builds an ordered set from a filter of the chapters (#392), after Undo and Redo.
+        CommandGroup(after: .undoRedo) {
+            // Opens the sheet in the editor in front; disabled when no editor is in front or it holds no chapter set.
+            Button("Generate Edition from Chapter Filter…") { actions?.generateEdition() }.disabled(actions?.canGenerateEdition != true)
         }
         // A new "Chapters" menu in the menu bar.
         CommandMenu("Chapters") {
@@ -2599,6 +2610,10 @@ private struct ChapterMenuContent: View {
         Button("Generate Sub-chapters…") { session.bulk = ChapterBulkRequest(kind: .generate, selection: path) }
             // Only an editable chapter (not a set) can be given generated sub-chapters.
             .disabled(!isChapter || !editable)
+        // Open the sheet that builds an ordered set from a filter of the chapters (#392).
+        Button("Generate Edition from Chapter Filter…") { session.editionFilter = EditionFilterOpening(selection: path) }
+            // Needs a loaded list with at least one chapter set.
+            .disabled(session.document.editions.isEmpty)
         // Move the chapter up or down: only in an ordered set, where the order is the play order.
         Button("Move Chapter Up") { if let path { session.moveChapter(path, by: -1) } }
             .disabled(path.map { !session.canMoveChapter($0, by: -1) } ?? true)
@@ -2664,6 +2679,11 @@ private struct ChapterRowView: View {
     let row: ChapterSession.Row
     // The shared "show chapter pictures" setting (stored in UserDefaults), on by default.
     @AppStorage(ChapterPictureSettings.showKey) private var showPictures = true
+    // The "Plays at" column (#392): where the row plays on an ordered set's own clock, or the set's total length on its
+    // own row. Nil in a set that is not ordered; `showPlays` says whether any set needs the column at all.
+    var playsAt: String?
+    // True when the column is drawn, so that every row and the header keep the same widths.
+    var showPlays = false
 
     // SwiftUI calls `body` to get the row's content whenever the session changes.
     var body: some View {
@@ -2716,6 +2736,8 @@ private struct ChapterRowView: View {
             Text(chapter.map { session.timeText($0.start) } ?? "").monospacedDigit().frame(width: 104, alignment: .leading)
             // The end time, empty when the chapter has no end.
             Text(chapter?.end.map { session.timeText($0) } ?? "").monospacedDigit().frame(width: 104, alignment: .leading)
+            // The virtual time of an ordered set (#392): the chapter's place on the set's own clock, and the set's total.
+            if showPlays { Text(playsAt ?? "").monospacedDigit().frame(width: 104, alignment: .leading) }
             // The flags, such as Default or Hidden.
             Text(session.flags(path)).foregroundStyle(.secondary).lineLimit(1).frame(width: 130, alignment: .leading)
             // The warning column, a fixed 22 points wide.
@@ -2737,7 +2759,7 @@ private struct ChapterRowView: View {
         // One accessibility element for the whole row (children are ignored) so VoiceOver reads a single sentence.
         .accessibilityElement(children: .ignore)
         // The one sentence VoiceOver reads for the whole row.
-        .accessibilityLabel(session.spoken(path))
+        .accessibilityLabel(session.spoken(path) + (playsAt.map { path.isEdition ? ", plays \($0) in all" : ", plays at \($0)" } ?? ""))
         // A VoiceOver action to fold or unfold.
         .accessibilityAction(named: row.collapsed ? "Expand" : "Collapse") { if row.hasChildren { session.toggle(path) } }
         // Dropping a picture file on the row sets the chapter's picture.
@@ -2762,8 +2784,29 @@ private struct ChapterTreeView: View {
                 set: { new in session.selection = new.first { $0 != session.selection } ?? new.first })
     }
 
+    // For each chapter set, its clock when it is an ordered set (nil otherwise), worked out once for the whole tree.
+    private var timelines: [OrderedTimeline?] {
+        session.document.editions.indices.map { number in session.document.orderedTimeline(of: number) { session.knownNs($0) } }
+    }
+
+    /// The text of the "Plays at" cell of a row (#392): a chapter's place on its ordered set's clock, or the set's total.
+    /// - Parameters:
+    ///   - row: the row.
+    ///   - clocks: the sets' clocks from `timelines`.
+    private func playsAt(_ row: ChapterSession.Row, _ clocks: [OrderedTimeline?]) -> String? {
+        // Only rows of an ordered set have a clock.
+        guard clocks.indices.contains(row.path.edition), let clock = clocks[row.path.edition] else { return nil }
+        // The set's own row shows its total length, marked when a chapter that plays has no usable end.
+        if row.path.isEdition { return ChapterClock.label(clock.total) + (clock.complete ? "" : " or more") }
+        // A chapter shows where it starts on the clock.
+        return clock.starts[row.path.chapter].map { ChapterClock.label($0) }
+    }
+
     // SwiftUI calls `body` to get the tree's content whenever the session changes.
     var body: some View {
+        // The sets' clocks, once for the whole tree, and whether any set needs the extra column.
+        let clocks = timelines
+        let showPlays = clocks.contains { $0 != nil }
         // The header row, the list and the optional hint, stacked with no gap.
         VStack(spacing: 0) {
             // The column titles, matching the widths in the row view.
@@ -2776,6 +2819,11 @@ private struct ChapterTreeView: View {
                 Text("Start").frame(width: 104, alignment: .leading)
                 // End column: 104 points, the same width as the row's end text.
                 Text("End").frame(width: 104, alignment: .leading)
+                // The "Plays at" column of an ordered set, drawn only when some set is ordered (#392).
+                if showPlays {
+                    Text("Plays at").frame(width: 104, alignment: .leading)
+                        .help("Where the chapter starts on an ordered set's own clock, which counts only the parts that play. The set's own row shows its total length.")
+                }
                 // Flags column: 130 points, the same width as the row's flags text.
                 Text("Flags").frame(width: 130, alignment: .leading)
                 // The warning column has no title.
@@ -2797,7 +2845,7 @@ private struct ChapterTreeView: View {
                 // One row view for each visible row; folded rows' children are not included.
                 ForEach(session.visibleRows) { row in
                     // The tag links the row to its path for selection.
-                    ChapterRowView(session: session, row: row).tag(row.path)
+                    ChapterRowView(session: session, row: row, playsAt: playsAt(row, clocks), showPlays: showPlays).tag(row.path)
                 }
             }
             // The right-click menu; `items` holds the row that was clicked (empty for the blank part).
@@ -4150,6 +4198,8 @@ struct ChapterEditorBody: View {
         actions.exportChapters = { exportChapters() }
         actions.revert = { revert() }
         actions.save = { save() }
+        actions.canGenerateEdition = session.loaded && !session.busy && !session.locked && !session.document.editions.isEmpty
+        actions.generateEdition = { session.editionFilter = EditionFilterOpening(selection: session.selection) }
         let picturePath = session.selection.flatMap { $0.isEdition ? nil : $0 }
         let editableHere = picturePath.map { session.isEditable($0) } ?? false
         actions.canPicture = editableHere && session.loaded && !session.locked && !session.busy
@@ -4322,6 +4372,9 @@ struct ChapterEditorBody: View {
         }
         .sheet(item: $session.bulk) { request in
             ChapterBulkSheet(session: session, request: request) { session.bulk = nil }
+        }
+        .sheet(item: $session.editionFilter) { opening in
+            EditionFilterSheet(session: session, opening: opening) { session.editionFilter = nil }
         }
         .sheet(item: $session.barsPreview) { preview in
             BlackBarsSheet(session: session, preview: preview)

@@ -29,6 +29,7 @@ SHEETS = {
     'ChapterEditorView': 'chapterEditor',
     'BlackBarsSheet': 'blackBars',
     'ChapterBulkSheet': 'chapterBulk',
+    'EditionFilterSheet': 'editionFilter',
     'TrimPlayerView': 'trimPlayer',
     'QueueFileEditor': 'queueFileOptions',
 }

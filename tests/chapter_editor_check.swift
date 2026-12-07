@@ -10,6 +10,10 @@
 //   edit REPLY.json OUTPUT    a --check-chapters job made from the reply after the changes the editor would make
 //   checked CHECK.json        what the app reads from a --check-chapters reply
 //   savejob CHECK.json SOURCE REVISIONFROM.json   the --save-chapters job the editor sends after the checks
+//   editionrules              fixed checks of the Generate Edition rule tree, its preset and the ordered set's clock (#392)
+//   presets FILE.json         the built-in preset as the app writes it, and the worker's presets read and written back
+//   filterjob DOC.json        the --generate-edition job the sheet sends for the Songs preset on a document, as JSON
+//   filterreply REPLY.json    what the app reads from a --generate-edition reply: the preview written back, and the set
 
 import Foundation
 
@@ -49,6 +53,10 @@ struct ChapterEditorCheck {
         case "savejob": savejob(arguments[2], arguments[3], arguments[4])
         case "languages": languages(arguments[2])
         case "pictures": pictures()
+        case "editionrules": editionRules()
+        case "presets": presets(arguments[2])
+        case "filterjob": filterJob(arguments[2])
+        case "filterreply": filterReply(arguments[2])
         default:
             print("FAIL: unknown mode")
             failures += 1
@@ -344,5 +352,112 @@ struct ChapterEditorCheck {
         expect(ChapterOutput.leftOut(doc, ChapterPath(edition: 0, chapter: [1, 0]), output: "mov") != nil, "sub-chapter left out of MOV")
         expect(ChapterOutput.leftOut(doc, ChapterPath(edition: 0, chapter: [1, 0]), output: "mkv") == nil, "kept in MKV")
         expect(ChapterOutput.workerName(forFormat: "MP4") == "mp4" && ChapterOutput.workerName(forFormat: "M4B") == "m4a", "worker names")
+    }
+
+    // MARK: Generate Edition from Chapter Filter (#392)
+
+    /// Fixed checks of the rule tree, the built-in preset and the clock of an ordered set, with no window and no worker.
+    static func editionRules() {
+        // A group with a nested group and every kind of condition survives a write and a read unchanged.
+        var length = EditionRule(kind: .length)
+        length.op = "atMost"
+        length.number = 90_000_000_001
+        var flagged = EditionRule(kind: .hidden)
+        flagged.flag = false
+        var range = EditionRule(kind: .start)
+        range.from = 5
+        range.to = 6_000_000_000_001
+        var named = EditionRule(kind: .name)
+        named.op = "regex"
+        named.text = "^Song [0-9]+"
+        named.caseSensitive = true
+        named.languages = ["en", "fr"]
+        var skipped = EditionRule(kind: .skipType)
+        skipped.op = "isNot"
+        skipped.number = 2
+        let tree = EditionRule(group: .all, items: [named, EditionRule(group: .not, items: [length, flagged]), range, skipped, EditionRule(kind: .depth)])
+        let data = try! JSONEncoder().encode(tree)
+        let again = try! JSONDecoder().decode(EditionRule.self, from: data)
+        expect(again == tree, "a rule tree written and read is the same tree")
+        expect(tree.nodeCount == 8, "the tree holds eight nodes")
+        // The JSON has the worker's key names, and only the fields a kind uses.
+        let object = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let items = object["items"] as! [[String: Any]]
+        expect(object["op"] as? String == "all" && object["kind"] == nil, "a group is op and items")
+        expect(Set(items[0].keys) == ["kind", "op", "text", "caseSensitive", "languages"], "a name condition's fields")
+        expect(Set(items[2].keys) == ["kind", "op", "from", "to"], "a start condition's fields")
+        expect((items[1]["items"] as! [[String: Any]])[1]["value"] as? Bool == false, "a flag condition's value is a boolean")
+        expect((items[1]["items"] as! [[String: Any]])[0]["value"] as? Int == 90_000_000_001, "a length is whole nanoseconds")
+        // A group with an unknown joining word, or a condition of an unknown kind, is refused.
+        expect((try? JSONDecoder().decode(EditionRule.self, from: Data(#"{"op":"xor","items":[]}"#.utf8))) == nil, "an unknown group word is refused")
+        expect((try? JSONDecoder().decode(EditionRule.self, from: Data(#"{"kind":"colour","op":"is"}"#.utf8))) == nil, "an unknown kind is refused")
+        // The tests each kind offers are never empty for the kinds that have a choice.
+        for kind in EditionRule.Kind.allCases where ![.hidden, .enabled, .start].contains(kind) {
+            expect(!EditionRule.operations(for: kind).isEmpty, "the \(kind) kind offers a test")
+        }
+        // The built-in preset: one condition for the music note, and three with the extra symbols on.
+        expect(EditionPreset.songs().rules.items.count == 1 && EditionPreset.songs(extraSymbols: true).rules.items.count == 3, "the preset's symbols")
+        expect(EditionPreset.songs().rules.items[0].text == "\u{266B}", "the preset looks for U+266B")
+        // The clock of an ordered set: leaves play, a chapter with no end plays nothing, a parent starts where its first leaf does.
+        var document = ChapterDocument()
+        document.addEdition(at: 0)
+        document.editions[0].ordered = true
+        func chapter(_ start: Int64, _ end: Int64?, _ name: String) -> Chapter {
+            var made = Chapter()
+            made.start = .nanoseconds(start)
+            made.end = end.map { .nanoseconds($0) }
+            made.names = [ChapterName(name: name)]
+            return made
+        }
+        var parent = chapter(100, 400, "Parent")
+        parent.children = [chapter(100, 150, "A"), chapter(300, 400, "B")]
+        document.editions[0].chapters = [chapter(1_000, 1_500, "One"), parent, chapter(5_000, nil, "No end")]
+        let clock = document.orderedTimeline(of: 0) { $0.knownNanoseconds }!
+        expect(clock.starts[[0]] == 0 && clock.starts[[1]] == 500 && clock.starts[[1, 0]] == 500 && clock.starts[[1, 1]] == 550, "chapters play at the sum of what comes before")
+        expect(clock.starts[[2]] == 650 && clock.total == 650, "a chapter with no end adds nothing")
+        expect(!clock.complete, "a chapter with no end marks the total as possibly short")
+        document.editions[0].ordered = false
+        expect(document.orderedTimeline(of: 0) { $0.knownNanoseconds } == nil, "a set that is not ordered has no clock")
+        expect(document.orderedTimeline(of: 4) { $0.knownNanoseconds } == nil, "a set that does not exist has no clock")
+    }
+
+    /// The built-in preset as the app writes it, and the worker's presets read and written back: both must be the same JSON.
+    static func presets(_ path: String) {
+        // The worker's `builtin_presets()` is {"songs": {...}}; decode each preset and write it back.
+        let workers = try! JSONDecoder().decode([String: EditionPreset].self, from: read(path))
+        expect(workers["songs"] == EditionPreset.songs(), "the app's Songs preset equals the worker's")
+        // Print both in one object so the test can compare them with the worker's own JSON.
+        struct Both: Encodable { var app: EditionPreset; var worker: [String: EditionPreset] }
+        show(Both(app: EditionPreset.songs(), worker: workers))
+    }
+
+    /// The job the sheet sends for the Songs preset on a document: the Songs rules, the outermost strategy, one hand
+    /// override (to include chapter UID 103), and the default names.
+    static func filterJob(_ path: String) {
+        let document = try! JSONDecoder().decode(ChapterDocument.self, from: read(path))
+        let preset = EditionPreset.songs()
+        var request = EditionFilterRequest(rules: preset.rules)
+        request.source = 0
+        request.strategy = preset.strategy
+        request.cutInner = preset.cutInner
+        request.overrides = ["103": "include"]
+        request.names = [ChapterName(name: "Songs Only", language: "en")]
+        show(EditionFilterJob(document: document, request: request, source: nil, duration: 899_960_000_000))
+    }
+
+    /// What the app reads from a --generate-edition reply: the preview written back (it must equal the worker's), the set's
+    /// chapter count, the problem codes and whether the set is ordered and not default.
+    static func filterReply(_ path: String) {
+        let reply = try! JSONDecoder().decode(EditionFilterReply.self, from: read(path))
+        struct Seen: Encodable {
+            var preview: EditionPreview
+            var chapters: Int
+            var ordered: Bool
+            var isDefault: Bool
+            var problems: [String]
+            var firstUID: UInt64
+        }
+        show(Seen(preview: reply.preview, chapters: reply.edition?.chapters.count ?? -1, ordered: reply.edition?.ordered ?? false,
+                  isDefault: reply.edition?.isDefault ?? true, problems: reply.problems.map(\.code), firstUID: reply.edition?.chapters.first?.uid ?? 0))
     }
 }

@@ -3,7 +3,7 @@
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
 // Built by tests/test_chapter_editor_session.py with the app's chapter files (not MacRemuxHelperApp.swift) and this file
-// as main.swift. It is run with `undo` or `locked`.
+// as main.swift. It is run with `undo`, `locked`, `stop`, `sweep` or `generate`.
 
 import Foundation
 
@@ -62,6 +62,30 @@ setvbuf(stdout, nil, _IONBF, 0)
     // Closing the editor clears every tab's steps.
     model.shutdown()
     expect(!first.undoManager.canUndo, "the editor closing cleared the remaining undo steps")
+}
+
+// Adding a generated edition (#392) is one undo step, selects the new set, and a new default set takes the flag.
+@MainActor func generateRules() {
+    let session = make("generate")
+    session.undoManager.beginUndoGrouping()
+    session.addEdition(before: false, relativeTo: nil)
+    session.undoManager.endUndoGrouping()
+    var made = ChapterEdition()
+    made.uid = 777
+    made.ordered = true
+    made.isDefault = true
+    made.names = [ChapterName(name: "Songs Only", language: "en")]
+    session.undoManager.beginUndoGrouping()
+    session.addGeneratedEdition(made)
+    session.undoManager.endUndoGrouping()
+    expect(session.document.editions.count == 2 && session.document.editions[1].uid == 777, "the generated set is added at the end")
+    expect(session.selection == ChapterPath(edition: 1), "the new set is selected")
+    expect(session.document.editions.filter { $0.isDefault }.count == 1 && session.document.editions[1].isDefault, "a new default set takes the flag")
+    session.undoManager.undo()
+    expect(session.document.editions.count == 1, "one undo removes the generated set")
+    expect(session.undoManager.canUndo, "the earlier step is still there")
+    session.undoManager.redo()
+    expect(session.document.editions.count == 2 && session.document.editions[1].ordered, "redo brings the set back")
 }
 
 @MainActor func lockedRules() {
@@ -172,6 +196,7 @@ func running(_ word: String) -> Int {
 @MainActor func run() {
     switch CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "" {
     case "undo": undoRules()
+    case "generate": generateRules()
     case "locked": lockedRules()
     case "stop": stopRules()
     case "sweep": sweepRules()
