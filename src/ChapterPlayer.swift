@@ -14,8 +14,10 @@
 // Times go to the worker as {"frame": N} for pictures and {"ms": T} for sound; the worker turns them into the exact
 // time it will write, and the editor shows that (docs/PROJECT_PLAN.md, last section).
 
-import AppKit
+import AppKit // NSEvent key presses, NSView and NSWindow, used for the key handling below
+// AVFoundation: AVAudioEngine and AVAudioPlayerNode play the decoded sound.
 import AVFoundation
+// SwiftUI: the views, state and bindings of the player controls.
 import SwiftUI
 
 // Sound-only files have no pictures, so this section counts time in whole milliseconds instead of pictures.
@@ -31,7 +33,7 @@ struct SoundTimeline: Equatable {
     /// Keeps a position inside the file.
     /// - Parameter milliseconds: any position, possibly negative or past the end (a key held down, a slider drag).
     /// - Returns: the nearest position inside 0...lengthMs, so the player can never be asked to seek outside the file.
-    // max(.., 0) lifts a negative value to the start, then min(.., lengthMs) cuts a too-large value to the end.
+    /// max(.., 0) lifts a negative value to the start, then min(.., lengthMs) cuts a too-large value to the end.
     func clamp(_ milliseconds: Int) -> Int { min(max(milliseconds, 0), lengthMs) }
 
     /// The step the keys give: 1 ms, 10 ms with Shift, 100 ms with Option, 1 s with both.
@@ -73,8 +75,8 @@ struct SoundTimeline: Equatable {
 /// Plays sound from a position, decoded by FFmpeg, as the trim player does. Nothing is played unless a person
 /// presses Play.
 /// FFmpeg runs as a child process and writes raw 32-bit float stereo at 48 kHz to a pipe; a background thread cuts that
-/// FFmpeg decodes, as the trim player does, so any format FFmpeg reads can be previewed. `@unchecked Sendable` is a promise that the locks below make
-/// format the editor supports, which is why FFmpeg decodes. `@unchecked Sendable` is a promise that the locks below make
+/// FFmpeg decodes, as the trim player does, so any format FFmpeg reads can be previewed.
+/// `@unchecked Sendable` is a promise that the locks below make
 /// the shared state safe to touch from the background thread. See https://developer.apple.com/documentation/foundation/process
 /// and https://developer.apple.com/documentation/foundation/pipe .
 final class SoundPlayback: @unchecked Sendable {
@@ -97,7 +99,7 @@ final class SoundPlayback: @unchecked Sendable {
     // The owner sets this closure; it is optional because nobody listens until Play is pressed.
     var onSilence: (@Sendable () -> Void)?
 
-    // Sets up the audio graph once: node into engine, node to the main mixer in the player format.
+    /// Sets up the audio graph once: node into engine, node to the main mixer in the player format.
     init() {
         // Registers the player node with the engine so it can be connected.
         engine.attach(node)
@@ -105,6 +107,7 @@ final class SoundPlayback: @unchecked Sendable {
         engine.connect(node, to: engine.mainMixerNode, format: format)
     }
 
+    /// True once `stop()` has run. Read under the lock because the decoding thread and the main thread both use it.
     // Thread-safe read of `stopped`: take the lock, read, and release it on exit (defer runs when the block ends).
     private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
 
@@ -419,7 +422,7 @@ final class ChapterPlayerModel: ObservableObject {
     }
 
     /// Why the file cannot be previewed, or "" when it can (or is still being read).
-    // A message only counts while there is no timeline; once the file is ready a leftover message would be misleading.
+    /// A message only counts while there is no timeline; once the file is ready a leftover message would be misleading.
     var problem: String {
         // Picture file: the picture player's message while its timeline is missing.
         if hasVideo { return video.timeline == nil ? video.problem : "" }
@@ -427,8 +430,10 @@ final class ChapterPlayerModel: ObservableObject {
         return sound.timeline == nil ? sound.problem : ""
     }
 
+    /// True when the active player (pictures or sound) has built its timeline and can be used.
     // Ready when the active player has built its timeline.
     var isReady: Bool { hasVideo ? video.timeline != nil : sound.timeline != nil }
+    /// True while the active player is playing.
     // Playing state of whichever player is active.
     var playing: Bool { hasVideo ? video.playing : sound.playing }
 
@@ -453,9 +458,7 @@ final class ChapterPlayerModel: ObservableObject {
             // The last picture has no next one, so compute its end as start + length.
             let picture = timeline.pictures[video.frame]
             // The exact end of the last picture, from the file's own whole-number times (D-235).
-            // The exact end of the last picture, from the file's own whole-number times (D-235).
             if let start = picture.exactNs, let length = picture.exactDurationNs { return .nanoseconds(start + length) }
-            // No whole-number times: the end to the nearest nanosecond from the decimal times.
             // No whole-number times: the end to the nearest nanosecond from the decimal times.
             // Add start and duration (seconds), scale to nanoseconds and round to the nearest whole nanosecond.
             return .nanoseconds(Int64(((picture.time + picture.duration) * 1_000_000_000).rounded()))
@@ -465,10 +468,10 @@ final class ChapterPlayerModel: ObservableObject {
     }
 
     /// Nanoseconds of a picture number, from the file's own picture times. Nil before the table is read.
-    // Only a loaded timeline with that picture number gives an answer.
+    /// Only a loaded timeline with that picture number gives an answer.
     func nanoseconds(ofFrame frame: Int) -> Int64? {
+        // Only a loaded timeline that has that picture number gives an answer; anything else is nil.
         guard let timeline = video.timeline, timeline.pictures.indices.contains(frame) else { return nil }
-        // The whole-number time from the file when there is one (D-235), else the decimal time to the nearest nanosecond.
         // The whole-number time from the file when there is one (D-235), else the decimal time to the nearest nanosecond.
         return timeline.pictures[frame].exactNs ?? Int64((timeline.pictures[frame].time * 1_000_000_000).rounded())
     }
@@ -480,9 +483,7 @@ final class ChapterPlayerModel: ObservableObject {
         // No picture table yet.
         guard let timeline = video.timeline else { return nil }
         // With exact picture times, "on a picture" means exactly on it, the same test as the worker's `not-on-a-frame` (D-235).
-        // With exact picture times, "on a picture" means exactly on it, the same test as the worker's `not-on-a-frame` (D-235).
         if let number = timeline.frame(atOrBeforeExact: time) { return (number, timeline.pictures[number].exactNs == time) }
-        // Without them (an unusual file), the old test: within half a millisecond of the picture's decimal time.
         // Without them (an unusual file), the old test: within half a millisecond of the picture's decimal time.
         // Nanoseconds to seconds.
         let seconds = Double(time) / 1_000_000_000
@@ -558,9 +559,9 @@ final class ChapterPlayerModel: ObservableObject {
         }
     }
 
+    /// One fixed step, used by the comma and full stop keys: a picture or a millisecond.
+    /// - Parameter amount: the signed number of pictures (video) or milliseconds (sound).
     func stepOnce(_ amount: Int) { if hasVideo { video.step(amount) } else { sound.step(amount) } }
-/// One fixed step, used by the comma and full stop keys: a picture or a millisecond.
-/// - Parameter amount: the signed number of pictures (video) or milliseconds (sound).
 }
 
 // The editor's side of the player: the callbacks and the enabled flags.
@@ -603,6 +604,7 @@ private struct PlayerWindowReader: NSViewRepresentable {
         // The box to fill in; weakly typed as optional because it is set right after creation.
         var host: HostWindow?
         // AppKit calls this when the view joins (or leaves) a window; copy that window into the box.
+        /// AppKit calls this when the view is added to or removed from a window; it copies the window into the shared box.
         override func viewDidMoveToWindow() { host?.window = window }
     }
 
@@ -629,10 +631,12 @@ struct ChapterPlayerView: View {
     // The one player object the editor owns.
     let player: ChapterPlayerModel
     /// Observed here, so that the buttons follow the player as it loads. They are the player's own models.
+    // The picture player model, observed so the buttons and picture follow it.
     @ObservedObject var video: TrimModel
     // Same idea for the sound player; ObservedObject redraws this view when the model's Published values change.
     @ObservedObject var sound: SoundModel
     /// Chapter starts, in nanoseconds, for the marks on the slider.
+    // Chapter starts in nanoseconds, drawn as ticks on the slider.
     let marks: [Int64]
     // The editor's callbacks and enabled flags.
     let actions: ChapterPlayerActions
@@ -644,6 +648,7 @@ struct ChapterPlayerView: View {
     // Whether the player has the keyboard focus (arrow keys and Space only work then).
     @FocusState private var focused: Bool
 
+    /// The player controls as a SwiftUI view body.
     /// The player's layout: the picture or sound part, then a line that lists the keys.
     var body: some View {
         // A vertical stack, left aligned, six points between rows.
@@ -662,7 +667,9 @@ struct ChapterPlayerView: View {
             Text(player.hasVideo
                  ? "Keys: Space play · \u{2190} \u{2192} one picture · Shift ten · Option one second · I start · O end · N add · G go to start · P picture"
                  : "Keys: Space play · \u{2190} \u{2192} 1 ms · Shift 10 ms · Option 100 ms · both one second · I start · O end · N add · G go to start")
+                // Small, grey text that wraps to as many lines as it needs (fixedSize on the vertical axis).
                 .font(.caption2).foregroundStyle(.secondary)
+                // Lets the hint line grow downward instead of being cut to one line.
                 .fixedSize(horizontal: false, vertical: true)
         }
         // Tells the picture pane how wide the pictures are so the layout can match it.
@@ -692,38 +699,51 @@ struct ChapterPlayerView: View {
 
     /// The buttons that set times from the shown position.
     // A group so the three buttons can be passed around as one view.
+    /// The buttons that set times from the shown position.
     private var settingButtons: some View {
+        // A Group has no layout of its own; it only lets the three buttons be returned as one view.
         Group {
             // Disabled until the player is ready and a chapter can be changed.
             Button("Set Start Here (I)", action: actions.setStart)
+                // Greyed out until the player is ready and the editor says the selected chapter can be changed.
                 .disabled(!player.isReady || !actions.canSet)
                 // Screen-reader text for the button.
                 .accessibilityLabel("Set the selected chapter's start to the shown position")
             // Set end button, same rules.
             Button("Set End Here (O)", action: actions.setEnd)
+                // Same enabling rule as Set Start.
                 .disabled(!player.isReady || !actions.canSet)
+                // Screen-reader text; the end is the end of the shown picture (the moment the next one starts) or the shown sound position.
                 .accessibilityLabel("Set the selected chapter's end to the end of the shown picture or the shown position")
             // Add button needs "can add" rather than "can set".
             Button("Add Chapter Here (N)", action: actions.addHere)
+                // Greyed out unless a chapter can be added.
                 .disabled(!player.isReady || !actions.canAdd)
+                // Screen-reader text.
                 .accessibilityLabel("Add a chapter that starts at the shown position")
         }
     }
 
     /// The buttons that go to a chapter and take its picture.
     // A group, as above.
+    /// The buttons that go to a chapter and use its picture.
     private var usingButtons: some View {
+        // A Group, as above, so the two buttons are returned as one view.
         Group {
             // Go to start needs a selected chapter.
             Button("Go to Start (G)", action: actions.goToStart)
+                // Greyed out unless a chapter is selected.
                 .disabled(!player.isReady || !actions.canGo)
+                // Screen-reader text.
                 .accessibilityLabel("Go to the start of the selected chapter")
             // Picture button: video only, and only when a chapter can take a picture.
             Button("Use Frame at Marker (P)", action: actions.usePicture)
+                // Disabled for sound files and when no chapter can take a picture.
                 .disabled(!player.isReady || !player.hasVideo || !actions.canPicture)
                 // Tooltip: explains why the button is unavailable for sound.
                 .help(player.hasVideo ? "Use the shown picture as the chapter picture of the chapter that holds this time."
                                       : "Sound files have no pictures to take a frame from.")
+                // Screen-reader text.
                 .accessibilityLabel("Use the shown picture as the chapter picture")
         }
     }
@@ -735,6 +755,7 @@ struct ChapterPlayerView: View {
     private func handle(_ event: NSEvent) -> Bool {
         // Ignore the key unless it is for the window this player is in, no modal window is running and the person is not typing in a text field.
         guard let window = host.window, event.window === window, NSApp.modalWindow == nil,
+              // Do not handle keys while a text field is being edited: an NSTextView is the field editor AppKit uses for typing.
               !(window.firstResponder is NSTextView) else { return false }
         // Command and Control combinations belong to menus and the system, so leave them alone.
         if event.modifierFlags.contains(.command) || event.modifierFlags.contains(.control) { return false }
@@ -798,12 +819,14 @@ struct ChapterPlayerView: View {
 private struct PlayerControls<Position: View, Transport: View>: View {
     // The two groups of action buttons, as type-erased views.
     let setting: AnyView
+    // The buttons that go to a chapter or use a picture.
     let using: AnyView
     // The position readout view.
     let position: Position
     // The play and step buttons.
     let transport: Transport
 
+    /// The button rows laid out for the width that is available.
     var body: some View {
         // ViewThatFits tries each layout in turn and uses the first that fits the width.
         ViewThatFits(in: .horizontal) {
@@ -848,12 +871,16 @@ private struct PlayerControls<Position: View, Transport: View>: View {
 
 /// The buttons alone, while there is no position to step through.
 private struct PlayerActionRows: View {
+    // The buttons that set times.
     let setting: AnyView
     // The two button groups.
     let using: AnyView
 
+    /// The button rows (buttons only, no position readout) laid out for the width.
     // Same ViewThatFits idea with two layouts.
+    /// The buttons alone, laid out for the width that is available.
     var body: some View {
+        // ViewThatFits picks the first of its children that fits in the width given.
         ViewThatFits(in: .horizontal) {
             // Both groups on one line if it fits.
             HStack { setting; using }
@@ -879,6 +906,7 @@ private struct MarkedSlider: View {
     // Screen-reader reading of the current value.
     let valueText: String
 
+    /// The slider with the chapter ticks drawn under it.
     var body: some View {
         // Layers the ticks and the slider on top of each other.
         ZStack {
@@ -932,13 +960,13 @@ private struct VideoPart: View {
     /// - Returns: text such as "0:00:01.001000000".
     private func readout(_ timeline: ClipTimeline, _ frame: Int) -> String {
         // The exact time when the file gave one, otherwise the decimal time turned into nanoseconds.
-        // The exact time when the file gave one, otherwise the decimal time turned into nanoseconds.
         // Exact whole-number time if present; else seconds x 1e9 rounded to the nearest nanosecond.
         let nanoseconds = timeline.exactTime(of: frame) ?? Int64((timeline.time(of: frame) * 1e9).rounded())
         // Format with the shared formatter so it matches the chapter list.
         return ClipTimeline.label(nanoseconds: nanoseconds, places: player.places)
     }
 
+    /// The picture area, slider and controls.
     /// Draws the picture, then the slider and controls when the table is ready.
     var body: some View {
         // A black background with the picture on top.
@@ -949,8 +977,9 @@ private struct VideoPart: View {
             if let picture = video.picture {
                 // Fit it inside the pane without distorting it.
                 Image(nsImage: picture).resizable().scaledToFit()
-            // No picture yet and no problem: still reading.
+            // Otherwise (no picture): a spinner while the file is read, or a message.
             } else if video.problem.isEmpty {
+                // No picture yet and no problem: still reading.
                 // A spinner with an elapsed-time note, forced to the dark scheme because the background is black.
                 VStack { ProgressView("Reading the file…"); ElapsedNote(what: "Reading") }.colorScheme(.dark)
             }
@@ -960,8 +989,9 @@ private struct VideoPart: View {
                 Text("This file cannot be previewed here (\(video.problem)). You can still type the chapter times.")
                     // White text on black.
                     .foregroundStyle(.white).padding()
-            // A problem while the table exists (for example a failed picture read).
+            // Otherwise: the timeline exists, but a problem message is to be shown.
             } else if !video.problem.isEmpty {
+                // A problem while the table exists (for example a failed picture read).
                 // Show the message.
                 Text(video.problem).foregroundStyle(.white).padding()
             }
@@ -1016,35 +1046,34 @@ private struct VideoPart: View {
                                    .help("Takes effect the next time you press Play")
                            })
         } else {
-            // No table: show only the action buttons.
-            // Buttons only.
+            // No table yet: show only the action buttons, with no position to step through.
             PlayerActionRows(setting: setting, using: using)
         }
     }
 }
+
 /// The sound half of the player: a position display (a waveform symbol and the time), a slider with marks, and buttons.
-
-// The model object for the editor.
 private struct SoundPart: View {
-    // Sound player, observed so the view redraws.
+    // The model object for the editor.
     let player: ChapterPlayerModel
-    // Chapter starts for the marks.
+    // Sound player, observed so the view redraws.
     @ObservedObject var sound: SoundModel
-    // The focus flag shared with the parent view.
+    // Chapter starts for the marks.
     let marks: [Int64]
-    // The buttons that set times.
+    // The focus flag shared with the parent view.
     var focus: FocusState<Bool>.Binding
-    // The buttons that go to a chapter.
+    // The buttons that set times.
     let setting: AnyView
+    // The buttons that go to a chapter.
     let using: AnyView
-/// Draws the position display, then the slider and controls when the length is known.
 
-    // A vertical stack.
+    /// Draws the position display, then the slider and controls when the length is known.
     var body: some View {
-        // A panel for the symbol and time.
+        // A vertical stack.
         VStack(alignment: .leading, spacing: 6) {
-            // A grey rounded rectangle.
+            // A panel for the symbol and time.
             ZStack {
+                // A grey rounded rectangle.
                 RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.15))
                 // Show the position once the length is known.
                 if sound.timeline != nil {
@@ -1070,7 +1099,7 @@ private struct SoundPart: View {
             .frame(maxWidth: .infinity, minHeight: 90, maxHeight: .infinity)
             // Make the whole panel clickable.
             .contentShape(Rectangle())
-            // A click gives the keyboard focus.
+            // A click gives the keyboard focus so Space and arrows work.
             .onTapGesture { focus.wrappedValue = true }
             // Screen-reader description.
             .accessibilityLabel("Sound position")
@@ -1080,7 +1109,7 @@ private struct SoundPart: View {
                 MarkedSlider(value: Binding(get: { Double(sound.positionMs) }, set: { sound.seek(Int($0.rounded())) }),
                              // Range 0 to the length (at least 1).
                              range: 0...Double(max(timeline.lengthMs, 1)),
-                             // Chapter marks.
+                             // Chapter marks as fractions along the slider.
                              fractions: marks.map { player.fraction(ofNanoseconds: $0) },
                              // Screen-reader name.
                              label: "Position in the file",
@@ -1098,7 +1127,7 @@ private struct SoundPart: View {
                                    // Back one millisecond.
                                    Button { sound.step(-1) } label: { Image(systemName: "backward.frame") }
                                        .help("Back 1 millisecond (left arrow)").accessibilityLabel("Back one millisecond")
-                                   // Play or pause.
+                                   // Play or pause; the icon follows the state.
                                    Button { sound.togglePlay() } label: { Image(systemName: sound.playing ? "pause.fill" : "play.fill").frame(width: 24) }
                                        .help("Play or pause (Space)").accessibilityLabel(sound.playing ? "Pause" : "Play")
                                    // Forward one millisecond.
@@ -1107,13 +1136,12 @@ private struct SoundPart: View {
                                    // Forward one second.
                                    Button { sound.step(1000) } label: { Image(systemName: "goforward") }
                                        .help("Forward 1 second (Option-Shift-right arrow)").accessibilityLabel("Forward one second")
-                                   // The mute box.
+                                   // The mute box; changes apply at the next Play.
                                    Toggle("Mute", isOn: $sound.muted).toggleStyle(.checkbox).fixedSize()
                                        .help("Takes effect the next time you press Play")
                                })
             } else {
-                // No length: only the action buttons.
-                // Buttons only.
+                // No length yet: show only the action buttons.
                 PlayerActionRows(setting: setting, using: using)
             }
         }
