@@ -350,9 +350,11 @@ def comparable_signals(signal):
 def _projection_parts(projection):
     # Wrap the bytes in a file-like object so the file-based EBML reader can be reused.
     with io.BytesIO(projection) as data:
+        # Each child element of the projection: (element ID, start offset, end offset) in the byte string.
         for identity, start, end in ebml_children(data, len(projection)):
             # Move to the element's data and return its bytes.
             data.seek(start)
+            # Yield one part at a time (a generator), so nothing is built that is not asked for.
             yield identity, start, data.read(end - start)
 
 
@@ -364,10 +366,12 @@ def only_orientation(projection):
     """Whether a Matroska projection element says no more than how to turn or mirror a flat picture."""
     # position walks the bytes; values maps element ID -> raw value.
     position, values = 0, {}
+    # Walk the projection part by part until all its bytes are used.
     while position < len(projection):
         # Each part is a two-byte identity, a one-byte size and the value.
         # Reject a part that is cut short, or whose size byte lacks the 0x80 one-byte-size marker.
         if position + 3 > len(projection) or not projection[position + 2] & 0x80:
+            # A part that is cut short or has an unexpected size byte: not orientation-only.
             return False
         # Two-byte ID.
         kind = int.from_bytes(projection[position:position + 2], 'big')
@@ -376,14 +380,18 @@ def only_orientation(projection):
         # The value bytes; if fewer than `size` remain the data is truncated.
         value = projection[position + 3:position + 3 + size]
         if len(value) != size:
+            # Truncated value: not orientation-only.
             return False
         # Remember the value and move to the next part.
         values[kind] = value
+        # Step past this part: 2 ID bytes, 1 size byte and the value.
         position += 3 + size
 
     # Decode an angle element: a 4-byte float or 8-byte double, or 0.0 when absent or another length.
     def angle(kind):
+        # The stored value of this element, or empty bytes when it is absent.
         value = values.get(kind, b'')
+        # struct.unpack with '>f' reads a big-endian 4-byte float and '>d' an 8-byte double; any other length counts as 0.0 (https://docs.python.org/3/library/struct.html).
         return struct.unpack('>f' if len(value) == 4 else '>d', value)[0] if len(value) in (4, 8) else 0.0
 
     # True only if: just the known parts are present (type, yaw 0x7673, pitch 0x7674, roll 0x7675),
@@ -404,6 +412,7 @@ def hevc_configuration_without_completeness(data):
     """
     # The fixed part of hvcC is 23 bytes, and byte 0 (configurationVersion) must be 1.
     if len(data) < 23 or data[0] != 1:
+        # Too short, or an unknown version: it cannot be read, so give no answer.
         return None
     # A mutable copy so single bytes can be changed.
     result = bytearray(data)
@@ -413,17 +422,23 @@ def hevc_configuration_without_completeness(data):
     for _ in range(data[22]):
         # Each list starts with 1 byte (completeness bit + type) and a 2-byte count.
         if offset + 3 > len(data):
+            # Cut off before the list header: give no answer.
             return None
         # Clear the top bit (array_completeness) of the list's first byte.
         result[offset] &= 0x7f
         # Number of parameter sets in this list.
         count = int.from_bytes(data[offset + 1:offset + 3], 'big')
+        # Move past the 3-byte list header.
         offset += 3
+        # Step over each parameter set in this list.
         for _ in range(count):
             # Each parameter set is a 2-byte length then that many bytes.
             if offset + 2 > len(data):
+                # Cut off inside a length field: give no answer.
                 return None
+            # The length of this parameter set.
             size = int.from_bytes(data[offset:offset + 2], 'big')
+            # Move past its length field and its bytes.
             offset += 2 + size
     # Bytes after the last list are kept as they are, so two copies of the same setup data still compare equal (#195).
     return bytes(result) if offset <= len(data) else None
@@ -444,9 +459,11 @@ def normalized_hevc_configuration(data):
 # 'top_bottom', 'left_right', or None when the track is anything more complicated (extra boxes,
 # references, differing entries). Pure function.
 def plain_mp4_stereo_mode(signal):
+    # Split the pair: the stereo boxes of each sample entry, and the track references.
     entries, references = signal
     # Tracks with references, or with no stereo boxes at all, are not "plain".
     if references or not entries:
+        # Not a plain arrangement: give no mode.
         return None
     # The exact bytes of an Apple 'vexu' payload holding only a 'eyes'/'stri' box whose flags say
     # a stereo view marker. It is treated as a bare marker that adds nothing beyond st3d
@@ -460,6 +477,7 @@ def plain_mp4_stereo_mode(signal):
         # Reject unless there is one st3d and nothing else except the bare vexu marker.
         if len(layout) != 1 or any(key != b'st3d' and (key, data) != (b'vexu', bare_eyes)
                                    for key, data in entry):
+            # More than one layout box, or any other box: not plain.
             return None
         # st3d payload = 4 bytes version/flags + 1 mode byte; match it against the known packed modes.
         modes.append(next((name for name, mode in PACKED_MP4_MODES.items()
@@ -474,17 +492,21 @@ def plain_mp4_stereo_mode(signal):
 # Raises ValueError when a payload length is not a multiple of 4 or a target track has no output.
 def mapped_references(references, ids):
     mapped = []
+    # Each reference kind with its payload of track IDs.
     for kind, data in references:
         # Track IDs are 4 bytes each, so any other length is corrupt.
         if len(data) % 4:
+            # A payload that is not a whole number of 4-byte IDs is corrupt.
             raise ValueError('Invalid MP4 video track references.')
         # Split the payload into integers.
         targets = [int.from_bytes(data[i:i + 4], 'big') for i in range(0, len(data), 4)]
         # A reference to a track that did not make it into the output cannot be kept.
         if any(target not in ids for target in targets):
+            # A reference to a track missing from the output cannot be kept.
             raise ValueError('A stereoscopic MP4 video reference has no matching output track.')
         # Rebuild the payload from the new IDs.
         mapped.append((kind, b''.join(ids[target].to_bytes(4, 'big') for target in targets)))
+    # Return an immutable tuple of the mapped references.
     return tuple(mapped)
 
 
@@ -500,11 +522,15 @@ def restore_mp4_video_signals(path, signals, ids):
     def visit(payload, children, change):
         # Rebuilt (type, payload) pairs.
         result = []
+        # Go through each child box of this level.
         for kind, data in atoms(payload):
             # When this box is the next one on the path, either go deeper or apply the change at the last level.
             if kind == children[0]:
+                # Descend one more level, or apply the change at the last level of the path.
                 data = visit(data, children[1:], change) if len(children) > 1 else change(data)
+            # Keep the box, changed or not.
             result.append((kind, data))
+        # Rebuild this level as bytes; encode_boxes writes the new sizes.
         return encode_boxes(result)
 
     # 'r+b' opens for reading and writing without truncating, so the index can be rewritten in place.
@@ -514,6 +540,7 @@ def restore_mp4_video_signals(path, signals, ids):
         # Rewriting 'moov' in place is only safe when it is last: its size may change and nothing may follow it
         # (a moov before the media data would shift every sample offset).
         if not at_end:
+            # Refuse: the movie index is not last, so rewriting it could move media data.
             raise ValueError('Stereoscopic MP4 metadata needs a staged tail index.')
         # Map output track ID -> (stereo boxes, references with IDs translated), for tracks that have any signal.
         lookup = {ids[source_id]: (entries, mapped_references(refs, ids))
@@ -522,11 +549,15 @@ def restore_mp4_video_signals(path, signals, ids):
         for i, (kind, payload) in enumerate(movie):
             # Only track boxes are of interest.
             if kind != b'trak':
+                # Not a track box: leave it as it is.
                 continue
+            # The track's child boxes.
             track = list(atoms(payload))
+            # The track's ID, from its header box (the second value is not needed).
             track_id, _ = mp4_track_header(track)
             # Tracks with nothing to restore are left alone.
             if track_id not in lookup:
+                # No saved signal for this track: next track.
                 continue
             # pop() removes it so any left over at the end can be reported.
             entries, references = lookup.pop(track_id)
@@ -537,11 +568,15 @@ def restore_mp4_video_signals(path, signals, ids):
                 current = list(atoms(data[8:]))
                 # The output must have the same number of sample entries as the source.
                 if len(current) != len(entries):
+                    # A different number of sample entries means the output does not match the source.
                     raise ValueError('Stereoscopic video sample description count changed.')
+                # The rebuilt entries.
                 updated = []
+                # Pair each output entry with the saved stereo boxes for the same position.
                 for (entry_type, entry), tags in zip(current, entries):
                     # A video sample entry needs its 78 fixed bytes.
                     if len(entry) < 78:
+                        # An entry shorter than the fixed fields is invalid.
                         raise ValueError('Invalid stereoscopic video sample entry.')
                     # Keep the entry's non-stereo child boxes (codec setup etc.).
                     existing = [(key, value) for key, value in atoms(entry[78:]) if key not in STEREO_BOXES]
@@ -552,6 +587,7 @@ def restore_mp4_video_signals(path, signals, ids):
 
             # Rebuild the track with changed descriptions, following the path mdia -> minf -> stbl -> stsd.
             updated = list(atoms(visit(payload, (b'mdia', b'minf', b'stbl', b'stsd'), descriptions)))
+            # Only when references were saved for this track.
             if references:
                 # Existing track references of other kinds are kept...
                 refs = [(key, data) for box_type, value in updated if box_type == b'tref'
@@ -564,9 +600,11 @@ def restore_mp4_video_signals(path, signals, ids):
             movie[i] = kind, encode_boxes(updated)
         # Any source track still in the lookup had no counterpart in the output file.
         if lookup:
+            # Saved signals with no matching output track mean the files do not correspond.
             raise ValueError('Could not match all stereoscopic MP4 tracks.')
         # Go back to where 'moov' began and write the new one over it.
         file.seek(offset)
+        # Write the new movie box.
         file.write(box(b'moov', encode_boxes(movie)))
         # The new box may be shorter than the old, so cut off any leftover bytes.
         file.truncate()
