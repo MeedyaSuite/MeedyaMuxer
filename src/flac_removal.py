@@ -28,8 +28,6 @@ from pathlib import Path
 import struct
 # subprocess: runs the C compiler (https://docs.python.org/3/library/subprocess.html).
 import subprocess
-# tempfile is imported by the original code; staging() above is what this file actually uses for scratch space.
-import tempfile
 
 # library_metadata (alias m) holds the shared MP4 box reader and writer.
 import library_metadata as m
@@ -201,14 +199,14 @@ def _remove(source, dest, removed_id, lib):
             mdia=tr[b'mdia']
             # The media information box.
             minf=dict(m.atoms(mdia))[b'minf']
-            # The sample table box.
-            stbl=dict(m.atoms(minf))[b'stbl']
-            # NOTE: this local name `sizes` shadows the outer sample-size array; here it is the stbl box dictionary.
-            sizes = dict(m.atoms(stbl))
+            # The sample table box (its raw payload, named apart from the outer `stbl` dictionary).
+            stbl_body=dict(m.atoms(minf))[b'stbl']
+            # The sample table's child boxes by type (named so it does not hide the outer `sizes` array).
+            stbl_boxes = dict(m.atoms(stbl_body))
             # Prefer co64 when present, otherwise stco.
-            offsets_key=b'co64' if b'co64' in sizes else b'stco'
+            offsets_key=b'co64' if b'co64' in stbl_boxes else b'stco'
             # The raw table box payload (kept to reuse its 8-byte version/count prefix).
-            table=sizes[offsets_key]
+            table=stbl_boxes[offsets_key]
             # Array typecode that matches the table's number width.
             code='Q' if offsets_key==b'co64' else 'I'
             # This track's chunk offsets in host byte order.
@@ -228,9 +226,9 @@ def _remove(source, dest, removed_id, lib):
             # Back to big-endian for the file.
             values.byteswap()
             # Keep the first 8 bytes (version/flags and count) and append the new offsets, then rebuild stbl.
-            stbl=replace(stbl,offsets_key,table[:8]+values.tobytes())
+            stbl_body=replace(stbl_body,offsets_key,table[:8]+values.tobytes())
             # Re-embed stbl in minf, minf in mdia, mdia in the trak payload.
-            return replace(body,b'mdia',replace(mdia,b'minf',replace(minf,b'stbl',stbl)))
+            return replace(body,b'mdia',replace(mdia,b'minf',replace(minf,b'stbl',stbl_body)))
         # The rebuilt list of moov children.
         boxes=[]
         # Go through every moov child in original order.

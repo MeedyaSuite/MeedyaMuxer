@@ -1,17 +1,16 @@
-# Save the audio of a media file as M4A, MP3 or OGG without re-encoding it.
+# Save the audio of a media file as M4A, MP3, OGG or FLAC without re-encoding it.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
 # Where it fits: the worker (remux_helper.py) uses this module for the "audio export" job. The app first asks
 # plan() which outputs a file can have, then command() builds the FFmpeg command, and verify() checks the written
-# file against the source before the result is kept. FLAC output is handled here as well, although the line above
-# and the docstring below name only M4A, MP3 and OGG.
-# NOTE: the header line and the docstring do not mention FLAC, which AUDIO_OUTPUTS offers; they are out of date.
+# file against the source before the result is kept. FLAC output is handled here as well.
 
 """Which audio-only outputs a file can have, and the verified copy that writes them.
 
 A format is offered according to the formats of the file's audio tracks. Nothing is ever
 re-encoded. M4A and OGG keep every track they can hold and name the rest. MP3 holds exactly one
-track, so it is offered only when the file has a single MP3 track.
+track, so it is offered only when the file has a single MP3 track. FLAC holds exactly one track,
+so it is offered only when the file has a single FLAC track.
 """
 # Fraction does exact rational arithmetic, so durations such as 1/10 of a second are compared without floating-point rounding (https://docs.python.org/3/library/fractions.html).
 from fractions import Fraction

@@ -149,13 +149,12 @@ def eac3_flags(frame):
         bits.take(16)
         # Read strmtyp (stream type, 2 bits), discard substreamid (3) and frmsiz (11).
         strmtyp, _, _ = bits.take(2), bits.take(3), bits.take(11)
-        # fscod: sample-rate code (3 means a lower rate and a different meaning for the next field).
-        fscod = bits.take(2)
-        second = bits.take(2)             # numblkscod, or fscod2 (the lower sample rates) when fscod is 3
-        # The number of audio blocks per frame. NOTE: `count` is computed but never used afterwards (and lfeon below is also unused).
-        count = {0: 1, 1: 2, 2: 3, 3: 6}[second] if fscod != 3 else 6
-        # acmod (channel layout), lfeon (LFE flag), then discard bsid (5) and dialnorm (5).
-        acmod, lfeon, _, _ = bits.take(3), bits.take(1), bits.take(5), bits.take(5)
+        # Skip fscod (sample-rate code, 2 bits) and numblkscod or fscod2 (2 bits): the flags below do not need them.
+        bits.take(2)
+        bits.take(2)
+        # acmod (channel layout, 3 bits); then skip lfeon (the LFE flag, 1 bit), bsid (5) and dialnorm (5).
+        acmod = bits.take(3)
+        bits.take(1 + 5 + 5)
         # compre: a compression-gain byte follows when the flag is set.
         if bits.take(1):
             # Skip compr.

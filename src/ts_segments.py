@@ -144,14 +144,13 @@ def jump(before, after, sound):
 
 # One pass over every packet to collect everything the cut decision needs.
 def scan(data):
-    """Read every packet once. Return (size, offset, breaks, stamps, tables).
+    """Read every packet once. Return (size, offset, breaks, stamps, tables, pmt_pids, tables_of).
 
     breaks: packet numbers where a continuity counter broke; stamps: pid -> [(packet, time, is sound)];
-    tables: [(packet, pmt pid, tracks)] for every programme map section seen in one packet; the last item
-    lists each programme association section as (packet, the programme map pids it names).
-
-    NOTE: the tuple actually returned has seven items (size, offset, breaks, stamps, tables, pmt_pids, tables_of);
-    the text above names five and is out of date. Returns None when `data` is not a transport stream."""
+    tables: [(packet, pmt pid, tracks)] for every programme map section seen in one packet; pmt_pids: the set
+    of every programme map pid a programme association section named; tables_of: each programme association
+    section as (packet, frozenset of the programme map pids it names). Returns None when `data` is not a
+    transport stream."""
     # Work out the packet size and sync offset; give up if the data is not a transport stream.
     layout = packet_layout(data)
     # No layout means no transport stream.

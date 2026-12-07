@@ -20,8 +20,6 @@ This module only reads boxes; it writes nothing. A track it cannot read is repor
 # struct unpacks the big-endian size and type fields of boxes (https://docs.python.org/3/library/struct.html).
 import struct
 
-# Box types that only hold other boxes. NOTE: this tuple is not used anywhere in this file (the walkers use explicit paths).
-CONTAINERS = (b'moov', b'trak', b'mdia', b'minf', b'stbl')
 # Size in bytes of the fixed part of a version 0 sound sample entry after its 8-byte box header: 6 reserved bytes, a 2-byte data reference
 # index, then version, revision, vendor, channel count, sample size, compression id, packet size and a 4-byte sample rate.
 PLAIN_ENTRY = 28   # the fixed fields of a version 0 sound sample entry, after its 8-byte box header
@@ -92,9 +90,8 @@ def dec3_details(payload):
         for _ in range(count):
             # Number of dependent substreams: bits 4..1 of the third byte of the record.
             dependent = (payload[at + 2] >> 1) & 15
-            # A record is 4 bytes with dependent substreams (a 9-bit channel map) and 3 without (one reserved bit).
+            # With dependent substreams a 9-bit channel map follows; without, one reserved bit. Both end on a byte, so a record is 4 bytes with dependent substreams and 3 without.
             at += 4 if dependent else 3
-            # With dependent substreams a 9-bit channel map follows; without, one reserved bit. Both end on a byte.
         # Whatever follows the last substream record is the extension bytes.
         rest = payload[at:]
     # Truncated.
@@ -169,10 +166,13 @@ def read_moov(path):
 
 
 # Lists the sound tracks of a file with what matters here. Input: path. Output: list of dicts in file order, each with codec (the 4-letter sample
-# entry type such as ec-3), dec3 (the tuple from dec3_details or None), sa3d (the SA3D payload bytes or None) and 96|# a version this module can step through); None when the file is not readable MP4 or MOV.
+# entry type such as ec-3), dec3 (the tuple from dec3_details or None), sa3d (the SA3D payload bytes or None) and
+# readable (True when the entry is a version this module can step through, so its child boxes were searched; False means the
+# child boxes were not looked at, so "no dec3" or "no SA3D" is not proof); None when the file is not readable MP4 or MOV.
 def audio_entries(path):
     """One dict for each sound track, in file order: {'codec': four letters, 'dec3': (joc, complexity) or None, 'sa3d':
-    the payload bytes or None}. Returns None when the file cannot be read as MP4 or MOV."""
+    the payload bytes or None, 'readable': True when the entry's version could be stepped through}. 'readable' False means
+    its child boxes were not searched. Returns None when the file cannot be read as MP4 or MOV."""
     # Load the movie index.
     data = read_moov(path)
     # Unreadable file.
