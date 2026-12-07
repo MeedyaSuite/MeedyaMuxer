@@ -12,10 +12,14 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src'))  # the worker is not a package
+import remux_helper as worker  # the real inspection, for the tests that must not use hand-written JSON
+FFMPEG = shutil.which('ffmpeg')
 SWIFTC = shutil.which('swiftc')
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 RULES = (ROOT / 'src' / 'OptionApplicability.swift').read_text(encoding='utf-8')
@@ -32,7 +36,7 @@ INSPECTION = {
                 'kinds': {'3': 'text'}, 'covered': ['English']},
         '708': {'from': [3], 'skipped': {}, 'kinds': {'3': 'text'}},
     },
-    'aacPlan': {'withChanges': ['eng 2.0'], 'withoutChanges': ['eng 2.0']},
+    'aacPlan': {'withChanges': [1], 'withoutChanges': [1], 'changing': [], 'notes': []},
     'videoHdr': [{'stream': 0, 'track': 1, 'summary': 'SDR', 'eligible': [], 'reasons': {}}],
 }
 
@@ -68,11 +72,12 @@ class RulesProgram(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-1000:])
         self.assertTrue(done.stdout.strip().endswith('PASSED'), done.stdout[-1000:])
 
-    def facts(self, inspection, format_name):
+    def facts(self, inspection, format_name, audio_changes=None):
         """The answers for every option, from an inspection written to a file the way the worker prints it."""
         path = self.folder / 'inspection.json'
         path.write_text(json.dumps(inspection), encoding='utf-8')
-        done = self.run_check('facts', str(path), format_name)
+        extra = [] if audio_changes is None else ['audioChanges=' + ('on' if audio_changes else 'off')]
+        done = self.run_check('facts', str(path), format_name, *extra)
         self.assertEqual(done.returncode, 0, done.stdout[-3000:])
         return json.loads(done.stdout.splitlines()[0])
 
@@ -103,6 +108,65 @@ class RulesProgram(unittest.TestCase):
         odd = {'capabilities': ['audio'], 'ceaPlans': 'nonsense', 'aacPlan': [1], 'companionPlans': 7, 'programmes': 'x'}
         answers = self.facts(odd, 'MKV')
         self.assertEqual(answers['aac']['state'], 'unknown')
+
+    def real_inspection(self, name, *inputs_and_options):
+        """Makes a clip with ffmpeg and returns the worker's own inspection of it, as the app would receive it."""
+        path = self.folder / name
+        subprocess.run([FFMPEG, '-v', 'error', '-y', *inputs_and_options, str(path)], check=True)
+        return json.loads(json.dumps(worker.queue_inspection(worker.probe(path), str(path))))
+
+    def encoder_found(self):
+        try:
+            worker.selected_aac_encoder()
+        except RuntimeError:
+            return False
+        return True
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg is needed')
+    def test_a_real_worker_aac_plan_is_read_and_never_silently_unknown(self):
+        """S1 of the #388 review: the plan must decode as the worker sends it (integers, notes), not become 'cannot tell'."""
+        if not self.encoder_found():
+            self.skipTest('an AAC encoder is needed')
+        tone = ['-f', 'lavfi', '-i', 'sine=d=1:r=48000']
+        ac3 = self.real_inspection('ac3.mkv', *tone, '-c:a', 'ac3', '-metadata:s:a:0', 'language=eng')
+        self.assertEqual(ac3['aacPlan']['withChanges'], [0])  # the worker really plans a copy here
+        answers = self.facts(ac3, 'MKV')
+        self.assertEqual(answers['aac']['state'], 'applies')
+        self.assertEqual(answers['audioChanges']['state'], 'doesNotApply')  # same copy with or without changes
+        self.assertEqual(answers['audioChanges']['text'], 'No AAC copy for this file needs a change of rate, precision or speaker labels.')
+        hires = self.real_inspection('hires.mkv', *tone, '-af', 'aformat=sample_fmts=s32:sample_rates=96000',
+                                     '-c:a', 'flac', '-metadata:s:a:0', 'language=eng')
+        self.assertEqual(hires['aacPlan']['withChanges'], [0])
+        self.assertEqual(self.facts(hires, 'MKV')['audioChanges']['state'], 'applies')
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg is needed')
+    def test_aac_companions_follow_the_persons_own_parameter_choice(self):
+        """S2: the review's latent.mkv (FLAC 5.1 96 kHz, AAC 5.1, AC-3 stereo): withChanges [], withoutChanges [3]."""
+        if not self.encoder_found():
+            self.skipTest('an AAC encoder is needed')
+        five = 'sine=d=1:r=96000,aformat=sample_fmts=s32:channel_layouts=5.1'
+        latent = self.real_inspection(
+            'latent.mkv', '-f', 'lavfi', '-i', five, '-f', 'lavfi', '-i', 'sine=d=1:r=48000,aformat=channel_layouts=5.1',
+            '-f', 'lavfi', '-i', 'sine=d=1:r=48000', '-map', '0', '-map', '1', '-map', '2', '-c:a:0', 'flac',
+            '-c:a:1', 'aac', '-c:a:2', 'ac3', '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=eng',
+            '-metadata:s:a:2', 'language=eng')
+        self.assertEqual((latent['aacPlan']['withChanges'], len(latent['aacPlan']['withoutChanges'])), ([], 1))
+        on = self.facts(latent, 'MKV', audio_changes=True)
+        off = self.facts(latent, 'MKV', audio_changes=False)
+        self.assertEqual(off['aac']['state'], 'applies')  # the job would copy the AC-3 track
+        self.assertEqual(on['aac']['state'], 'doesNotApply')  # with changes allowed the AAC 5.1 already covers it
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg is needed')
+    def test_replace_matches_the_job_for_an_m4v_with_mp4_output(self):
+        """S3: the worker names no container for .m4v, so the job writes a new file and Replace must not apply."""
+        path = self.folder / 'movie.m4v'
+        subprocess.run([FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=d=1:s=64x64:r=25', '-f', 'lavfi',
+                        '-i', 'sine=d=1:r=48000', '-c:v', 'libx264', '-c:a', 'aac', '-f', 'mp4', str(path)], check=True)
+        inspection = json.loads(json.dumps(worker.queue_inspection(worker.probe(path), str(path))))
+        self.assertEqual(inspection.get('container', ''), '')
+        answers = self.facts(inspection, 'MP4')
+        self.assertEqual(answers['replaceSources']['state'], 'doesNotApply')
+        self.assertEqual(answers['trashSource']['state'], 'applies')
 
     def test_mkv_with_embedded_captions_says_so(self):
         mkv = {'capabilities': ['video', 'motion-video', 'subtitle', 'embedded-cea'], 'container': 'MKV', 'ceaPlans': {}}

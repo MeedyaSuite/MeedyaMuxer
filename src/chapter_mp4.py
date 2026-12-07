@@ -76,7 +76,12 @@ def elng_box(tag):
 
 
 def ticks(nanoseconds):
-    return round(nanoseconds * TICKS / chapters.NS)
+    """Whole ticks of the chapter track's 90,000-a-second clock nearest to a time in nanoseconds.
+
+    Uses chapters.units (nearest, a time exactly halfway goes to the later tick, integers only) so that what the
+    editor shows (chapters.saved_time) is exactly what is written (D-235)."""
+    # One shared rounding rule for every writer and every display.
+    return chapters.units(nanoseconds, TICKS)
 
 
 def full(kind, version_flags, payload):
@@ -189,7 +194,8 @@ def chpl_box(rows):
                 break
             except UnicodeDecodeError:
                 title = title[:-1]
-        body += struct.pack('>QB', round(start / 100), len(title)) + title
+        # The Nero list holds 100-nanosecond units (10,000,000 a second); chapters.units rounds halves later (D-235).
+        body += struct.pack('>QB', chapters.units(start, 10_000_000), len(title)) + title
     return library.box(b'chpl', body)
 
 

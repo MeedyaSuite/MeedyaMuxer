@@ -312,9 +312,15 @@ private struct TrackTitleSettings: View {
 private struct ChapterSettings: View {
     @AppStorage(ChapterPictureSettings.automaticKey) private var automatic = false
     @AppStorage(ChapterPictureSettings.showKey) private var show = true
+    // Apply a typed time when the box loses the keyboard (D-237, #393).
+    @AppStorage(TypedValueSetting.applyOnFocusLossKey) private var applyOnFocusLoss = TypedValueSetting.applyOnFocusLossDefault
 
     var body: some View {
         SettingsPage(title: SettingsSection.chapters.title) {
+            Toggle("Apply a typed time when you click or tab away", isOn: $applyOnFocusLoss)
+                .help("When on, a time you type in the chapter editor is applied as soon as you move to another box or chapter, as well as when you press Return. Escape always cancels the edit. On by default.")
+            SettingNote(summary: "A typed time is applied when you leave the box, not only on Return.",
+                        detail: "When on, a time typed in the chapter editor is applied when you click or tab to another box, or choose another chapter, as well as when you press Return. A time that is not valid is not applied and shows the same message as Return does. Escape cancels the edit and puts the old time back. When off, only Return applies it and moving away puts the old time back. The Start and End boxes of a join apply what you type as you type, so they do not need this.")
             Toggle("Give chapters without a picture the first frame of the chapter", isOn: $automatic)
                 .help("When you save an MP4, MOV or M4V, each chapter with no picture gets the frame at its start. Off by default: it adds data to the file and needs a pass through the video.")
             Toggle("Show chapter pictures in the chapter list", isOn: $show)

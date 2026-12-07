@@ -107,7 +107,9 @@ def parse_time(text):
     """Nanoseconds from 'h:mm:ss', 'h:mm:ss.mmm' (up to nine decimals) or 'mm:ss.mmm'. ValueError otherwise."""
     found = re.fullmatch(r'(?:(\d{1,4}):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,9}))?', str(text).strip())
     if not found:
-        raise ValueError(f'"{str(text).strip()[:40]}" is not a time. Use hours:minutes:seconds.milliseconds.')
+        # D-235: the parser takes up to nine decimal places, so the message says so.
+        raise ValueError(f'"{str(text).strip()[:40]}" is not a time. Use hours:minutes:seconds, with up to nine '
+                         'decimal places, such as 0:41.174 or 0:00:41.174000000.')
     hours, minutes, seconds, fraction = found.groups()
     if int(minutes) > 59 and hours is not None or int(seconds) > 59:
         raise ValueError(f'"{found.group(0)}" is not a time: minutes and seconds go up to 59.')
@@ -122,6 +124,104 @@ def format_time(nanoseconds, places=3):
     fraction = f'{rest:09d}'[:places]
     text = f'{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}'
     return f'{text}.{fraction}' if places else text
+
+
+# What each output keeps a chapter time in (D-235). PER_SECOND is how many of the format's own units make one second:
+# Matroska holds nanoseconds, the app's MP4 chapter track runs at 90,000 a second (chapter_mp4.TICKS), and MP3, FLAC,
+# Ogg and the OGM text format hold thousandths of a second. 'm4b' is an MP4 audiobook and 'ogm' is the export format.
+# MKV, MKA and WebM: RFC 9559 https://www.rfc-editor.org/rfc/rfc9559.html (chapter times are whole nanoseconds).
+PER_SECOND = {'mkv': NS, 'webm': NS, 'mka': NS, 'mp4': 90_000, 'm4a': 90_000, 'm4b': 90_000, 'm4v': 90_000,
+              'mov': 90_000, 'mp3': 1000, 'flac': 1000, 'ogg': 1000, 'ogm': 1000}
+# The names used in messages ("... which is what MP3 files keep").
+OUTPUT_NAMES = {'mp3': 'MP3', 'flac': 'FLAC', 'ogg': 'Ogg', 'ogm': 'OGM', 'mp4': 'MP4', 'm4a': 'M4A', 'm4b': 'M4B',
+                'm4v': 'M4V', 'mov': 'MOV'}
+
+
+def per_second(output):
+    """How many of the output's own time units make one second (see PER_SECOND).
+
+    output: a format name such as 'mp3'. Returns an int. Raises ValueError (D-092) for a name that is not a chapter
+    output, so a typo can never silently round to the wrong unit."""
+    # A dict lookup; KeyError is turned into the plain ValueError the rest of this module uses.
+    try:
+        return PER_SECOND[output]
+    except KeyError:
+        # "from None" hides the internal KeyError, which would only confuse the person reading the message.
+        raise ValueError(f'"{output}" is not a chapter output format.') from None
+
+
+def units(nanoseconds, per_sec):
+    """Whole units of 1/per_sec second nearest to a time (D-235).
+
+    A time exactly halfway goes to the LATER unit. That is FFmpeg's own rescaling rule, and it guarantees that two
+    times at least one unit apart never become equal; Python's round() goes to the even unit, which can merge 1.5 ms
+    and 2.5 ms. Integer arithmetic only, so there is no float error. Returns an int."""
+    # Floor division of (2*x + 1) by 2 is "round half up" without floats; here x = ns * per_sec / NS, so the whole sum
+    # is scaled by 2 * NS to stay in integers.
+    return (2 * int(nanoseconds) * int(per_sec) + NS) // (2 * NS)
+
+
+def saved_time(nanoseconds, output):
+    """The time, in whole nanoseconds, that a file of this output holds for a chapter at `nanoseconds` (D-235).
+
+    It is the time rounded to the output's own unit by `units` and turned back into nanoseconds (also halves later).
+    The list being edited is never changed by this: only what is shown or written is rounded (D-119 point 4)."""
+    # How many units of the format make a second (a Matroska file holds nanoseconds, so nothing is rounded).
+    per_sec = per_second(output)
+    # Matroska keeps every nanosecond: return the time unchanged.
+    if per_sec == NS:
+        return int(nanoseconds)
+    # Round to whole units, then convert the units back to nanoseconds with the same halves-later rule.
+    return (2 * units(nanoseconds, per_sec) * NS + per_sec) // (2 * per_sec)
+
+
+def places_for(output, always_nine=False):
+    """How many decimal places to show a chapter time in for this output (D-235).
+
+    Nine where the file keeps finer than a thousandth of a second (MKV, WebM, MKA and the MP4 family), three for MP3,
+    FLAC and Ogg, and nine for every output when the person asked to see exact times (always_nine)."""
+    # The nine-place setting wins; otherwise the format's own unit decides.
+    return 9 if always_nine or per_second(output) > 1000 else 3
+
+
+def rounding_summary(times, output):
+    """(how many of these times the output changes, the largest change in nanoseconds). times: whole nanoseconds."""
+    # How far each time moves when it is rounded for this output (0 when it already sits on a unit).
+    changes = [abs(saved_time(time, output) - int(time)) for time in times]
+    # Count those that move, and report the biggest move (0 for an empty list).
+    return sum(1 for change in changes if change), max(changes, default=0)
+
+
+def _size_words(nanoseconds):
+    """A small time in plain words: milliseconds, microseconds or nanoseconds, whichever reads best."""
+    # 0.1 ms and above reads best in milliseconds.
+    if nanoseconds >= 100_000:
+        return f'{nanoseconds / 1e6:.1f} ms'
+    # 100 ns up to 0.1 ms reads best in microseconds (written out, so the line stays plain ASCII).
+    if nanoseconds >= 100:
+        return f'{nanoseconds / 1e3:.1f} microseconds'
+    # Anything smaller is shown as it is.
+    return f'{nanoseconds} nanoseconds'
+
+
+def rounding_note(times, output):
+    """One plain line saying how many chapter times the output rounds and by how much, or None when it changes none.
+
+    D-235 point 5: rounding is told, not asked (a note, not a loss item; D-056, D-057), as one line for the whole list
+    (D-091). The same text is used by the checks pane, the Run Log and the OGM export message."""
+    # Matroska rounds nothing, so there is nothing to tell.
+    if per_second(output) == NS:
+        return None
+    # How many times move and how far.
+    count, largest = rounding_summary(times, output)
+    # Nothing moves: no note, so a file whose times are already whole units says nothing.
+    if not count:
+        return None
+    # The unit in words: MP3, FLAC, Ogg and OGM keep thousandths; the MP4 family keeps 1/90,000 of a second.
+    unit = 'thousandth of a second' if per_second(output) == 1000 else '1/90,000 of a second'
+    # One sentence, singular or plural.
+    return (f'{count} chapter time{"s are" if count != 1 else " is"} rounded to the nearest {unit}, which is what '
+            f'{OUTPUT_NAMES[output]} files keep (largest change {_size_words(largest)}).')
 
 
 def matroska_time(nanoseconds):
@@ -571,12 +671,62 @@ def check(document, output='mkv', duration=None, frame_ns=None, frame_times=None
                 problems.append(_problem('error', 'duplicate-uid', f'The identifier {uid} is used more than once.',
                                          path=owner[1] if isinstance(owner[1], (list, tuple)) else None,
                                          fix='new-uid', edition=owner[2] if len(owner) > 2 else owner[1]))
+    if plain_output:
+        _rounding_collisions(problems, document, output)
     _picture_problems(problems, document, output, frame_ns)
     if plain_output and output in MP4_FAMILY and count_chapters(document) > NERO_LIMIT:
         problems.append(_problem('warning', 'too-many-for-nero',
                                  f'More than {NERO_LIMIT} chapters: the chapter list that older players read is left '
                                  'out; the chapter track holds them all.'))
     return problems
+
+
+def _rounding_collisions(problems, document, output):
+    """Add an error for each chapter whose saved start equals the one before it, though its stored start differs (D-235).
+
+    Rounding keeps order, so chapters cannot swap; but two starts less than one unit apart round to the same unit and
+    the format could not tell them apart (the MP4 writer refuses them, MP3 would write two chapters at one
+    millisecond). Only the chapters the output really writes are compared (`plain_chapters`). Exactly equal stored
+    starts are already reported as 'same-start', so they are not repeated here. An MP3 chapter whose end rounds to
+    its start is reported too. No automatic fix is offered: moving a chapter could take it off its picture."""
+    # The chapters this output writes, in the order it writes them.
+    written = plain_chapters(document)
+    # Nothing to compare when the first set is empty.
+    if not written:
+        return
+    # How many of the format's units make a second, and the words that name one unit in the message.
+    per_sec = per_second(output)
+    unit = 'a thousandth of a second' if per_sec == 1000 else '1/90,000 of a second'
+    plural = 'thousandths of a second' if per_sec == 1000 else '1/90,000 of a second'
+    # The saved start of each written chapter, in units. MP4 files start their first chapter at 0 (D-090).
+    keys = [0 if output in MP4_FAMILY and position == 0 else units(chapter['start'], per_sec)
+            for position, chapter in enumerate(written)]
+    # Where each written chapter sits in the first set's own list, for the "Chapter 3" numbers shown to the person.
+    own = document['editions'][0]['chapters']
+    # Compare each chapter with the one before it (rounding keeps order, so equal keys are always neighbours).
+    for position in range(1, len(written)):
+        before, chapter = written[position - 1], written[position]
+        # Equal saved starts but different stored starts: the rounding made them one.
+        if keys[position] == keys[position - 1] and chapter['start'] != before['start']:
+            first_at = next(number for number, item in enumerate(own) if item is before)
+            second_at = next(number for number, item in enumerate(own) if item is chapter)
+            shown = format_time(saved_time(chapter['start'], output) if keys[position] else 0, places_for(output))
+            first_label, second_label = _label(before, (first_at,)), _label(chapter, (second_at,))
+            problems.append(_problem(
+                'error', 'same-start-after-rounding',
+                f'{first_label} and {second_label[0].lower()}{second_label[1:]} would both start at {shown} in '
+                f'{OUTPUT_NAMES[output]} files, which keep {plural}. Move one of them by at least {unit}.',
+                (second_at,), edition=0))
+    # MP3 is the one format with its own end times: an end that rounds onto its start is a chapter of no length.
+    if output == 'mp3':
+        for chapter in written:
+            end = chapter.get('end')
+            if end is not None and end > chapter['start'] and units(end, per_sec) == units(chapter['start'], per_sec):
+                at = next(number for number, item in enumerate(own) if item is chapter)
+                problems.append(_problem(
+                    'error', 'same-start-after-rounding',
+                    f'{_label(chapter, (at,))} would start and end at {format_time(saved_time(end, output), 3)} in MP3 '
+                    f'files, which keep {plural}. Move its end by at least {unit}.', (at,), edition=0))
 
 
 # Formats with no place for a picture that belongs to one chapter (D-125): MKV by the owner's answer (an attached picture
@@ -845,6 +995,14 @@ def losses_for(document, output):
                 if chapter.get('end') is not None and chapter['end'] < kept[position + 1]['start']:
                     notes.append(f'The gap after chapter {position + 1} was closed: it now ends where the next one '
                                  'starts.')
+    # D-235: one line saying how many chapter times the output rounds. MP4 files start the first chapter at 0, which
+    # the note above already tells, so it is left out of the count there; MP3 also writes ends.
+    counted = [chapter['start'] for chapter in (kept[1:] if output in MP4_FAMILY else kept)]
+    if output == 'mp3':
+        counted += [chapter['end'] for chapter in kept if chapter.get('end') is not None]
+    rounded = rounding_note(counted, output)
+    if rounded:
+        notes.append(rounded)
     if output in MP4_FAMILY and len(kept) > NERO_LIMIT:
         notes.append(f'More than {NERO_LIMIT} chapters: the older chapter list was left out; the chapter track holds '
                      'them all.')
@@ -1035,16 +1193,36 @@ def _top_rows(document, edition=0):
 
 
 def export_ogm(document):
-    """The OGM simple format for the first set's top level (names in the first language of each chapter)."""
+    """The OGM simple format for the first set's top level (names in the first language of each chapter).
+
+    OGM text holds thousandths of a second, so each time is rounded to the nearest one (D-235 point 6); the export
+    job tells the person when anything moved, using `export_notes`."""
     lines = []
     for number, chapter in enumerate(_top_rows(document), 1):
-        lines.append(f'CHAPTER{number:02d}={format_time(chapter["start"])}')
+        # saved_time rounds to the thousandth with halves going later; format_time then cuts nothing off.
+        lines.append(f'CHAPTER{number:02d}={format_time(saved_time(chapter["start"], "ogm"))}')
         lines.append(f'CHAPTER{number:02d}NAME={_first_name(chapter)}')
     return '\n'.join(lines) + '\n'
 
 
 def export_plain(document):
-    return ''.join(f'{format_time(chapter["start"])} {_first_name(chapter)}\n' for chapter in _top_rows(document))
+    """The app's own plain list, one 'time name' line per top-level chapter of the first set.
+
+    Three decimal places when every time is a whole thousandth of a second; otherwise nine places on every line, so
+    nothing is lost (D-235 point 6). The plain importer already reads up to nine places."""
+    rows = _top_rows(document)
+    # Nine places on every line as soon as one time has a finer part than a thousandth.
+    places = 3 if all(chapter['start'] % 1_000_000 == 0 for chapter in rows) else 9
+    return ''.join(f'{format_time(chapter["start"], places)} {_first_name(chapter)}\n' for chapter in rows)
+
+
+def export_notes(document, kind):
+    """The notes to show after an export: the rounding line for OGM (the only export that rounds), else none."""
+    # Only OGM text rounds; XML keeps nanoseconds and the plain list keeps what it was given.
+    if kind != 'ogm':
+        return []
+    note = rounding_note([chapter['start'] for chapter in _top_rows(document)], 'ogm')
+    return [note] if note else []
 
 
 def export_xml(document):

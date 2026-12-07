@@ -4,7 +4,7 @@
 // Built with src/OptionApplicability.swift (plus the files it needs) by tests/test_option_rules.py. Modes:
 //
 //   rules                          fixed cases for every option row, the batch rule and `effective`
-//   facts INSPECTION.json FORMAT   reads a worker inspection (the JSON the app decodes) and prints, as JSON on standard
+//   facts INSPECTION.json FORMAT [audioChanges=on|off]   reads a worker inspection (the JSON the app decodes) and prints, as JSON on standard
 //                                  output, the answer for every option with default choices in that output format
 
 import Foundation // JSON decoding, file reading and exit()
@@ -38,7 +38,7 @@ struct OptionRulesCheck {
         let arguments = CommandLine.arguments // program name, then the mode and its arguments
         switch arguments.count > 1 ? arguments[1] : "" {
         case "rules": rules() // fixed cases
-        case "facts": factsMode(arguments[2], arguments[3]) // a real inspection
+        case "facts": factsMode(arguments[2], arguments[3], arguments) // a real inspection
         default:
             print("FAIL: unknown mode") // nothing else is supported
             failures += 1
@@ -48,11 +48,12 @@ struct OptionRulesCheck {
     }
 
     /// Prints the answer for every option as JSON: {"option": {"state": "...", "text": "..."}}.
-    static func factsMode(_ path: String, _ format: String) {
+    static func factsMode(_ path: String, _ format: String, _ arguments: [String]) {
         let data = try! Data(contentsOf: URL(fileURLWithPath: path)) // the inspection file
         let f = try! JSONDecoder().decode(OptionFacts.self, from: data) // decoded as the app decodes it
         var choice = OptionChoice() // default choices
         choice.format = format // in the requested output format
+        if arguments.count > 4 { choice.audioChanges = arguments[4] == "audioChanges=on" } // optional: the AAC changes choice
         choice.cea608 = true // ask for both caption kinds, as a person who ticked them
         choice.cea708 = true
         let names: [(String, RemuxOption)] = [
@@ -184,17 +185,28 @@ struct OptionRulesCheck {
                "keep: captions in the video are kept anyway")
 
         // --- AAC (rows 9 and 10) ----------------------------------------------------------------------------------------
-        let aacNeeded = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":["eng 2.0"],"withoutChanges":[]}}"#)
+        let aacNeeded = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":[3],"withoutChanges":[]}}"#)
         expect(judge(.aac, aacNeeded) == .applies, "an AAC copy would be made")
         expect(judge(.audioChanges, aacNeeded) == .applies, "changes add a copy")
-        let aacSame = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":["eng 2.0"],"withoutChanges":["eng 2.0"]}}"#)
+        let aacSame = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":[3],"withoutChanges":[3]}}"#)
         expect(judge(.audioChanges, aacSame) == .doesNotApply(OptionRules.noAACChange), "changes make no difference")
         let aacNone = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":[],"withoutChanges":[]}}"#)
         expect(judge(.aac, aacNone) == .doesNotApply(OptionRules.noAACNeeded), "every language has an AAC track")
-        let aacReason = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":[],"withoutChanges":[],"skipReason":"Only commentary."}}"#)
+        let aacReason = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":[],"withoutChanges":[],"notes":["Only commentary."]}}"#)
         expect(judge(.aac, aacReason) == .doesNotApply("Only commentary."), "the worker's single reason is used")
         let aacAbsent = facts(#"{"capabilities":["audio"]}"#)
         expect(judge(.aac, aacAbsent) == .unknown("") && judge(.audioChanges, aacAbsent) == .unknown(""), "no plan: unknown, enabled")
+        // The review's latent.mkv: FLAC 5.1 96 kHz, AAC 5.1, AC-3 stereo. Changes allowed adds nothing; forbidden adds track 3.
+        let latent = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":[],"withoutChanges":[3],"changing":[],"notes":["Existing AAC track."]}}"#)
+        var changesOn = OptionChoice()
+        changesOn.audioChanges = true
+        var changesOff = OptionChoice()
+        changesOff.audioChanges = false
+        expect(judge(.aac, latent, changesOff) == .applies, "latent: without changes an AAC copy is made")
+        expect(judge(.aac, latent, changesOn) == .doesNotApply("Existing AAC track."), "latent: with changes nothing is added")
+        let needsChange = facts(#"{"capabilities":["audio"],"aacPlan":{"withChanges":[2],"withoutChanges":[],"changing":[2],"notes":[]}}"#)
+        expect(judge(.aac, needsChange, changesOff) == .doesNotApply(OptionRules.noAACWithoutChange), "only a changed copy: needs the option")
+        expect(judge(.aac, needsChange, changesOn) == .applies, "only a changed copy: allowed")
         var aacOff = OptionChoice()
         aacOff.aac = false
         expect(!judge(.audioChanges, aacNeeded, aacOff).isEnabled, "changes need AAC on")
@@ -224,7 +236,7 @@ struct OptionRulesCheck {
         expect(!judge(.alac, mkvNoSub, alacOn).isEnabled, "no lossless track at all")
 
         // --- Replace, trash, package, lookup, artwork (rows 13 to 17) ---------------------------------------------------
-        let sameMP4 = facts(#"{"capabilities":["video"],"container":"mp4"}"#)
+        let sameMP4 = facts(#"{"capabilities":["video"],"container":"MP4"}"#)
         expect(judge(.replaceSources, sameMP4) == .applies, "same format replaces")
         expect(judge(.replaceSources, sameMP4, mkv) == .doesNotApply(OptionRules.replaceNeedsSameFormat), "different format")
         var trimmed = sameMP4
@@ -237,7 +249,11 @@ struct OptionRulesCheck {
         keepBoth.overwrite = false
         expect(judge(.trashSource, sameMP4, keepBoth) == .applies, "a new file can trash the original")
         expect(judge(.trashSource, sameMP4, mkv) == .applies, "different format is a new file")
-        expect(judge(.replaceSources, facts(#"{"capabilities":[]}"#)) == .unknown(""), "unknown source container")
+        // An empty container (the worker sends one for every .m4v) never replaces: the job compares the names exactly.
+        let m4v = facts(#"{"capabilities":["video"],"container":""}"#)
+        expect(judge(.replaceSources, m4v) == .doesNotApply(OptionRules.replaceNeedsSameFormat), "m4v with MP4 output: no replace")
+        expect(judge(.trashSource, m4v) == .applies, "m4v with MP4 output: a new file, so trash applies")
+        expect(judge(.replaceSources, facts(#"{"capabilities":["video"],"container":"mp4"}"#)) == .doesNotApply(OptionRules.replaceNeedsSameFormat), "names compared exactly")
         var noPackage = OptionChoice()
         noPackage.package = false
         expect(judge(.lookup, sameMP4, noPackage) == .doesNotApply(OptionRules.lookupNeedsPackage), "lookup needs package")

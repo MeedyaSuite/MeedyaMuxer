@@ -717,7 +717,8 @@ def export_job(job):
     text = exporters[job['kind']](job['document'])
     with open(path, 'x', encoding='utf-8', newline='\n') as file:
         file.write(text)
-    return {'path': str(path), 'bytes': len(text.encode('utf-8'))}
+    return {'path': str(path), 'bytes': len(text.encode('utf-8')),
+            'notes': chapters.export_notes(job['document'], job['kind'])}
 
 
 def _exact(value, what):

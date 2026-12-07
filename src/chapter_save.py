@@ -371,7 +371,8 @@ def sound_command(source, target, rows, kind, tools, folder):
         lines = [';FFMETADATA1']
         for number, (start, end, text) in enumerate(rows):
             end = end if end is not None else max(end_of_file, start + 1_000_000)
-            lines += ['[CHAPTER]', 'TIMEBASE=1/1000', f'START={round(start / 1e6)}', f'END={round(end / 1e6)}',
+            lines += ['[CHAPTER]', 'TIMEBASE=1/1000', f'START={chapters.units(start, 1000)}',
+                      f'END={chapters.units(end, 1000)}',
                       f'title={escape_ffmetadata(text)}']
         listing.write_text('\n'.join(lines) + '\n', encoding='utf-8')
         command += ['-i', str(listing), '-map', '0', '-map_metadata', '0', '-map_chapters', '1']
@@ -382,7 +383,8 @@ def sound_command(source, target, rows, kind, tools, folder):
         for key in dict.fromkeys(old):
             command += ['-metadata', f'{key}=']
         for number, (start, _, text) in enumerate(rows, 1):
-            command += ['-metadata', f'CHAPTER{number:03d}={chapters.format_time(round(start / 1e6) * 1_000_000)}',
+            # Thousandths of a second, rounded the same way as the editor shows them (D-235).
+            command += ['-metadata', f'CHAPTER{number:03d}={chapters.format_time(chapters.saved_time(start, "flac"), 3)}',
                         '-metadata', f'CHAPTER{number:03d}NAME={text}']
     return command + ['-c', 'copy', '-fflags', '+bitexact', str(target)]
 
@@ -441,8 +443,9 @@ def stage_sound(source, folder, document, kind, tools, say=None, free_bytes=None
     if kind == 'mp3':
         verify_mp3_pictures(target, picture_bytes(document), tools)
     if kind == 'mp3' and rows:
-        ends = [round((c.get('end') or 0) / 1e6) for c in read['editions'][0]['chapters']]
-        if any(abs(a - round(row[1] / 1e6)) > 1 for a, row in zip(ends, rows) if row[1] is not None):
+        # Whole milliseconds, rounded exactly as the writer rounded them (chapters.units, D-235).
+        ends = [chapters.units(c.get('end') or 0, 1000) for c in read['editions'][0]['chapters']]
+        if any(abs(a - chapters.units(row[1], 1000)) > 1 for a, row in zip(ends, rows) if row[1] is not None):
             raise ValueError('A chapter in the copy ends at a different time than was asked for. Nothing was changed.')
     after = chapter_sound.mp3_inventory(target) if kind == 'mp3' else chapter_sound.flac_inventory(target) \
         if kind == 'flac' else None

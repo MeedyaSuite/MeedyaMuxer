@@ -434,7 +434,8 @@ def chapter_frames(rows, old_frames, version, say=None, elements=None, pictures=
             if hit is not None:
                 claimed[number] = hit
     for number, (start, end, text) in enumerate(rows):
-        start_ms, end_ms = round(start / 1e6), round(end / 1e6)
+        # An ID3 CHAP frame holds whole milliseconds: nearest, halves later (chapters.units, D-235).
+        start_ms, end_ms = chapters.units(start, 1000), chapters.units(end, 1000)
         if max(start_ms, end_ms) > 0xFFFFFFFE:
             raise ValueError('A chapter time is longer than an MP3 chapter frame can hold (about 49 days).')
         if number in claimed:
@@ -607,7 +608,8 @@ def _comment_block(old, rows):
             at += 4 + size
     entries = [entry for entry in entries if not re.match(rb'(?i)CHAPTER\d+(NAME)?=', entry)]
     for number, (start, _, text) in enumerate(rows, 1):
-        entries.append(f'CHAPTER{number:03d}={chapters.format_time(round(start / 1e6) * 1_000_000)}'.encode())
+        # The comment holds thousandths of a second: the shared rounding (D-235), then three places, nothing cut.
+        entries.append(f'CHAPTER{number:03d}={chapters.format_time(chapters.saved_time(start, "flac"), 3)}'.encode())
         entries.append(f'CHAPTER{number:03d}NAME={text}'.encode('utf-8'))
     return struct.pack('<I', len(vendor)) + vendor + struct.pack('<I', len(entries)) + b''.join(
         struct.pack('<I', len(entry)) + entry for entry in entries)
